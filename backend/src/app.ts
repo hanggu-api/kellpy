@@ -1,0 +1,64 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import logger from './lib/logger';
+import { config } from './lib/config';
+import healthRoutes from './routes/health';
+import authRoutes from './routes/auth';
+import userRoutes from './routes/users';
+import serviceRoutes from './routes/services';
+import providerRoutes from './routes/providers';
+import adminRoutes from './routes/admin';
+import geoRoutes from './routes/geo';
+import { apiRateLimit, authRateLimit } from './lib/rateLimit';
+import { randomUUID } from 'crypto';
+import verificationRoutes from './routes/verification';
+
+const app = express();
+
+app.use(cors({ origin: config.corsOrigins }));
+app.use(helmet());
+app.use(express.json({ limit: '1mb' }));
+app.use((req, res, next) => {
+  const requestId = req.header('x-request-id')?.slice(0, 80) || randomUUID();
+  res.setHeader('x-request-id', requestId);
+  next();
+});
+app.use('/api/v1', apiRateLimit);
+
+// Morgan → Winston (log HTTP verboso)
+app.use((req, res, next) => {
+  logger.info(`${req.method} ${req.url}`, {
+    method: req.method,
+    url: req.url,
+    ip: req.ip,
+    userAgent: req.get('user-agent'),
+  });
+  next();
+});
+
+app.get('/', (_req, res) => {
+  res.json({ service: 'uber-backend', status: 'ok', docs: '/api/v1' });
+});
+
+app.use('/api/v1', healthRoutes);
+app.use('/api/v1/auth', authRateLimit, authRoutes);
+app.use('/api/v1/users', userRoutes);
+app.use('/api/v1/services', serviceRoutes);
+app.use('/api/v1/providers', providerRoutes);
+app.use('/api/v1/admin', adminRoutes);
+app.use('/api/v1/geo', geoRoutes);
+app.use('/api/v1/verification', verificationRoutes);
+
+// 404
+app.use((_req, res) => {
+  res.status(404).json({ error: 'Rota não encontrada' });
+});
+
+// Error handler centralizado
+app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  logger.error('Unhandled error', { error: err.message, stack: err.stack });
+  res.status(500).json({ error: 'Erro interno do servidor' });
+});
+
+export default app;

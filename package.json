@@ -1,0 +1,19 @@
+{
+  "name": "uber",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "frontend",
+    "mobile_app"
+  ],
+  "scripts": {
+    "dev": "concurrently \"npm run dev --workspace=backend\" \"npm run dev --workspace=frontend\"",
+    "backend": "npm run dev --workspace=backend",
+    "frontend": "npm run dev --workspace=frontend",
+    "mobile": "flutter run --workdir=mobile_app"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
+}

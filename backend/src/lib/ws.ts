@@ -1,0 +1,138 @@
+import { WebSocketServer, WebSocket } from 'ws';
+import { Server, IncomingMessage } from 'http';
+import logger from './logger';
+import { verifyToken } from './auth';
+import { prisma } from './prisma';
+
+export interface WsClient {
+  ws: WebSocket;
+  userId: string;
+  role: string;
+  serviceId?: string;
+}
+
+class LiveHub {
+  private wss?: WebSocketServer;
+  private clients = new Map<WebSocket, WsClient>();
+  private serviceRooms = new Map<string, Set<WebSocket>>();
+
+  attach(server: Server): void {
+    this.wss = new WebSocketServer({ server, path: '/ws' });
+    logger.info('WebSocket server attached on /ws');
+
+    this.wss.on('connection', async (ws: WebSocket, req: IncomingMessage) => {
+      const url = new URL(req.url ?? '/ws', 'http://localhost');
+      const token = url.searchParams.get('token');
+      if (!token) {
+        ws.close(1008, 'Token não informado');
+        return;
+      }
+
+      let auth;
+      try {
+        auth = verifyToken(token);
+      } catch {
+        ws.close(1008, 'Token inválido');
+        return;
+      }
+
+      let user;
+      try {
+        user = await prisma.user.findUnique({
+          where: { id: auth.userId },
+          select: { active: true, role: true, sessionVersion: true },
+        });
+      } catch (error) {
+        logger.error('WS session validation failed', {
+          userId: auth.userId,
+          error: error instanceof Error ? error.message : 'unknown error',
+        });
+        ws.close(1011, 'Servico indisponivel');
+        return;
+      }
+      if (!user || !user.active || user.sessionVersion !== auth.sessionVersion) {
+        ws.close(1008, 'Sessão inválida ou expirada');
+        return;
+      }
+
+      const userId = auth.userId;
+      const role = user.role;
+      const serviceId = url.searchParams.get('serviceId');
+
+      logger.info('WS Client connected', {
+        userId: userId || '(anon)',
+        role: role || '(none)',
+        serviceId: serviceId || '(none)',
+        userAgent: req.headers['user-agent'],
+      });
+
+      this.clients.set(ws, { ws, userId, role, serviceId: serviceId ?? undefined });
+
+      if (serviceId) {
+        const room = this.serviceRooms.get(serviceId) ?? new Set<WebSocket>();
+        room.add(ws);
+        this.serviceRooms.set(serviceId, room);
+        logger.debug('WS joined service room', { serviceId });
+      }
+
+      ws.on('message', (data: Buffer) => {
+        let parsed;
+        try {
+          parsed = JSON.parse(data.toString());
+        } catch {
+          logger.error('WS message parse error', { raw: data.toString().slice(0, 100) });
+          return;
+        }
+        logger.debug('WS message received', {
+          userId,
+          event: typeof parsed?.event === 'string' ? parsed.event : '(unknown)',
+        });
+      });
+
+      ws.on('close', (code: number, reason: Buffer) => {
+        logger.info('WS Client disconnected', { userId, code, reason: reason.toString() });
+        this.clients.delete(ws);
+        if (serviceId) {
+          const room = this.serviceRooms.get(serviceId);
+          room?.delete(ws);
+          if (room?.size === 0) this.serviceRooms.delete(serviceId);
+        }
+      });
+
+      ws.on('error', (err: Error) => {
+        logger.error('WS error', { userId, error: err.message });
+      });
+    });
+  }
+
+  sendToService(serviceId: string, event: string, data: unknown): void {
+    const room = this.serviceRooms.get(serviceId);
+    if (!room || room.size === 0) {
+      logger.debug('No clients in room for service', { serviceId, event });
+      return;
+    }
+    const payload = JSON.stringify({ event, data });
+    let sent = 0;
+    for (const ws of room) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(payload);
+        sent++;
+      }
+    }
+    logger.debug('WS broadcast to service', { serviceId, event, recipients: sent });
+  }
+
+  sendToUser(userId: string, event: string, data: unknown): void {
+    const payload = JSON.stringify({ event, data });
+    let sent = 0;
+    for (const client of this.clients.values()) {
+      if (client.userId === userId && client.ws.readyState === WebSocket.OPEN) {
+        client.ws.send(payload);
+        sent++;
+      }
+    }
+    logger.debug('WS sent to user', { userId, event, recipients: sent });
+  }
+}
+
+export const liveHub = new LiveHub();

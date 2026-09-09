@@ -1,0 +1,67 @@
+import { Router } from 'express';
+import { prisma } from '../lib/prisma';
+import { requireAuth, requireRole } from '../lib/auth';
+import { userRateLimit } from '../lib/rateLimit';
+import { asyncHandler } from '../lib/asyncHandler';
+import { updateMeSchema, becomeProviderSchema, parseBody } from '../lib/validation';
+
+const router = Router();
+router.use(requireAuth, userRateLimit);
+
+router.patch('/me', asyncHandler(async (req, res) => {
+  const { data, error } = parseBody(updateMeSchema, req.body);
+  if (error || !data) { res.status(400).json({ error: error ?? 'Dados invalidos' }); return; }
+
+  const current = await prisma.user.findUnique({
+    where: { id: req.auth!.userId },
+  });
+  if (!current) { res.status(404).json({ error: 'Usuario nao encontrado' }); return; }
+
+  if (data.email && data.email !== current.email) {
+    const conflicting = await prisma.user.findFirst({
+      where: {
+        email: data.email,
+        NOT: { id: current.id },
+      },
+    });
+    if (conflicting) { res.status(409).json({ error: 'E-mail ja em uso' }); return; }
+  }
+
+  const user = await prisma.user.update({
+    where: { id: current.id },
+    data: {
+      name: data.name ?? current.name,
+      email: data.email !== undefined ? (data.email || null) : current.email,
+      phone: data.phone !== undefined ? (data.phone || null) : current.phone,
+    },
+  });
+  res.json(user);
+}));
+
+router.post('/me/provider', requireRole('CLIENT'), asyncHandler(async (req, res) => {
+  const { data, error } = parseBody(becomeProviderSchema, req.body);
+  if (error || !data) { res.status(400).json({ error: error ?? 'Dados invalidos' }); return; }
+
+  const existing = await prisma.provider.findUnique({
+    where: { userId: req.auth!.userId },
+  });
+  if (existing) { res.status(409).json({ error: 'Voce ja e prestador' }); return; }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: req.auth!.userId },
+      data: { role: 'PROVIDER' },
+    });
+    await tx.provider.create({
+      data: {
+        userId: req.auth!.userId,
+        bio: data.bio,
+        serviceAreaRadiusKm: data.serviceAreaRadiusKm,
+      },
+    });
+  });
+
+  res.status(201).json({ message: 'Perfil de prestador criado com sucesso' });
+}));
+
+export default router;

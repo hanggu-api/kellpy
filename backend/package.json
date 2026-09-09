@@ -1,0 +1,49 @@
+{
+  "name": "uber-backend",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "bash ../tools/run_backend_local.sh",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "simulate": "tsx src/simulation/driver_simulator.ts",
+    "simulate:passengers": "tsx src/simulation/passenger_simulator.ts",
+    "test": "vitest run src",
+    "lint": "eslint src --ext .ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cognito-identity": "^3.1127.0",
+    "@aws-sdk/client-rekognition": "^3.1127.0",
+    "@aws-sdk/client-s3": "^3.1127.0",
+    "@aws-sdk/s3-request-presigner": "^3.1127.0",
+    "@prisma/client": "^5.22.0",
+    "bcryptjs": "^3.0.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.3.1",
+    "express": "^4.18.2",
+    "h3-js": "^4.5.0",
+    "helmet": "^7.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "morgan": "^1.12.0",
+    "winston": "^3.19.0",
+    "ws": "^8.18.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/jsonwebtoken": "^9.0.9",
+    "@types/morgan": "^1.9.10",
+    "@types/node": "^22.10.1",
+    "@types/winston": "^2.4.4",
+    "@types/ws": "^8.5.12",
+    "@typescript-eslint/eslint-plugin": "^8.5.0",
+    "@typescript-eslint/parser": "^8.5.0",
+    "eslint": "^9.9.1",
+    "prisma": "^5.7.0",
+    "tsx": "^4.23.13",
+    "typescript": "^5.3.0",
+    "vitest": "^2.1.1"
+  }
+}

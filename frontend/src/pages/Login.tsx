@@ -1,0 +1,69 @@
+import { useState } from 'react';
+import { useNavigate, Navigate } from 'react-router-dom';
+import { api, setToken, getToken } from '../api';
+
+export default function Login() {
+  const navigate = useNavigate();
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  // Já logado? Vai direto para o dashboard.
+  if (getToken()) {
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      const resp = await api.post<{ token: string; user: { role: string; name: string } }>(
+        '/auth/login',
+        { identifier, password },
+      );
+      if (resp.user.role !== 'ADMIN') {
+        setError('Esta área é exclusiva para administradores.');
+        return;
+      }
+      setToken(resp.token);
+      console.log(`[Auth] Login admin OK: ${resp.user.name}`);
+      navigate('/dashboard', { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro desconhecido');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="login-page">
+      <div className="login-card">
+        <div className="login-brand"><div className="brand-mark">V</div><span>Velo<strong>Direto</strong></span></div>
+        <div className="eyebrow">CENTRAL DE OPERAÇÕES</div>
+        <h1>Controle sua operação com clareza.</h1>
+        <p>Indicadores, corridas e segurança em um só lugar.</p>
+        {error && <div className="error-msg">{error}</div>}
+        <form onSubmit={handleSubmit}>
+          <input
+            placeholder="E-mail ou telefone"
+            value={identifier}
+            onChange={(e) => setIdentifier(e.target.value)}
+            autoComplete="username"
+          />
+          <input
+            type="password"
+            placeholder="Senha"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="current-password"
+          />
+          <button className="btn" disabled={loading}>
+            {loading ? 'Entrando…' : 'Entrar'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

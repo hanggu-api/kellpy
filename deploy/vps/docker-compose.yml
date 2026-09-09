@@ -1,0 +1,41 @@
+name: uber-irismar-backend
+
+services:
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/vps/Dockerfile
+    env_file:
+      - .env
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${API_PORT:-3011}:3001"
+    networks:
+      - uber-irismar-private
+      - supabase_default
+
+  # Motoristas simulados para demonstração (Imperatriz). Reutiliza a MESMA
+  # imagem da API, mas executa o simulador em vez do servidor HTTP.
+  # Cresce junto com o compose: sobe/desliga/reinicia junto com a API.
+  # O código-fonte exige ALLOW_DRIVER_SIMULATOR=true para rodar em produção
+  # (proteção contra dados falsos acidentais — ver src/simulation/driver_simulator.ts).
+  simulator:
+    image: uber-irismar-backend-api
+    command: ["node", "backend/dist/simulation/driver_simulator.js"]
+    env_file:
+      - .env
+    environment:
+      ALLOW_DRIVER_SIMULATOR: "true"
+    restart: unless-stopped
+    depends_on:
+      - api
+    networks:
+      - uber-irismar-private
+      - supabase_default
+
+networks:
+  uber-irismar-private:
+    name: uber-irismar-private
+    driver: bridge
+  supabase_default:
+    external: true

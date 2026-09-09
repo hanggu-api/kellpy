@@ -1,0 +1,6 @@
+# Copie para key.properties apenas no ambiente local de release.
+# Nunca versione este arquivo com senhas reais.
+storePassword=COLOQUE_A_SENHA_DO_KEYSTORE
+keyPassword=COLOQUE_A_SENHA_DA_CHAVE
+keyAlias=velodireto-release
+storeFile=app/keystore/velodireto-release.jks

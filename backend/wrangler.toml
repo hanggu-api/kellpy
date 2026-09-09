@@ -1,0 +1,12 @@
+{
+  "compatibility_date": "2024-01-01",
+  "name": "uber-backend",
+  "main": "src/index.ts",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "uber",
+      "database_id": "uber-db"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+node_modules/
+dist/
+build/
+*.log
+.DS_Store
+.env
+.env.local
+.env.*.local
+**/local.properties
+**/key.properties
+**/*.jks
+**/*.keystore
+
+# Python tooling (scripts de suporte/teste)
+__pycache__/
+*.pyc
+
+# Saida de runtime local (nunca versionar)
+backend/logs/
+.cache/
+
+# Config local de IDE/editor
+.cursor/
+.idea/
+.vscode/

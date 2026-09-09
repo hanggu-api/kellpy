@@ -1,0 +1,154 @@
+class ServiceRequest {
+  final String id;
+  final String clientId;
+  final String title;
+  final String category;
+  final double originLat;
+  final double originLng;
+  final String originAddress;
+  final double destLat;
+  final double destLng;
+  final String destAddress;
+  final double? suggestedPrice;
+  final String paymentMethod;
+  final String paymentStatus;
+  final DateTime? paidAt;
+  final String status;
+  final String? providerId;
+  final AssignedDriver? assignedDriver;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  ServiceRequest({
+    required this.id,
+    required this.clientId,
+    required this.title,
+    required this.category,
+    required this.originLat,
+    required this.originLng,
+    required this.originAddress,
+    required this.destLat,
+    required this.destLng,
+    required this.destAddress,
+    this.suggestedPrice,
+    this.paymentMethod = 'CASH',
+    this.paymentStatus = 'PENDING',
+    this.paidAt,
+    required this.status,
+    this.providerId,
+    this.assignedDriver,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory ServiceRequest.fromJson(Map<String, dynamic> json) => ServiceRequest(
+    id: json['id'] as String,
+    clientId: json['clientId'] as String,
+    title: json['title'] as String,
+    category: json['category'] as String,
+    originLat: (json['originLat'] as num).toDouble(),
+    originLng: (json['originLng'] as num).toDouble(),
+    originAddress: json['originAddress'] as String,
+    destLat: (json['destLat'] as num).toDouble(),
+    destLng: (json['destLng'] as num).toDouble(),
+    destAddress: json['destAddress'] as String,
+    suggestedPrice: json['suggestedPrice'] != null
+        ? (json['suggestedPrice'] as num).toDouble()
+        : null,
+    paymentMethod: json['paymentMethod'] as String? ?? 'CASH',
+    paymentStatus: json['paymentStatus'] as String? ?? 'PENDING',
+    paidAt: json['paidAt'] != null
+        ? DateTime.tryParse(json['paidAt'] as String)
+        : null,
+    status: json['status'] as String,
+    providerId: json['providerId'] as String?,
+    assignedDriver: json['assignedDriver'] is Map<String, dynamic>
+        ? AssignedDriver.fromJson(
+            json['assignedDriver'] as Map<String, dynamic>,
+          )
+        : null,
+    createdAt: DateTime.parse(json['createdAt'] as String),
+    updatedAt: DateTime.parse(json['updatedAt'] as String),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'clientId': clientId,
+    'title': title,
+    'category': category,
+    'originLat': originLat,
+    'originLng': originLng,
+    'originAddress': originAddress,
+    'destLat': destLat,
+    'destLng': destLng,
+    'destAddress': destAddress,
+    'suggestedPrice': suggestedPrice,
+    'status': status,
+    'providerId': providerId,
+    'createdAt': createdAt.toIso8601String(),
+    'updatedAt': updatedAt.toIso8601String(),
+  };
+}
+
+class AssignedDriver {
+  final String id;
+  final String name;
+  final String vehicleType;
+  final String? vehicleModel;
+  final String? vehicleColor;
+  final String? vehiclePlate;
+  final double? lat;
+  final double? lng;
+
+  const AssignedDriver({
+    required this.id,
+    required this.name,
+    required this.vehicleType,
+    this.vehicleModel,
+    this.vehicleColor,
+    this.vehiclePlate,
+    this.lat,
+    this.lng,
+  });
+
+  factory AssignedDriver.fromJson(Map<String, dynamic> json) => AssignedDriver(
+    id: json['id'] as String,
+    name: json['name'] as String? ?? 'Motorista',
+    vehicleType: json['vehicleType'] as String? ?? 'carro',
+    vehicleModel: json['vehicleModel'] as String?,
+    vehicleColor: json['vehicleColor'] as String?,
+    vehiclePlate: json['vehiclePlate'] as String?,
+    lat: (json['lat'] as num?)?.toDouble(),
+    lng: (json['lng'] as num?)?.toDouble(),
+  );
+}
+
+class ServiceOffer {
+  final String id;
+  final String serviceRequestId;
+  final String providerId;
+  final double price;
+  final String status;
+  final String? message;
+  final DateTime createdAt;
+
+  ServiceOffer({
+    required this.id,
+    required this.serviceRequestId,
+    required this.providerId,
+    required this.price,
+    required this.status,
+    this.message,
+    required this.createdAt,
+  });
+
+  factory ServiceOffer.fromJson(Map<String, dynamic> json) => ServiceOffer(
+    id: json['id'] as String,
+    serviceRequestId: json['serviceRequestId'] as String,
+    providerId: json['providerId'] as String,
+    price: (json['price'] as num).toDouble(),
+    status: json['status'] as String,
+    message: json['message'] as String?,
+    createdAt: DateTime.parse(json['createdAt'] as String),
+  );
+}
