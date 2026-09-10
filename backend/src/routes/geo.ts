@@ -3,6 +3,7 @@ import { requireAuth } from '../lib/auth';
 import { asyncHandler } from '../lib/asyncHandler';
 import { prisma } from '../lib/prisma';
 import { haversineKm, h3CellsWithinRadius } from '../lib/geo';
+import { mapsProvider, osmAutocomplete, osmPlaceDetails, osmReverse, osmRoute } from '../lib/osm';
 
 const router = Router();
 
@@ -72,6 +73,11 @@ router.get('/places/autocomplete', requireAuth, asyncHandler(async (req, res) =>
     res.status(400).json({ error: 'Raio de busca inválido' });
     return;
   }
+  if (mapsProvider !== 'google') {
+    const predictions = await osmAutocomplete(input, hasBias ? biasLat : undefined, hasBias ? biasLng : undefined);
+    res.json({ predictions, provider: 'osm' });
+    return;
+  }
   const url = googleUrl('place/autocomplete/json', {
     input,
     language: String(req.query.language ?? 'pt-BR'),
@@ -99,6 +105,12 @@ router.get('/places/details', requireAuth, asyncHandler(async (req, res) => {
   const placeId = String(req.query.placeId ?? '').trim();
   if (!placeId) { res.status(400).json({ error: 'Lugar não informado' }); return; }
   if (placeId.length > 300) { res.status(400).json({ error: 'Identificador de lugar inválido' }); return; }
+  if (mapsProvider !== 'google') {
+    const place = await osmPlaceDetails(placeId);
+    if (!place) { res.status(404).json({ error: 'Detalhes do endereço não encontrados' }); return; }
+    res.json({ lat: place.lat, lng: place.lng, address: place.address, provider: 'osm' });
+    return;
+  }
   const url = googleUrl('place/details/json', {
     place_id: placeId,
     language: 'pt-BR',
@@ -132,6 +144,12 @@ router.get('/reverse', requireAuth, asyncHandler(async (req, res) => {
 
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
     res.status(400).json({ error: 'Coordenadas inválidas' });
+    return;
+  }
+  if (mapsProvider !== 'google') {
+    const address = await osmReverse(lat, lng);
+    if (!address) { res.status(404).json({ error: 'Endereço não encontrado' }); return; }
+    res.json({ address, provider: 'osm' });
     return;
   }
   if (!key) {
@@ -171,6 +189,12 @@ router.get('/directions', requireAuth, asyncHandler(async (req, res) => {
     return;
   }
 
+  if (mapsProvider !== 'google') {
+    const route = await osmRoute(originLat, originLng, destLat, destLng);
+    if (!route) { res.status(404).json({ error: 'Rota não encontrada' }); return; }
+    res.json({ encoded: route.encoded, distanceM: Math.round(route.distanceM), durationS: Math.round(route.durationS), provider: 'osm' });
+    return;
+  }
   const url = googleUrl('directions/json', {
     origin: `${originLat},${originLng}`,
     destination: `${destLat},${destLng}`,
