@@ -39,11 +39,17 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.create("release") {
-                keyAlias = signingProperties.getProperty("keyAlias")
-                keyPassword = signingProperties.getProperty("keyPassword")
-                storeFile = signingProperties.getProperty("storeFile")?.let { rootProject.file(it) }
-                storePassword = signingProperties.getProperty("storePassword")
+            // Assinatura release via key.properties (NAO versionado).
+            // Sem key.properties (ex.: CI), usa debug para nao quebrar o build.
+            if (signingProperties.getProperty("storeFile") != null) {
+                signingConfig = signingConfigs.create("release") {
+                    keyAlias = signingProperties.getProperty("keyAlias")
+                    keyPassword = signingProperties.getProperty("keyPassword")
+                    storeFile = signingProperties.getProperty("storeFile")?.let { rootProject.file(it) }
+                    storePassword = signingProperties.getProperty("storePassword")
+                }
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
             }
         }
     }

@@ -11,6 +11,10 @@ build/
 **/*.jks
 **/*.keystore
 
+# Binarios/ferramentas locais na raiz (nunca versionar)
+/swiftly
+/swiftly-*.tar.gz
+
 # Python tooling (scripts de suporte/teste)
 __pycache__/
 *.pyc

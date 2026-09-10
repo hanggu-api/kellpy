@@ -3,19 +3,14 @@ set -euo pipefail
 
 port="${PORT:-3001}"
 
-# A API usa a chave server-side do Google Maps somente no processo do backend.
-# Nunca copie essa chave para Flutter, AndroidManifest ou arquivos versionados.
-gcloud_bin="${GCLOUD_BIN:-$HOME/google-cloud-sdk/bin/gcloud}"
-if [[ -z "${GOOGLE_MAPS_API_KEY:-}" ]] && command -v gcloud >/dev/null 2>&1; then
-  GOOGLE_MAPS_API_KEY="$(gcloud services api-keys get-key-string \
-    a92e3cc0-89c5-4894-b731-42ca72736284 \
-    --project=uber-clone-08p0ul --format='value(keyString)' --quiet 2>/dev/null || true)"
-  export GOOGLE_MAPS_API_KEY
-elif [[ -z "${GOOGLE_MAPS_API_KEY:-}" ]] && [[ -x "$gcloud_bin" ]]; then
-  GOOGLE_MAPS_API_KEY="$($gcloud_bin services api-keys get-key-string \
-    a92e3cc0-89c5-4894-b731-42ca72736284 \
-    --project=uber-clone-08p0ul --format='value(keyString)' --quiet 2>/dev/null || true)"
-  export GOOGLE_MAPS_API_KEY
+# Mapas: OpenStreetMap/OSRM por padrao (custo zero, sem chave).
+# O backend so usa Google Maps (pago) se MAPS_PROVIDER=google + GOOGLE_MAPS_API_KEY.
+# Nao buscar chave do Google automaticamente: evita custo acidental.
+# Para legado Google, exporte manualmente:
+#   export MAPS_PROVIDER=google GOOGLE_MAPS_API_KEY=...
+if [[ "${MAPS_PROVIDER:-osm}" == "google" && -z "${GOOGLE_MAPS_API_KEY:-}" ]]; then
+  echo "AVISO: MAPS_PROVIDER=google sem GOOGLE_MAPS_API_KEY; rotas pagas falharao." >&2
+  echo "Use MAPS_PROVIDER=osm (padrao, custo zero) ou exporte GOOGLE_MAPS_API_KEY." >&2
 fi
 
 if command -v ss >/dev/null 2>&1 && ss -ltn "sport = :${port}" | tail -n +2 | grep -q LISTEN; then

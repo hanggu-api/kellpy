@@ -1,6 +1,8 @@
 # VeloDireto
 
-Projeto isolado em `/home/irismar/uber`. Backend, frontend e mobile app independentes.
+Aplicativo de mobilidade local (cliente e prestador) em Flutter — mapas
+OpenStreetMap via `flutter_map` (custo zero, sem chave), backend próprio em
+`/home/irismar/uber/backend`.
 
 ## Estrutura
 
@@ -27,19 +29,32 @@ cd frontend && npm install && npm run dev
 # Mobile principal
 cd app_flutter && flutter run
 
-# Mobile local com API, WebSocket, IP e chave Maps resolvidos automaticamente
+# Mobile local com API, WebSocket, IP resolvidos automaticamente (sem chave)
 ./tools/run_flutter_local.sh -d android
 
-# Build web de release; exige GOOGLE_MAPS_API_KEY ou gcloud autenticado
+# Build web de release (sem chave de mapas)
 ./tools/build_flutter_web.sh
+```
+
+## Build de loja (Android)
+
+```bash
+# Debug (sem assinatura): funciona em qualquer maquina
+cd app_flutter && flutter build apk --debug
+
+# Release assinado: exige android/key.properties (NAO versionado) +
+# keystore local. Modelo em android/key.properties.example.
+flutter build appbundle --release \
+  --dart-define=API_BASE_URL=https://SEU_DOMINIO/api/v1 \
+  --dart-define=WS_BASE_URL=wss://SEU_DOMINIO/ws
 ```
 
 ## Configuracao de chaves
 
-As chaves nao ficam versionadas. Para Android, use `GOOGLE_MAPS_API_KEY` ou
-`app_flutter/android/local.properties` com `maps.apiKey`. Para web, use uma
-chave separada, restrita por HTTP referrer, em `GOOGLE_MAPS_API_KEY`. A chave
-do backend deve permanecer somente no ambiente do backend.
+Nenhuma chave de mapas fica versionada: o app usa tiles OpenStreetMap via
+`flutter_map` (sem chave) e a busca de enderecos/rotas passa pelo backend
+(`MAPS_PROVIDER=osm`, padrao OSM/OSRM custo zero). A chave `key.properties` e
+o keystore de assinatura Android ficam somente na maquina de release.
 
 ## Nota
 
