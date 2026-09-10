@@ -6,14 +6,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Lê o arquivo local.properties para obter a chave do Google Maps
-// sem versioná-la no repositório (ver .gitignore).
-val localProperties = Properties().apply {
-    val localPropertiesFile = rootProject.file("local.properties")
-    if (localPropertiesFile.exists()) {
-        localPropertiesFile.inputStream().use { load(it) }
-    }
-}
+// NOTE: mapas sao OpenStreetMap via flutter_map (custo zero, sem chave).
+// Nenhuma chave de mapas e lida aqui; key.properties serve so a assinatura release.
 
 val signingProperties = Properties().apply {
     val signingPropertiesFile = rootProject.file("key.properties")
@@ -33,7 +27,6 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.velodireto.app"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
@@ -41,11 +34,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        // Injeta a chave do Google Maps no AndroidManifest via placeholder ${mapsApiKey}
-        manifestPlaceholders["mapsApiKey"] =
-            System.getenv("GOOGLE_MAPS_API_KEY")
-                ?: localProperties.getProperty("maps.apiKey")
-                ?: ""
+        // Sem placeholder de mapas: tiles OSM via flutter_map (sem chave).
     }
 
     buildTypes {

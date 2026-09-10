@@ -24,9 +24,11 @@ calcular estimativas, exibir rotas, acompanhar a corrida, processar o modo de
 pagamento escolhido e atender solicitacoes de suporte. Nao vendemos dados
 pessoais.
 
-O aplicativo usa servicos do Google Maps para busca de enderecos, geocodificacao
-e rotas. Os dados enviados a esse servico sao limitados ao necessario para a
-funcao solicitada.
+O mapa e renderizado com dados do OpenStreetMap e a busca de enderecos, a
+geocodificacao e as rotas passam pelo nosso servidor (provedor padrao OSM/OSRM,
+custo zero). Os dados enviados sao limitados ao necessario para a funcao
+solicitada. O provedor Google Maps pode ser ativado como opt-in no servidor;
+nesta versao o padrao e OSM/OSRM, sem chave de mapas no aplicativo.
 
 ## Localizacao
 

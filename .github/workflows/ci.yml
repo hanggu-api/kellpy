@@ -64,3 +64,5 @@ jobs:
       - run: flutter analyze
       - run: flutter test
       - run: flutter build apk --debug
+      - run: flutter build appbundle --debug
+      - run: flutter build web --dart-define=API_BASE_URL=https://opus.101service.com.br/api/v1 --dart-define=WS_BASE_URL=wss://opus.101service.com.br/ws

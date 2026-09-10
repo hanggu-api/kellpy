@@ -51,59 +51,18 @@ fi
 api_url="http://${host_ip}:3001/api/v1"
 ws_url="ws://${host_ip}:3001/ws"
 
-# --- Chave do Google Maps ---
-# Usa a chave específica de cada plataforma, gerenciada no GCP:
-#   - Android: uber-clone-android (Maps SDK for Android + geo APIs)
-#   - Web:     uber-clone-web     (Maps JavaScript API + geo APIs)
-gcloud_bin="${GCLOUD_BIN:-$HOME/google-cloud-sdk/bin/gcloud}"
-
-if [[ "$is_web" == "true" ]]; then
-  maps_key_id="40600878-1a66-4a28-9530-5f6ed49a625f"
-  fallback_file="$project_dir/web/index.html"
-  platform_label="Web"
-else
-  maps_key_id="b6bb0c62-36d7-4b20-9e99-9358528d0caa"
-  fallback_file="$project_dir/android/local.properties"
-  platform_label="Android"
-fi
-
-maps_key=""
-
-# 1) Tenta buscar a chave via gcloud
-if [[ -x "$gcloud_bin" ]]; then
-  maps_key="$($gcloud_bin services api-keys get-key-string "$maps_key_id" --project=uber-clone-08p0ul --format='value(keyString)' --quiet 2>/dev/null || true)"
-fi
-
-# 2) Fallback: lê da configuração da plataforma
-if [[ -z "$maps_key" && -f "$fallback_file" ]]; then
-  if [[ "$is_web" == "true" ]]; then
-    maps_key="$(grep -oE 'key=AIzaSy[A-Za-z0-9_-]+' "$fallback_file" | head -1 | cut -d= -f2 || true)"
-  else
-    maps_key="$(awk -F'=' '/^maps\.apiKey=/{print $2; exit}' "$fallback_file" 2>/dev/null || true)"
-  fi
-fi
+# --- Mapas: OpenStreetMap via flutter_map (custo zero, sem chave) ---
+# Busca de enderecos e rotas passam pelo backend (/geo/*, provedor OSM/OSRM).
+# Nenhuma chave do Google e necessaria para rodar o app localmente.
 
 echo "Iniciando no ${target_label}: ${host_ip}"
 echo "API: ${api_url}"
-if [[ -n "$maps_key" ]]; then
-  echo "Google Maps: chave ${platform_label} restrita carregada"
-else
-  echo "Google Maps: chave não encontrada; usando mapa local de demonstração"
-fi
+echo "Mapas: OpenStreetMap (sem chave)"
 
 cd "$project_dir"
-
-# Exporta como variável de ambiente para que build.gradle.kts a leia via
-# System.getenv("GOOGLE_MAPS_API_KEY") ao injetar no AndroidManifest.
-if [[ -n "$maps_key" ]]; then
-  export GOOGLE_MAPS_API_KEY="$maps_key"
-fi
 
 flutter_args=(
   --dart-define="API_BASE_URL=${api_url}" \
   --dart-define="WS_BASE_URL=${ws_url}"
 )
-if [[ -n "$maps_key" ]]; then
-  flutter_args+=("--dart-define=GOOGLE_MAPS_API_KEY=${maps_key}")
-fi
 exec flutter run "${flutter_args[@]}" "$@"

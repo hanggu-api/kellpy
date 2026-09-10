@@ -32,8 +32,8 @@
 	<string>O VeloDireto acessa suas fotos para anexar documentos e imagens do veiculo na verificacao.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>O VeloDireto usa sua localizacao para encontrar destinos e acompanhar a viagem.</string>
-	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>O VeloDireto usa sua localizacao para atualizar a posicao do motorista durante uma viagem ativa.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

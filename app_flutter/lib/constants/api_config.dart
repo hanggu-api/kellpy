@@ -25,8 +25,6 @@ class ApiConfig {
   static String get wsUrl =>
       _envWsUrl.isNotEmpty ? _envWsUrl : (kIsWeb ? _wsUrlWeb : _wsUrlAndroid);
 
-  static const String googleMapsApiKey = String.fromEnvironment(
-    'GOOGLE_MAPS_API_KEY',
-    defaultValue: 'YOUR_API_KEY_HERE',
-  );
+  // Mapas: OpenStreetMap via flutter_map (custo zero, sem chave).
+  // Busca de enderecos e rotas passam pelo backend (/geo/*, provedor OSM/OSRM).
 }

@@ -49,8 +49,7 @@ void main() async {
 
   AppLogger.info(
     'Main',
-    'VeloDireto iniciando | baseUrl: ${ApiConfig.baseUrl} | '
-        'mapsConfigured: ${ApiConfig.googleMapsApiKey != 'YOUR_API_KEY_HERE' && ApiConfig.googleMapsApiKey.isNotEmpty}',
+    'VeloDireto iniciando | baseUrl: ${ApiConfig.baseUrl}',
   );
 
   runApp(
