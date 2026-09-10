@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import '../../widgets/osm_map.dart';
 import 'package:provider/provider.dart';
 import '../../providers/service_provider.dart';
 import '../../models/service_model.dart';
@@ -21,7 +23,6 @@ class RideStatusScreen extends StatefulWidget {
 class _RideStatusScreenState extends State<RideStatusScreen> {
   late WsService _ws;
   Timer? _pollTimer;
-  BitmapDescriptor? _driverMarker;
 
   @override
   void initState() {
@@ -49,28 +50,12 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   Future<void> _refreshRide() async {
     if (!mounted) return;
     try {
-      final request = await context.read<ServiceProvider>().refreshService(
+      await context.read<ServiceProvider>().refreshService(
         widget.serviceId,
       );
-      final driver = request?.assignedDriver;
-      if (driver != null && _driverMarker == null) {
-        await _loadDriverMarker(driver.vehicleType);
-      }
     } catch (_) {
       // The WebSocket remains available if a temporary poll fails.
     }
-  }
-
-  Future<void> _loadDriverMarker(String vehicleType) async {
-    final icon = await BitmapDescriptor.asset(
-      createLocalImageConfiguration(context, size: const Size(30, 30)),
-      vehicleType == 'moto'
-          ? 'assets/map_markers/motorcycle.png'
-          : 'assets/map_markers/car.png',
-      width: 34,
-      height: 34,
-    );
-    if (mounted) setState(() => _driverMarker = icon);
   }
 
   @override
@@ -313,20 +298,20 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
       borderRadius: BorderRadius.circular(18),
       child: SizedBox(
         height: 220,
-        child: GoogleMap(
-          initialCameraPosition: CameraPosition(target: point, zoom: 15),
-          markers: {
-            Marker(
-              markerId: const MarkerId('assigned-driver'),
-              position: point,
-              icon: _driverMarker ?? BitmapDescriptor.defaultMarker,
-              infoWindow: InfoWindow(title: driver.name),
+        child: OsmMap(
+          controller: MapController(),
+          initialCenter: point,
+          initialZoom: 15,
+          markers: [
+            osmVehiclePin(
+              id: 'assigned-driver',
+              point: point,
+              assetPath: driver.vehicleType == 'moto'
+                  ? 'assets/map_markers/motorcycle.png'
+                  : 'assets/map_markers/car.png',
+              size: 40,
             ),
-          },
-          zoomControlsEnabled: false,
-          myLocationButtonEnabled: false,
-          rotateGesturesEnabled: false,
-          tiltGesturesEnabled: false,
+          ],
         ),
       ),
     );

@@ -24,10 +24,12 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
-	<key>GMSApiKey</key>
-	<string>$(GOOGLE_MAPS_API_KEY)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>O VeloDireto usa a camera para capturar documentos, foto de perfil e fotos do veiculo na verificacao.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>O VeloDireto acessa suas fotos para anexar documentos e imagens do veiculo na verificacao.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>O VeloDireto usa sua localizacao para encontrar destinos e acompanhar a viagem.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

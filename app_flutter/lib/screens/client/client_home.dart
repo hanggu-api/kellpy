@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show Factory;
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:go_router/go_router.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/auth_provider.dart';
@@ -17,6 +16,7 @@ import '../../services/fare_calculator.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/address_autocomplete_field.dart';
 import '../../widgets/account_deletion_button.dart';
+import '../../widgets/osm_map.dart';
 import '../../widgets/verification_status_bar.dart';
 
 class ClientHomeScreen extends StatefulWidget {
@@ -27,8 +27,6 @@ class ClientHomeScreen extends StatefulWidget {
 }
 
 class _ClientHomeScreenState extends State<ClientHomeScreen> {
-  // The passenger map stays in a clear, traditional 2D view.
-  static const double _maximumNavigationTilt = 0;
   final _titleCtrl = TextEditingController(text: 'Corrida VeloDireto');
   final _categoryCtrl = TextEditingController(text: 'carro');
   final _originCtrl = TextEditingController();
@@ -48,7 +46,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   bool _locationReady = false;
   bool _locationLoading = false;
   LatLng? _currentLatLng;
-  GoogleMapController? _mapController;
+  final MapController _mapController = MapController();
   FareEstimate? _fareEstimate;
   int _selectedRide = 0;
   bool _destinationSearchOpen = false;
@@ -58,8 +56,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   Timer? _trackingTimer;
   String? _trackingRequestId;
   List<NearbyDriver> _nearbyDrivers = [];
-  BitmapDescriptor? _carMarkerIcon;
-  BitmapDescriptor? _motorcycleMarkerIcon;
+
 
   @override
   void initState() {
@@ -72,34 +69,11 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       (_) => _refreshNearbyDrivers(),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadVehicleMarkerIcons();
       _useCurrentLocation();
     });
   }
 
-  Future<void> _loadVehicleMarkerIcons() async {
-    final configuration = createLocalImageConfiguration(
-      context,
-      size: const Size(30, 30),
-    );
-    final car = await BitmapDescriptor.asset(
-      configuration,
-      'assets/map_markers/car.png',
-      width: 30,
-      height: 30,
-    );
-    final motorcycle = await BitmapDescriptor.asset(
-      configuration,
-      'assets/map_markers/motorcycle.png',
-      width: 30,
-      height: 30,
-    );
-    if (!mounted) return;
-    setState(() {
-      _carMarkerIcon = car;
-      _motorcycleMarkerIcon = motorcycle;
-    });
-  }
+
 
   @override
   void dispose() {
@@ -182,7 +156,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         route: points,
       );
     });
-    await _fitRouteOnMap();
+    _fitRouteOnMap();
     await _animateRouteCamera();
   }
 
@@ -219,36 +193,34 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     );
   }
 
+  void _moveCamera(LatLng center, double zoom) {
+    try {
+      _mapController.move(center, zoom);
+    } catch (_) {
+      // O mapa ainda pode estar montando no primeiro frame.
+    }
+  }
+
   Future<void> _animateRouteCamera() async {
-    final controller = _mapController;
     final origin = _origin;
     final destination = _destination;
-    if (controller == null || origin == null || destination == null) return;
+    if (origin == null || destination == null) return;
     final points = _routeCameraPoints();
     if (points.length < 2) return;
     final sequence = ++_routeAnimationSeq;
     final overview = _routeOverview();
 
-    Future<bool> move(CameraPosition position, Duration duration) async {
+    Future<bool> move(LatLng center, double zoom, Duration duration) async {
       if (!mounted || sequence != _routeAnimationSeq) return false;
-      try {
-        await controller.animateCamera(
-          CameraUpdate.newCameraPosition(position),
-          duration: duration,
-        );
-        return mounted && sequence == _routeAnimationSeq;
-      } catch (_) {
-        return false;
-      }
+      _moveCamera(center, zoom);
+      await Future<void>.delayed(duration);
+      return mounted && sequence == _routeAnimationSeq;
     }
 
     // Apresenta primeiro o trajeto completo para o passageiro se orientar.
     if (!await move(
-      CameraPosition(
-        target: overview.center,
-        zoom: math.max(overview.zoom - 1.0, 10.5),
-        tilt: _maximumNavigationTilt,
-      ),
+      overview.center,
+      math.max(overview.zoom - 1.0, 10.5),
       const Duration(milliseconds: 700),
     )) {
       return;
@@ -257,22 +229,16 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
 
     // Aproxima na origem e depois acompanha o olhar ate o destino.
     if (!await move(
-      CameraPosition(
-        target: LatLng(origin.lat, origin.lng),
-        zoom: 17.0,
-        tilt: _maximumNavigationTilt,
-      ),
+      LatLng(origin.lat, origin.lng),
+      17.0,
       const Duration(milliseconds: 900),
     )) {
       return;
     }
     await Future<void>.delayed(const Duration(milliseconds: 400));
     if (!await move(
-      CameraPosition(
-        target: LatLng(destination.lat, destination.lng),
-        zoom: 15.5,
-        tilt: _maximumNavigationTilt,
-      ),
+      LatLng(destination.lat, destination.lng),
+      15.5,
       const Duration(milliseconds: 2600),
     )) {
       return;
@@ -281,18 +247,13 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
 
     // Termina com os dois marcadores visiveis, pronto para confirmar a viagem.
     await move(
-      CameraPosition(
-        target: overview.center,
-        zoom: overview.zoom,
-        tilt: _maximumNavigationTilt,
-      ),
+      overview.center,
+      overview.zoom,
       const Duration(milliseconds: 1000),
     );
   }
 
-  Future<void> _fitRouteOnMap() async {
-    final controller = _mapController;
-    if (controller == null) return;
+  void _fitRouteOnMap() {
     final points = _routeCameraPoints();
     if (points.length < 2) return;
     var minLat = points.first.latitude;
@@ -307,19 +268,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     }
     final span = math.max(maxLat - minLat, maxLng - minLng);
     final zoom = _routeZoom(span);
-    try {
-      await controller.animateCamera(
-        CameraUpdate.newCameraPosition(
-          CameraPosition(
-            target: LatLng((minLat + maxLat) / 2, (minLng + maxLng) / 2),
-            zoom: zoom,
-            tilt: _maximumNavigationTilt,
-          ),
-        ),
-      );
-    } catch (_) {
-      // The platform view may still be measuring on the first frame.
-    }
+    _moveCamera(LatLng((minLat + maxLat) / 2, (minLng + maxLng) / 2), zoom);
   }
 
   Future<void> _useCurrentLocation() async {
@@ -341,15 +290,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       });
       await _refreshNearbyDrivers();
       await _onOriginSelected(location);
-      await _mapController?.animateCamera(
-        CameraUpdate.newCameraPosition(
-          CameraPosition(
-            target: LatLng(position.latitude, position.longitude),
-            zoom: 15,
-            tilt: _maximumNavigationTilt,
-          ),
-        ),
-      );
+      _moveCamera(LatLng(position.latitude, position.longitude), 15);
       final address = await _maps.reverseGeocode(
         position.latitude,
         position.longitude,
@@ -492,51 +433,41 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         context.read<ServiceProvider>().currentRequest?.id == _trackingRequestId
         ? context.read<ServiceProvider>().currentRequest?.assignedDriver
         : null;
-    final markers = <Marker>{
+    final markers = <Marker>[
       if (_origin != null)
-        Marker(
-          markerId: const MarkerId('origin'),
-          position: LatLng(_origin!.lat, _origin!.lng),
+        osmPin(
+          point: LatLng(_origin!.lat, _origin!.lng),
+          icon: Icons.trip_origin_rounded,
+          color: BrandColors.primary,
         ),
       if (_destination != null)
-        Marker(
-          markerId: const MarkerId('destination'),
-          position: LatLng(_destination!.lat, _destination!.lng),
+        osmPin(
+          point: LatLng(_destination!.lat, _destination!.lng),
+          icon: Icons.place_rounded,
+          color: Colors.red,
         ),
       if (_trackingRequestId == null)
         ..._nearbyDrivers.map(
-          (driver) => Marker(
-            markerId: MarkerId('driver-${driver.id}'),
-            position: LatLng(driver.lat, driver.lng),
-            icon: driver.vehicle == 'moto'
-                ? (_motorcycleMarkerIcon ?? BitmapDescriptor.defaultMarker)
-                : (_carMarkerIcon ?? BitmapDescriptor.defaultMarker),
-            infoWindow: InfoWindow(
-              title: driver.vehicle == 'moto'
-                  ? 'Moto disponível'
-                  : 'Carro disponível',
-            ),
+          (driver) => osmVehiclePin(
+            id: 'driver-${driver.id}',
+            point: LatLng(driver.lat, driver.lng),
+            assetPath: driver.vehicle == 'moto'
+                ? 'assets/map_markers/motorcycle.png'
+                : 'assets/map_markers/car.png',
           ),
         ),
       if (trackedDriver?.lat != null && trackedDriver?.lng != null)
-        Marker(
-          markerId: const MarkerId('assigned-driver'),
-          position: LatLng(trackedDriver!.lat!, trackedDriver.lng!),
-          icon: trackedDriver.vehicleType == 'moto'
-              ? (_motorcycleMarkerIcon ?? BitmapDescriptor.defaultMarker)
-              : (_carMarkerIcon ?? BitmapDescriptor.defaultMarker),
-          infoWindow: InfoWindow(title: trackedDriver.name),
+        osmVehiclePin(
+          id: 'assigned-driver',
+          point: LatLng(trackedDriver!.lat!, trackedDriver.lng!),
+          assetPath: trackedDriver.vehicleType == 'moto'
+              ? 'assets/map_markers/motorcycle.png'
+              : 'assets/map_markers/car.png',
+          size: 40,
         ),
-    };
-    final polylines = <Polyline>{
-      if (_route.isNotEmpty)
-        Polyline(
-          polylineId: const PolylineId('route'),
-          points: _route.map((point) => LatLng(point.lat, point.lng)).toList(),
-          color: BrandColors.secondary,
-          width: 5,
-        ),
-    };
+    ];
+    final routePoints =
+        _route.map((point) => LatLng(point.lat, point.lng)).toList();
 
     return SizedBox(
       height: 680,
@@ -545,50 +476,21 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         child: Stack(
           children: [
             Positioned.fill(
-              child: _maps.isConfigured
-                  ? GoogleMap(
-                      initialCameraPosition: CameraPosition(
-                        target:
-                            _currentLatLng ?? const LatLng(-5.5058, -47.4537),
-                        zoom: 15,
-                        tilt: _maximumNavigationTilt,
-                      ),
-                      onTap: _pickingDestinationOnMap
-                          ? _selectDestinationOnMap
-                          : null,
-                      markers: markers,
-                      polylines: polylines,
-                      onMapCreated: (controller) {
-                        _mapController = controller;
-                        _fitRouteOnMap();
-                      },
-                      myLocationEnabled: _locationReady,
-                      myLocationButtonEnabled: false,
-                      zoomControlsEnabled: true,
-                      zoomGesturesEnabled: true,
-                      scrollGesturesEnabled: true,
-                      rotateGesturesEnabled: false,
-                      tiltGesturesEnabled: false,
-                      compassEnabled: true,
-                      mapToolbarEnabled: false,
-                      gestureRecognizers:
-                          <Factory<OneSequenceGestureRecognizer>>{
-                            Factory<OneSequenceGestureRecognizer>(
-                              () => EagerGestureRecognizer(),
-                            ),
-                          },
-                    )
-                  : const ColoredBox(
-                      color: Color(0xFFF3F6FA),
-                      child: Center(
-                        child: Text(
-                          'Mapa indisponível: configure a chave do Google Maps.',
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    ),
+              child: OsmMap(
+                controller: _mapController,
+                initialCenter:
+                    _currentLatLng ?? const LatLng(-5.5058, -47.4537),
+                initialZoom: 15,
+                markers: markers,
+                routePoints: routePoints,
+                routeColor: BrandColors.secondary,
+                onTap: _pickingDestinationOnMap
+                    ? _selectDestinationOnMap
+                    : null,
+                myLocationEnabled: _locationReady,
+                myLocation: _currentLatLng,
+              ),
             ),
-
             Positioned(
               top: 68,
               left: 18,
