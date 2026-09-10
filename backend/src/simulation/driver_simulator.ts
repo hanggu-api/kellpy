@@ -9,7 +9,9 @@ const MOTO_COUNT = Number(process.env.SIM_MOTO_COUNT ?? 50);
 const DRIVER_COUNT = CAR_COUNT + MOTO_COUNT;
 const UPDATE_INTERVAL_MS = 5000;
 const IMPERATRIZ = { lat: -5.5058, lng: -47.4537 };
-const GOOGLE_KEY = process.env.GOOGLE_MAPS_API_KEY;
+const GOOGLE_KEY = process.env.SIM_USE_DIRECTIONS === 'true'
+  ? process.env.GOOGLE_MAPS_API_KEY
+  : undefined;
 const CAR_MODELS = ['Fiat Mobi', 'Renault Kwid', 'Chevrolet Onix'];
 const MOTO_MODELS = ['Honda CG 160', 'Yamaha Factor 125', 'Honda Biz 125'];
 const COLORS = ['Branco', 'Prata', 'Preto', 'Vermelho', 'Azul'];
