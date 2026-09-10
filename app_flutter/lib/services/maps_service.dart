@@ -126,15 +126,12 @@ class NearbyDriver {
   );
 }
 
-/// Serviço de integração com o Google Maps Platform.
+/// Serviço de mapas do VeloDireto (custo zero por padrão).
 ///
-/// Requer uma chave válida em `ApiConfig.googleMapsApiKey`
-/// (definida via `--dart-define=GOOGLE_MAPS_API_KEY=...`).
-///
-/// APIs utilizadas (habilitar no Google Cloud Console):
-/// - Places API (autocompletar e detalhes de endereço)
-/// - Geocoding API (converter endereço em coordenadas e vice-versa)
-/// - Directions API (rota entre origem e destino)
+/// Toda busca passa pelo backend (`/geo/...`), que usa OpenStreetMap
+/// (Nominatim + OSRM) sem chave nem cobrança. O Google Maps é apenas
+/// renderização no aparelho (SDK nativo) e fallback de servidor
+/// opt-in via `MAPS_PROVIDER=google` no backend.
 class MapsService {
   MapsService({http.Client? client, this.tokenProvider})
     : _client = client ?? http.Client();
@@ -142,9 +139,9 @@ class MapsService {
   final http.Client _client;
   final TokenProvider? tokenProvider;
 
-  String get _apiKey => ApiConfig.googleMapsApiKey;
-
-  bool get isConfigured => _apiKey.isNotEmpty && _apiKey != 'YOUR_API_KEY_HERE';
+  // As buscas de endereco/rota passam pelo backend OSM (custo zero)
+  // e nao exigem chave de servidor no app.
+  bool get isConfigured => true;
 
   Future<List<NearbyDriver>> getNearbyDrivers({
     required double lat,
@@ -176,8 +173,8 @@ class MapsService {
     }
   }
 
-  /// Autocompletar endereços (Places Autocomplete).
-  /// Retorna lista vazia se a chave não estiver configurada ou em caso de erro.
+  /// Autocompletar endereços (OSM/Nominatim via backend, custo zero).
+  /// Retorna lista vazia em caso de erro.
   Future<List<PlacePrediction>> searchPlaces(
     String input, {
     String? language,
@@ -197,7 +194,7 @@ class MapsService {
     );
   }
 
-  /// Detalhes de um lugar a partir do place_id (Places Details).
+  /// Detalhes de um lugar a partir do place_id (OSM via backend, custo zero).
   Future<PlaceLocation?> getPlaceDetails(String placeId) async {
     return _getPlaceDetailsOnBackend(placeId);
   }
@@ -291,7 +288,7 @@ class MapsService {
     }
   }
 
-  /// Busca a rota entre dois pontos (Directions API).
+  /// Busca a rota entre dois pontos (OSRM via backend, custo zero).
   /// Retorna a lista de pontos decodificados da polilinha.
   Future<List<MapPoint>> getRoute({
     required double originLat,
@@ -328,8 +325,7 @@ class MapsService {
     }
   }
 
-  /// Decodifica uma polilinha codificada do Google
-  /// (https://developers.google.com/maps/documentation/utilities/polylinealgorithm).
+  /// Decodifica polilinha (mesmo algoritmo Google/OSRM).
   static List<MapPoint> decodePolyline(String encoded) {
     final points = <MapPoint>[];
     var index = 0;
