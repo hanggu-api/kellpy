@@ -52,27 +52,27 @@ export async function findNearbyProviders(
   const cells = h3CellsWithinRadius({ lat, lng }, radiusKm);
   const freshSince = new Date(Date.now() - 2 * 60 * 1000);
   const providers = await prisma.provider.findMany({
-    where: { available: true, active: true, User: { active: true } },
+    where: { available: true, active: true, user: { active: true } },
     include: {
-      User: { select: { id: true, name: true } },
-      ProviderService: { where: { active: true }, select: { id: true, title: true, category: true } },
-      ProviderLocation: true,
+      user: { select: { id: true, name: true } },
+      services: { where: { active: true }, select: { id: true, title: true, category: true } },
+      locations: true,
     },
   });
 
   const result: NearbyProvider[] = [];
   for (const p of providers) {
-    const loc = p.ProviderLocation;
+    const loc = p.locations;
     if (!loc) continue;
     const distance = haversineKm({ lat, lng }, { lat: loc.lat, lng: loc.lng });
     if (distance <= Math.min(radiusKm, p.serviceAreaRadiusKm)) {
       const matchesCategory = !category
-        || p.ProviderService.some((s: { category: string }) => s.category === category);
+        || p.services.some((s: { category: string }) => s.category === category);
       if (!matchesCategory) continue;
       result.push({
         providerId: p.id,
         userId: p.userId,
-        name: p.User.name,
+        name: p.user.name,
         distanceKm: Math.round(distance * 100) / 100,
         ratingAvg: p.ratingAvg,
         serviceAreaRadiusKm: p.serviceAreaRadiusKm,

@@ -13,11 +13,11 @@ router.get('/track/:serviceRequestId', asyncHandler(async (req, res) => {
   const serviceRequest = await prisma.serviceRequest.findUnique({
     where: { id: serviceRequestId },
     include: {
-      User: { select: { name: true } },
-      Provider: {
+      client: { select: { name: true } },
+      provider: {
         include: {
-          User: { select: { name: true, avatarUrl: true } },
-          ProviderLocation: true,
+          user: { select: { name: true, avatarUrl: true } },
+          locations: true,
         },
       },
     },
@@ -30,7 +30,7 @@ router.get('/track/:serviceRequestId', asyncHandler(async (req, res) => {
 
   res.json({
     id: serviceRequest.id,
-    passengerName: serviceRequest.User?.name || 'Passageiro',
+    passengerName: serviceRequest.client?.name || 'Passageiro',
     originAddress: serviceRequest.originAddress,
     originLat: serviceRequest.originLat,
     originLng: serviceRequest.originLng,
@@ -38,16 +38,16 @@ router.get('/track/:serviceRequestId', asyncHandler(async (req, res) => {
     destLat: serviceRequest.destLat,
     destLng: serviceRequest.destLng,
     status: serviceRequest.status,
-    driver: serviceRequest.Provider ? {
-      name: serviceRequest.Provider.User.name,
-      avatarUrl: serviceRequest.Provider.User.avatarUrl,
-      vehicleModel: serviceRequest.Provider.vehicleModel,
-      vehicleColor: serviceRequest.Provider.vehicleColor,
-      vehiclePlate: serviceRequest.Provider.vehiclePlate,
-      ratingAvg: serviceRequest.Provider.ratingAvg,
-      currentLat: serviceRequest.Provider.ProviderLocation?.lat,
-      currentLng: serviceRequest.Provider.ProviderLocation?.lng,
-      heading: serviceRequest.Provider.ProviderLocation?.heading,
+    driver: serviceRequest.provider ? {
+      name: serviceRequest.provider.user.name,
+      avatarUrl: serviceRequest.provider.user.avatarUrl,
+      vehicleModel: serviceRequest.provider.vehicleModel,
+      vehicleColor: serviceRequest.provider.vehicleColor,
+      vehiclePlate: serviceRequest.provider.vehiclePlate,
+      ratingAvg: serviceRequest.provider.ratingAvg,
+      currentLat: serviceRequest.provider.locations?.lat,
+      currentLng: serviceRequest.provider.locations?.lng,
+      heading: serviceRequest.provider.locations?.heading,
     } : null,
   });
 }));

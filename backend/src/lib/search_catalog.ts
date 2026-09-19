@@ -17,8 +17,8 @@ export async function searchCatalog(analysis: SearchAnalysis, position: SearchPo
       OR: terms.flatMap(term => [{ name: contains(term) }, { category: contains(term) }, { keywords: { has: term } }]),
     }, take: 200 }).catch(() => []),
     analysis.kind === 'product' ? prisma.pharmacyStock.findMany({ where: { inStock: true,
-      Medicine: { active: true, OR: terms.map(term => ({ name: contains(term) })) }, Pharmacy: { ...bounds },
-    }, include: { Medicine: true, Pharmacy: true }, take: 100 }).catch(() => []) : Promise.resolve([]),
+      medicine: { active: true, OR: terms.map(term => ({ name: contains(term) })) }, pharmacy: { ...bounds },
+    }, include: { medicine: true, pharmacy: true }, take: 100 }).catch(() => []) : Promise.resolve([]),
   ]);
   const result: SearchPrediction[] = [
     ...places.map(p => ({
@@ -36,11 +36,11 @@ export async function searchCatalog(analysis: SearchAnalysis, position: SearchPo
         phone: p.phone, website: p.website, whatsapp: p.whatsapp, orderUrl: p.orderUrl, available: p.available, openNow: null },
     })),
     ...stock.filter(p => Date.now() - p.updatedAt.getTime() < 86400000).map(p => ({
-      place_id: `catalog:stock:${p.id}`, description: `${p.Medicine.name} — ${p.Pharmacy.name}, ${p.Pharmacy.address}`,
-      structured_formatting: { main_text: p.Medicine.name, secondary_text: `${p.Pharmacy.name} · ${p.Pharmacy.address}` },
+      place_id: `catalog:stock:${p.id}`, description: `${p.medicine.name} — ${p.pharmacy.name}, ${p.pharmacy.address}`,
+      structured_formatting: { main_text: p.medicine.name, secondary_text: `${p.pharmacy.name} · ${p.pharmacy.address}` },
       distance_meters: null, types: ['pharmacy'], source: 'catalog' as const,
-      meta: { lat: p.Pharmacy.lat, lng: p.Pharmacy.lng, kind: 'product' as const, available: true,
-        phone: p.Pharmacy.phone, whatsapp: p.Pharmacy.whatsapp, website: p.Pharmacy.website, openNow: null },
+      meta: { lat: p.pharmacy.lat, lng: p.pharmacy.lng, kind: 'product' as const, available: true,
+        phone: p.pharmacy.phone, whatsapp: p.pharmacy.whatsapp, website: p.pharmacy.website, openNow: null },
     })),
   ];
   return result.map(p => ({ ...p, distance_meters: Math.round(haversineKm(position, { lat: p.meta.lat!, lng: p.meta.lng! }) * 1000) }))

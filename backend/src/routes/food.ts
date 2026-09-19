@@ -25,14 +25,13 @@ router.get('/nearby', asyncHandler(async (req, res) => {
     return;
   }
   const { lat, lng, radiusKm, q, category } = parsed.data;
-  const places = await prisma.foodPlace.findMany({
+  const places = await prisma.importedPlace.findMany({
     where: {
       active: true,
       city: 'Imperatriz',
       ...(category ? { category } : {}),
       ...(q ? { OR: [
         { name: { contains: q, mode: 'insensitive' as const } },
-        { cuisine: { contains: q, mode: 'insensitive' as const } },
         { neighborhood: { contains: q, mode: 'insensitive' as const } },
       ] } : {}),
     },
@@ -47,7 +46,7 @@ router.get('/nearby', asyncHandler(async (req, res) => {
 }));
 
 router.get('/:id', asyncHandler(async (req, res) => {
-  const place = await prisma.foodPlace.findFirst({ where: { id: req.params.id, active: true } });
+  const place = await prisma.importedPlace.findFirst({ where: { id: req.params.id, active: true } });
   if (!place) {
     res.status(404).json({ error: 'Estabelecimento não encontrado' });
     return;

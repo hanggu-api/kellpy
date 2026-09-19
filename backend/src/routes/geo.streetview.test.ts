@@ -70,7 +70,7 @@ it('Street View metadata retorna 503 sem chave configurada', async () => {
 it('Street View metadata indica disponibilidade via Google', async () => {
   vi.stubEnv('GOOGLE_MAPS_API_KEY', 'AIza-test-key');
   const realFetch = originalFetch;
-  const fetchMock = vi.fn(async (url: unknown, init?: unknown) => {
+  const fetchMock = vi.fn(async (url: unknown, init?: RequestInit) => {
     const urlString = String(url);
     if (urlString.startsWith('http://127.0.0.1')) return realFetch(urlString, init);
     return {
@@ -114,7 +114,7 @@ it('Street View photo repassa bytes como image/jpeg', async () => {
   vi.stubEnv('GOOGLE_PLACES_API_KEY', 'AIza-test-key');
   const bytes = new Uint8Array([1, 2, 3]);
   const passthroughFetch = originalFetch;
-  vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: unknown) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: RequestInit) => {
     const urlString = String(url);
     if (urlString.startsWith('http://127.0.0.1')) return passthroughFetch(urlString, init);
     return {

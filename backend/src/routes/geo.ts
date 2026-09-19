@@ -35,21 +35,21 @@ router.get('/providers/nearby', requireAuth, asyncHandler(async (req, res) => {
     where: {
       available: true,
       active: true,
-      ProviderLocation: { h3Cell: { in: cells }, updatedAt: { gte: freshSince } },
+      locations: { h3Cell: { in: cells }, updatedAt: { gte: freshSince } },
     },
     include: {
-      User: { select: { name: true } },
-      ProviderLocation: true,
-      ProviderService: { where: { active: true }, select: { category: true } },
+      user: { select: { name: true } },
+      locations: true,
+      services: { where: { active: true }, select: { category: true } },
     },
   });
   const result = providers.flatMap((provider) => {
-    const location = provider.ProviderLocation;
+    const location = provider.locations;
     if (!location) return [];
     const distanceKm = haversineKm({ lat, lng }, location);
     if (distanceKm > radiusKm) return [];
-    const vehicle = provider.ProviderService.some((service) => service.category === 'moto') ? 'moto' : 'carro';
-    return [{ id: provider.id, name: provider.User.name, vehicle, lat: location.lat, lng: location.lng, distanceKm }];
+    const vehicle = provider.services.some((service: { category: string }) => service.category === 'moto') ? 'moto' : 'carro';
+    return [{ id: provider.id, name: provider.user.name, vehicle, lat: location.lat, lng: location.lng, distanceKm }];
   });
   res.json(result.sort((a, b) => a.distanceKm - b.distanceKm));
 }));

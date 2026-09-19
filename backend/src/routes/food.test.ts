@@ -5,7 +5,7 @@ import router from './food';
 import { prisma } from '../lib/prisma';
 
 vi.mock('../lib/auth', () => ({ requireAuth: (_req: unknown, _res: unknown, next: () => void) => next() }));
-vi.mock('../lib/prisma', () => ({ prisma: { foodPlace: {
+vi.mock('../lib/prisma', () => ({ prisma: { importedPlace: {
   findMany: vi.fn(async () => [
     { id: 'far', name: 'Distante', lat: -5.6, lng: -47.47 },
     { id: 'near', name: 'Próximo', lat: -5.53, lng: -47.47 },
@@ -44,20 +44,19 @@ it('valida coordenadas e filtros e não consulta o banco para entrada inválida'
       'lat=0&lng=0&radiusKm=-1', 'lat=0&lng=0&category=invalid', 'lat=0&lat=1&lng=0']) {
       expect((await fetch(`${url}/nearby?${query}`)).status).toBe(400);
     }
-    expect(prisma.foodPlace.findMany).not.toHaveBeenCalled();
+    expect(prisma.importedPlace.findMany).not.toHaveBeenCalled();
   });
 });
 it('aplica categoria e busca somente aos cadastros ativos de Imperatriz', async () => {
   await withApi(async (url) => {
     await fetch(`${url}/nearby?lat=-5.53&lng=-47.47&category=burger&q=Brothers`);
-    expect(prisma.foodPlace.findMany).toHaveBeenCalledWith({ where: {
+    expect(prisma.importedPlace.findMany).toHaveBeenCalledWith({ where: {
       active: true, city: 'Imperatriz', category: 'burger', OR: [
         { name: { contains: 'Brothers', mode: 'insensitive' } },
-        { cuisine: { contains: 'Brothers', mode: 'insensitive' } },
         { neighborhood: { contains: 'Brothers', mode: 'insensitive' } },
       ],
     } });
     expect((await fetch(`${url}/missing`)).status).toBe(404);
-    expect(prisma.foodPlace.findFirst).toHaveBeenCalledWith({ where: { id: 'missing', active: true } });
+    expect(prisma.importedPlace.findFirst).toHaveBeenCalledWith({ where: { id: 'missing', active: true } });
   });
 });
