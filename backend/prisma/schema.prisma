@@ -8,29 +8,8 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
-model User {
-  id             String           @id @default(uuid())
-  email          String?          @unique
-  phone          String?          @unique
-  name           String
-  passwordHash   String
-  sessionVersion Int              @default(0)
-  role           Role             @default(CLIENT)
-  active         Boolean          @default(true)
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
-  provider       Provider?
-  reviewsGiven   Review[]         @relation("Reviewer")
-  offers         ServiceOffer[]
-  requests       ServiceRequest[] @relation("ClientRequests")
-  verification   VerificationCase?
-
-  @@index([role])
-  @@index([phone])
-}
-
 model AuditLog {
-  id         String   @id @default(uuid())
+  id         String   @id
   actorId    String?
   action     String
   entityType String
@@ -39,53 +18,283 @@ model AuditLog {
   ip         String?
   createdAt  DateTime @default(now())
 
+  @@index([action, createdAt])
   @@index([actorId, createdAt])
   @@index([entityType, entityId, createdAt])
-  @@index([action, createdAt])
+}
+
+// Cache de sugestões do Google Places Autocomplete.
+// Fonte de verdade: Google Places API; banco usado como cache read-through.
+model GooglePlaceSuggestion {
+  id                   String   @id @default(cuid())
+  searchInput          String
+  predictionPlaceId    String
+  description          String
+  mainText             String
+  secondaryText        String
+  distanceMeters       Int      @default(0)
+  types                String
+  structuredFormatting String
+  lat                  Float?
+  lng                  Float?
+  isEstablishment      Boolean  @default(false)
+  googleResponse       String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @default(now())
+
+  @@unique([searchInput, predictionPlaceId])
+  @@index([predictionPlaceId])
+  @@index([searchInput])
+}
+
+// Cache de detalhes de lugar (Place Details): coordenadas, contato, horário.
+model GooglePlaceDetail {
+  id                       String   @id @default(cuid())
+  placeId                  String   @unique
+  name                     String?
+  formattedAddress         String?
+  formattedPhoneNumber     String?
+  internationalPhoneNumber String?
+  website                  String?
+  rating                   Float?
+  userRatingsTotal         Int?
+  openingHours             String?
+  weekdayText              String?
+  priceLevel               Int?
+  lat                      Float?
+  lng                      Float?
+  types                    String?
+  googleResponse           String?
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @default(now())
+}
+
+model ImportedPlace {
+  id            String   @id
+  googlePlaceId String?  @unique
+  name          String
+  address       String
+  neighborhood  String?
+  city          String   @default("Imperatriz")
+  state         String   @default("MA")
+  postcode      String?
+  lat           Float
+  lng           Float
+  category      String
+  phone         String?
+  website       String?
+  openingHours  String?
+  openNow       Boolean?
+  source        String   @default("import")
+  cityContext   String   @default("Imperatriz-MA")
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime
+
+  @@index([category])
+  @@index([city, category])
+  @@index([lat, lng])
+}
+
+model Medicine {
+  id            String          @id
+  name          String
+  dosage        String?
+  maker         String?
+  category      String          @default("geral")
+  imageUrl      String?
+  active        Boolean         @default(true)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime
+  PharmacyStock PharmacyStock[]
+
+  @@index([category, active])
+  @@index([name])
+}
+
+model NegotiationOffer {
+  id               String         @id
+  serviceRequestId String
+  fromClientId     String?
+  fromProviderId   String?
+  price            Decimal        @db.Decimal(10, 2)
+  message          String?
+  createdAt        DateTime       @default(now())
+  ServiceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+
+  @@index([serviceRequestId])
+}
+
+model Pharmacy {
+  id            String          @id
+  name          String
+  address       String
+  neighborhood  String?
+  city          String          @default("Imperatriz")
+  state         String          @default("MA")
+  zipCode       String?
+  phone         String?
+  whatsapp      String?
+  website       String?
+  instagram     String?
+  logoUrl       String?
+  imageUrl      String?
+  lat           Float
+  lng           Float
+  h3Cell        String?
+  is24h         Boolean         @default(false)
+  open          Boolean         @default(true)
+  source        String          @default("curated")
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime
+  PharmacyStock PharmacyStock[]
+
+  @@index([city, open])
+  @@index([h3Cell])
+  @@index([lat, lng])
+}
+
+model PharmacyStock {
+  id         String   @id
+  pharmacyId String
+  medicineId String
+  price      Decimal? @db.Decimal(10, 2)
+  inStock    Boolean  @default(true)
+  updatedAt  DateTime
+  Medicine   Medicine @relation(fields: [medicineId], references: [id], onDelete: Cascade)
+  Pharmacy   Pharmacy @relation(fields: [pharmacyId], references: [id], onDelete: Cascade)
+
+  @@unique([pharmacyId, medicineId])
+  @@index([medicineId, inStock])
+  @@index([pharmacyId])
 }
 
 model Provider {
-  id                  String            @id @default(uuid())
+  id                  String            @id
   userId              String            @unique
   bio                 String?
   serviceAreaRadiusKm Float             @default(20)
   ratingAvg           Float             @default(0)
   ratingCount         Int               @default(0)
+  available           Boolean           @default(false)
+  active              Boolean           @default(true)
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime
   vehicleType         String?
   vehicleModel        String?
   vehicleColor        String?
   vehiclePlate        String?
-  available           Boolean           @default(false)
-  active              Boolean           @default(true)
-  createdAt           DateTime          @default(now())
-  updatedAt           DateTime          @updatedAt
-  user                User              @relation(fields: [userId], references: [id])
-  locations           ProviderLocation?
-  services            ProviderService[]
-  reviews             Review[]          @relation("ProviderReviews")
-  requests            ServiceRequest[]  @relation("AssignedProvider")
+  User                User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ProviderLocation    ProviderLocation?
+  ProviderService     ProviderService[]
+  Review              Review[]
+  ServiceRequest      ServiceRequest[]
 
   @@index([available, active])
 }
 
+model ProviderLocation {
+  id         String   @id
+  providerId String   @unique
+  lat        Float
+  lng        Float
+  heading    Float?
+  speedKmh   Float?
+  updatedAt  DateTime
+  h3Cell     String?
+  Provider   Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@index([h3Cell])
+  @@index([providerId])
+  @@index([updatedAt])
+}
+
 model ProviderService {
-  id         String   @id @default(uuid())
+  id         String   @id
   providerId String
   title      String
   category   String   @default("geral")
   priceHint  Decimal? @db.Decimal(10, 2)
   active     Boolean  @default(true)
   createdAt  DateTime @default(now())
-  provider   Provider @relation(fields: [providerId], references: [id])
+  Provider   Provider @relation(fields: [providerId], references: [id])
 
-  @@index([providerId, active])
   @@index([category])
+  @@index([providerId, active])
+}
+
+model Review {
+  id               String         @id
+  serviceRequestId String
+  subject          ReviewSubject  @default(CLIENT_TO_PROVIDER)
+  reviewerId       String
+  providerId       String
+  rating           Int
+  comment          String?
+  createdAt        DateTime       @default(now())
+  Provider         Provider       @relation(fields: [providerId], references: [id])
+  User             User           @relation(fields: [reviewerId], references: [id], onDelete: Cascade)
+  ServiceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+
+  @@index([providerId])
+  @@index([serviceRequestId, reviewerId])
+}
+
+model SearchIndexEntry {
+  id        String   @id
+  term      String
+  intent    String
+  weight    Float    @default(1)
+  hits      Int      @default(0)
+  source    String   @default("seed")
+  createdAt DateTime @default(now())
+  updatedAt DateTime
+
+  @@unique([term, intent])
+  @@index([intent])
+  @@index([term])
+}
+
+model SearchQueryLog {
+  id              String   @id
+  userId          String?
+  rawQuery        String
+  normalizedQuery String
+  correctedQuery  String?
+  intent          String?
+  confidence      Float?
+  resultCount     Int      @default(0)
+  selectedId      String?
+  useful          Boolean?
+  createdAt       DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([intent])
+  @@index([normalizedQuery])
+}
+
+model ServiceOffer {
+  id               String         @id
+  serviceRequestId String
+  providerId       String
+  price            Decimal        @db.Decimal(10, 2)
+  message          String?
+  status           OfferStatus    @default(PENDING)
+  createdAt        DateTime       @default(now())
+  respondedAt      DateTime?
+  attempts         Int            @default(1)
+  expiresAt        DateTime?
+  User             User           @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  ServiceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+
+  @@unique([serviceRequestId, providerId])
+  @@index([providerId, status])
+  @@index([serviceRequestId])
 }
 
 model ServiceRequest {
-  id                 String             @id @default(uuid())
+  id                 String             @id
   clientId           String
-  idempotencyKey     String?
   title              String
   description        String?
   category           String             @default("geral")
@@ -96,123 +305,116 @@ model ServiceRequest {
   destLat            Float?
   destLng            Float?
   suggestedPrice     Decimal?           @db.Decimal(10, 2)
-  paymentMethod      String             @default("CASH")
-  paymentStatus      PaymentStatus      @default(PENDING)
-  paidAt             DateTime?
-  cancelledBy        String?
-  cancellationReason String?
-  cancellationFee    Decimal?           @db.Decimal(10, 2)
   status             ServiceStatus      @default(PENDING)
   providerId         String?
   acceptedOfferId    String?            @unique
   createdAt          DateTime           @default(now())
-  updatedAt          DateTime           @updatedAt
-  negotiations       NegotiationOffer[]
-  reviews            Review[]
-  offers             ServiceOffer[]
-  client             User               @relation("ClientRequests", fields: [clientId], references: [id])
-  provider           Provider?          @relation("AssignedProvider", fields: [providerId], references: [id])
+  updatedAt          DateTime
+  paymentMethod      String             @default("CASH")
+  paymentStatus      PaymentStatus      @default(PENDING)
+  paidAt             DateTime?
+  idempotencyKey     String?
+  cancelledBy        String?
+  cancellationReason String?
+  cancellationFee    Decimal?           @db.Decimal(10, 2)
+  NegotiationOffer   NegotiationOffer[]
+  Review             Review[]
+  ServiceOffer       ServiceOffer[]
+  User               User               @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  Provider           Provider?          @relation(fields: [providerId], references: [id])
 
   @@unique([clientId, idempotencyKey])
   @@index([clientId, status])
+  @@index([providerId])
   @@index([status, createdAt])
-  @@index([providerId])
 }
 
-model ServiceOffer {
-  id               String         @id @default(uuid())
-  serviceRequestId String
-  providerId       String
-  price            Decimal        @db.Decimal(10, 2)
-  message          String?
-  status           OfferStatus    @default(PENDING)
-  attempts         Int            @default(1)
-  expiresAt        DateTime?
-  createdAt        DateTime       @default(now())
-  respondedAt      DateTime?
-  provider         User           @relation(fields: [providerId], references: [id])
-  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+model SupportTicket {
+  id        String   @id
+  userId    String
+  subject   String
+  message   String
+  status    String   @default("OPEN")
+  createdAt DateTime @default(now())
+  updatedAt DateTime
+  User      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@unique([serviceRequestId, providerId])
-  @@index([serviceRequestId])
-  @@index([providerId, status])
+  @@index([userId, createdAt])
 }
 
-model NegotiationOffer {
-  id               String         @id @default(uuid())
-  serviceRequestId String
-  fromClientId     String?
-  fromProviderId   String?
-  price            Decimal        @db.Decimal(10, 2)
-  message          String?
-  createdAt        DateTime       @default(now())
-  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+model User {
+  id               String            @id
+  email            String?           @unique
+  phone            String?           @unique
+  name             String
+  passwordHash     String            @default("")
+  googleId         String?           @unique
+  appleId          String?           @unique
+  avatarUrl        String?
+  authProvider     String            @default("EMAIL")
+  role             Role              @default(CLIENT)
+  active           Boolean           @default(true)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime
+  sessionVersion   Int               @default(0)
+  fcmToken         String?
+  Provider         Provider?
+  Review           Review[]
+  ServiceOffer     ServiceOffer[]
+  ServiceRequest   ServiceRequest[]
+  SupportTicket    SupportTicket[]
+  VerificationCase VerificationCase?
 
-  @@index([serviceRequestId])
-}
-
-model Review {
-  id               String         @id @default(uuid())
-  serviceRequestId String
-  subject          ReviewSubject  @default(CLIENT_TO_PROVIDER)
-  reviewerId       String
-  providerId       String
-  rating           Int
-  comment          String?
-  createdAt        DateTime       @default(now())
-  provider         Provider       @relation("ProviderReviews", fields: [providerId], references: [id])
-  reviewer         User           @relation("Reviewer", fields: [reviewerId], references: [id])
-  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
-
-  @@index([providerId])
-  @@index([serviceRequestId, reviewerId])
-}
-
-model ProviderLocation {
-  id         String   @id @default(uuid())
-  providerId String   @unique
-  lat        Float
-  lng        Float
-  h3Cell     String?
-  heading    Float?
-  speedKmh   Float?
-  updatedAt  DateTime @updatedAt
-  provider   Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
-
-  @@index([providerId])
-  @@index([h3Cell])
-  @@index([updatedAt])
-}
-
-model VerificationCase {
-  id                 String             @id @default(uuid())
-  userId             String             @unique
-  status             VerificationStatus  @default(PENDING)
-  faceSessionId      String?            @unique
-  faceConfidence     Float?
-  consentAt          DateTime?
-  rejectionReason    String?
-  reviewedAt         DateTime?
-  createdAt          DateTime           @default(now())
-  updatedAt          DateTime           @updatedAt
-  user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
-  assets             VerificationAsset[]
-
-  @@index([status, createdAt])
+  @@index([phone])
+  @@index([role])
 }
 
 model VerificationAsset {
-  id         String                  @id @default(uuid())
-  caseId     String
-  type       VerificationAssetType
-  s3Key      String                  @unique
-  contentType String
-  sizeBytes  Int
-  createdAt  DateTime                @default(now())
-  case       VerificationCase        @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  id               String                @id
+  caseId           String
+  type             VerificationAssetType
+  s3Key            String                @unique
+  contentType      String
+  sizeBytes        Int
+  createdAt        DateTime              @default(now())
+  VerificationCase VerificationCase      @relation(fields: [caseId], references: [id], onDelete: Cascade)
 
   @@unique([caseId, type])
   @@index([caseId, type])
+}
+
+model VerificationCase {
+  id                String              @id
+  userId            String              @unique
+  status            VerificationStatus  @default(PENDING)
+  faceSessionId     String?             @unique
+  faceConfidence    Float?
+  consentAt         DateTime?
+  rejectionReason   String?
+  reviewedAt        DateTime?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime
+  VerificationAsset VerificationAsset[]
+  User              User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  WITHDRAWN
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+}
+
+enum ReviewSubject {
+  CLIENT_TO_PROVIDER
+  PROVIDER_TO_CLIENT
 }
 
 enum Role {
@@ -231,21 +433,11 @@ enum ServiceStatus {
   CANCELLED
 }
 
-enum PaymentStatus {
-  PENDING
-  PAID
-}
-
-enum OfferStatus {
-  PENDING
-  ACCEPTED
-  DECLINED
-  WITHDRAWN
-}
-
-enum ReviewSubject {
-  CLIENT_TO_PROVIDER
-  PROVIDER_TO_CLIENT
+enum VerificationAssetType {
+  ID_FRONT
+  ID_BACK
+  VEHICLE_PHOTO
+  VEHICLE_VIDEO
 }
 
 enum VerificationStatus {
@@ -255,9 +447,60 @@ enum VerificationStatus {
   REJECTED
 }
 
-enum VerificationAssetType {
-  ID_FRONT
-  ID_BACK
-  VEHICLE_PHOTO
-  VEHICLE_VIDEO
+// Interpretações próprias do aplicativo; nenhum conteúdo do Google entra no prompt.
+model SearchIntentMemory {
+  key           String   @id
+  query         String
+  interpretation Json
+  confirmations Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+// IDs podem ser retidos independentemente da licença de conteúdo.
+model SearchPlaceReference {
+  placeId   String   @id
+  updatedAt DateTime @updatedAt
+}
+
+// Ativado somente com retenção de conteúdo explicitamente configurada.
+model SearchResultCache {
+  key       String   @id
+  payload   Json
+  expiresAt DateTime
+  updatedAt DateTime @updatedAt
+  @@index([expiresAt])
+}
+
+// Produtos/serviços e links fornecidos pelos próprios estabelecimentos.
+model SearchCatalogItem {
+  id           String   @id @default(cuid())
+  kind         String
+  name         String
+  category     String
+  keywords     String[]
+  merchantName String
+  address      String
+  lat          Float
+  lng          Float
+  phone        String?
+  whatsapp     String?
+  orderUrl     String?
+  website      String?
+  available    Boolean?
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  @@index([active, category])
+  @@index([lat, lng])
+}
+
+model SearchSelectionReceipt {
+  id        String   @id @default(cuid())
+  userId    String
+  intentKey String
+  placeIds  String[]
+  confirmed Boolean  @default(false)
+  expiresAt DateTime
+  @@index([expiresAt])
 }

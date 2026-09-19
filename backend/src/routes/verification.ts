@@ -44,18 +44,24 @@ const limits: Record<VerificationAssetType, { max: number; types: string[] }> = 
 // Estado atual da verificação do usuário autenticado, sem expor referências
 // privadas (s3Key nunca sai do backend aqui).
 router.get('/me', asyncHandler(async (req, res) => {
+  const isClient = req.auth!.role === 'CLIENT';
   const verification = await prisma.verificationCase.findUnique({
     where: { userId: req.auth!.userId },
     include: { assets: { select: { type: true, createdAt: true } } },
   });
+  const provider = await prisma.provider.findUnique({
+    where: { userId: req.auth!.userId },
+    select: { vehicleType: true, vehicleModel: true, vehicleColor: true, vehiclePlate: true },
+  });
   res.json({
     configured: verificationConfigured,
-    status: verification?.status ?? null,
+    status: isClient ? 'APPROVED' : (verification?.status ?? null),
     consentAt: verification?.consentAt ?? null,
     reviewedAt: verification?.reviewedAt ?? null,
     rejectionReason: verification?.rejectionReason ?? null,
     assets: verification?.assets ?? [],
     requiredAssets: requiredProviderAssets,
+    vehicle: provider ?? null,
   });
 }));
 

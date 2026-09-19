@@ -1,0 +1,20 @@
+{
+  "synthetic": true,
+  "source": "http://127.0.0.1:35921/menu/valid",
+  "observedAt": "2026-09-17T20:44:48.433677+00:00",
+  "restaurant": {
+    "name": "Hamburgueria FICTÍCIA — laboratório",
+    "items": [
+      {
+        "name": "Hambúrguer de estudo",
+        "priceCents": 2390,
+        "currency": "BRL"
+      },
+      {
+        "name": "Batata de estudo",
+        "priceCents": 1250,
+        "currency": "BRL"
+      }
+    ]
+  }
+}

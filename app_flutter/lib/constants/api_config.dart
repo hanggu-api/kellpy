@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart';
 
 class ApiConfig {
   // NOTA: String.fromEnvironment só funciona em contexto `const`
@@ -9,22 +9,52 @@ class ApiConfig {
   static const String _envBaseUrl = String.fromEnvironment('API_BASE_URL');
   static const String _envWsUrl = String.fromEnvironment('WS_BASE_URL');
 
-  static const String _baseUrlWeb = 'http://localhost:3001/api/v1';
-  // No emulador Android, 10.0.2.2 aponta para o computador host.
-  static const String _baseUrlAndroid = 'http://10.0.2.2:3001/api/v1';
-  static const String _wsUrlWeb = 'ws://localhost:3001/ws';
-  static const String _wsUrlAndroid = 'ws://10.0.2.2:3001/ws';
+  // Backend único compartilhado por Web, Android e iOS.
+  // O ambiente local ainda pode sobrescrever estes valores com dart-define.
+  // Backend local apontando para a máquina física (192.168.101.229:3001) para o celular físico (moto g34 5G)
+  static const String _baseUrlRemote = 'http://192.168.101.229:3001/api/v1';
+  static const String _wsUrlRemote = 'ws://192.168.101.229:3001/ws';
 
-  /// Backend local para Web e emulador Android.
-  /// - No celular físico, use `--dart-define=API_BASE_URL=http://SEU_IP:3001/api/v1`
-  /// - Para produção, use uma URL HTTPS com `--dart-define`.
-  static String get baseUrl => _envBaseUrl.isNotEmpty
-      ? _envBaseUrl
-      : (kIsWeb ? _baseUrlWeb : _baseUrlAndroid);
+  /// Backend local para Web, Emulador Android e Celular Físico.
+  static String get baseUrl {
+    if (_envBaseUrl.isNotEmpty) return _envBaseUrl;
+    if (kIsWeb) {
+      final host = Uri.base.host;
+      if (host == 'localhost' || host == '127.0.0.1' || host.isEmpty) {
+        return 'http://localhost:3001/api/v1';
+      }
+    }
+    return _baseUrlRemote;
+  }
 
-  static String get wsUrl =>
-      _envWsUrl.isNotEmpty ? _envWsUrl : (kIsWeb ? _wsUrlWeb : _wsUrlAndroid);
+  static String get wsUrl {
+    if (_envWsUrl.isNotEmpty) return _envWsUrl;
+    if (kIsWeb) {
+      final host = Uri.base.host;
+      if (host == 'localhost' || host == '127.0.0.1' || host.isEmpty) {
+        return 'ws://localhost:3001/ws';
+      }
+    }
+    return _wsUrlRemote;
+  }
 
-  // Mapas: OpenStreetMap via flutter_map (custo zero, sem chave).
-  // Busca de enderecos e rotas passam pelo backend (/geo/*, provedor OSM/OSRM).
+
+  // ── Mapbox (obrigatório) ──
+  static const String _envMapboxToken =
+      String.fromEnvironment('MAPBOX_PUBLIC_TOKEN');
+  static const String _defaultMapboxToken =
+      '[REDACTED_MAPBOX_TOKEN]';
+
+  static const String _envMapboxStyle = String.fromEnvironment(
+    'MAPBOX_STYLE',
+    defaultValue: 'mapbox://styles/mapbox/streets-v12',
+  );
+
+  static String get mapboxPublicToken =>
+      _envMapboxToken.isNotEmpty ? _envMapboxToken : _defaultMapboxToken;
+  static bool get hasMapboxToken => mapboxPublicToken.startsWith('pk.');
+  static String get mapboxStyle => _envMapboxStyle;
+
+
+  // Busca de endereços e rotas passam pelo backend Mapbox (/geo/*).
 }

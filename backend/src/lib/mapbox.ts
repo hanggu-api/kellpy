@@ -1,0 +1,197 @@
+import logger from './logger';
+import { haversineKm } from './geo';
+
+// Mapbox Geocoding API — busca de endereços/autocomplete.
+// Documentação: https://docs.mapbox.com/api/search/geocoding/
+// O token é um token público (pk.*). O app já usa Mapbox para o mapa;
+// reutilizamos o mesmo token para autocomplete de endereços.
+//
+// Limites de uso: https://docs.mapbox.com/api/guides/usage-limits/
+// - Até 100.000 requisições/dia na maioria dos planos.
+// - Sem custo adicional para camada de geocoding básica.
+//
+// Comportamento:
+// - /geocoding/v5/mapbox.geojson/endereco.json?autocomplete=true&language=pt&limit=10
+// - Retorna features com lugar_id, place_name, center, relevance, etc.
+
+const MAPBOX_BASE = 'https://api.mapbox.com/geocoding/v5/mapbox.places';
+const TIMEOUT_MS = 8000;
+const DIRECTIONS_BASE = 'https://api.mapbox.com/directions/v5/mapbox/driving';
+
+export interface MapboxFeature {
+  id: string;
+  type: string;
+  place_name: string;
+  text: string;
+  place_type: string[];
+  relevance: number;
+  center: number[];
+  bbox: number[];
+  properties?: Record<string, unknown>;
+}
+
+export interface MapboxResult {
+  type: 'FeatureCollection';
+  query: string[];
+  features: MapboxFeature[];
+  attribution: string;
+}
+
+/**
+ * Se o Mapbox está configurado (token presente).
+ */
+export const mapboxConfigured = (): boolean => {
+  const token = process.env.MAPBOX_ACCESS_TOKEN?.trim();
+  return token != null && token.startsWith('pk.');
+};
+
+export async function mapboxReverse(lat: number, lng: number): Promise<string | null> {
+  const token = process.env.MAPBOX_ACCESS_TOKEN?.trim();
+  if (!token || !token.startsWith('pk.')) return null;
+  const url = new URL(`${MAPBOX_BASE}/${lng},${lat}.json`);
+  url.searchParams.set('access_token', token);
+  url.searchParams.set('language', 'pt');
+  url.searchParams.set('types', 'address,place,locality,postcode');
+  const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (!response.ok) return null;
+  const data = (await response.json()) as MapboxResult;
+  return data.features?.[0]?.place_name ?? null;
+}
+
+export async function mapboxRoute(
+  originLat: number,
+  originLng: number,
+  destLat: number,
+  destLng: number,
+): Promise<{ encoded: string; distanceM: number; durationS: number } | null> {
+  const token = process.env.MAPBOX_ACCESS_TOKEN?.trim();
+  if (!token || !token.startsWith('pk.')) return null;
+  const coordinates = `${originLng},${originLat};${destLng},${destLat}`;
+  const url = new URL(`${DIRECTIONS_BASE}/${coordinates}`);
+  url.searchParams.set('access_token', token);
+  url.searchParams.set('geometries', 'polyline');
+  url.searchParams.set('overview', 'full');
+  url.searchParams.set('steps', 'false');
+  const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (!response.ok) return null;
+  const data = await response.json() as {
+    code?: string;
+    routes?: Array<{ geometry?: string; distance?: number; duration?: number }>;
+  };
+  const route = data.routes?.[0];
+  if (data.code !== 'Ok' || !route?.geometry) return null;
+  return {
+    encoded: route.geometry,
+    distanceM: route.distance ?? 0,
+    durationS: route.duration ?? 0,
+  };
+}
+
+/**
+ * Autocomplete de endereços usando Mapbox Geocoding API.
+ *
+ * @param input  texto digitado pelo usuário (minimo 3 caracteres)
+ * @param biasLat opcional — latitude de bias para proximidade
+ * @param biasLng opcional — longitude de bias para proximidade
+ * @returns lista de predições mapeadas para o formato unificado PlacePrediction
+ */
+export async function mapboxAutocomplete(
+  input: string,
+  biasLat?: number,
+  biasLng?: number,
+): Promise<Array<{
+  placeId: string;
+  description: string;
+  mainText: string;
+  secondaryText: string;
+  distanceMeters: number;
+  types: string[];
+  lat: number;
+  lng: number;
+  source: 'mapbox';
+}>> {
+  const token = process.env.MAPBOX_ACCESS_TOKEN?.trim();
+  if (!token || !token.startsWith('pk.')) {
+    logger.warn('Mapbox autocomplete ignorado: token ausente ou invalido');
+    return [];
+  }
+
+  const url = new URL(`${MAPBOX_BASE}/geojson/${encodeURIComponent(input)}.json`);
+  url.searchParams.set('access_token', token);
+  url.searchParams.set('autocomplete', 'true');
+  url.searchParams.set('language', 'pt');
+  url.searchParams.set('limit', '10');
+  url.searchParams.set('types', 'address,place,region,locality,postcode');
+
+  // Bias de posição (proximidade)
+  if (biasLat != null && biasLng != null) {
+    // Mapbox usa bounding box em vez de ponto único.
+    // Criamos um bbox pequeno: +/- 0.05 graus (~5km no equador)
+    const halfDeg = 0.05;
+    url.searchParams.set(
+      'bbox',
+      `${biasLng - halfDeg},${biasLat - halfDeg},${biasLng + halfDeg},${biasLat + halfDeg}`,
+    );
+  }
+
+  try {
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: { Accept: 'application/json' },
+    });
+
+    if (!response.ok) {
+      logger.warn('Mapbox Geocoding HTTP', { status: response.status, input });
+      return [];
+    }
+
+    const data = (await response.json()) as MapboxResult;
+    if (!data.features || data.features.length === 0) return [];
+
+    // Centro de bias para calculo de distancia (se nao houver bbox, usar coordenadas se fornecidas)
+    const centerLat = biasLat ?? -5.5266; // fallback: centro de Imperatriz
+    const centerLng = biasLng ?? -47.4777;
+
+  return data.features.map((feature) => {
+      const [lng, lat] = feature.center;
+      const distanceM = Math.round(haversineKm({ lat: centerLat, lng: centerLng }, { lat, lng }) * 1000);
+
+      // Parse do place_name em mainText + secondaryText
+      // Exemplo: "Avenida Brasil, Imperatriz, Brasil" → main: "Avenida Brasil", secondary: "Imperatriz"
+      const parts = feature.place_name.split(',').map((s) => s.trim());
+      const mainText = parts[0] ?? feature.text;
+      const secondaryText = parts.slice(1).join(', ');
+
+      // Tipos Mapbox mapeados para tipos genéricos compatíveis com OSM
+      const placeTypes = feature.place_type.map((t) => t.toLowerCase());
+      const types: string[] = [];
+      if (placeTypes.some((t) => t.includes('address') || t.includes('street'))) {
+        types.push('street_address');
+      }
+      if (placeTypes.some((t) => t.includes('place'))) {
+        types.push('establishment');
+      }
+      if (placeTypes.some((t) => t.includes('locality') || t.includes('region'))) {
+        types.push('locality');
+      }
+      if (placeTypes.some((t) => t.includes('postcode'))) {
+        types.push('postcode');
+      }
+
+      return {
+        placeId: feature.id,
+        description: feature.place_name,
+        mainText,
+        secondaryText,
+        distanceMeters: distanceM,
+        types,
+        lat,
+        lng,
+        source: 'mapbox',
+      };
+    });
+  } catch (error) {
+    logger.warn('Mapbox autocomplete falhou', { error: (error as Error).message });
+    return [];
+  }
+}

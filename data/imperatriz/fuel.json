@@ -1,0 +1,297 @@
+[
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5214972,
+    "lng": -47.4710952,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079507+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5058816,
+    "lng": -47.4935312,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079562+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Posto Cidade Esperança",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5048406,
+    "lng": -47.4940355,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079580+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Posto 3",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5012417,
+    "lng": -47.4955268,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079591+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5177647,
+    "lng": -47.4852466,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079600+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Posto 4",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5145056,
+    "lng": -47.4875319,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079609+00:00",
+    "osm_tags": {
+      "amenity": "fuel",
+      "fuel:diesel": "yes"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.4577383,
+    "lng": -47.410351,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079617+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Posto Caminhoneiro",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5536413,
+    "lng": -47.4567347,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079640+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.3100581,
+    "lng": -47.6528053,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079648+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.428123,
+    "lng": -47.4732358,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079656+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "BR",
+    "address": ", Sítio Novo do Tocantins",
+    "neighborhood": null,
+    "city": "Sítio Novo do Tocantins",
+    "postcode": "77940-000",
+    "lat": -5.6047447,
+    "lng": -47.6395999,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079666+00:00",
+    "osm_tags": {
+      "addr:city": "Sítio Novo do Tocantins",
+      "addr:postcode": "77940-000",
+      "amenity": "fuel",
+      "brand": "BR",
+      "brand:wikidata": "Q4836468",
+      "brand:wikipedia": "pt:Vibra Energia"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.6026235,
+    "lng": -47.6439967,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079677+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Auto Posto São Miguel",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5530963,
+    "lng": -47.5748006,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079685+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.467364,
+    "lng": -47.4998031,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079693+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  },
+  {
+    "name": "Posto BR",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.6797979,
+    "lng": -47.3730742,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079701+00:00",
+    "osm_tags": {
+      "amenity": "fuel",
+      "operator": "Petrobras"
+    }
+  },
+  {
+    "name": "Posto mile",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.7446065,
+    "lng": -47.3598823,
+    "category": "fuel",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:26.079709+00:00",
+    "osm_tags": {
+      "amenity": "fuel"
+    }
+  }
+]

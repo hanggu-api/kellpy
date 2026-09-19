@@ -28,8 +28,8 @@ export default function Layout({ children, adminName }: Props) {
     <div className="layout">
       <aside className="sidebar">
         <div className="brand-lockup">
-          <div className="brand-mark">V</div>
-          <div className="logo">Velo<span>Direto</span></div>
+          <div className="brand-mark" style={{ background: 'linear-gradient(135deg, #ff00bf, #e600ac)', color: '#fff' }}>L</div>
+          <div className="logo">Lyft<span>Taxi</span></div>
         </div>
         <div className="workspace-label">Central de operações</div>
         <nav>

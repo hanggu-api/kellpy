@@ -68,7 +68,15 @@ class _ProviderVerificationScreenState extends State<ProviderVerificationScreen>
     try {
       final status = await _service.getStatus();
       if (!mounted) return;
-      setState(() => _status = status);
+      setState(() {
+        _status = status;
+        if (status.vehicle != null) {
+          if (_vehicleTypeCtrl.text.isEmpty) _vehicleTypeCtrl.text = status.vehicle!['vehicleType'] ?? '';
+          if (_vehicleModelCtrl.text.isEmpty) _vehicleModelCtrl.text = status.vehicle!['vehicleModel'] ?? '';
+          if (_vehicleColorCtrl.text.isEmpty) _vehicleColorCtrl.text = status.vehicle!['vehicleColor'] ?? '';
+          if (_vehiclePlateCtrl.text.isEmpty) _vehiclePlateCtrl.text = status.vehicle!['vehiclePlate'] ?? '';
+        }
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));

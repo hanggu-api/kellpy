@@ -78,6 +78,122 @@ router.post('/register', asyncHandler(async (req, res) => {
   });
 }));
 
+/** Login com Google (Web / Mobile) */
+router.post('/google', asyncHandler(async (req, res) => {
+  const { googleId, email, name, avatarUrl } = req.body || {};
+  if (!googleId || typeof googleId !== 'string') {
+    res.status(400).json({ error: 'googleId e obrigatorio' });
+    return;
+  }
+
+  let user = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { googleId },
+        ...(email ? [{ email }] : []),
+      ],
+    },
+  });
+
+  if (user) {
+    if (!user.googleId) {
+      user = await prisma.user.update({
+        where: { id: user.id },
+        data: { googleId, avatarUrl: avatarUrl || user.avatarUrl, authProvider: 'GOOGLE' },
+      });
+    }
+  } else {
+    user = await prisma.user.create({
+      data: {
+        id: randomUUID(),
+        name: name || 'Usuario Google',
+        email: email || null,
+        googleId,
+        avatarUrl: avatarUrl || null,
+        authProvider: 'GOOGLE',
+        role: 'CLIENT',
+        updatedAt: new Date(),
+      },
+    });
+  }
+
+  if (!user.active) {
+    res.status(403).json({ error: 'Conta desativada' });
+    return;
+  }
+
+  await writeAuditLog({
+    actorId: user.id,
+    action: 'USER_LOGGED_IN_GOOGLE',
+    entityType: 'User',
+    entityId: user.id,
+    ip: req.ip,
+  });
+
+  res.json({
+    token: signToken(user.id, user.role as 'CLIENT' | 'PROVIDER', user.sessionVersion),
+    user: sanitize(user),
+  });
+}));
+
+/** Login com Apple (Web / Mobile) */
+router.post('/apple', asyncHandler(async (req, res) => {
+  const { appleId, email, name } = req.body || {};
+  if (!appleId || typeof appleId !== 'string') {
+    res.status(400).json({ error: 'appleId e obrigatorio' });
+    return;
+  }
+
+  let user = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { appleId },
+        ...(email ? [{ email }] : []),
+      ],
+    },
+  });
+
+  if (user) {
+    if (!user.appleId) {
+      user = await prisma.user.update({
+        where: { id: user.id },
+        data: { appleId, authProvider: 'APPLE' },
+      });
+    }
+  } else {
+    user = await prisma.user.create({
+      data: {
+        id: randomUUID(),
+        name: name || 'Usuario Apple',
+        email: email || null,
+        appleId,
+        authProvider: 'APPLE',
+        role: 'CLIENT',
+        updatedAt: new Date(),
+      },
+    });
+  }
+
+  if (!user.active) {
+    res.status(403).json({ error: 'Conta desativada' });
+    return;
+  }
+
+  await writeAuditLog({
+    actorId: user.id,
+    action: 'USER_LOGGED_IN_APPLE',
+    entityType: 'User',
+    entityId: user.id,
+    ip: req.ip,
+  });
+
+  res.json({
+    token: signToken(user.id, user.role as 'CLIENT' | 'PROVIDER', user.sessionVersion),
+    user: sanitize(user),
+  });
+}));
+
+
 router.post('/login', asyncHandler(async (req, res) => {
   const { data, error } = parseBody(loginSchema, req.body);
   if (error || !data) { res.status(400).json({ error: error ?? 'Dados invalidos' }); return; }
@@ -124,16 +240,44 @@ router.post('/logout', requireAuth, asyncHandler(async (req, res) => {
   res.status(204).send();
 }));
 
+router.post('/change-password', requireAuth, asyncHandler(async (req, res) => {
+  const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+  if (!currentPassword || newPassword.length < 8 || newPassword.length > 100) {
+    res.status(400).json({ error: 'Informe a senha atual e uma nova senha com 8 a 100 caracteres' });
+    return;
+  }
+  const user = await prisma.user.findUnique({ where: { id: req.auth!.userId } });
+  if (!user || !(await comparePassword(currentPassword, user.passwordHash))) {
+    res.status(401).json({ error: 'Senha atual incorreta' });
+    return;
+  }
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { passwordHash: await hashPassword(newPassword), sessionVersion: { increment: 1 } },
+  });
+  res.status(204).send();
+}));
+
 // Apple exige que contas criadas no app possam ser excluidas no proprio app.
 // Mantemos apenas os registros operacionais anonimizados quando necessario
 // para historico, seguranca e obrigacoes legais.
 router.delete('/me', requireAuth, asyncHandler(async (req, res) => {
   const userId = req.auth!.userId;
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!password) {
+    res.status(400).json({ error: 'Digite sua senha para excluir a conta' });
+    return;
+  }
   const user = await prisma.user.findUnique({
     where: { id: userId },
     include: { provider: { select: { id: true } } },
   });
   if (!user) { res.status(404).json({ error: 'Usuario nao encontrado' }); return; }
+  if (!(await comparePassword(password, user.passwordHash))) {
+    res.status(401).json({ error: 'Senha incorreta' });
+    return;
+  }
 
   const anonymizedPassword = await hashPassword(`deleted:${randomUUID()}`);
   await prisma.$transaction(async (tx) => {

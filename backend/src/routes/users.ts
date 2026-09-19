@@ -33,9 +33,18 @@ router.patch('/me', asyncHandler(async (req, res) => {
       name: data.name ?? current.name,
       email: data.email !== undefined ? (data.email || null) : current.email,
       phone: data.phone !== undefined ? (data.phone || null) : current.phone,
+      fcmToken: data.fcmToken !== undefined ? data.fcmToken : current.fcmToken,
     },
   });
-  res.json(user);
+  res.json({
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    role: user.role,
+    active: user.active,
+    createdAt: user.createdAt,
+  });
 }));
 
 router.post('/me/provider', requireRole('CLIENT'), asyncHandler(async (req, res) => {

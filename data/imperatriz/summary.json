@@ -1,0 +1,33 @@
+{
+  "project": "VeloDireto",
+  "city": "Imperatriz-MA",
+  "center": {
+    "lat": -5.5266,
+    "lng": -47.4777
+  },
+  "radius_meters": 25000,
+  "bounds": {
+    "min_lat": -5.75,
+    "max_lat": -5.3,
+    "min_lng": -47.7,
+    "max_lng": -47.25
+  },
+  "total_places": 52,
+  "by_category": {
+    "shopping": 52
+  },
+  "collected_at": "2026-09-17T19:39:59.069652+00:00",
+  "sources": [
+    "overpass_api",
+    "nominatim"
+  ],
+  "categories": {
+    "food": "Restaurantes e Alimentação",
+    "health": "Saúde e Farmácias",
+    "shopping": "Compras e Lazer",
+    "fuel": "Postos de Gasolina",
+    "grocery": "Supermercados e Mercados",
+    "services": "Serviços Gerais"
+  },
+  "shopping_count": 52
+}

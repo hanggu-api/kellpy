@@ -10,10 +10,13 @@ class ApiClient {
 
   ApiClient(this._client, {this._tokenProvider});
 
-  Map<String, String> get _headers => {
-    'Content-Type': 'application/json',
-    if (_tokenProvider != null) 'Authorization': 'Bearer ${_tokenProvider()}',
-  };
+  Map<String, String> get _headers {
+    final token = _tokenProvider?.call();
+    return {
+      'Content-Type': 'application/json',
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
 
   Map<String, dynamic>? _safeBody(Map<String, dynamic>? body) {
     if (body == null) return null;
@@ -53,15 +56,12 @@ class ApiClient {
           if (resp.statusCode >= 400) {
             AppLogger.error(
               _tag,
-              '← $method $url → ${resp.statusCode} (${ms}ms) | body: ${resp.body}',
+              '← $method $url → ${resp.statusCode} (${ms}ms)',
             );
           } else {
-            final preview = resp.body.length > 300
-                ? '${resp.body.substring(0, 300)}… (${resp.body.length} chars)'
-                : resp.body;
             AppLogger.debug(
               _tag,
-              '← $method $url → ${resp.statusCode} (${ms}ms) | body: $preview',
+              '← $method $url → ${resp.statusCode} (${ms}ms)',
             );
           }
           return resp;

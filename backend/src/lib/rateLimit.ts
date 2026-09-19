@@ -34,7 +34,7 @@ function createLimiter(windowMs: number, max: number, name: string, keyFn?: KeyF
 }
 
 export const apiRateLimit = createLimiter(60_000, 300, 'api');
-export const authRateLimit = createLimiter(15 * 60_000, 20, 'auth');
+export const authRateLimit = createLimiter(15 * 60_000, 100, 'auth');
 
 // Limite por usuario autenticado: evita que um unico cliente/motorista abuse
 // de endpoints sensiveis (despacho, localizacao, ofertas). Sem sessao valida,

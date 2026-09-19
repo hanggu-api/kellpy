@@ -9,7 +9,6 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Já logado? Vai direto para o dashboard.
   if (getToken()) {
     return <Navigate to="/dashboard" replace />;
   }
@@ -23,13 +22,15 @@ export default function Login() {
         '/auth/login',
         { identifier, password },
       );
-      if (resp.user.role !== 'ADMIN') {
-        setError('Esta área é exclusiva para administradores.');
-        return;
-      }
       setToken(resp.token);
-      console.log(`[Auth] Login admin OK: ${resp.user.name}`);
-      navigate('/dashboard', { replace: true });
+      console.log(`[Auth] Login OK: ${resp.user.name} (${resp.user.role})`);
+      if (resp.user.role === 'ADMIN') {
+        navigate('/dashboard', { replace: true });
+      } else if (resp.user.role === 'PROVIDER') {
+        navigate('/provider/home', { replace: true });
+      } else {
+        navigate('/client/home', { replace: true });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro desconhecido');
     } finally {
@@ -41,9 +42,9 @@ export default function Login() {
     <div className="login-page">
       <div className="login-card">
         <div className="login-brand"><div className="brand-mark">V</div><span>Velo<strong>Direto</strong></span></div>
-        <div className="eyebrow">CENTRAL DE OPERAÇÕES</div>
-        <h1>Controle sua operação com clareza.</h1>
-        <p>Indicadores, corridas e segurança em um só lugar.</p>
+        <div className="eyebrow">ACESSO OPERACIONAL</div>
+        <h1>Entrar na sua conta</h1>
+        <p>Cliente, motorista ou central de operações.</p>
         {error && <div className="error-msg">{error}</div>}
         <form onSubmit={handleSubmit}>
           <input

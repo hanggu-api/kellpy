@@ -4,8 +4,6 @@ import { requireAuth, requireRole, signToken } from '../lib/auth';
 import { userRateLimit } from '../lib/rateLimit';
 import { asyncHandler } from '../lib/asyncHandler';
 import { parseBody, becomeProviderSchema, providerProfileSchema, providerServicesSchema, locationSchema, availabilitySchema } from '../lib/validation';
-import { config } from '../lib/config';
-import { VerificationStatus } from '@prisma/client';
 import { liveHub } from '../lib/ws';
 import { h3CellFor } from '../lib/geo';
 import { writeAuditLog } from '../lib/audit';
@@ -13,12 +11,71 @@ import { writeAuditLog } from '../lib/audit';
 const router = Router();
 router.use(requireAuth, userRateLimit);
 
+router.get('/me', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
+  const provider = await prisma.provider.findUnique({
+    where: { userId: req.auth!.userId },
+    include: { services: { where: { active: true } }, locations: true },
+  });
+  if (!provider) { res.status(404).json({ error: 'Prestador não encontrado' }); return; }
+  res.json(provider);
+}));
+
+// Histórico próprio: inclui ofertas aceitas para usar o preço combinado.
+router.get('/history', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
+  const before = typeof req.query.before === 'string' ? new Date(req.query.before) : undefined;
+  if (before && !Number.isFinite(before.getTime())) {
+    res.status(400).json({ error: 'Data inválida' }); return;
+  }
+  const rides = await prisma.serviceRequest.findMany({
+    where: { provider: { userId: req.auth!.userId }, ...(before ? { createdAt: { lt: before } } : {}) },
+    include: { offers: { where: { status: 'ACCEPTED', providerId: req.auth!.userId } } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50,
+  });
+  res.json(rides.map(({ offers, ...ride }) => ({
+    ...ride, suggestedPrice: dec(ride.suggestedPrice),
+    agreedPrice: dec(offers.find(o => o.id === ride.acceptedOfferId)?.price ?? ride.suggestedPrice),
+  })));
+}));
+
+router.get('/earnings', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
+  const offers = await prisma.serviceOffer.findMany({
+    where: { providerId: req.auth!.userId, status: 'ACCEPTED',
+      serviceRequest: { provider: { userId: req.auth!.userId }, status: 'COMPLETED' } },
+    select: { id: true, price: true, serviceRequest: { select: { acceptedOfferId: true, paymentStatus: true } } },
+  });
+  let paidCents = 0;
+  let pendingCents = 0;
+  let completedTrips = 0;
+  for (const offer of offers) {
+    if (offer.serviceRequest.acceptedOfferId !== offer.id) continue;
+    completedTrips++;
+    const cents = Math.round((dec(offer.price) ?? 0) * 100);
+    if (offer.serviceRequest.paymentStatus === 'PAID') paidCents += cents;
+    else pendingCents += cents;
+  }
+  res.json({ received: paidCents / 100, pending: pendingCents / 100, completedTrips, method: 'CASH' });
+}));
+
 router.put('/me', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
   const parsed = parseBody(providerProfileSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados invalidos' }); return; }
   const provider = await prisma.provider.findUnique({ where: { userId: req.auth!.userId } });
   if (!provider) { res.status(404).json({ error: 'Prestador nao encontrado' }); return; }
-  const updated = await prisma.provider.update({ where: { id: provider.id }, data: parsed.data });
+  const updated = await prisma.$transaction(async (tx) => {
+    const updatedProvider = await tx.provider.update({ where: { id: provider.id }, data: parsed.data! });
+    if (parsed.data!.vehicleType) {
+      const category = parsed.data!.vehicleType;
+      await tx.providerService.updateMany({
+        where: { providerId: provider.id, category: { in: ['carro', 'moto'] } }, data: { active: false },
+      });
+      const existing = await tx.providerService.findFirst({ where: { providerId: provider.id, category } });
+      if (existing) await tx.providerService.update({ where: { id: existing.id }, data: { active: true } });
+      else await tx.providerService.create({ data: {
+        providerId: provider.id, category, title: category === 'moto' ? 'Viagem de moto' : 'Viagem de carro', active: true,
+      } });
+    }
+    return updatedProvider;
+  });
   await writeAuditLog({ actorId: req.auth!.userId, action: 'PROVIDER_PROFILE_UPDATED', entityType: 'Provider', entityId: provider.id, ip: req.ip });
   res.json(updated);
 }));
@@ -103,14 +160,6 @@ router.patch('/availability', requireRole('PROVIDER'), asyncHandler(async (req, 
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
   const { data } = parsed;
 
-  if (config.isProduction && data.available) {
-    const verification = await prisma.verificationCase.findUnique({ where: { userId: req.auth!.userId } });
-    if (verification?.status !== VerificationStatus.APPROVED) {
-      res.status(403).json({ error: 'Aprovacao de documentos e veiculo obrigatoria antes de ficar disponivel' });
-      return;
-    }
-  }
-
   const updated = await prisma.provider.update({
     where: { id: provider.id },
     data: { available: data.available },
@@ -147,7 +196,15 @@ router.post('/location', requireRole('PROVIDER'), asyncHandler(async (req, res) 
   });
 
   // Notifica via WebSocket sobre a nova localização
-  liveHub.sendToService(`provider:${provider.id}`, 'location:update', { lat: data.lat, lng: data.lng });
+  const trips = await prisma.serviceRequest.findMany({
+    where: { providerId: provider.id, status: { in: ['ACCEPTED', 'ARRIVED', 'IN_PROGRESS'] } },
+    select: { id: true, clientId: true },
+  });
+  for (const trip of trips) {
+    const payload = { serviceId: trip.id, providerId: provider.id, lat: data.lat, lng: data.lng };
+    liveHub.sendToService(trip.id, 'location:update', payload);
+    liveHub.sendToUser(trip.clientId, 'location:update', payload);
+  }
 
   res.status(201).json({ lat: loc.lat, lng: loc.lng, updatedAt: loc.updatedAt });
 }));
@@ -176,7 +233,13 @@ router.get('/active-requests', requireRole('PROVIDER'), asyncHandler(async (req,
     // ServiceOffer.providerId guarda o id do usuario prestador.
     where: {
       providerId: req.auth!.userId,
-      OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+      OR: [
+        { status: 'PENDING', serviceRequest: { status: { in: ['PENDING', 'OFFERED'] } },
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+        { status: 'ACCEPTED', serviceRequest: { providerId: provider.id,
+          OR: [{ status: { in: ['ACCEPTED', 'ARRIVED', 'IN_PROGRESS'] } },
+            { status: 'COMPLETED', paymentStatus: 'PENDING' }] } },
+      ],
     },
     include: { serviceRequest: true },
     orderBy: { createdAt: 'desc' },
@@ -184,7 +247,7 @@ router.get('/active-requests', requireRole('PROVIDER'), asyncHandler(async (req,
   });
   res.json(offers.map(o => ({
     offerId: o.id,
-    service: o.serviceRequest,
+    service: { ...o.serviceRequest, suggestedPrice: dec(o.serviceRequest.suggestedPrice) },
     price: dec(o.price),
     message: o.message,
     status: o.status,

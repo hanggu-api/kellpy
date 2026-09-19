@@ -1,0 +1,375 @@
+[
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5140754,
+    "lng": -47.4882194,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086519+00:00",
+    "osm_tags": {
+      "amenity": "pharmacy"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5176605,
+    "lng": -47.4856006,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086572+00:00",
+    "osm_tags": {
+      "amenity": "pharmacy",
+      "healthcare": "pharmacy"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5175403,
+    "lng": -47.485437,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086590+00:00",
+    "osm_tags": {
+      "amenity": "pharmacy",
+      "healthcare": "pharmacy"
+    }
+  },
+  {
+    "name": "Drogaria Big Bem",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5183501,
+    "lng": -47.4864,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086600+00:00",
+    "osm_tags": {
+      "amenity": "pharmacy",
+      "healthcare": "pharmacy"
+    }
+  },
+  {
+    "name": "Posto de Saúde Bom Jesus",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.4974647,
+    "lng": -47.4349145,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086609+00:00",
+    "osm_tags": {
+      "amenity": "hospital",
+      "healthcare": "hospital"
+    }
+  },
+  {
+    "name": "Drogaria Extra Farma",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5260875,
+    "lng": -47.4770553,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086618+00:00",
+    "osm_tags": {
+      "amenity": "pharmacy",
+      "healthcare": "pharmacy"
+    }
+  },
+  {
+    "name": "Drogaria Pague Menos",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5248055,
+    "lng": -47.4754787,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086626+00:00",
+    "osm_tags": {
+      "amenity": "pharmacy"
+    }
+  },
+  {
+    "name": "Pronto Otorrino",
+    "address": "Rua João Lisboa, 1292, Centro, Imperatriz",
+    "neighborhood": "Centro",
+    "city": "Imperatriz",
+    "postcode": "65900-630",
+    "lat": -5.5223767,
+    "lng": -47.4755525,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": "+55 99 3523-1831",
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086650+00:00",
+    "osm_tags": {
+      "addr:city": "Imperatriz",
+      "addr:housenumber": "1292",
+      "addr:postcode": "65900-630",
+      "addr:street": "Rua João Lisboa",
+      "addr:suburb": "Centro",
+      "amenity": "clinic",
+      "description": "Dra. Ana Paula dos Reis Milhomem Convênios atendidos: CVRD SUS UNIMED",
+      "phone": "+55 99 3523-1831"
+    }
+  },
+  {
+    "name": "Clínica Othos",
+    "address": "Avenida Dorgival Pinheiro de Sousa, 1595, Centro, Imperatriz",
+    "neighborhood": "Centro",
+    "city": "Imperatriz",
+    "postcode": "65903-270",
+    "lat": -5.5221631,
+    "lng": -47.4742651,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": "+55 99 3524-1394",
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086665+00:00",
+    "osm_tags": {
+      "addr:city": "Imperatriz",
+      "addr:housenumber": "1595",
+      "addr:postcode": "65903-270",
+      "addr:street": "Avenida Dorgival Pinheiro de Sousa",
+      "addr:suburb": "Centro",
+      "amenity": "clinic",
+      "description": "Otorrinolaringologia oferecido pela CLÍNICA OTHOS.",
+      "healthcare": "clinic",
+      "phone": "+55 99 3524-1394"
+    }
+  },
+  {
+    "name": "Clinica Sorriso Maior",
+    "address": "Luís Domingues, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5285272,
+    "lng": -47.4788901,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086676+00:00",
+    "osm_tags": {
+      "addr:street": "Luís Domingues",
+      "amenity": "dentist",
+      "healthcare": "dentist"
+    }
+  },
+  {
+    "name": "Clínica Fernutri",
+    "address": "Rua São João, 12, Nova Imperatriz, Imperatriz",
+    "neighborhood": "Nova Imperatriz",
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5136729,
+    "lng": -47.4889526,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086686+00:00",
+    "osm_tags": {
+      "addr:city": "Imperatriz",
+      "addr:housenumber": "12",
+      "addr:street": "Rua São João",
+      "addr:suburb": "Nova Imperatriz",
+      "amenity": "clinic",
+      "healthcare": "clinic"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.744807,
+    "lng": -47.3677413,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086696+00:00",
+    "osm_tags": {
+      "amenity": "clinic",
+      "healthcare": "clinic"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5908472,
+    "lng": -47.6343848,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086707+00:00",
+    "osm_tags": {
+      "amenity": "clinic",
+      "healthcare": "clinic"
+    }
+  },
+  {
+    "name": "Farmacia do Trabalhador",
+    "address": ", Sítio Novo do Tocantins",
+    "neighborhood": null,
+    "city": "Sítio Novo do Tocantins",
+    "postcode": "77940-000",
+    "lat": -5.6033973,
+    "lng": -47.6399009,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086715+00:00",
+    "osm_tags": {
+      "addr:city": "Sítio Novo do Tocantins",
+      "addr:postcode": "77940-000",
+      "amenity": "pharmacy",
+      "dispensing": "yes",
+      "healthcare": "pharmacy"
+    }
+  },
+  {
+    "name": "Drogaria Alves",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5086007,
+    "lng": -47.4649921,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086727+00:00",
+    "osm_tags": {
+      "amenity": "pharmacy",
+      "dispensing": "yes",
+      "healthcare": "pharmacy"
+    }
+  },
+  {
+    "name": "Drogaria Juline",
+    "address": "Rua Bom Jesus, 765, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": "65919000",
+    "lat": -5.4981888,
+    "lng": -47.4856721,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Mo-Su 08:00-12:00, 14:00-20:00",
+    "collected_at": "2026-09-17T19:39:16.086736+00:00",
+    "osm_tags": {
+      "addr:housenumber": "765",
+      "addr:postcode": "65919000",
+      "addr:street": "Rua Bom Jesus",
+      "amenity": "pharmacy",
+      "name:en": "Juline Drugstore",
+      "opening_hours": "Mo-Su 08:00-12:00, 14:00-20:00"
+    }
+  },
+  {
+    "name": "USF - Iracema de Azevedo e Silva",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5514673,
+    "lng": -47.5390259,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086746+00:00",
+    "osm_tags": {
+      "amenity": "hospital",
+      "healthcare": "hospital",
+      "healthcare:speciality": "community"
+    }
+  },
+  {
+    "name": "Hospital Municipal de Davinopolis",
+    "address": "Avenida Castelo Branco, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": "65927-000",
+    "lat": -5.5270987,
+    "lng": -47.4025754,
+    "category": "health",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:16.086758+00:00",
+    "osm_tags": {
+      "addr:postcode": "65927-000",
+      "addr:street": "Avenida Castelo Branco",
+      "amenity": "hospital",
+      "emergency": "no",
+      "healthcare": "hospital",
+      "operator": "Municipal",
+      "operator:type": "public",
+      "wheelchair": "yes"
+    }
+  }
+]

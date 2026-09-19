@@ -1,0 +1,319 @@
+import 'package:flutter/material.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:provider/provider.dart';
+import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../providers/auth_provider.dart';
+import '../../providers/location_provider.dart';
+import '../../services/pharmacy_service.dart';
+import '../../theme/brand_theme.dart';
+
+/// Tela "Remédios / Farmácias": busca o remédio, clica e vê as
+/// farmácias de Imperatriz ordenadas por distância (haversine no backend).
+class PharmacyScreen extends StatefulWidget {
+  const PharmacyScreen({super.key});
+
+  @override
+  State<PharmacyScreen> createState() => _PharmacyScreenState();
+}
+
+class _PharmacyScreenState extends State<PharmacyScreen> {
+  final _searchCtrl = TextEditingController();
+  late final PharmacyService _service;
+  final LocationProvider _location = LocationProvider();
+
+  List<Medicine> _medicines = const [];
+  List<MedicineOffer> _offers = const [];
+  List<Pharmacy> _nearby = const [];
+  Medicine? _selected;
+  bool _loading = false;
+  double? _lat;
+  double? _lng;
+
+  @override
+  void initState() {
+    super.initState();
+    _service = PharmacyService(
+      tokenProvider: () => context.read<AuthProvider>().token,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => _init());
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _service.dispose();
+    super.dispose();
+  }
+
+  Future<void> _init() async {
+    try {
+      final pos = await _location.getCurrentPosition();
+      _lat = pos.latitude;
+      _lng = pos.longitude;
+    } catch (_) {
+      _lat = -5.5266;
+      _lng = -47.4777;
+    }
+    if (!mounted || _lat == null) return;
+    setState(() => _loading = true);
+    final nearby = await _service.nearby(lat: _lat!, lng: _lng!);
+    if (!mounted) return;
+    setState(() {
+      _nearby = nearby;
+      _loading = false;
+    });
+  }
+
+  Future<void> _search(String q) async {
+    if (q.trim().length < 2) {
+      setState(() => _medicines = const []);
+      return;
+    }
+    final results = await _service.searchMedicines(q);
+    if (!mounted) return;
+    setState(() => _medicines = results);
+  }
+
+  Future<void> _selectMedicine(Medicine med) async {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _selected = med;
+      _medicines = const [];
+      _searchCtrl.text = med.name;
+      _loading = true;
+    });
+    final offers = await _service.pharmaciesForMedicine(
+      medicineId: med.id,
+      lat: _lat ?? -5.5266,
+      lng: _lng ?? -47.4777,
+    );
+    if (!mounted) return;
+    setState(() {
+      _offers = offers;
+      _loading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: BrandColors.background,
+      appBar: AppBar(
+        title: const Text('Farmácias'),
+        backgroundColor: BrandColors.surface,
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+        children: [
+          TextField(
+            controller: _searchCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Buscar remédio',
+              hintText: 'Ex: dipirona, paracetamol...',
+              prefixIcon: Icon(Icons.medication_rounded),
+            ),
+            onChanged: _search,
+          ),
+          if (_medicines.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Card(
+              child: Column(
+                children: [
+                  for (final m in _medicines)
+                    ListTile(
+                      leading: const Icon(Icons.medication_outlined),
+                      title: Text(m.name),
+                      subtitle: Text(m.category),
+                      onTap: () => _selectMedicine(m),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          if (_loading) const Center(child: CircularProgressIndicator()),
+          if (!_loading && _selected != null) ...[
+            Text(
+              '${_selected!.name} — por distância',
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w900,
+                color: BrandColors.ink,
+              ),
+            ),
+            const SizedBox(height: 8),
+            for (final offer in _offers)
+              _pharmacyCard(offer.pharmacy, trailing: offer.priceLabel),
+          ],
+          if (!_loading && _selected == null) ...[
+            const Text(
+              'Farmácias próximas',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w900,
+                color: BrandColors.ink,
+              ),
+            ),
+            const SizedBox(height: 8),
+            for (final p in _nearby) _pharmacyCard(p),
+          ],
+        ],
+      ),
+    );
+  }
+
+  String? _whatsappPhone(Pharmacy pharmacy) {
+    var number = (pharmacy.phone ?? '').replaceAll(RegExp(r'\D'), '');
+    if (number.length == 10 || number.length == 11) number = '55$number';
+    return RegExp(r'^55\d{10,11}$').hasMatch(number) ? number : null;
+  }
+
+  Future<void> _orderOnWhatsApp(Pharmacy pharmacy) async {
+    final phone = _whatsappPhone(pharmacy);
+    if (phone == null) return;
+    final medicine = _selected;
+    final message = medicine == null
+        ? 'Olá! Gostaria de fazer um pedido na ${pharmacy.name}.'
+        : 'Olá! Gostaria de consultar o preço e a disponibilidade de '
+              '${medicine.name}${medicine.dosage == null ? '' : ' ${medicine.dosage}'}.';
+    try {
+      final opened = await launchUrl(
+        Uri.https('wa.me', '/$phone', {'text': message}),
+        mode: LaunchMode.externalApplication,
+      );
+      if (opened) return;
+    } catch (_) {
+      // Mostra a mesma orientação se o aplicativo não puder ser aberto.
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Não foi possível abrir o WhatsApp.')),
+    );
+  }
+
+  Widget _pharmacyLogo(Pharmacy pharmacy) {
+    final url = pharmacy.logoUrl;
+    if (url == null || url.isEmpty) return _fallbackIcon();
+    final isSvg =
+        Uri.tryParse(url)?.path.toLowerCase().endsWith('.svg') ?? false;
+    return Container(
+      width: 96,
+      height: 52,
+      padding: const EdgeInsets.all(6),
+      color: Colors.white,
+      child: isSvg
+          ? SvgPicture.network(
+              url,
+              semanticsLabel: 'Logotipo de ${pharmacy.name}',
+              placeholderBuilder: (_) => _fallbackIcon(),
+              errorBuilder: (_, _, _) => _fallbackIcon(),
+            )
+          : Image.network(
+              url,
+              fit: BoxFit.contain,
+              semanticLabel: 'Logotipo de ${pharmacy.name}',
+              errorBuilder: (_, _, _) => _fallbackIcon(),
+            ),
+    );
+  }
+
+  Widget _pharmacyCard(Pharmacy p, {String? trailing}) => Card(
+    margin: const EdgeInsets.only(bottom: 10),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (p.imageUrl != null && p.imageUrl!.isNotEmpty)
+          ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+            child: Image.network(
+              p.imageUrl!,
+              height: 140,
+              width: double.infinity,
+              fit: BoxFit.cover,
+              semanticLabel: 'Foto de ${p.name}',
+              errorBuilder: (_, _, _) => const SizedBox.shrink(),
+            ),
+          ),
+        ListTile(
+          leading: ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: _pharmacyLogo(p),
+          ),
+          title: Text(
+            p.name,
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+          subtitle: Text(
+            '${p.address}${p.neighborhood != null ? ' — ${p.neighborhood}' : ''}\n'
+            '${p.distanceLabel}${trailing != null ? '  •  $trailing' : ''}'
+            '${p.phone != null ? '\n📞 ${p.phone}' : ''}',
+          ),
+          isThreeLine: true,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        context.pop((pharmacy: p, category: 'carro')),
+                    icon: const Icon(Icons.directions_car_rounded),
+                    label: const Text('Ir de carro'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        context.pop((pharmacy: p, category: 'moto')),
+                    icon: const Icon(Icons.two_wheeler_rounded),
+                    label: const Text('Ir de moto'),
+                  ),
+                  IconButton(
+                    tooltip: _whatsappPhone(p) == null
+                        ? 'WhatsApp: contato não cadastrado'
+                        : 'Pedir pelo WhatsApp',
+                    onPressed: _whatsappPhone(p) == null
+                        ? null
+                        : () => _orderOnWhatsApp(p),
+                    style: IconButton.styleFrom(
+                      foregroundColor: const Color(0xFF128C7E),
+                      disabledForegroundColor: const Color(0xFF128C7E),
+                      minimumSize: const Size(48, 48),
+                    ),
+                    icon: const FaIcon(FontAwesomeIcons.whatsapp, size: 26),
+                  ),
+                ],
+              ),
+              if (_whatsappPhone(p) == null)
+                const Text(
+                  'Contato não cadastrado',
+                  textAlign: TextAlign.center,
+                ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _fallbackIcon() => Container(
+    width: 72,
+    height: 72,
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Icon(
+      Icons.local_pharmacy_rounded,
+      size: 40,
+      color: BrandColors.primary,
+    ),
+  );
+}

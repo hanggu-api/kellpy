@@ -1,0 +1,70 @@
+# CAD File Upload Configuration
+# Copy this file and customize for your environment
+
+database:
+  host: "your-database-host.example.com"
+  port: 5432
+  database: "cad_archive"
+  user: "cad_uploader"
+  password: "${DB_PASSWORD}"  # Use environment variable or secure vault
+  ssl_mode: "verify-full"  # require, verify-ca, verify-full
+  pool_min_size: 5
+  pool_max_size: 20
+  command_timeout: 60
+  connect_timeout: 30
+
+upload:
+  source_dir: "/data/cad_files"  # Override with --source-dir CLI arg
+  file_extensions:
+    - ".dwg"
+    - ".dxf"
+    - ".dgn"
+    - ".stp"
+    - ".step"
+    - ".iges"
+    - ".igs"
+    - ".sat"
+    - ".sab"
+    - ".prt"
+    - ".asm"
+    - ".sldprt"
+    - ".sldasm"
+    - ".ipt"
+    - ".iam"
+    - ".catpart"
+    - ".catproduct"
+    - ".3dm"
+    - ".model"
+    - ".skp"
+    - ".obj"
+    - ".stl"
+  batch_size: 50
+  max_retries: 3
+  retry_delay: 2.0
+  verify_checksum: true
+  compute_metadata: true
+  parallel_uploads: 4
+  chunk_size: 1048576  # 1MB
+
+# Optional: File filtering
+filters:
+  min_file_size: 1024  # bytes
+  max_file_size: 1073741824  # 1GB
+  exclude_patterns:
+    - "*/temp/*"
+    - "*/backup/*"
+    - "*~*"
+    - "*.tmp"
+    - "*.bak"
+
+# Optional: Metadata extraction settings
+metadata:
+  extract_dwg_version: true
+  extract_step_header: true
+  extract_custom_properties: false
+
+# Optional: Notification settings
+notifications:
+  on_complete: false
+  webhook_url: ""
+  email_recipients: []

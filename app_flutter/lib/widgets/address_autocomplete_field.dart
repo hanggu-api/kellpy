@@ -1,17 +1,19 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/maps_service.dart';
+import '../services/learning_service.dart';
+import '../theme/brand_theme.dart';
 
-/// Campo de destino com resultados integrados ao fluxo da tela.
-///
-/// A busca observa o controller para funcionar tambem quando um atalho
-/// preenche o campo programaticamente.
+/// Campo de busca inteligente — usa a IA do backend (Cloudflare AI) para
+/// entender intenções em linguagem natural e exibe seções dinâmicas por tipo.
 class AddressAutocompleteField extends StatefulWidget {
   final String label;
   final String? hint;
   final ValueChanged<PlaceLocation>? onPlaceSelected;
+  final VoidCallback? onSelectionStarted;
   final TextEditingController? controller;
   final Widget? suffixIcon;
   final String? Function(String?)? validator;
@@ -28,6 +30,7 @@ class AddressAutocompleteField extends StatefulWidget {
     required this.label,
     this.hint,
     this.onPlaceSelected,
+    this.onSelectionStarted,
     this.controller,
     this.suffixIcon,
     this.validator,
@@ -49,12 +52,28 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
   late final MapsService _maps;
   late final TextEditingController _textCtrl;
   late final FocusNode _focusNode;
+
   Timer? _debounce;
   int _querySeq = 0;
   bool _loading = false;
   bool _resolving = false;
+  bool _suppressSearchOnTextChange = false;
+  bool _selectionLocked = false;
+  String? _selectedText;
   String _lastQuery = '';
-  List<PlacePrediction> _options = const [];
+
+  // Resultados por tipo (classificados pelo backend via IA)
+  List<PlacePrediction> _options   = const []; // endereços (kind=address)
+  List<PlacePrediction> _places    = const []; // estabelecimentos (kind=place)
+  List<PlacePrediction> _products  = const []; // produtos/serviços (kind=product|service)
+
+  // Informações NLP vindas do backend
+  String? _nlpKind;
+  String? _nlpCategory;
+  bool   _nlpOpenNow    = false;
+  double _nlpConfidence = 0.0;
+  String? _nlpCorrectedQuery;
+  String? _nlpNotice;
 
   @override
   void initState() {
@@ -65,7 +84,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
     _textCtrl.addListener(_onControllerChanged);
     if (_textCtrl.text.trim().length >= 3) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _scheduleSearch(_textCtrl.text);
+        if (mounted) _scheduleAnalysis(_textCtrl.text);
       });
     }
   }
@@ -83,70 +102,260 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
 
   void _onControllerChanged() {
     widget.onChanged?.call(_textCtrl.text);
-    _scheduleSearch(_textCtrl.text);
+    if (_suppressSearchOnTextChange) return;
+    if (_selectionLocked) {
+      if (_textCtrl.text == _selectedText) return;
+      _selectionLocked = false;
+      _selectedText = null;
+    }
+    _scheduleAnalysis(_textCtrl.text);
   }
 
-  void _scheduleSearch(String query) {
+  void _scheduleAnalysis(String query) {
+    if (_selectionLocked) return;
     _debounce?.cancel();
+    _querySeq++;
     final normalized = query.trim().toLowerCase();
     if (normalized.length < 3) {
-      if (mounted && (_options.isNotEmpty || _loading)) {
+      if (mounted && (_options.isNotEmpty || _places.isNotEmpty || _products.isNotEmpty || _loading)) {
         setState(() {
-          _options = const [];
-          _loading = false;
+          _options  = const [];
+          _places   = const [];
+          _products = const [];
+          _nlpKind  = null;
+          _nlpCategory = null;
+          _loading  = false;
         });
       }
       return;
     }
-    if (normalized == _lastQuery && _options.isNotEmpty) return;
+
+    if (normalized == _lastQuery && (_options.isNotEmpty || _places.isNotEmpty || _products.isNotEmpty)) return;
+
     if (mounted) setState(() => _loading = true);
-    _debounce = Timer(const Duration(milliseconds: 250), () {
-      _search(query, normalized);
+    _debounce = Timer(const Duration(milliseconds: 350), () async {
+      final seq = ++_querySeq;
+      final currentText = _textCtrl.text;
+      if (!mounted || seq != _querySeq || _selectionLocked) return;
+      await _searchWithAI(currentText, normalized);
     });
   }
 
-  Future<void> _search(String query, String normalized) async {
+  /// Motor de busca: chama o backend que usa Cloudflare AI para interpretar a
+  /// intenção (sem detecção local de palavras-chave).
+  Future<void> _searchWithAI(String query, String normalized) async {
+    if (_selectionLocked) return;
     final seq = ++_querySeq;
+
     try {
-      final results = await _maps.searchPlaces(
+      final allResults = await _maps.searchPlaces(
         query,
         language: 'pt-BR',
         biasLat: widget.biasLat,
         biasLng: widget.biasLng,
-        radiusMeters: 50000,
+        radiusMeters: MapsService.defaultSearchRadiusMeters,
       );
-      if (!mounted || seq != _querySeq) return;
+      if (!mounted || seq != _querySeq || _selectionLocked) return;
+
+      // Classifica pelo campo `kind` retornado pelo backend
+      List<PlacePrediction> addresses = allResults
+          .where((p) => p.kind == PlacePredictionKind.address)
+          .take(5)
+          .toList(growable: false);
+      List<PlacePrediction> establishments = allResults
+          .where((p) => p.kind == PlacePredictionKind.place)
+          .take(6)
+          .toList(growable: false);
+      final prods = allResults
+          .where((p) =>
+              p.kind == PlacePredictionKind.product ||
+              p.kind == PlacePredictionKind.service)
+          .take(4)
+          .toList(growable: false);
+
+      // Fallback: se o backend enviou resultados mas a filtragem estrita por kind não separou nenhum,
+      // exibe os resultados na lista de estabelecimentos ou endereços para a tela nunca ficar em branco.
+      if (allResults.isNotEmpty && addresses.isEmpty && establishments.isEmpty && prods.isEmpty) {
+        establishments = allResults.take(6).toList(growable: false);
+      }
+
+      final nlp = _maps.lastNlp;
       setState(() {
-        _lastQuery = normalized;
-        _options = results.take(5).toList(growable: false);
-        _loading = false;
+        _lastQuery    = normalized;
+        _options      = addresses;
+        _places       = establishments;
+        _products     = prods;
+        _nlpKind      = nlp?['kind']           as String?;
+        _nlpCategory  = nlp?['category']       as String?;
+        _nlpOpenNow   = nlp?['openNow']  as bool?   ?? false;
+        _nlpConfidence= (nlp?['confidence'] as num?)?.toDouble() ?? 0.0;
+        _nlpCorrectedQuery = nlp?['correctedQuery'] as String?;
+        _nlpNotice    = nlp?['notice']          as String?;
+        _loading      = false;
       });
     } catch (_) {
-      if (!mounted || seq != _querySeq) return;
+      if (!mounted || seq != _querySeq || _selectionLocked) return;
       setState(() {
-        _options = const [];
-        _loading = false;
+        _options  = const [];
+        _places   = const [];
+        _products = const [];
+        _loading  = false;
       });
     }
   }
 
+
   Future<void> _onSelected(PlacePrediction prediction) async {
+    _debounce?.cancel();
+    _querySeq++;
+    _selectionLocked = true;
+    _selectedText = prediction.description;
     _focusNode.unfocus();
-    setState(() {
-      _resolving = true;
-      _options = const [];
-    });
-    final details = await _maps.getPlaceDetails(prediction.placeId);
+    if (mounted) {
+      setState(() {
+        _options  = const [];
+        _places   = const [];
+        _products = const [];
+        _loading  = false;
+        _resolving = true;
+      });
+    }
+
+    // Coordenadas já embutidas? Resolve localmente sem chamada extra
+    final inline = prediction.location;
+    if (inline != null) {
+      _maps.endSearchSession();
+      final selectedText = inline.formattedAddress ?? prediction.description;
+      _selectedText = selectedText;
+      setState(() { _loading = false; _resolving = false; });
+      _suppressSearchOnTextChange = true;
+      _textCtrl.value = TextEditingValue(
+        text: selectedText,
+        selection: TextSelection.collapsed(offset: selectedText.length),
+      );
+      _suppressSearchOnTextChange = false;
+      LearningService.instance.registerSelection(
+        query: _lastQuery.isNotEmpty ? _lastQuery : _textCtrl.text,
+        intent: _nlpCategory ?? '',
+        label: inline.formattedAddress ?? prediction.description,
+        tokenProvider: widget.tokenProvider,
+      );
+      widget.onSelectionStarted?.call();
+      widget.onPlaceSelected?.call(inline);
+      return;
+    }
+
+    setState(() { _resolving = true; _options = const []; });
+    final sessionToken = prediction.meta?['sessionToken'] as String?;
+    final details = await _maps.getPlaceDetails(prediction.placeId, sessionToken: sessionToken);
     if (!mounted) return;
     setState(() => _resolving = false);
     if (details != null) {
-      _textCtrl.text = details.formattedAddress ?? prediction.description;
+      final selectedText = details.formattedAddress ?? prediction.description;
+      _selectedText = selectedText;
+      _suppressSearchOnTextChange = true;
+      _textCtrl.value = TextEditingValue(
+        text: selectedText,
+        selection: TextSelection.collapsed(offset: selectedText.length),
+      );
+      _suppressSearchOnTextChange = false;
+      if (sessionToken == null) {
+        LearningService.instance.registerSelection(
+          query: _lastQuery.isNotEmpty ? _lastQuery : _textCtrl.text,
+          intent: _nlpCategory ?? '',
+          label: details.formattedAddress ?? prediction.description,
+          tokenProvider: widget.tokenProvider,
+        );
+      }
+      widget.onSelectionStarted?.call();
       widget.onPlaceSelected?.call(details);
     }
   }
 
+  /// Ao selecionar estabelecimento/produto: mostra bottom sheet se houver
+  /// ações disponíveis; senão preenche o destino direto.
+  void _onPlaceOrProductSelected(PlacePrediction place) {
+    final lat = (place.meta?['lat'] as num?)?.toDouble();
+    final lng = (place.meta?['lng'] as num?)?.toDouble();
+    if (lat == null || lng == null) return;
+
+    if (place.actions.hasAnyAction) {
+      _focusNode.unfocus();
+      showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (_) => _PlaceActionsSheet(
+          place: place,
+          onRideHere: () {
+            Navigator.pop(context);
+            _selectAsDestination(place, lat, lng);
+          },
+        ),
+      );
+    } else {
+      _selectAsDestination(place, lat, lng);
+    }
+  }
+
+  void _selectAsDestination(PlacePrediction place, double lat, double lng) {
+    final name = place.mainText ?? '';
+    final address = place.description;
+    final formatted = name.isEmpty ? address : '$name, $address';
+    _selectionLocked = true;
+    _selectedText = formatted;
+    _suppressSearchOnTextChange = true;
+    _textCtrl.value = TextEditingValue(
+      text: name.isNotEmpty ? name : address,
+      selection: TextSelection.collapsed(offset: (name.isNotEmpty ? name : address).length),
+    );
+    _suppressSearchOnTextChange = false;
+    setState(() {
+      _places   = const [];
+      _products = const [];
+      _options  = const [];
+    });
+    LearningService.instance.registerSelection(
+      query: _lastQuery,
+      intent: _nlpCategory ?? '',
+      label: formatted,
+      tokenProvider: widget.tokenProvider,
+    );
+    widget.onSelectionStarted?.call();
+    widget.onPlaceSelected?.call(PlaceLocation(lat: lat, lng: lng, formattedAddress: formatted));
+  }
+
+  String _categoryToLabel(String cat) => switch (cat.toLowerCase()) {
+    'dentist'      => 'DENTISTAS PRÓXIMOS',
+    'hospital'     => 'HOSPITAIS E PRONTO-SOCORROS',
+    'doctor'       => 'MÉDICOS E CLÍNICAS',
+    'pharmacy'     => 'FARMÁCIAS',
+    'restaurant'   => 'RESTAURANTES',
+    'food'         => 'RESTAURANTES E LANCHONETES',
+    'pet_store'    => 'PET SHOPS',
+    'beauty_salon' => 'SALÕES DE BELEZA',
+    'gym'          => 'ACADEMIAS',
+    'supermarket'  => 'SUPERMERCADOS',
+    'school'       => 'ESCOLAS E CURSOS',
+    'bank'         => 'BANCOS E CAIXAS',
+    _              => 'ESTABELECIMENTOS PRÓXIMOS',
+  };
+
   @override
   Widget build(BuildContext context) {
+    final prefixIconData = switch (_nlpKind) {
+      'place'   => Icons.storefront_rounded,
+      'product' => Icons.shopping_bag_rounded,
+      'service' => Icons.handyman_rounded,
+      _         => Icons.place_outlined,
+    };
+    final prefixIconColor = switch (_nlpKind) {
+      'place'   => const Color(0xFF1565C0),
+      'product' => const Color(0xFFE65100),
+      'service' => const Color(0xFF4A148C),
+      _         => BrandColors.primary,
+    };
+
     final field = TextField(
       controller: _textCtrl,
       focusNode: _focusNode,
@@ -154,8 +363,8 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
       decoration: InputDecoration(
         labelText: widget.label,
         floatingLabelBehavior: FloatingLabelBehavior.always,
-        hintText: widget.hint,
-        prefixIcon: const Icon(Icons.place_outlined),
+        hintText: widget.hint ?? 'O que deseja ou para onde vai?',
+        prefixIcon: Icon(prefixIconData, color: prefixIconColor),
         suffixIcon: _resolving || _loading
             ? const SizedBox(
                 width: 20,
@@ -169,7 +378,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
       ),
       onTap: () {
         widget.onTap?.call();
-        _scheduleSearch(_textCtrl.text);
+        _scheduleAnalysis(_textCtrl.text);
       },
     );
 
@@ -177,11 +386,78 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         field,
-        if (_options.isNotEmpty)
+
+        // ── Chip de IA: mostra intenção detectada pelo Cloudflare AI ──
+        if (_nlpKind != null && _nlpKind != 'address' &&
+            _nlpCategory != null && _nlpCategory!.isNotEmpty && !_loading) ...[
+          const SizedBox(height: 8),
+          _AiIntentChip(
+            kind: _nlpKind!,
+            category: _nlpCategory!,
+            openNow: _nlpOpenNow,
+            confidence: _nlpConfidence,
+            correctedQuery: _nlpCorrectedQuery,
+          ),
+        ],
+
+        // Aviso quando IA não está disponível
+        if (_nlpNotice != null && _nlpNotice!.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(_nlpNotice!,
+                style: const TextStyle(fontSize: 12, color: Colors.orange)),
+          ),
+        ],
+
+        // ── Seção: Estabelecimentos (kind=place) ──
+        if (_places.isNotEmpty) ...[
+          _SectionHeader(
+            icon: Icons.storefront_rounded,
+            label: _nlpCategory != null && _nlpCategory!.isNotEmpty
+                ? _categoryToLabel(_nlpCategory!)
+                : 'ESTABELECIMENTOS PRÓXIMOS',
+            color: const Color(0xFF1565C0),
+          ),
+          _ResultList(
+            items: _places,
+            borderColor: const Color(0xFFBBDEFB),
+            onTap: _onPlaceOrProductSelected,
+          ),
+          const SizedBox(height: 8),
+        ],
+
+        // ── Seção: Produtos e Serviços (kind=product|service) ──
+        if (_products.isNotEmpty) ...[
+          _SectionHeader(
+            icon: Icons.shopping_bag_outlined,
+            label: 'PRODUTOS E SERVIÇOS',
+            color: const Color(0xFFE65100),
+          ),
+          _ResultList(
+            items: _products,
+            borderColor: const Color(0xFFFFCCBC),
+            onTap: _onPlaceOrProductSelected,
+          ),
+          const SizedBox(height: 8),
+        ],
+
+        // ── Seção: Endereços (kind=address) ──
+        if (_options.isNotEmpty) ...[
+          const Padding(
+            padding: EdgeInsets.fromLTRB(4, 14, 4, 6),
+            child: Text(
+              'DESTINOS SUGERIDOS',
+              style: TextStyle(
+                fontSize: 11, fontWeight: FontWeight.w800,
+                letterSpacing: 1.0, color: BrandColors.muted,
+              ),
+            ),
+          ),
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 430),
             child: ListView.builder(
-              padding: const EdgeInsets.only(top: 8),
+              padding: EdgeInsets.zero,
               shrinkWrap: true,
               itemCount: _options.length + 1,
               itemBuilder: (context, index) {
@@ -207,8 +483,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
+                                  fontSize: 14, fontWeight: FontWeight.w700,
                                   color: Color(0xFF20232B),
                                 ),
                               ),
@@ -218,23 +493,16 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 12,
-                                    height: 1.35,
-                                    color: Colors.blueGrey,
+                                    fontSize: 12, height: 1.35, color: Colors.blueGrey,
                                   ),
                                 ),
-                              const SizedBox(height: 4),
+                              const SizedBox(height: 6),
                               Row(
                                 children: [
                                   if (option.metaLabel.isNotEmpty)
                                     Expanded(
-                                      child: Text(
-                                        option.metaLabel,
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          color: Colors.blueGrey,
-                                        ),
-                                      ),
+                                      child: Text(option.metaLabel,
+                                          style: const TextStyle(fontSize: 11, color: Colors.blueGrey)),
                                     ),
                                   _VehicleFare(
                                     icon: Icons.directions_car_filled_rounded,
@@ -258,22 +526,21 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
                 );
               },
             ),
-          )
-        else if (_loading)
+          ),
+        ] else if (_loading)
           const Padding(
             padding: EdgeInsets.all(20),
             child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
           )
-        else if (_textCtrl.text.trim().length >= 3)
+        else if (_textCtrl.text.trim().length >= 3 &&
+            _places.isEmpty && _products.isEmpty)
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Padding(
                 padding: EdgeInsets.fromLTRB(4, 18, 4, 10),
-                child: Text(
-                  'Nenhum lugar encontrado nesta regiao.',
-                  style: TextStyle(fontSize: 13, color: Colors.blueGrey),
-                ),
+                child: Text('Nenhum lugar encontrado nesta região.',
+                    style: TextStyle(fontSize: 13, color: Colors.blueGrey)),
               ),
               _LocateOnMap(onTap: widget.onLocateOnMap),
             ],
@@ -291,10 +558,8 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
           if (state.hasError)
             Padding(
               padding: const EdgeInsets.only(top: 4, left: 12),
-              child: Text(
-                state.errorText!,
-                style: const TextStyle(color: Colors.red, fontSize: 12),
-              ),
+              child: Text(state.errorText!,
+                  style: const TextStyle(color: Colors.red, fontSize: 12)),
             ),
         ],
       ),
@@ -302,9 +567,358 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Widgets auxiliares
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Chip que exibe a intenção reconhecida pela IA do backend.
+class _AiIntentChip extends StatelessWidget {
+  final String kind;
+  final String category;
+  final bool openNow;
+  final double confidence;
+  final String? correctedQuery;
+
+  const _AiIntentChip({
+    required this.kind,
+    required this.category,
+    required this.openNow,
+    required this.confidence,
+    this.correctedQuery,
+  });
+
+  IconData get _icon => switch (kind) {
+    'place'   => Icons.storefront_rounded,
+    'product' => Icons.shopping_bag_rounded,
+    'service' => Icons.handyman_rounded,
+    _         => Icons.auto_awesome,
+  };
+
+  Color get _color => switch (kind) {
+    'place'   => const Color(0xFF1565C0),
+    'product' => const Color(0xFFE65100),
+    'service' => const Color(0xFF4A148C),
+    _         => const Color(0xFF6A4DE8),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final label = correctedQuery != null && correctedQuery!.isNotEmpty
+        ? 'IA: $correctedQuery'
+        : 'IA: $category';
+    return Row(
+      children: [
+        Chip(
+          avatar: Icon(_icon, size: 16, color: Colors.white),
+          label: Text(label,
+              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+          backgroundColor: _color,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        if (openNow) ...[
+          const SizedBox(width: 8),
+          const Chip(
+            avatar: Icon(Icons.check_circle, size: 14, color: Color(0xFF2E7D32)),
+            label: Text('Abertos agora',
+                style: TextStyle(color: Color(0xFF2E7D32), fontSize: 11, fontWeight: FontWeight.w700)),
+            backgroundColor: Color(0xFFE8F5E9),
+            padding: EdgeInsets.symmetric(horizontal: 4),
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Cabeçalho de seção reutilizável.
+class _SectionHeader extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  const _SectionHeader({required this.icon, required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
+    child: Row(
+      children: [
+        Icon(icon, size: 14, color: color),
+        const SizedBox(width: 6),
+        Text(label,
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: color, letterSpacing: .6)),
+      ],
+    ),
+  );
+}
+
+/// Lista de resultados com card reutilizável (place e product).
+class _ResultList extends StatelessWidget {
+  final List<PlacePrediction> items;
+  final Color borderColor;
+  final void Function(PlacePrediction) onTap;
+
+  const _ResultList({required this.items, required this.borderColor, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(14),
+    child: Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: borderColor),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: ListView.separated(
+        padding: EdgeInsets.zero,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        itemCount: items.length,
+        separatorBuilder: (_, __) => const Divider(height: 1, indent: 56),
+        itemBuilder: (context, i) => _PlaceCard(place: items[i], onTap: () => onTap(items[i])),
+      ),
+    ),
+  );
+}
+
+/// Card individual de estabelecimento ou produto com status aberto/fechado.
+class _PlaceCard extends StatelessWidget {
+  final PlacePrediction place;
+  final VoidCallback onTap;
+
+  const _PlaceCard({required this.place, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    onTap: onTap,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(
+            radius: 20,
+            backgroundColor: const Color(0xFFF4F0FF),
+            child: _PlaceIcon(types: place.types),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  place.mainText ?? place.description,
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Color(0xFF1A1A2E)),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  place.secondaryText ?? place.description,
+                  style: TextStyle(fontSize: 13, color: BrandColors.muted),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (place.distanceLabel.isNotEmpty || place.openStatusLabel != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Row(
+                      children: [
+                        if (place.distanceLabel.isNotEmpty) ...[
+                          Icon(Icons.near_me, size: 12, color: BrandColors.muted.withValues(alpha: 0.7)),
+                          const SizedBox(width: 3),
+                          Text(
+                            place.distanceLabel,
+                            style: TextStyle(fontSize: 12, color: BrandColors.muted.withValues(alpha: 0.7)),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        if (place.openStatusLabel != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: place.openNow == true
+                                  ? const Color(0xFFE8F5E9)
+                                  : const Color(0xFFFFEBEE),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              place.openStatusLabel!,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: place.openNow == true
+                                    ? const Color(0xFF2E7D32)
+                                    : const Color(0xFFC62828),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          // Ícone de ação disponível
+          if (place.actions.hasAnyAction)
+            const Padding(
+              padding: EdgeInsets.only(left: 8),
+              child: Icon(Icons.chevron_right, color: Colors.blueGrey, size: 20),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Bottom sheet com ações contextuais ao selecionar estabelecimento/produto.
+class _PlaceActionsSheet extends StatelessWidget {
+  final PlacePrediction place;
+  final VoidCallback onRideHere;
+
+  const _PlaceActionsSheet({required this.place, required this.onRideHere});
+
+  @override
+  Widget build(BuildContext context) {
+    final name = place.mainText ?? place.description;
+    final address = place.secondaryText ?? '';
+    final actions = place.actions;
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Handle
+          Center(
+            child: Container(
+              width: 40, height: 4,
+              decoration: BoxDecoration(
+                color: Colors.grey.shade300,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+          Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFF1A1A2E))),
+          if (address.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(address, style: const TextStyle(fontSize: 13, color: Colors.blueGrey)),
+          ],
+          if (place.openStatusLabel != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: place.openNow == true ? const Color(0xFFE8F5E9) : const Color(0xFFFFEBEE),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                place.openStatusLabel!,
+                style: TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w700,
+                  color: place.openNow == true ? const Color(0xFF2E7D32) : const Color(0xFFC62828),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 24),
+          const Divider(height: 1),
+          const SizedBox(height: 16),
+
+          // Ação: Pedir corrida
+          if (actions.rideHere)
+            _ActionButton(
+              icon: Icons.directions_car_rounded,
+              label: 'Pedir corrida até aqui',
+              color: BrandColors.primary,
+              onTap: onRideHere,
+            ),
+
+          // Ação: WhatsApp
+          if (actions.whatsapp != null)
+            _ActionButton(
+              icon: Icons.message_rounded,
+              label: 'Abrir WhatsApp',
+              color: const Color(0xFF25D366),
+              onTap: () => launchUrl(Uri.parse(actions.whatsapp!)),
+            ),
+
+          // Ação: Ligar
+          if (actions.phone != null)
+            _ActionButton(
+              icon: Icons.phone_rounded,
+              label: 'Ligar: ${actions.phone}',
+              color: const Color(0xFF1565C0),
+              onTap: () => launchUrl(Uri.parse('tel:${actions.phone}')),
+            ),
+
+          // Ação: Pedido online
+          if (actions.orderUrl != null)
+            _ActionButton(
+              icon: Icons.shopping_cart_rounded,
+              label: 'Fazer pedido online',
+              color: const Color(0xFFE65100),
+              onTap: () => launchUrl(Uri.parse(actions.orderUrl!)),
+            ),
+
+          // Ação: Site
+          if (actions.websiteUrl != null)
+            _ActionButton(
+              icon: Icons.language_rounded,
+              label: 'Ver site',
+              color: Colors.blueGrey,
+              onTap: () => launchUrl(Uri.parse(actions.websiteUrl!)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ActionButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _ActionButton({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(14),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 20,
+            backgroundColor: color.withValues(alpha: 0.12),
+            child: Icon(icon, color: color, size: 22),
+          ),
+          const SizedBox(width: 16),
+          Text(label, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: color)),
+        ],
+      ),
+    ),
+  );
+}
+
 class _LocateOnMap extends StatelessWidget {
   final VoidCallback? onTap;
-
   const _LocateOnMap({this.onTap});
 
   @override
@@ -317,16 +931,12 @@ class _LocateOnMap extends StatelessWidget {
           CircleAvatar(
             radius: 20,
             backgroundColor: Color(0xFFEAF0FF),
-            child: Icon(Icons.map_rounded, color: Color(0xFF1455D9)),
+            child: Icon(Icons.map_rounded, color: Color(0xFF8F00FF)),
           ),
           SizedBox(width: 12),
           Text(
             'Localizar no mapa',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF1455D9),
-            ),
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Color(0xFF8F00FF)),
           ),
         ],
       ),
@@ -336,7 +946,6 @@ class _LocateOnMap extends StatelessWidget {
 
 class _PlaceIcon extends StatelessWidget {
   final List<String> types;
-
   const _PlaceIcon({required this.types});
 
   @override
@@ -345,27 +954,31 @@ class _PlaceIcon extends StatelessWidget {
     final icon = type.contains('restaurant') || type.contains('food')
         ? Icons.restaurant_rounded
         : type.contains('pharmacy')
-        ? Icons.local_pharmacy_rounded
-        : type.contains('hospital') || type.contains('doctor')
-        ? Icons.local_hospital_rounded
-        : type.contains('supermarket') || type.contains('grocery')
-        ? Icons.shopping_cart_rounded
-        : type.contains('bank')
-        ? Icons.account_balance_rounded
-        : type.contains('school')
-        ? Icons.school_rounded
-        : type.contains('gas_station')
-        ? Icons.local_gas_station_rounded
-        : type.contains('route') || type.contains('street_address')
-        ? Icons.route_rounded
-        : type.contains('establishment') || type.contains('point_of_interest')
-        ? Icons.storefront_rounded
-        : Icons.place_outlined;
-    return CircleAvatar(
-      radius: 20,
-      backgroundColor: const Color(0xFFEAF0FF),
-      child: Icon(icon, size: 21, color: const Color(0xFF1455D9)),
-    );
+            ? Icons.local_pharmacy_rounded
+            : type.contains('hospital') || type.contains('doctor')
+                ? Icons.local_hospital_rounded
+                : type.contains('dentist')
+                    ? Icons.medical_services_rounded
+                    : type.contains('pet')
+                        ? Icons.pets_rounded
+                        : type.contains('supermarket') || type.contains('grocery')
+                            ? Icons.shopping_cart_rounded
+                            : type.contains('bank')
+                                ? Icons.account_balance_rounded
+                                : type.contains('school')
+                                    ? Icons.school_rounded
+                                    : type.contains('gas_station')
+                                        ? Icons.local_gas_station_rounded
+                                        : type.contains('beauty') || type.contains('hair')
+                                            ? Icons.face_retouching_natural_rounded
+                                            : type.contains('gym') || type.contains('sports')
+                                                ? Icons.fitness_center_rounded
+                                                : type.contains('route') || type.contains('street_address')
+                                                    ? Icons.route_rounded
+                                                    : type.contains('establishment') || type.contains('point_of_interest')
+                                                        ? Icons.storefront_rounded
+                                                        : Icons.place_outlined;
+    return Icon(icon, size: 21, color: BrandColors.primary);
   }
 }
 
@@ -374,26 +987,22 @@ class _VehicleFare extends StatelessWidget {
   final String label;
   final Color color;
 
-  const _VehicleFare({
-    required this.icon,
-    required this.label,
-    required this.color,
-  });
+  const _VehicleFare({required this.icon, required this.label, required this.color});
 
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(icon, size: 15, color: color),
-      const SizedBox(width: 3),
-      Text(
-        label,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w800,
-          color: color,
-        ),
-      ),
-    ],
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.10),
+      borderRadius: BorderRadius.circular(8),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 19, color: color),
+        const SizedBox(width: 5),
+        Text(label, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, color: color)),
+      ],
+    ),
   );
 }

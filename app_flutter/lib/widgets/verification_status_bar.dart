@@ -56,13 +56,15 @@ class _VerificationStatusBarState extends State<VerificationStatusBar> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading || _status == null) return SizedBox.shrink();
+    final auth = context.read<AuthProvider>();
+    if (!auth.isProvider) return const SizedBox.shrink(); // Cliente não precisa de verificação
+    if (_loading || _status == null) return const SizedBox.shrink();
     final status = _status!;
     final Color color;
     final String text;
     final IconData icon;
     if (status.isApproved) {
-      return SizedBox.shrink(); // aprobado: no ocupa espacio
+      return const SizedBox.shrink(); // aprovado: não ocupa espaço
     } else if (status.isPending || status.status == null) {
       color = BrandColors.primary;
       icon = Icons.verified_user_rounded;

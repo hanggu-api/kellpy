@@ -2,12 +2,22 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
+    // START: FlutterFire Configuration
+    id("com.google.gms.google-services")
+    // END: FlutterFire Configuration
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// NOTE: mapas sao OpenStreetMap via flutter_map (custo zero, sem chave).
-// Nenhuma chave de mapas e lida aqui; key.properties serve so a assinatura release.
+// Mapbox: lemos o token PÚBLICO (pk.*) para injetar no AndroidManifest
+// e o token SECRETO (sk.*, DOWNLOADS:READ) segue só no ambiente local
+// (gradle.properties / variável de ambiente) — nunca versionado.
+// Prioridade: -P MAPBOX_PUBLIC_TOKEN > gradle.properties > env.
+val mapboxPublicToken: String = (project.findProperty("MAPBOX_PUBLIC_TOKEN") as String?)
+    ?: (project.findProperty("MAPBOX_ACCESS_TOKEN") as String?)
+    ?: System.getenv("MAPBOX_PUBLIC_TOKEN")
+    ?: ""
+val mapboxDownloadsToken: String = (project.findProperty("MAPBOX_DOWNLOADS_TOKEN") as String?) ?: ""
 
 val signingProperties = Properties().apply {
     val signingPropertiesFile = rootProject.file("key.properties")
@@ -28,13 +38,15 @@ android {
 
     defaultConfig {
         applicationId = "com.velodireto.app"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
+        // Mapbox SDK requires minSdk 21+
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        // Sem placeholder de mapas: tiles OSM via flutter_map (sem chave).
+        // Token Mapbox PÚBLICO (pk.*) injetado no AndroidManifest via placeholder.
+        // NUNCA confundir com o token secreto de download (sk.*).
+        manifestPlaceholders["MAPBOX_PUBLIC_TOKEN"] = mapboxPublicToken
+        manifestPlaceholders["MAPBOX_ACCESS_TOKEN"] = mapboxPublicToken
     }
 
     buildTypes {

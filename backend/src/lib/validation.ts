@@ -19,6 +19,7 @@ export const updateMeSchema = z.object({
   name: z.string().min(2).max(120).optional(),
   email: z.string().email().optional().or(z.literal('')),
   phone: z.string().min(8).max(20).optional(),
+  fcmToken: z.string().optional(),
 });
 
 export const becomeProviderSchema = z.object({

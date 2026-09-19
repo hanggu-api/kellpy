@@ -19,7 +19,8 @@ void main() {
       ),
     );
 
-    expect(find.text('VeloDireto • autonomia • taxa zero'), findsOneWidget);
+    // Tela redesenhada: o slogan antigo saiu; o título atual é "Entrar no App".
+    expect(find.text('Entrar no App'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(2));
     expect(find.text('Entrar'), findsOneWidget);
   });

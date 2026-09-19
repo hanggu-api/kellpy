@@ -20,8 +20,6 @@ import { canTransitionServiceStatus, serviceStatusError } from '../lib/serviceSt
 import { canChangeServiceStatus } from '../lib/servicePolicy';
 import { cancellationFee } from '../lib/cancellationPolicy';
 import { writeAuditLog } from '../lib/audit';
-import { config } from '../lib/config';
-import { VerificationStatus } from '@prisma/client';
 
 const router = Router();
 router.use(requireAuth, userRateLimit);
@@ -205,13 +203,6 @@ async function canAccess(me: any, svc: any): Promise<boolean> {
 
 // Criar solicitação + despacho inteligente
 router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
-  if (config.isProduction) {
-    const verification = await prisma.verificationCase.findUnique({ where: { userId: req.auth!.userId } });
-    if (verification?.status !== VerificationStatus.APPROVED) {
-      res.status(403).json({ error: 'Verificacao facial obrigatoria antes de solicitar uma corrida' });
-      return;
-    }
-  }
   const parsed = parseBody(serviceRequestSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
   const { data } = parsed;

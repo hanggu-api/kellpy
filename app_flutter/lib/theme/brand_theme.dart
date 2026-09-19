@@ -1,16 +1,16 @@
 import 'package:flutter/material.dart';
 
 abstract final class BrandColors {
-  static const background = Color(0xFFF8F9FF);
-  static const surfaceLow = Color(0xFFEFF4FF);
+  static const background = Color(0xFFF4F5F9);
+  static const surfaceLow = Color(0xFFE9E9EE);
   static const surface = Color(0xFFFFFFFF);
-  static const surfaceHigh = Color(0xFFDCE9FF);
-  static const ink = Color(0xFF0B1C30);
-  static const muted = Color(0xFF434655);
-  static const primary = Color(0xFF004AC6);
-  static const primaryContainer = Color(0xFF2563EB);
-  static const secondary = Color(0xFF712AE2);
-  static const accent = Color(0xFFF59E0B);
+  static const surfaceHigh = Color(0xFFD6D6DE);
+  static const ink = Color(0xFF111119);
+  static const muted = Color(0xFF65657B);
+  static const primary = Color(0xFF8F00FF); // Roxo elétrico VeloDireto
+  static const primaryContainer = Color(0xFF6C00C7);
+  static const secondary = Color(0xFF111119); // Preto / Ink elegante
+  static const accent = Color(0xFF00D1FF);
 }
 
 ThemeData buildBrandTheme() {
@@ -18,6 +18,7 @@ ThemeData buildBrandTheme() {
     seedColor: BrandColors.primary,
     brightness: Brightness.light,
     primary: BrandColors.primary,
+    onPrimary: Colors.white,
     secondary: BrandColors.secondary,
     surface: BrandColors.background,
   );
@@ -40,19 +41,19 @@ ThemeData buildBrandTheme() {
         color: BrandColors.muted,
         fontWeight: FontWeight.w600,
       ),
-      hintStyle: const TextStyle(color: Color(0xFF7B8190)),
-      prefixIconColor: BrandColors.muted,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      hintStyle: const TextStyle(color: Color(0xFF9E9EA0)),
+      prefixIconColor: BrandColors.primary,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(16),
         borderSide: BorderSide.none,
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(16),
         borderSide: const BorderSide(color: BrandColors.surfaceHigh),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(16),
         borderSide: const BorderSide(color: BrandColors.primary, width: 2),
       ),
     ),
@@ -60,19 +61,22 @@ ThemeData buildBrandTheme() {
       style: FilledButton.styleFrom(
         backgroundColor: BrandColors.primary,
         foregroundColor: Colors.white,
-        minimumSize: const Size.fromHeight(54),
+        minimumSize: const Size.fromHeight(56),
+        elevation: 3,
+        shadowColor: const Color(0x338F00FF),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        textStyle: const TextStyle(fontWeight: FontWeight.w800),
+        textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
       ),
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
         backgroundColor: BrandColors.primary,
         foregroundColor: Colors.white,
-        minimumSize: const Size.fromHeight(54),
-        elevation: 0,
+        minimumSize: const Size.fromHeight(56),
+        elevation: 3,
+        shadowColor: const Color(0x338F00FF),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        textStyle: const TextStyle(fontWeight: FontWeight.w800),
+        textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
       ),
     ),
   );
@@ -85,7 +89,7 @@ class BrandMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final size = compact ? 38.0 : 52.0;
+    final size = compact ? 42.0 : 56.0;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -93,24 +97,24 @@ class BrandMark extends StatelessWidget {
           width: size,
           height: size,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(compact ? 13 : 16),
+            borderRadius: BorderRadius.circular(compact ? 14 : 20),
             gradient: const LinearGradient(
-              colors: [BrandColors.primaryContainer, BrandColors.secondary],
+              colors: [BrandColors.primary, BrandColors.primaryContainer],
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
             ),
             boxShadow: const [
               BoxShadow(
-                color: Color(0x332563EB),
+                color: Color(0x338F00FF),
                 blurRadius: 16,
-                offset: Offset(0, 7),
+                offset: Offset(0, 6),
               ),
             ],
           ),
           child: Icon(
-            Icons.all_inclusive_rounded,
+            Icons.directions_car_filled_rounded,
             color: Colors.white,
-            size: compact ? 24 : 32,
+            size: compact ? 26 : 34,
           ),
         ),
         if (!compact) ...[
@@ -119,15 +123,18 @@ class BrandMark extends StatelessWidget {
             TextSpan(
               text: 'Velo',
               style: TextStyle(
-                color: BrandColors.ink,
-                fontSize: 23,
-                fontWeight: FontWeight.w800,
+                color: BrandColors.primary,
+                fontSize: 30,
+                fontWeight: FontWeight.w900,
                 letterSpacing: -0.8,
               ),
               children: [
                 TextSpan(
                   text: 'Direto',
-                  style: TextStyle(color: BrandColors.primaryContainer),
+                  style: TextStyle(
+                    color: BrandColors.secondary,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
               ],
             ),
@@ -150,21 +157,25 @@ class SoftCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: BrandColors.surface.withValues(alpha: 0.92),
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.9)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x140B1C30),
-            blurRadius: 26,
-            offset: Offset(0, 12),
-          ),
-        ],
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          color: BrandColors.surface.withValues(alpha: 0.92),
+          borderRadius: BorderRadius.circular(28),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.9)),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x140B1C30),
+              blurRadius: 26,
+              offset: Offset(0, 12),
+            ),
+          ],
+        ),
+        child: child,
       ),
-      child: child,
     );
   }
+
 }

@@ -12,12 +12,15 @@ import '../../providers/location_provider.dart';
 import '../../providers/service_provider.dart';
 import '../../models/service_model.dart';
 import '../../services/maps_service.dart';
+import '../../services/pharmacy_service.dart';
 import '../../services/fare_calculator.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/address_autocomplete_field.dart';
-import '../../widgets/account_deletion_button.dart';
 import '../../widgets/osm_map.dart';
 import '../../widgets/verification_status_bar.dart';
+import '../../widgets/ride_category_selector.dart';
+import '../../widgets/pix_payment_dialog.dart';
+
 
 class ClientHomeScreen extends StatefulWidget {
   const ClientHomeScreen({super.key});
@@ -28,7 +31,9 @@ class ClientHomeScreen extends StatefulWidget {
 
 class _ClientHomeScreenState extends State<ClientHomeScreen> {
   final _titleCtrl = TextEditingController(text: 'Corrida VeloDireto');
-  final _categoryCtrl = TextEditingController(text: 'carro');
+
+  /// Fica vazia até o cliente escolher Carro ou Moto nos cards.
+  final _categoryCtrl = TextEditingController();
   final _originCtrl = TextEditingController();
   final _destCtrl = TextEditingController();
   final _priceCtrl = TextEditingController();
@@ -48,7 +53,10 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   LatLng? _currentLatLng;
   final MapController _mapController = MapController();
   FareEstimate? _fareEstimate;
-  int _selectedRide = 0;
+
+  /// Categoria escolhida nos cards (0 = carro, 1 = moto). Começa nula para que
+  /// nenhum card venha selecionado e o botão só libere depois da escolha.
+  int? _selectedRide;
   bool _destinationSearchOpen = false;
   bool _pickingDestinationOnMap = false;
   int _routeAnimationSeq = 0;
@@ -56,7 +64,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   Timer? _trackingTimer;
   String? _trackingRequestId;
   List<NearbyDriver> _nearbyDrivers = [];
-
+  bool _nearbyAuthFailed = false;
+  int _clientNavIndex = 0;
 
   @override
   void initState() {
@@ -72,8 +81,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       _useCurrentLocation();
     });
   }
-
-
 
   @override
   void dispose() {
@@ -107,6 +114,29 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       _destinationSearchOpen = false;
     });
     await _updateRoute();
+  }
+
+  void _cancelRideSelection() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _routeAnimationSeq++;
+      _destination = null;
+      _destCtrl.clear();
+      _destLatCtrl.clear();
+      _destLngCtrl.clear();
+      _priceCtrl.clear();
+      _route = [];
+      _routeLoading = false;
+      _fareEstimate = null;
+      _selectedRide = null;
+      _categoryCtrl.text = '';
+      _destinationSearchOpen = false;
+      _pickingDestinationOnMap = false;
+    });
+    final origin = _origin;
+    if (origin != null) {
+      _moveCamera(LatLng(origin.lat, origin.lng), 15);
+    }
   }
 
   void _startMapDestinationPicker() {
@@ -145,7 +175,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         destLng: destination.lng,
       );
     }
-    if (!mounted) return;
+    if (!mounted || _origin != origin || _destination != destination) return;
     setState(() {
       _route = points;
       _routeLoading = false;
@@ -320,16 +350,29 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   Future<void> _refreshNearbyDrivers() async {
     final current = _currentLatLng;
     if (current == null) return;
-    final drivers = await _maps.getNearbyDrivers(
-      lat: current.latitude,
-      lng: current.longitude,
-    );
-    if (mounted) setState(() => _nearbyDrivers = drivers);
+    if (_nearbyAuthFailed) return;
+    try {
+      final drivers = await _maps.getNearbyDrivers(
+        lat: current.latitude,
+        lng: current.longitude,
+      );
+      if (mounted) setState(() => _nearbyDrivers = drivers);
+    } on NearbyDriversAuthError {
+      // Token inválido/expirado: para o polling de 5s e pede login novo,
+      // em vez de martelar o backend com 401.
+      _nearbyDriversTimer?.cancel();
+      if (!mounted) return;
+      setState(() => _nearbyAuthFailed = true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Sessão expirada. Faça login novamente.'),
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final auth = context.read<AuthProvider>();
     final service = context.watch<ServiceProvider>();
     ServiceRequest? trackingRequest;
     if (_trackingRequestId != null) {
@@ -343,7 +386,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       body: SafeArea(
         bottom: false,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.only(bottom: 32),
+          padding: const EdgeInsets.only(bottom: 112),
           child: Column(
             children: [
               if (!_destinationSearchOpen || tracking) ...[
@@ -357,66 +400,72 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
               if (_destinationSearchOpen && !tracking)
                 _buildDestinationSearch()
               else if (!tracking)
-                Transform.translate(
-                  offset: const Offset(0, -18),
-                  child: Container(
-                    decoration: const BoxDecoration(
-                      color: BrandColors.surface,
-                      borderRadius: BorderRadius.vertical(
-                        top: Radius.circular(28),
-                      ),
+                Container(
+                  decoration: const BoxDecoration(
+                    color: BrandColors.surface,
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(28),
                     ),
-                    padding: const EdgeInsets.fromLTRB(20, 10, 20, 28),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Center(child: _handle()),
-                        const SizedBox(height: 20),
-                        _buildRouteSummary(),
-                        if (_destination != null) ...[
-                          const SizedBox(height: 22),
-                          _buildRideOptions(),
-                          const SizedBox(height: 16),
-                          _buildPixCard(),
-                          const SizedBox(height: 18),
-                          _buildDetailsEditor(),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildRouteSummary(),
+                      if (_destination != null) ...[
+                        const SizedBox(height: 22),
+                        _buildRideOptions(),
+                        const SizedBox(height: 16),
+                        _buildPixCard(),
+                      ],
+                      if (_destination != null) ...[
+                        if (service.error != null) ...[
+                          const SizedBox(height: 14),
+                          Text(
+                            service.error!,
+                            style: const TextStyle(color: Color(0xFF9B1C1C)),
+                          ),
                         ],
-                        if (_destination != null) ...[
-                          if (service.error != null) ...[
-                            const SizedBox(height: 14),
-                            Text(
-                              service.error!,
-                              style: const TextStyle(color: Color(0xFF9B1C1C)),
-                            ),
-                          ],
-                          const SizedBox(height: 18),
-                          service.loading
-                              ? const Center(child: CircularProgressIndicator())
-                              : ElevatedButton.icon(
-                                  onPressed: () => _submit(service),
-                                  icon: const Icon(Icons.arrow_forward_rounded),
-                                  label: const Text('Procurar motorista'),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: BrandColors.primary,
-                                    foregroundColor: Colors.white,
-                                    minimumSize: const Size.fromHeight(56),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(18),
-                                    ),
+                        const SizedBox(height: 18),
+                        service.loading
+                            ? const Center(child: CircularProgressIndicator())
+                            : ElevatedButton.icon(
+                                // Só libera depois que o cliente escolhe
+                                // Carro ou Moto nos cards acima.
+                                onPressed: _selectedRide == null
+                                    ? null
+                                    : () => _submit(service),
+                                icon: const Icon(Icons.arrow_forward_rounded),
+                                label: const Text('Procurar motorista'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: BrandColors.primary,
+                                  foregroundColor: Colors.white,
+                                  disabledBackgroundColor: const Color(
+                                    0xFFD8E2F4,
+                                  ),
+                                  disabledForegroundColor: BrandColors.muted,
+                                  minimumSize: const Size.fromHeight(56),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(18),
                                   ),
                                 ),
-                        ],
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: IconButton(
-                            onPressed: auth.logout,
-                            tooltip: 'Sair',
-                            icon: const Icon(Icons.logout_rounded),
+                              ),
+                        if (_selectedRide != null) ...[
+                          const SizedBox(height: 12),
+                          TextButton.icon(
+                            onPressed: service.loading
+                                ? null
+                                : _cancelRideSelection,
+                            icon: const Icon(Icons.close_rounded),
+                            label: const Text('Cancelar corrida'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xFF9B1C1C),
+                              minimumSize: const Size.fromHeight(48),
+                            ),
                           ),
-                        ),
-                        const AccountDeletionButton(),
+                        ],
                       ],
-                    ),
+                    ],
                   ),
                 )
               else
@@ -424,6 +473,81 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             ],
           ),
         ),
+      ),
+      bottomNavigationBar: _buildClientFooter(),
+    );
+  }
+
+  Widget _buildClientFooter() => SafeArea(
+    minimum: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+    child: Container(
+      height: 68,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x24000000),
+            blurRadius: 18,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          _footerItem(Icons.home_rounded, 'Home', 0),
+          _footerItem(Icons.person_rounded, 'Perfil', 1),
+          _footerItem(Icons.support_agent_rounded, 'Suporte', 2),
+        ],
+      ),
+    ),
+  );
+
+  Widget _footerItem(IconData icon, String label, int index) => Expanded(
+    child: InkWell(
+      onTap: () {
+        setState(() => _clientNavIndex = index);
+        if (index == 1) {
+          context.push('/client/profile').then((_) {
+            if (mounted) setState(() => _clientNavIndex = 0);
+          });
+        } else if (index == 2) {
+          _showClientSupport();
+        }
+      },
+      borderRadius: BorderRadius.circular(24),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            icon,
+            size: 23,
+            color: _clientNavIndex == index
+                ? BrandColors.primary
+                : BrandColors.muted,
+          ),
+          const SizedBox(height: 3),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: _clientNavIndex == index
+                  ? BrandColors.primary
+                  : BrandColors.muted,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  void _showClientSupport() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => const SafeArea(
+        child: Padding(padding: EdgeInsets.all(24), child: Text('Suporte')),
       ),
     );
   }
@@ -446,31 +570,39 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
           icon: Icons.place_rounded,
           color: Colors.red,
         ),
-      if (_trackingRequestId == null)
+    ];
+    final routePoints = _route
+        .map((point) => LatLng(point.lat, point.lng))
+        .toList();
+    final vehicleMarkers = <MapboxVehicleMarker>[
+      // Ícones de motoristas próximos somem ao traçar a rota (destino
+      // escolhido) para não poluir a visualização do trajeto.
+      if (_trackingRequestId == null && _destination == null)
         ..._nearbyDrivers.map(
-          (driver) => osmVehiclePin(
+          (driver) => MapboxVehicleMarker(
             id: 'driver-${driver.id}',
-            point: LatLng(driver.lat, driver.lng),
+            position: LatLng(driver.lat, driver.lng),
             assetPath: driver.vehicle == 'moto'
                 ? 'assets/map_markers/motorcycle.png'
                 : 'assets/map_markers/car.png',
+            title: driver.name,
           ),
         ),
       if (trackedDriver?.lat != null && trackedDriver?.lng != null)
-        osmVehiclePin(
+        MapboxVehicleMarker(
           id: 'assigned-driver',
-          point: LatLng(trackedDriver!.lat!, trackedDriver.lng!),
+          position: LatLng(trackedDriver!.lat!, trackedDriver.lng!),
           assetPath: trackedDriver.vehicleType == 'moto'
               ? 'assets/map_markers/motorcycle.png'
               : 'assets/map_markers/car.png',
-          size: 40,
+          title: trackedDriver.name,
         ),
     ];
-    final routePoints =
-        _route.map((point) => LatLng(point.lat, point.lng)).toList();
 
     return SizedBox(
-      height: 680,
+      // A Home abre com o painel de busca 200 px mais acima,
+      // deixando os atalhos visíveis sem cobrir o rodapé.
+      height: 580,
       child: ClipRRect(
         borderRadius: const BorderRadius.vertical(bottom: Radius.circular(28)),
         child: Stack(
@@ -482,6 +614,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                     _currentLatLng ?? const LatLng(-5.5058, -47.4537),
                 initialZoom: 15,
                 markers: markers,
+                vehicleMarkers: vehicleMarkers,
                 routePoints: routePoints,
                 routeColor: BrandColors.secondary,
                 onTap: _pickingDestinationOnMap
@@ -558,7 +691,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       const Text(
-        'Para onde vamos?',
+        'O que você precisa?',
         style: TextStyle(
           fontSize: 20,
           fontWeight: FontWeight.w900,
@@ -567,9 +700,85 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         ),
       ),
 
-      const SizedBox(height: 16),
+      const SizedBox(height: 12),
       _destinationField(),
+      const SizedBox(height: 12),
+      Row(
+        children: [
+          const SizedBox(width: 8),
+          _homeShortcut(Icons.shopping_bag_rounded, 'Comprar', 'compras'),
+          const SizedBox(width: 8),
+          _homeShortcut(Icons.restaurant_rounded, 'Comer', 'restaurante',
+              onTap: () => context.push('/client/food')),
+          const SizedBox(width: 8),
+          _homeShortcut(
+            Icons.medication_rounded,
+            'Remédios',
+            'farmácia',
+            onTap: _openPharmacies,
+          ),
+        ],
+      ),
     ],
+  );
+
+  Future<void> _openPharmacies() async {
+    final selection = await context
+        .push<({Pharmacy pharmacy, String category})>('/client/pharmacies');
+    if (!mounted || selection == null) return;
+    final pharmacy = selection.pharmacy;
+    _categoryCtrl.text = selection.category;
+    _selectedRide = selection.category == 'moto' ? 1 : 0;
+    _destCtrl.text = '${pharmacy.name} — ${pharmacy.address}';
+    _priceCtrl.clear();
+    await _onDestinationSelected(
+      PlaceLocation(
+        lat: pharmacy.lat,
+        lng: pharmacy.lng,
+        formattedAddress: _destCtrl.text,
+      ),
+    );
+  }
+
+  Widget _homeShortcut(
+    IconData icon,
+    String label,
+    String query, {
+    VoidCallback? onTap,
+  }) => Expanded(
+    child: InkWell(
+      onTap:
+          onTap ??
+          () {
+            _destCtrl.text = query;
+            setState(() => _destinationSearchOpen = true);
+          },
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        height: 40,
+        decoration: BoxDecoration(
+          color: BrandColors.surfaceHigh,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 15, color: BrandColors.primary),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
   );
 
   Widget _destinationField({bool autofocus = false}) =>
@@ -714,7 +923,10 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             ),
           ),
           if (_fareEstimate != null) ...[
-            _tripMetricInline(Icons.route_rounded, '${_fareEstimate!.distanceKm.toStringAsFixed(1)} km'),
+            _tripMetricInline(
+              Icons.route_rounded,
+              '${_fareEstimate!.distanceKm.toStringAsFixed(1)} km',
+            ),
             const SizedBox(width: 12),
             _tripMetricInline(Icons.schedule_rounded, '${_tripMinutes()} min'),
           ],
@@ -799,6 +1011,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     return math.max(1, (km / speed * 60).ceil());
   }
 
+  /// Cards de categoria. Nenhum vem selecionado: o cliente precisa tocar em
+  /// Carro ou Moto para habilitar o botão de buscar motorista.
   Widget _buildRideOptions() {
     if (_destination == null) return const SizedBox.shrink();
 
@@ -809,17 +1023,12 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            const Text(
-              'Escolha como você quer ir',
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                color: BrandColors.ink,
-              ),
-            ),
-            const Spacer(),
-          ],
+        const Text(
+          'Escolha como você quer ir',
+          style: TextStyle(
+            fontWeight: FontWeight.w800,
+            color: BrandColors.ink,
+          ),
         ),
         const SizedBox(height: 12),
         SizedBox(
@@ -830,20 +1039,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             separatorBuilder: (_, _) => const SizedBox(width: 10),
             itemBuilder: (_, index) {
               final option = options[index];
-              final selected = index == _selectedRide;
+              final selected = _selectedRide == index;
               return GestureDetector(
-                onTap: () => setState(() {
-                  _selectedRide = index;
-                  _categoryCtrl.text = options[index].$2;
-                  if (_origin != null && _destination != null) {
-                    _fareEstimate = FareCalculator.calculate(
-                      origin: _origin!,
-                      destination: _destination!,
-                      category: _categoryCtrl.text,
-                      route: _route,
-                    );
-                  }
-                }),
+                onTap: () => _chooseRide(index, option.$2),
                 child: Container(
                   width: 146,
                   padding: const EdgeInsets.all(13),
@@ -910,6 +1108,39 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     );
   }
 
+  void _chooseRide(int index, String category) {
+    setState(() {
+      _selectedRide = index;
+      _categoryCtrl.text = category;
+      if (_origin != null && _destination != null) {
+        _fareEstimate = FareCalculator.calculate(
+          origin: _origin!,
+          destination: _destination!,
+          category: category,
+          route: _route,
+        );
+      }
+    });
+  }
+
+  String _fareLabel(String category) {
+    final estimate = _estimateFor(category);
+    if (estimate == null) return 'Preço após rota';
+    return 'R\$ ${estimate.price.toStringAsFixed(2).replaceAll('.', ',')}';
+  }
+
+  FareEstimate? _estimateFor(String category) {
+    final origin = _origin;
+    final destination = _destination;
+    if (origin == null || destination == null) return null;
+    return FareCalculator.calculate(
+      origin: origin,
+      destination: destination,
+      category: category,
+      route: _route,
+    );
+  }
+
   Widget _buildPixCard() => Container(
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
@@ -944,59 +1175,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
           ),
         ),
         const Icon(Icons.check_circle_rounded, color: Color(0xFF18A66A)),
-      ],
-    ),
-  );
-
-  String _fareLabel(String category) {
-    final estimate = _estimateFor(category);
-    if (estimate == null) return 'Preço após rota';
-    return 'R\$ ${estimate.price.toStringAsFixed(2).replaceAll('.', ',')}';
-  }
-
-  FareEstimate? _estimateFor(String category) {
-    final origin = _origin;
-    final destination = _destination;
-    if (origin == null || destination == null) return null;
-    return FareCalculator.calculate(
-      origin: origin,
-      destination: destination,
-      category: category,
-      route: _route,
-    );
-  }
-
-  Widget _buildDetailsEditor() => Material(
-    color: Colors.transparent,
-    child: ExpansionTile(
-      tilePadding: EdgeInsets.zero,
-      childrenPadding: EdgeInsets.zero,
-      title: const Text(
-        'Editar detalhes da solicitação',
-        style: TextStyle(fontWeight: FontWeight.w700, color: BrandColors.ink),
-      ),
-      children: [
-        TextField(
-          controller: _titleCtrl,
-          decoration: const InputDecoration(labelText: 'Título do serviço'),
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          controller: _priceCtrl,
-          decoration: const InputDecoration(
-            labelText: 'Preço sugerido (opcional)',
-          ),
-          keyboardType: TextInputType.number,
-        ),
-        if (!_maps.isConfigured) ...[
-          const SizedBox(height: 10),
-          const Text(
-            'Para testar sem chave do Maps, informe as coordenadas abaixo.',
-            style: TextStyle(fontSize: 12, color: BrandColors.muted),
-          ),
-          _coordinatesRow(_originLatCtrl, _originLngCtrl, 'Origem'),
-          _coordinatesRow(_destLatCtrl, _destLngCtrl, 'Destino'),
-        ],
       ],
     ),
   );
@@ -1368,6 +1546,12 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             'Selecione origem e destino ou informe as coordenadas nos detalhes.',
           ),
         ),
+      );
+      return;
+    }
+    if (_categoryCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Escolha Carro ou Moto para continuar.')),
       );
       return;
     }

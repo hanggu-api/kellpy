@@ -1,0 +1,982 @@
+[
+  {
+    "name": "Cabana do Sol",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5191476,
+    "lng": -47.4727499,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.791940+00:00",
+    "osm_tags": {
+      "amenity": "restaurant"
+    }
+  },
+  {
+    "name": "Peixaria da Tia",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5299359,
+    "lng": -47.4925995,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.791993+00:00",
+    "osm_tags": {
+      "amenity": "restaurant",
+      "cuisine": "fish"
+    }
+  },
+  {
+    "name": "Lanchonete Big Master",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5173484,
+    "lng": -47.485587,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792010+00:00",
+    "osm_tags": {
+      "amenity": "fast_food"
+    }
+  },
+  {
+    "name": "Guaraná da Dita",
+    "address": "Rua Ceará, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.513945,
+    "lng": -47.4879986,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Mo-Sa 18:00-23:00",
+    "collected_at": "2026-09-17T19:38:50.792024+00:00",
+    "osm_tags": {
+      "addr:street": "Rua Ceará",
+      "amenity": "fast_food",
+      "cuisine": "regional;diner",
+      "opening_hours": "Mo-Sa 18:00-23:00"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5221225,
+    "lng": -47.4906218,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792051+00:00",
+    "osm_tags": {
+      "amenity": "restaurant",
+      "cuisine": "gaucho"
+    }
+  },
+  {
+    "name": "Opção Sabor",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.4999562,
+    "lng": -47.4397368,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792060+00:00",
+    "osm_tags": {
+      "amenity": "restaurant",
+      "cuisine": "regional"
+    }
+  },
+  {
+    "name": "Restaurante Universitário",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.506981,
+    "lng": -47.4234015,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792067+00:00",
+    "osm_tags": {
+      "amenity": "restaurant"
+    }
+  },
+  {
+    "name": "Taotiè Culinária Asiática",
+    "address": "Rua Amazonas, 47, Centro, Imperatriz",
+    "neighborhood": "Centro",
+    "city": "Imperatriz",
+    "postcode": "65901-520",
+    "lat": -5.526961,
+    "lng": -47.4843656,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": "+559935254096",
+    "website": "http://www.taotie.com.br",
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792080+00:00",
+    "osm_tags": {
+      "addr:city": "Imperatriz",
+      "addr:housenumber": "47",
+      "addr:postcode": "65901-520",
+      "addr:street": "Rua Amazonas",
+      "addr:suburb": "Centro",
+      "amenity": "restaurant",
+      "cuisine": "chinese;asian",
+      "delivery": "yes",
+      "outdoor_seating": "yes",
+      "payment:cash": "yes",
+      "payment:credit_cards": "yes",
+      "payment:debit_cards": "yes",
+      "phone": "+559935254096",
+      "smoking": "no",
+      "takeaway": "yes",
+      "website": "http://www.taotie.com.br",
+      "wheelchair": "yes"
+    }
+  },
+  {
+    "name": "Padaria Pão da Hora",
+    "address": "Rua Bom Futuro, Centro, Imperatriz",
+    "neighborhood": "Centro",
+    "city": "Imperatriz",
+    "postcode": "65900-390",
+    "lat": -5.5269413,
+    "lng": -47.4845682,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792095+00:00",
+    "osm_tags": {
+      "addr:city": "Imperatriz",
+      "addr:postcode": "65900-390",
+      "addr:street": "Rua Bom Futuro",
+      "addr:suburb": "Centro",
+      "amenity": "cafe",
+      "cuisine": "pizza;coffee_shop",
+      "internet_access": "no",
+      "outdoor_seating": "yes"
+    }
+  },
+  {
+    "name": "X Burgão",
+    "address": "Rua Tupinambá, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5341718,
+    "lng": -47.4785966,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Mo-Su 17:00-23:00",
+    "collected_at": "2026-09-17T19:38:50.792106+00:00",
+    "osm_tags": {
+      "addr:street": "Rua Tupinambá",
+      "amenity": "fast_food",
+      "description": "Lanchonete de Amburguer",
+      "opening_hours": "Mo-Su 17:00-23:00"
+    }
+  },
+  {
+    "name": "Pizzaria Maverick",
+    "address": "Rua Marechal Castelo Branco, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5392599,
+    "lng": -47.4763794,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792114+00:00",
+    "osm_tags": {
+      "addr:street": "Rua Marechal Castelo Branco",
+      "amenity": "restaurant",
+      "description": "Pizzaa de vários sabores"
+    }
+  },
+  {
+    "name": "Império Hamburguer",
+    "address": "Euclídes da Cunha, 802, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5243815,
+    "lng": -47.4614224,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": "+55 99 9 9204 1989",
+    "website": null,
+    "opening_hours": "Mo-Th, Sa, Su 17:00-23:00",
+    "collected_at": "2026-09-17T19:38:50.792126+00:00",
+    "osm_tags": {
+      "addr:housenumber": "802",
+      "addr:street": "Euclídes da Cunha",
+      "amenity": "fast_food",
+      "opening_hours": "Mo-Th, Sa, Su 17:00-23:00",
+      "phone": "+55 99 9 9204 1989"
+    }
+  },
+  {
+    "name": "Espeto Sabor Na Brasa",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5376184,
+    "lng": -47.4557006,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792135+00:00",
+    "osm_tags": {
+      "amenity": "restaurant"
+    }
+  },
+  {
+    "name": "Lá Casa Do Hamburguer",
+    "address": "Av. Dorgival Prinheiro de Sousa, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5150147,
+    "lng": -47.4642966,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792155+00:00",
+    "osm_tags": {
+      "addr:street": "Av. Dorgival Prinheiro de Sousa",
+      "amenity": "fast_food"
+    }
+  },
+  {
+    "name": "BondCaldo",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5446797,
+    "lng": -47.4738804,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Tu-Su 17:00-23:00",
+    "collected_at": "2026-09-17T19:38:50.792163+00:00",
+    "osm_tags": {
+      "amenity": "fast_food",
+      "opening_hours": "Tu-Su 17:00-23:00"
+    }
+  },
+  {
+    "name": "Pizza Raiz Imp",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5171026,
+    "lng": -47.467064,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792171+00:00",
+    "osm_tags": {
+      "amenity": "restaurant",
+      "cuisine": "pizza"
+    }
+  },
+  {
+    "name": "Brothers hamburgueria",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5296897,
+    "lng": -47.4754305,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "We-Mo 18:00-00:00",
+    "collected_at": "2026-09-17T19:38:50.792178+00:00",
+    "osm_tags": {
+      "amenity": "fast_food",
+      "opening_hours": "We-Mo 18:00-00:00"
+    }
+  },
+  {
+    "name": "Horta 99",
+    "address": "Rua Godofredo Viana, 264, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5285331,
+    "lng": -47.4895439,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Mo-Sa 11:00-23:00",
+    "collected_at": "2026-09-17T19:38:50.792186+00:00",
+    "osm_tags": {
+      "addr:housenumber": "264",
+      "addr:street": "Rua Godofredo Viana",
+      "amenity": "restaurant",
+      "internet_access": "wlan",
+      "opening_hours": "Mo-Sa 11:00-23:00"
+    }
+  },
+  {
+    "name": "Pizzaria Maverick",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5392553,
+    "lng": -47.4763831,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Mo-Fr 19:00-00:00",
+    "collected_at": "2026-09-17T19:38:50.792194+00:00",
+    "osm_tags": {
+      "amenity": "restaurant",
+      "opening_hours": "Mo-Fr 19:00-00:00"
+    }
+  },
+  {
+    "name": "Bond'caldo",
+    "address": "Rua Osvaldo Cruz, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5440362,
+    "lng": -47.4740966,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Tu-Su 17:00-22:00",
+    "collected_at": "2026-09-17T19:38:50.792202+00:00",
+    "osm_tags": {
+      "addr:street": "Rua Osvaldo Cruz",
+      "amenity": "restaurant",
+      "opening_hours": "Tu-Su 17:00-22:00"
+    }
+  },
+  {
+    "name": "Usina do Salgado",
+    "address": "Av. Imperatriz, 207, Parque Planalto, Imperatriz",
+    "neighborhood": "Parque Planalto",
+    "city": "Imperatriz",
+    "postcode": "65917-310",
+    "lat": -5.4904107,
+    "lng": -47.4784733,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": "+55 99 99157 5927",
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792211+00:00",
+    "osm_tags": {
+      "addr:city": "Imperatriz",
+      "addr:housenumber": "207",
+      "addr:postcode": "65917-310",
+      "addr:street": "Av. Imperatriz",
+      "addr:suburb": "Parque Planalto",
+      "amenity": "fast_food",
+      "cuisine": "salgados",
+      "phone": "+55 99 99157 5927"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5266663,
+    "lng": -47.4918231,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792220+00:00",
+    "osm_tags": {
+      "amenity": "restaurant"
+    }
+  },
+  {
+    "name": "Brothers hamburgueria",
+    "address": "Rua Coriolano Milhomem, 1547, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5300966,
+    "lng": -47.4846494,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Mo-Su 18:00-00:00",
+    "collected_at": "2026-09-17T19:38:50.792229+00:00",
+    "osm_tags": {
+      "addr:housenumber": "1547",
+      "addr:street": "Rua Coriolano Milhomem",
+      "amenity": "fast_food",
+      "opening_hours": "Mo-Su 18:00-00:00"
+    }
+  },
+  {
+    "name": "Espetinho do Bakana",
+    "address": "Av. Pedro Neiva de Santana, 528, Res. Cinco Estrelas, imperatriz - MA",
+    "neighborhood": "Res. Cinco Estrelas",
+    "city": "imperatriz - MA",
+    "postcode": "65900-000",
+    "lat": -5.497275,
+    "lng": -47.4477304,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": "+5599981851700",
+    "website": "https://www.instagram.com/espetinhodobakana/",
+    "opening_hours": "18:00 - 23:00",
+    "collected_at": "2026-09-17T19:38:50.792241+00:00",
+    "osm_tags": {
+      "addr:city": "imperatriz - MA",
+      "addr:housenumber": "528",
+      "addr:postcode": "65900-000",
+      "addr:street": "Av. Pedro Neiva de Santana",
+      "addr:suburb": "Res. Cinco Estrelas",
+      "amenity": "restaurant",
+      "opening_hours": "18:00 - 23:00",
+      "phone": "+5599981851700",
+      "website": "https://www.instagram.com/espetinhodobakana/"
+    }
+  },
+  {
+    "name": "Braz Grill",
+    "address": "Rua Simplício Moreira, 2346, Centro, Imperatriz",
+    "neighborhood": "Centro",
+    "city": "Imperatriz",
+    "postcode": "65916-073",
+    "lat": -5.5362491,
+    "lng": -47.4810281,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": "+55 99 98258 9279",
+    "website": null,
+    "opening_hours": "Mo-Su 09:00-14:00",
+    "collected_at": "2026-09-17T19:38:50.792252+00:00",
+    "osm_tags": {
+      "addr:city": "Imperatriz",
+      "addr:housenumber": "2346",
+      "addr:postcode": "65916-073",
+      "addr:street": "Rua Simplício Moreira",
+      "addr:suburb": "Centro",
+      "amenity": "restaurant",
+      "check_date": "2024-11-17",
+      "currency:XBT": "yes",
+      "opening_hours": "Mo-Su 09:00-14:00",
+      "payment:lightning": "yes",
+      "payment:lightning_contactless": "yes",
+      "payment:onchain": "yes",
+      "phone": "+55 99 98258 9279"
+    }
+  },
+  {
+    "name": "Rei do Burguer Alvorada",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5331138,
+    "lng": -47.4415852,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": "+55 99 99155 1286",
+    "website": null,
+    "opening_hours": "Mo-Su 18:00-23:00",
+    "collected_at": "2026-09-17T19:38:50.792263+00:00",
+    "osm_tags": {
+      "amenity": "restaurant",
+      "check_date": "2024-11-30",
+      "cuisine": "burger",
+      "currency:XBT": "yes",
+      "delivery": "yes",
+      "opening_hours": "Mo-Su 18:00-23:00",
+      "payment:lightning": "yes",
+      "payment:lightning_contactless": "yes",
+      "payment:onchain": "yes",
+      "phone": "+55 99 99155 1286"
+    }
+  },
+  {
+    "name": "O Fumaça Hamburgueria",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5267925,
+    "lng": -47.4939817,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792272+00:00",
+    "osm_tags": {
+      "amenity": "fast_food",
+      "cuisine": "burger"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.7446182,
+    "lng": -47.3599275,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792280+00:00",
+    "osm_tags": {
+      "amenity": "restaurant"
+    }
+  },
+  {
+    "name": "Grill",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.6800805,
+    "lng": -47.3735038,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792289+00:00",
+    "osm_tags": {
+      "amenity": "restaurant"
+    }
+  },
+  {
+    "name": "Burger King",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5290611,
+    "lng": -47.4689261,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792296+00:00",
+    "osm_tags": {
+      "amenity": "fast_food"
+    }
+  },
+  {
+    "name": "Chiquinho Sorvetes - Av.Dorgival",
+    "address": "Av. Dorgival Pinheiro de Sousa, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.53151,
+    "lng": -47.4861011,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:50.792304+00:00",
+    "osm_tags": {
+      "addr:street": "Av. Dorgival Pinheiro de Sousa",
+      "amenity": "ice_cream"
+    }
+  },
+  {
+    "name": "Atacadão",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5486499,
+    "lng": -47.4617417,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044934+00:00",
+    "osm_tags": {
+      "brand": "Atacadão",
+      "brand:wikidata": "Q2868739",
+      "brand:wikipedia": "en:Atacadão",
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Supermercado Kelly",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5138671,
+    "lng": -47.4883946,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": "+55 98 3524-3742",
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044956+00:00",
+    "osm_tags": {
+      "phone": "+55 98 3524-3742",
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Açougue",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5177708,
+    "lng": -47.4916947,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044960+00:00",
+    "osm_tags": {
+      "shop": "butcher"
+    }
+  },
+  {
+    "name": "PARÁ BOI",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5175031,
+    "lng": -47.4853643,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044963+00:00",
+    "osm_tags": {
+      "shop": "butcher"
+    }
+  },
+  {
+    "name": "Açougue do Gilson",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5137794,
+    "lng": -47.4881488,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044966+00:00",
+    "osm_tags": {
+      "shop": "butcher"
+    }
+  },
+  {
+    "name": "Açougue do Velho",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5148794,
+    "lng": -47.4873119,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044968+00:00",
+    "osm_tags": {
+      "shop": "butcher"
+    }
+  },
+  {
+    "name": "mercearia do TIO",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.504919,
+    "lng": -47.4220692,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044971+00:00",
+    "osm_tags": {
+      "shop": "convenience"
+    }
+  },
+  {
+    "name": "Supermercado Irmão Sousa",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5437682,
+    "lng": -47.4733755,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Mo-Sa 07:00-20:00; Su 07:00-12:00",
+    "collected_at": "2026-09-17T19:38:54.044974+00:00",
+    "osm_tags": {
+      "addr:housenumber": "3665",
+      "opening_hours": "Mo-Sa 07:00-20:00; Su 07:00-12:00",
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Mercantio FC",
+    "address": "Rua Godofredo Viana, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5439123,
+    "lng": -47.4741356,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Mo-Sa 07:30-22:00, 07:30-18:00",
+    "collected_at": "2026-09-17T19:38:54.044978+00:00",
+    "osm_tags": {
+      "addr:street": "Rua Godofredo Viana",
+      "opening_hours": "Mo-Sa 07:30-22:00, 07:30-18:00",
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Supermecado Tatiana",
+    "address": ", Sítio Novo do Tocantins",
+    "neighborhood": null,
+    "city": "Sítio Novo do Tocantins",
+    "postcode": "77940-000",
+    "lat": -5.6037698,
+    "lng": -47.6398487,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044982+00:00",
+    "osm_tags": {
+      "addr:city": "Sítio Novo do Tocantins",
+      "addr:postcode": "77940-000",
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Supermercado Ribeiro",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5088017,
+    "lng": -47.4650823,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044985+00:00",
+    "osm_tags": {
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Supermercado Econômico",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5108816,
+    "lng": -47.4656027,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044987+00:00",
+    "osm_tags": {
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Panificadora Pão Nosso",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5082033,
+    "lng": -47.4653774,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044995+00:00",
+    "osm_tags": {
+      "shop": "bakery"
+    }
+  },
+  {
+    "name": "Supermercado Alex",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5081454,
+    "lng": -47.4652317,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.044998+00:00",
+    "osm_tags": {
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Pão de Açúcar",
+    "address": "Rua Duque de Caxias, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5140623,
+    "lng": -47.4652801,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:38:54.045001+00:00",
+    "osm_tags": {
+      "addr:street": "Rua Duque de Caxias",
+      "shop": "bakery"
+    }
+  },
+  {
+    "name": "Mercantil Alencar",
+    "address": "Rua Rio Grande do Norte, 1232, Mercadinho, Imperatriz",
+    "neighborhood": "Mercadinho",
+    "city": "Imperatriz",
+    "postcode": "65901280",
+    "lat": -5.5181388,
+    "lng": -47.4838828,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": "+55 99 991350018",
+    "website": null,
+    "opening_hours": "Mo-Fr 07:45-19:15",
+    "collected_at": "2026-09-17T19:38:54.045005+00:00",
+    "osm_tags": {
+      "addr:housenumber": "1232",
+      "addr:postcode": "65901280",
+      "addr:street": "Rua Rio Grande do Norte",
+      "addr:suburb": "Mercadinho",
+      "contact:instagram": "mercantilalencarsup",
+      "opening_hours": "Mo-Fr 07:45-19:15",
+      "operator": "Mercantil Alencar",
+      "phone": "+55 99 991350018",
+      "shop": "supermarket",
+      "wheelchair": "yes"
+    }
+  },
+  {
+    "name": "Mercantil Alencar",
+    "address": "Rua Rio Grande do Norte, 1232, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": "65901280",
+    "lat": -5.5311257,
+    "lng": -47.4744761,
+    "category": "food",
+    "source": "overpass_api",
+    "phone": "+55 99 99135 0018",
+    "website": null,
+    "opening_hours": "Mo-Sa 08:00-19:15; Su 07:45-12:00",
+    "collected_at": "2026-09-17T19:38:54.045009+00:00",
+    "osm_tags": {
+      "addr:housenumber": "1232",
+      "addr:postcode": "65901280",
+      "addr:street": "Rua Rio Grande do Norte",
+      "contact:instagram": "mercantilalencarsup",
+      "opening_hours": "Mo-Sa 08:00-19:15; Su 07:45-12:00",
+      "phone": "+55 99 99135 0018",
+      "shop": "supermarket"
+    }
+  }
+]

@@ -52,27 +52,27 @@ export async function findNearbyProviders(
   const cells = h3CellsWithinRadius({ lat, lng }, radiusKm);
   const freshSince = new Date(Date.now() - 2 * 60 * 1000);
   const providers = await prisma.provider.findMany({
-    where: { available: true, active: true },
+    where: { available: true, active: true, User: { active: true } },
     include: {
-      user: { select: { id: true, name: true } },
-      services: { where: { active: true }, select: { id: true, title: true, category: true } },
-      locations: { where: { h3Cell: { in: cells }, updatedAt: { gte: freshSince } } },
+      User: { select: { id: true, name: true } },
+      ProviderService: { where: { active: true }, select: { id: true, title: true, category: true } },
+      ProviderLocation: true,
     },
   });
 
   const result: NearbyProvider[] = [];
   for (const p of providers) {
-    const loc = p.locations;
+    const loc = p.ProviderLocation;
     if (!loc) continue;
     const distance = haversineKm({ lat, lng }, { lat: loc.lat, lng: loc.lng });
-    if (distance <= radiusKm) {
+    if (distance <= Math.min(radiusKm, p.serviceAreaRadiusKm)) {
       const matchesCategory = !category
-        || p.services.some((s) => s.category === category);
+        || p.ProviderService.some((s: { category: string }) => s.category === category);
       if (!matchesCategory) continue;
       result.push({
         providerId: p.id,
         userId: p.userId,
-        name: p.user.name,
+        name: p.User.name,
         distanceKm: Math.round(distance * 100) / 100,
         ratingAvg: p.ratingAvg,
         serviceAreaRadiusKm: p.serviceAreaRadiusKm,

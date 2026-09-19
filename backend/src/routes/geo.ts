@@ -1,17 +1,20 @@
+import { searchBoxRetrieve, validSearchSession } from '../lib/mapbox_searchbox';
+import { overpassPOISearch } from '../lib/osm';
+import { googleConfigured, googlePlaceDetails } from '../lib/google_places';
+import logger from '../lib/logger';
+
 import { Router } from 'express';
 import { requireAuth } from '../lib/auth';
 import { asyncHandler } from '../lib/asyncHandler';
 import { prisma } from '../lib/prisma';
 import { haversineKm, h3CellsWithinRadius } from '../lib/geo';
-import { mapsProvider, osmAutocomplete, osmPlaceDetails, osmReverse, osmRoute } from '../lib/osm';
+import { mapboxConfigured, mapboxReverse, mapboxRoute } from '../lib/mapbox';
+import { smartSearch, confirmSearchSelection, SearchUpstreamError } from '../lib/smart_search';
+
 
 const router = Router();
 
-const GOOGLE_TIMEOUT_MS = 5000;
-
-async function googleFetch(url: URL): Promise<Response> {
-  return fetch(url, { signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS) });
-}
+const STREETVIEW_TIMEOUT_MS = 8000;
 
 function validCoordinates(lat: number, lng: number): boolean {
   return Number.isFinite(lat) && Number.isFinite(lng)
@@ -22,161 +25,134 @@ router.get('/providers/nearby', requireAuth, asyncHandler(async (req, res) => {
   const lat = Number(req.query.lat);
   const lng = Number(req.query.lng);
   const radiusKm = Math.min(Number(req.query.radiusKm ?? 10), 50);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(radiusKm)) {
+  if (!validCoordinates(lat, lng) || !Number.isFinite(radiusKm) || radiusKm <= 0) {
     res.status(400).json({ error: 'Coordenadas inválidas' });
     return;
   }
   const cells = h3CellsWithinRadius({ lat, lng }, radiusKm);
   const freshSince = new Date(Date.now() - 2 * 60 * 1000);
   const providers = await prisma.provider.findMany({
-    where: { available: true, active: true },
+    where: {
+      available: true,
+      active: true,
+      ProviderLocation: { h3Cell: { in: cells }, updatedAt: { gte: freshSince } },
+    },
     include: {
-      user: { select: { name: true } },
-      locations: { where: { h3Cell: { in: cells }, updatedAt: { gte: freshSince } } },
-      services: { where: { active: true }, select: { category: true } },
+      User: { select: { name: true } },
+      ProviderLocation: true,
+      ProviderService: { where: { active: true }, select: { category: true } },
     },
   });
   const result = providers.flatMap((provider) => {
-    const location = provider.locations;
+    const location = provider.ProviderLocation;
     if (!location) return [];
     const distanceKm = haversineKm({ lat, lng }, location);
     if (distanceKm > radiusKm) return [];
-    const vehicle = provider.services.some((service) => service.category === 'moto') ? 'moto' : 'carro';
-    return [{ id: provider.id, name: provider.user.name, vehicle, lat: location.lat, lng: location.lng, distanceKm }];
+    const vehicle = provider.ProviderService.some((service) => service.category === 'moto') ? 'moto' : 'carro';
+    return [{ id: provider.id, name: provider.User.name, vehicle, lat: location.lat, lng: location.lng, distanceKm }];
   });
   res.json(result.sort((a, b) => a.distanceKm - b.distanceKm));
 }));
 
-function googleUrl(path: string, params: Record<string, string>): URL | null {
-  const key = process.env.GOOGLE_MAPS_API_KEY;
-  if (!key) return null;
-  const url = new URL(`https://maps.googleapis.com/maps/api/${path}`);
-  for (const [name, value] of Object.entries({ ...params, key })) {
-    url.searchParams.set(name, value);
-  }
-  return url;
-}
-
 router.get('/places/autocomplete', requireAuth, asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   const input = String(req.query.input ?? '').trim();
   if (input.length < 3) { res.json({ predictions: [] }); return; }
-  if (input.length > 120) { res.status(400).json({ error: 'Texto de busca muito longo' }); return; }
-  const hasBias = req.query.lat != null || req.query.lng != null;
-  const biasLat = Number(req.query.lat);
-  const biasLng = Number(req.query.lng);
-  if (hasBias && !validCoordinates(biasLat, biasLng)) {
-    res.status(400).json({ error: 'Coordenadas de busca inválidas' });
-    return;
+  if (input.length > 160) { res.status(400).json({ error: 'Texto de busca muito longo' }); return; }
+  const lat = req.query.lat === undefined ? -5.5266 : Number(req.query.lat);
+  const lng = req.query.lng === undefined ? -47.4777 : Number(req.query.lng);
+  const radius = Number(req.query.radius ?? 30000);
+  if (req.query.lat === '' || req.query.lng === '' ||
+      (req.query.lat === undefined) !== (req.query.lng === undefined) ||
+      !validCoordinates(lat, lng) || !Number.isFinite(radius) || radius <= 0 || radius > 50000) {
+    res.status(400).json({ error: 'Coordenadas ou raio de busca inválidos' }); return;
   }
-  const radius = Number(req.query.radius ?? 50000);
-  if (!Number.isFinite(radius) || radius <= 0) {
-    res.status(400).json({ error: 'Raio de busca inválido' });
-    return;
+  const session = String(req.query.sessionToken ?? '');
+  if (session && !validSearchSession(session)) {
+    res.status(400).json({ error: 'Sessão de busca inválida' }); return;
   }
-  if (mapsProvider !== 'google') {
-    const predictions = await osmAutocomplete(input, hasBias ? biasLat : undefined, hasBias ? biasLng : undefined);
-    res.json({ predictions, provider: 'osm' });
-    return;
+  try {
+    res.json(await smartSearch(input, { lat, lng, radius }, req.auth!.userId, session || undefined));
+  } catch (error) {
+    console.error('smartSearch error details:', error);
+    logger.warn('Busca contextual falhou', { error: error instanceof Error ? error.message : 'unknown' });
+    res.status(error instanceof SearchUpstreamError && !googleConfigured() ? 503 : 502)
+      .json({ error: 'Busca indisponível no momento. Tente novamente.' });
   }
-  const url = googleUrl('place/autocomplete/json', {
-    input,
-    language: String(req.query.language ?? 'pt-BR'),
-    region: String(req.query.region ?? 'br'),
-    ...(hasBias
-      ? {
-          location: `${biasLat},${biasLng}`,
-          origin: `${biasLat},${biasLng}`,
-          radius: String(Math.min(radius, 50000)),
-          strictbounds: 'true',
-        }
-      : {}),
-  });
-  if (!url) { res.status(503).json({ error: 'Places não configurado no servidor' }); return; }
-  const response = await googleFetch(url);
-  const data = await response.json() as { status?: string; predictions?: unknown[] };
-  if (data.status !== 'OK' && data.status !== 'ZERO_RESULTS') {
-    res.status(502).json({ error: 'Google Places indisponível' });
-    return;
+}));
+
+router.post('/places/select', requireAuth, asyncHandler(async (req, res) => {
+  const { searchId, placeId } = req.body ?? {};
+  if (typeof searchId !== 'string' || typeof placeId !== 'string' ||
+      !searchId || !placeId || searchId.length > 100 || placeId.length > 300) {
+    res.status(400).json({ error: 'searchId e placeId são obrigatórios' }); return;
   }
-  res.json({ predictions: data.predictions ?? [] });
+  const accepted = await confirmSearchSelection(searchId, placeId, req.auth!.userId);
+  if (!accepted) { res.status(404).json({ error: 'Seleção não pertence a esta busca ou expirou' }); return; }
+  res.status(204).send();
 }));
 
 router.get('/places/details', requireAuth, asyncHandler(async (req, res) => {
   const placeId = String(req.query.placeId ?? '').trim();
   if (!placeId) { res.status(400).json({ error: 'Lugar não informado' }); return; }
   if (placeId.length > 300) { res.status(400).json({ error: 'Identificador de lugar inválido' }); return; }
-  if (mapsProvider !== 'google') {
-    const place = await osmPlaceDetails(placeId);
-    if (!place) { res.status(404).json({ error: 'Detalhes do endereço não encontrados' }); return; }
-    res.json({ lat: place.lat, lng: place.lng, address: place.address, provider: 'osm' });
+  // place_id do Google Places (ChIJ.../Ei.../Ej...): resolver via Place Details API.
+  if (!placeId.startsWith('mapbox:') && !placeId.startsWith('osm:')) {
+    if (!googleConfigured()) {
+      res.status(503).json({ error: 'Google Places nao configurado no servidor' });
+      return;
+    }
+    try {
+      const details = await googlePlaceDetails(placeId, String(req.query.sessionToken ?? '') || undefined);
+      if (!details) { res.status(404).json({ error: 'Detalhes do lugar não encontrados' }); return; }
+      res.json({ lat: details.lat, lng: details.lng, address: details.address, name: details.name, provider: 'google' });
+    } catch {
+      res.status(502).json({ error: 'Não foi possível consultar o lugar no Google Places' });
+    }
     return;
   }
-  const url = googleUrl('place/details/json', {
-    place_id: placeId,
-    language: 'pt-BR',
-    fields: 'geometry,formatted_address',
-  });
-  if (!url) { res.status(503).json({ error: 'Places não configurado no servidor' }); return; }
-  const response = await googleFetch(url);
-  const data = await response.json() as {
-    status?: string;
-    result?: {
-      formatted_address?: string;
-      geometry?: { location?: { lat?: number; lng?: number } };
-    };
-  };
-  const location = data.result?.geometry?.location;
-  if (data.status !== 'OK' || location?.lat == null || location.lng == null) {
-    res.status(404).json({ error: 'Detalhes do endereço não encontrados' });
+
+  const session = String(req.query.sessionToken ?? '');
+  if (session) {
+    res.set('Cache-Control', 'no-store');
+    if (!validSearchSession(session)) {
+      res.status(400).json({ error: 'Sessão de busca inválida' }); return;
+    }
+    if (!mapboxConfigured()) {
+      res.status(503).json({ error: 'Mapbox não configurado no servidor' }); return;
+    }
+    try {
+      const result = await searchBoxRetrieve(placeId, session);
+      if (!result) { res.status(404).json({ error: 'Endereço não encontrado' }); return; }
+      res.json(result);
+    } catch {
+      res.status(502).json({ error: 'Não foi possível consultar o endereço na Mapbox' });
+    }
     return;
   }
-  res.json({
-    lat: location.lat,
-    lng: location.lng,
-    address: data.result?.formatted_address,
-  });
+  const parts = placeId.split('.');
+  if (!mapboxConfigured() || parts.length < 2) { res.status(404).json({ error: 'Detalhes do endereço não encontrados' }); return; }
+  res.status(400).json({ error: 'Use as coordenadas retornadas no autocomplete Mapbox' });
 }));
 
 router.get('/reverse', requireAuth, asyncHandler(async (req, res) => {
   const lat = Number(req.query.lat);
   const lng = Number(req.query.lng);
-  const key = process.env.GOOGLE_MAPS_API_KEY;
 
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
     res.status(400).json({ error: 'Coordenadas inválidas' });
     return;
   }
-  if (mapsProvider !== 'google') {
-    const address = await osmReverse(lat, lng);
-    if (!address) { res.status(404).json({ error: 'Endereço não encontrado' }); return; }
-    res.json({ address, provider: 'osm' });
+  if (!mapboxConfigured()) {
+    res.status(503).json({ error: 'Mapbox não configurado no servidor' });
     return;
   }
-  if (!key) {
-    res.status(503).json({ error: 'Geocodificação não configurada no servidor' });
-    return;
-  }
-
-  const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
-  url.searchParams.set('latlng', `${lat},${lng}`);
-  url.searchParams.set('language', 'pt-BR');
-  url.searchParams.set('key', key);
-
-  const response = await googleFetch(url);
-  if (!response.ok) {
-    res.status(502).json({ error: 'Google Geocoding indisponível' });
-    return;
-  }
-  const data = await response.json() as {
-    status?: string;
-    results?: Array<{ formatted_address?: string }>;
-  };
-  const address = data.results?.[0]?.formatted_address;
-  if (data.status !== 'OK' || !address) {
+  const address = await mapboxReverse(lat, lng);
+  if (!address) {
     res.status(404).json({ error: 'Endereço não encontrado' });
     return;
   }
-  res.json({ address });
+  res.json({ address, provider: 'mapbox' });
 }));
 
 router.get('/directions', requireAuth, asyncHandler(async (req, res) => {
@@ -189,38 +165,156 @@ router.get('/directions', requireAuth, asyncHandler(async (req, res) => {
     return;
   }
 
-  if (mapsProvider !== 'google') {
-    const route = await osmRoute(originLat, originLng, destLat, destLng);
-    if (!route) { res.status(404).json({ error: 'Rota não encontrada' }); return; }
-    res.json({ encoded: route.encoded, distanceM: Math.round(route.distanceM), durationS: Math.round(route.durationS), provider: 'osm' });
+  if (!mapboxConfigured()) {
+    res.status(503).json({ error: 'Mapbox não configurado no servidor' });
     return;
   }
-  const url = googleUrl('directions/json', {
-    origin: `${originLat},${originLng}`,
-    destination: `${destLat},${destLng}`,
-    mode: 'driving',
-    language: 'pt-BR',
-  });
-  if (!url) {
-    res.status(503).json({ error: 'Directions não configurado no servidor' });
+  const route = await mapboxRoute(originLat, originLng, destLat, destLng);
+  if (!route) {
+    res.status(404).json({ error: 'Rota não encontrada' });
     return;
   }
+  res.json({ ...route, provider: 'mapbox' });
+}));
 
-  const response = await googleFetch(url);
-  if (!response.ok) {
-    res.status(502).json({ error: 'Google Directions indisponível' });
+// ── Google Street View via backend (a chave nunca sai do servidor) ──
+// Aceita GOOGLE_PLACES_API_KEY ou GOOGLE_MAPS_API_KEY.
+function googleKeyForStreetView(): string | undefined {
+  const placesKey = process.env.GOOGLE_PLACES_API_KEY?.trim();
+  if (placesKey != null && placesKey !== '') return placesKey;
+  const mapsKey = process.env.GOOGLE_MAPS_API_KEY?.trim();
+  if (mapsKey != null && mapsKey !== '') return mapsKey;
+  return undefined;
+}
+
+function streetViewConfigured(): boolean {
+  const key = googleKeyForStreetView();
+  return key != null && key.startsWith('AIza');
+}
+
+function clampInt(value: number, fallback: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(Math.round(value), min), max);
+}
+
+router.get('/streetview/metadata', requireAuth, asyncHandler(async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  if (!validCoordinates(lat, lng)) {
+    res.status(400).json({ error: 'Coordenadas inválidas' });
     return;
   }
-  const data = await response.json() as {
-    status?: string;
-    routes?: Array<{ overview_polyline?: { points?: string } }>;
-  };
-  const encoded = data.routes?.[0]?.overview_polyline?.points;
-  if (data.status !== 'OK' || !encoded) {
-    res.status(404).json({ error: 'Rota não encontrada', status: data.status });
+  if (!streetViewConfigured()) {
+    res.status(503).json({ available: false, error: 'Google Street View não configurado no servidor' });
     return;
   }
-  res.json({ encoded });
+  const key = googleKeyForStreetView()!;
+  const url = new URL('https://maps.googleapis.com/maps/api/streetview/metadata');
+  url.searchParams.set('location', `${lat},${lng}`);
+  url.searchParams.set('source', 'outdoor');
+  url.searchParams.set('key', key);
+  try {
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(STREETVIEW_TIMEOUT_MS),
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) {
+      logger.warn('Street View metadata HTTP', { status: response.status });
+      res.status(502).json({ available: false, error: 'Erro na consulta ao Street View' });
+      return;
+    }
+    const data = (await response.json()) as {
+      status?: string;
+      date?: string;
+      location?: { lat: number; lng: number };
+      pano_id?: string;
+    };
+    res.json({
+      available: data.status === 'OK',
+      status: data.status ?? 'UNKNOWN',
+      date: data.date ?? null,
+      location: data.location ?? null,
+      panoId: data.pano_id ?? null,
+    });
+  } catch (err) {
+    logger.warn('Erro Street View metadata', { error: (err as Error).message });
+    res.status(502).json({ available: false, error: 'Erro na consulta ao Street View' });
+  }
+}));
+
+router.get('/streetview/photo', requireAuth, asyncHandler(async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  if (!validCoordinates(lat, lng)) {
+    res.status(400).json({ error: 'Coordenadas inválidas' });
+    return;
+  }
+  if (!streetViewConfigured()) {
+    res.status(503).json({ error: 'Google Street View não configurado no servidor' });
+    return;
+  }
+  const key = googleKeyForStreetView()!;
+  const width = clampInt(Number(req.query.width ?? 400), 400, 160, 640);
+  const height = clampInt(Number(req.query.height ?? 300), 300, 160, 640);
+  const heading = clampInt(Number(req.query.heading ?? 0), 0, 0, 360);
+  const pitch = clampInt(Number(req.query.pitch ?? 0), 0, -90, 90);
+  const fov = clampInt(Number(req.query.fov ?? 90), 90, 10, 120);
+  const url = new URL('https://maps.googleapis.com/maps/api/streetview');
+  url.searchParams.set('size', `${width}x${height}`);
+  url.searchParams.set('location', `${lat},${lng}`);
+  url.searchParams.set('heading', `${heading}`);
+  url.searchParams.set('pitch', `${pitch}`);
+  url.searchParams.set('fov', `${fov}`);
+  url.searchParams.set('source', 'outdoor');
+  url.searchParams.set('key', key);
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(STREETVIEW_TIMEOUT_MS) });
+    if (!response.ok) {
+      if (response.status === 404) {
+        res.status(404).json({ error: 'Foto Street View não encontrada para este local' });
+        return;
+      }
+      logger.warn('Street View photo HTTP', { status: response.status });
+      res.status(502).json({ error: 'Erro ao carregar foto Street View' });
+      return;
+    }
+    const buffer = Buffer.from(await response.arrayBuffer());
+    res.set('Content-Type', 'image/jpeg');
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.send(buffer);
+  } catch (err) {
+    logger.warn('Erro Street View photo', { error: (err as Error).message });
+    res.status(502).json({ error: 'Erro ao carregar foto Street View' });
+  }
+}));
+
+
+// ── POIs via Overpass API (OpenStreetMap, custo zero) ──
+// Retorna estabelecimentos reais (restaurantes, farmácias, mercados, etc.)
+// detectados pelo texto de busca. Usado pelo Flutter searchPOIs().
+router.get('/pois', requireAuth, asyncHandler(async (req, res) => {
+  const input = String(req.query.input ?? '').trim();
+  if (input.length < 3) { res.json({ pois: [] }); return; }
+  if (input.length > 120) { res.status(400).json({ error: 'Texto de busca muito longo' }); return; }
+  const lat = Number(req.query.lat ?? -5.5266);
+  const lng = Number(req.query.lng ?? -47.4777);
+  if (!validCoordinates(lat, lng)) {
+    res.status(400).json({ error: 'Coordenadas inválidas' });
+    return;
+  }
+  const radiusM = Math.min(Number(req.query.radius ?? 50000), 50000);
+  if (!Number.isFinite(radiusM) || radiusM <= 0) {
+    res.status(400).json({ error: 'Raio de busca inválido' });
+    return;
+  }
+  try {
+    const pois = await overpassPOISearch(input, lat, lng, radiusM);
+    res.json({ pois });
+  } catch (err) {
+    logger.warn('POI search falhou', { error: (err as Error).message });
+    res.status(502).json({ error: 'Erro na busca de estabelecimentos' });
+  }
 }));
 
 export default router;
+

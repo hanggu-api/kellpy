@@ -3,7 +3,12 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- Android 13+: exigida para exibir notificações do FCM
+         (despacho de corrida, mudança de status, pagamento). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <application
         android:label="VeloDireto"
@@ -13,6 +18,12 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2"/>
+        <!-- Mapbox: token publico (pk.*) para renderizacao do mapa.
+             Injetado via manifestPlaceholders (MAPBOX_PUBLIC_TOKEN) a partir de
+             -P MAPBOX_PUBLIC_TOKEN / gradle.properties / env. Sem token real versionado. -->
+        <meta-data
+            android:name="com.mapbox.token"
+            android:value="${MAPBOX_PUBLIC_TOKEN}"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"

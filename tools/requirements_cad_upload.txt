@@ -1,0 +1,26 @@
+# CAD File Upload Script Dependencies
+# Install with: pip install -r requirements.txt
+
+# Database
+asyncpg==0.30.0
+
+# Async file I/O
+aiofiles==23.2.1
+
+# Configuration
+PyYAML==6.0.1
+
+# Progress tracking
+tqdm==4.66.1
+
+# Optional: For enhanced metadata extraction
+# python-magic==0.4.27  # File type detection
+# ezdxf==1.2.0  # DXF/DWG parsing
+
+# Development dependencies
+# pytest==8.2.0
+# pytest-asyncio==0.23.0
+# pytest-cov==4.1.0
+# black==24.4.0
+# ruff==0.4.0
+# mypy==1.9.0

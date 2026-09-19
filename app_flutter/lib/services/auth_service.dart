@@ -115,6 +115,67 @@ class AuthService {
     });
   }
 
+  Future<User> loginWithGoogle({
+    required String googleId,
+    required String email,
+    required String name,
+    String? avatarUrl,
+  }) async {
+    AppLogger.info(_tag, 'Login com Google: email=$email');
+    return AppLogger.timed(_tag, 'POST /auth/google', () async {
+      final resp = await _client.post(
+        Uri.parse('${ApiConfig.baseUrl}/auth/google'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'googleId': googleId,
+          'email': email,
+          'name': name,
+          'avatarUrl': avatarUrl,
+        }),
+      );
+
+      if (resp.statusCode != 200) {
+        final err = jsonDecode(resp.body)['error'] ?? 'Erro no login Google';
+        AppLogger.error(_tag, 'Login Google FALHOU (${resp.statusCode}): $err');
+        throw Exception(err);
+      }
+
+      final body = jsonDecode(resp.body);
+      await _saveAuth(body['token'], body['user']);
+      return User.fromJson(body['user']);
+    });
+  }
+
+  Future<User> loginWithApple({
+    required String appleId,
+    required String email,
+    required String name,
+  }) async {
+    AppLogger.info(_tag, 'Login com Apple: appleId=$appleId');
+    return AppLogger.timed(_tag, 'POST /auth/apple', () async {
+      final resp = await _client.post(
+        Uri.parse('${ApiConfig.baseUrl}/auth/apple'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'appleId': appleId,
+          'email': email,
+          'name': name,
+        }),
+      );
+
+      if (resp.statusCode != 200) {
+        final err = jsonDecode(resp.body)['error'] ?? 'Erro no login Apple';
+        AppLogger.error(_tag, 'Login Apple FALHOU (${resp.statusCode}): $err');
+        throw Exception(err);
+      }
+
+      final body = jsonDecode(resp.body);
+      await _saveAuth(body['token'], body['user']);
+      return User.fromJson(body['user']);
+    });
+  }
+
+
   Future<void> becomeProvider() async {
     final currentToken = token;
     final resp = await _client.post(
@@ -131,6 +192,59 @@ class AuthService {
           'Nao foi possivel ativar o perfil de motorista';
       throw Exception(err);
     }
+  }
+
+  Future<User> updateProfile({required String name, String? phone, String? email}) async {
+    final currentToken = token;
+    final resp = await _client.patch(
+      Uri.parse('${ApiConfig.baseUrl}/users/me'),
+      headers: {
+        'Content-Type': 'application/json',
+        if (currentToken != null) 'Authorization': 'Bearer $currentToken',
+      },
+      body: jsonEncode({'name': name, 'phone': phone ?? '', 'email': email ?? ''}),
+    );
+    if (resp.statusCode != 200) {
+      final body = resp.body.isEmpty ? <String, dynamic>{} : jsonDecode(resp.body);
+      throw Exception(body['error'] ?? 'Não foi possível atualizar o perfil');
+    }
+    final user = User.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    await _prefs.setString(_userKey, jsonEncode(user.toJson()));
+    return user;
+  }
+
+  Future<void> updateFcmToken(String fcmToken) async {
+    final currentToken = token;
+    if (currentToken == null) return;
+    try {
+      await _client.patch(
+        Uri.parse('${ApiConfig.baseUrl}/users/me'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $currentToken',
+        },
+        body: jsonEncode({'fcmToken': fcmToken}),
+      );
+    } catch (e) {
+      AppLogger.warn(_tag, 'Falha ao sincronizar FCM token: $e');
+    }
+  }
+
+  Future<void> changePassword({required String currentPassword, required String newPassword}) async {
+    final currentToken = token;
+    final resp = await _client.post(
+      Uri.parse('${ApiConfig.baseUrl}/auth/change-password'),
+      headers: {
+        'Content-Type': 'application/json',
+        if (currentToken != null) 'Authorization': 'Bearer $currentToken',
+      },
+      body: jsonEncode({'currentPassword': currentPassword, 'newPassword': newPassword}),
+    );
+    if (resp.statusCode != 204) {
+      final body = resp.body.isEmpty ? <String, dynamic>{} : jsonDecode(resp.body);
+      throw Exception(body['error'] ?? 'Não foi possível alterar a senha');
+    }
+    await logout();
   }
 
   Future<void> logout() async {
@@ -156,14 +270,18 @@ class AuthService {
     AppLogger.debug(_tag, '✓ Credenciais removidas');
   }
 
-  Future<void> deleteAccount() async {
+  Future<void> deleteAccount(String password) async {
     final currentToken = token;
     if (currentToken == null || currentToken.isEmpty) {
       throw Exception('Sessao expirada');
     }
     final resp = await _client.delete(
       Uri.parse('${ApiConfig.baseUrl}/auth/me'),
-      headers: {'Authorization': 'Bearer $currentToken'},
+      headers: {
+        'Authorization': 'Bearer $currentToken',
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({'password': password}),
     );
     if (resp.statusCode != 204) {
       final body = resp.body.isEmpty

@@ -1,7 +1,7 @@
 // ── Cliente HTTP com logs verbosos (causa de erros sempre visível) ──
 
 const API_BASE = '/api/v1';
-const TOKEN_KEY = 'admin_token';
+const TOKEN_KEY = 'vd_token';
 
 function log(level: 'debug' | 'info' | 'error', tag: string, msg: string) {
   const ts = new Date().toISOString();
@@ -85,9 +85,32 @@ export const api = {
   get: <T>(path: string) => request<T>('GET', path),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
+  put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
 };
 
 // ── Tipos ──
+
+export interface Pagination {
+  page: number;
+  take: number;
+  total: number;
+  hasMore: boolean;
+}
+
+export interface AdminUsersResponse {
+  data: AdminUser[];
+  pagination: Pagination;
+}
+
+export interface AdminProvidersResponse {
+  data: AdminProvider[];
+  pagination: Pagination;
+}
+
+export interface AdminServicesResponse {
+  data: AdminService[];
+  pagination: Pagination;
+}
 
 export interface AdminUser {
   id: string;
@@ -114,10 +137,9 @@ export interface AdminService {
   id: string;
   title: string;
   status: string;
-  price: string | number | null;
-  finalPrice: string | number | null;
-  pickupAddress: string | null;
-  destinationAddress: string | null;
+  suggestedPrice: string | number | null;
+  originAddress: string;
+  destAddress: string | null;
   createdAt: string;
   client: { name: string };
   provider: { user: { name: string } } | null;
@@ -139,13 +161,63 @@ export interface DashboardData {
   }>;
 }
 
+export interface ServiceRequestPage {
+  id: string;
+  title: string;
+  status: string;
+  category: string;
+  originAddress: string;
+  destAddress: string | null;
+  suggestedPrice: string | number | null;
+  paymentStatus: string;
+  assignedDriver: {
+    name: string;
+    lat: number | null;
+    lng: number | null;
+    vehicleType: string | null;
+    vehicleModel: string | null;
+    vehiclePlate: string | null;
+  } | null;
+}
+
+export interface ProviderProfile {
+  id: string;
+  userId: string;
+  bio: string | null;
+  serviceAreaRadiusKm: number;
+  ratingAvg: number;
+  ratingCount: number;
+  vehicleType: string | null;
+  vehicleModel: string | null;
+  vehicleColor: string | null;
+  vehiclePlate: string | null;
+  available: boolean;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  user: {
+    id: string;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    active: boolean;
+  };
+}
+
+export interface Earnings {
+  received: number;
+  pending: number;
+  completedTrips: number;
+  method: string;
+}
+
 export interface AuditLog {
   id: string;
-  actorId: string | null;
   action: string;
-  entityType: string;
+  entityType: string | null;
   entityId: string | null;
-  metadata: Record<string, unknown> | null;
+  actorId: string | null;
+  metadata: unknown;
   ip: string | null;
   createdAt: string;
 }

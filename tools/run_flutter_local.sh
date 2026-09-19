@@ -3,6 +3,14 @@ set -euo pipefail
 
 project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../app_flutter" && pwd)"
 
+# Carrega configurações locais, nunca versionadas.
+if [[ -f "${project_dir}/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${project_dir}/.env"
+  set +a
+fi
+
 # Detecta target: Chrome/Web vs Android (ex: ./run_flutter_local.sh -d chrome)
 is_web=false
 for arg in "$@"; do
@@ -48,21 +56,32 @@ if [[ -z "$host_ip" ]]; then
   exit 1
 fi
 
-api_url="http://${host_ip}:3001/api/v1"
-ws_url="ws://${host_ip}:3001/ws"
+api_url="${API_BASE_URL:-http://${host_ip}:3001/api/v1}"
+ws_url="${WS_BASE_URL:-ws://${host_ip}:3001/ws}"
 
-# --- Mapas: OpenStreetMap via flutter_map (custo zero, sem chave) ---
-# Busca de enderecos e rotas passam pelo backend (/geo/*, provedor OSM/OSRM).
-# Nenhuma chave do Google e necessaria para rodar o app localmente.
+if [[ -z "${MAPBOX_PUBLIC_TOKEN:-}" ]]; then
+  echo "ERRO: exporte MAPBOX_PUBLIC_TOKEN antes de iniciar o Flutter." >&2
+  exit 1
+fi
+
+# Flutter exige o identificador real quando o alvo é informado como
+# "android" e há mais de um dispositivo disponível.
+flutter_target_args=("$@")
+for ((i = 0; i < ${#flutter_target_args[@]}; i++)); do
+  if [[ "${flutter_target_args[$i]}" == "android" && -n "${device_id:-}" ]]; then
+    flutter_target_args[$i]="${device_id}"
+  fi
+done
 
 echo "Iniciando no ${target_label}: ${host_ip}"
 echo "API: ${api_url}"
-echo "Mapas: OpenStreetMap (sem chave)"
+echo "Mapas: Mapbox"
 
 cd "$project_dir"
 
 flutter_args=(
   --dart-define="API_BASE_URL=${api_url}" \
-  --dart-define="WS_BASE_URL=${ws_url}"
+  --dart-define="WS_BASE_URL=${ws_url}" \
+  --dart-define="MAPBOX_PUBLIC_TOKEN=${MAPBOX_PUBLIC_TOKEN}"
 )
-exec flutter run "${flutter_args[@]}" "$@"
+exec flutter run "${flutter_args[@]}" "${flutter_target_args[@]}"

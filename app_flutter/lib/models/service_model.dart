@@ -88,6 +88,50 @@ class ServiceRequest {
     'createdAt': createdAt.toIso8601String(),
     'updatedAt': updatedAt.toIso8601String(),
   };
+
+  ServiceRequest copyWith({
+    String? id,
+    String? clientId,
+    String? title,
+    String? category,
+    double? originLat,
+    double? originLng,
+    String? originAddress,
+    double? destLat,
+    double? destLng,
+    String? destAddress,
+    double? suggestedPrice,
+    String? paymentMethod,
+    String? paymentStatus,
+    DateTime? paidAt,
+    String? status,
+    String? providerId,
+    AssignedDriver? assignedDriver,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) {
+    return ServiceRequest(
+      id: id ?? this.id,
+      clientId: clientId ?? this.clientId,
+      title: title ?? this.title,
+      category: category ?? this.category,
+      originLat: originLat ?? this.originLat,
+      originLng: originLng ?? this.originLng,
+      originAddress: originAddress ?? this.originAddress,
+      destLat: destLat ?? this.destLat,
+      destLng: destLng ?? this.destLng,
+      destAddress: destAddress ?? this.destAddress,
+      suggestedPrice: suggestedPrice ?? this.suggestedPrice,
+      paymentMethod: paymentMethod ?? this.paymentMethod,
+      paymentStatus: paymentStatus ?? this.paymentStatus,
+      paidAt: paidAt ?? this.paidAt,
+      status: status ?? this.status,
+      providerId: providerId ?? this.providerId,
+      assignedDriver: assignedDriver ?? this.assignedDriver,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
 }
 
 class AssignedDriver {
@@ -121,6 +165,28 @@ class AssignedDriver {
     lat: (json['lat'] as num?)?.toDouble(),
     lng: (json['lng'] as num?)?.toDouble(),
   );
+
+  AssignedDriver copyWith({
+    String? id,
+    String? name,
+    String? vehicleType,
+    String? vehicleModel,
+    String? vehicleColor,
+    String? vehiclePlate,
+    double? lat,
+    double? lng,
+  }) {
+    return AssignedDriver(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      vehicleType: vehicleType ?? this.vehicleType,
+      vehicleModel: vehicleModel ?? this.vehicleModel,
+      vehicleColor: vehicleColor ?? this.vehicleColor,
+      vehiclePlate: vehiclePlate ?? this.vehiclePlate,
+      lat: lat ?? this.lat,
+      lng: lng ?? this.lng,
+    );
+  }
 }
 
 class ServiceOffer {

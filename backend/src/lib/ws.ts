@@ -17,10 +17,13 @@ class LiveHub {
   private serviceRooms = new Map<string, Set<WebSocket>>();
 
   attach(server: Server): void {
-    this.wss = new WebSocketServer({ server, path: '/ws' });
+    this.wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
     logger.info('WebSocket server attached on /ws');
 
     this.wss.on('connection', async (ws: WebSocket, req: IncomingMessage) => {
+      ws.on('error', (err: Error) => {
+        logger.error('WS error', { error: err.message });
+      });
       const url = new URL(req.url ?? '/ws', 'http://localhost');
       const token = url.searchParams.get('token');
       if (!token) {
@@ -58,6 +61,24 @@ class LiveHub {
       const userId = auth.userId;
       const role = user.role;
       const serviceId = url.searchParams.get('serviceId');
+
+      if (serviceId && role !== 'ADMIN') {
+        try {
+          const service = await prisma.serviceRequest.findUnique({
+            where: { id: serviceId },
+            select: { clientId: true, provider: { select: { userId: true } } },
+          });
+          if (!service || (service.clientId !== userId && service.provider?.userId !== userId)) {
+            ws.close(1008, 'Acesso negado à corrida');
+            return;
+          }
+        } catch {
+          ws.close(1011, 'Servico indisponivel');
+          return;
+        }
+      }
+      // A conexão pode fechar enquanto as consultas de autorização estão em andamento.
+      if (ws.readyState !== WebSocket.OPEN) return;
 
       logger.info('WS Client connected', {
         userId: userId || '(anon)',
@@ -99,9 +120,6 @@ class LiveHub {
         }
       });
 
-      ws.on('error', (err: Error) => {
-        logger.error('WS error', { userId, error: err.message });
-      });
     });
   }
 

@@ -1,17 +1,22 @@
 import 'dart:ui';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
+import 'firebase_options.dart';
 import 'providers/auth_provider.dart';
 import 'providers/service_provider.dart';
 import 'constants/api_config.dart';
 import 'screens/shared/login_screen.dart';
 import 'screens/shared/register_screen.dart';
 import 'screens/client/client_home.dart';
+import 'screens/client/client_profile.dart';
 import 'screens/client/ride_status.dart';
 import 'screens/client/ride_rating.dart';
 import 'screens/provider/provider_home.dart';
 import 'screens/provider/provider_profile.dart';
+import 'screens/client/food_screen.dart';
+import 'screens/client/pharmacy_screen.dart';
 import 'screens/verification/client_verification_screen.dart';
 import 'screens/verification/provider_verification_screen.dart';
 import 'utils/app_logger.dart';
@@ -19,6 +24,18 @@ import 'theme/brand_theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // ── Firebase (FCM para notificações de despacho/status do backend) ──
+  // google-services.json e firebase_options.dart já estão configurados.
+  // Em plataformas sem config (ex.: web sem projeto Firebase), falha suave.
+  try {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+    AppLogger.info('Main', 'Firebase inicializado');
+  } catch (e) {
+    AppLogger.warn('Main', 'Firebase não inicializado (plataforma sem config?): $e');
+  }
 
   // ── Captura global de erros do framework Flutter (build/layout/paint) ──
   FlutterError.onError = (details) {
@@ -98,6 +115,14 @@ final _router = GoRouter(
       builder: (context, state) => const ClientHomeScreen(),
     ),
     GoRoute(
+      path: '/client/profile',
+      builder: (context, state) => const ClientProfileScreen(),
+    ),
+    GoRoute(
+      path: '/client/history',
+      builder: (context, state) => const ClientHistoryScreen(),
+    ),
+    GoRoute(
       path: '/client/verification',
       builder: (context, state) => const ClientVerificationScreen(),
     ),
@@ -105,6 +130,14 @@ final _router = GoRouter(
       path: '/client/ride/:id',
       builder: (context, state) =>
           RideStatusScreen(serviceId: state.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/client/food',
+      builder: (context, state) => const FoodScreen(),
+    ),
+    GoRoute(
+      path: '/client/pharmacies',
+      builder: (context, state) => const PharmacyScreen(),
     ),
     GoRoute(
       path: '/client/rating/:id',
@@ -115,6 +148,9 @@ final _router = GoRouter(
       path: '/provider/home',
       builder: (context, state) => const ProviderHomeScreen(),
     ),
+    GoRoute(path: '/provider/wallet', builder: (context, state) => const ProviderHomeScreen(key: ValueKey('wallet'), tab: 1)),
+    GoRoute(path: '/provider/activity', builder: (context, state) => const ProviderHomeScreen(key: ValueKey('activity'), tab: 2)),
+    GoRoute(path: '/provider/settings', builder: (context, state) => const ProviderHomeScreen(key: ValueKey('settings'), tab: 3)),
     GoRoute(
       path: '/provider/verification',
       builder: (context, state) => const ProviderVerificationScreen(),

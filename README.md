@@ -13,7 +13,7 @@ OpenStreetMap via `flutter_map` (custo zero, sem chave), backend próprio em
 ├── app_flutter/      # Flutter app principal (cliente e prestador)
 ├── mobile_app/       # Esqueleto experimental, não usado no fluxo atual
 ├── supabase/         # Configurações Supabase
-├── docs/             # Documentação
+├── docs/             # Documentação (ver [docs/API.md](docs/API.md) para a referência completa da API)
 └── package.json      # Workspace root
 ```
 

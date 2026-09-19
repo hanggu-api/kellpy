@@ -1,0 +1,67 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import '../constants/api_config.dart';
+
+const foodCategories = <String, String>{
+  '': 'Todos',
+  'restaurant': 'Restaurantes',
+  'fast_food': 'Lanchonetes',
+  'burger': 'Hamburguerias',
+  'pizza': 'Pizzarias',
+  'cafe': 'Cafeterias',
+  'bakery': 'Padarias',
+  'ice_cream': 'Sorveterias',
+  'pub': 'Bares',
+  'food_court': 'Praças de alimentação',
+};
+
+class FoodPlace {
+  final Map<String, dynamic> data;
+  FoodPlace.fromJson(this.data);
+  String get name => data['name'] as String;
+  String get category => foodCategories[data['category']] ?? 'Alimentação';
+  String? text(String key) => data[key] as String?;
+  double get distanceKm => (data['distanceKm'] as num).toDouble();
+  String get distanceLabel => distanceKm < 1
+      ? '${(distanceKm * 1000).round()} m'
+      : '${distanceKm.toStringAsFixed(1).replaceAll('.', ',')} km';
+}
+
+class FoodService {
+  FoodService({required this.tokenProvider, http.Client? client})
+    : _client = client ?? http.Client();
+  final String? Function() tokenProvider;
+  final http.Client _client;
+
+  Future<List<FoodPlace>> nearby({
+    required double lat,
+    required double lng,
+    String category = '',
+    String query = '',
+  }) async {
+    final token = tokenProvider();
+    if (token == null || token.isEmpty) {
+      throw Exception('Entre novamente para consultar.');
+    }
+    final uri = Uri.parse('${ApiConfig.baseUrl}/food/nearby').replace(
+      queryParameters: {
+        'lat': '$lat',
+        'lng': '$lng',
+        'radiusKm': '30',
+        'q': query.trim(),
+        if (category.isNotEmpty) 'category': category,
+      },
+    );
+    final response = await _client
+        .get(uri, headers: {'Authorization': 'Bearer $token'})
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200) {
+      throw Exception('Não foi possível carregar os estabelecimentos.');
+    }
+    return (jsonDecode(utf8.decode(response.bodyBytes)) as List)
+        .map((e) => FoodPlace.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  void dispose() => _client.close();
+}

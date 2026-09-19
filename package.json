@@ -11,9 +11,10 @@
     "dev": "concurrently \"npm run dev --workspace=backend\" \"npm run dev --workspace=frontend\"",
     "backend": "npm run dev --workspace=backend",
     "frontend": "npm run dev --workspace=frontend",
-    "mobile": "flutter run --workdir=mobile_app"
+    "mobile": "bash tools/run_flutter_local.sh"
   },
   "devDependencies": {
-    "concurrently": "^8.2.2"
+    "concurrently": "^8.2.2",
+    "tsx": "^4.23.13"
   }
 }

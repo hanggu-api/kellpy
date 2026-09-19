@@ -13,6 +13,15 @@ import geoRoutes from './routes/geo';
 import { apiRateLimit, authRateLimit } from './lib/rateLimit';
 import { randomUUID } from 'crypto';
 import verificationRoutes from './routes/verification';
+import aiRoutes from './routes/ai';
+import learningRoutes from './routes/learning';
+import supportRoutes from './routes/support';
+import foodRoutes from './routes/food';
+import pharmacyRoutes from './routes/pharmacies';
+import importRoutes from './routes/import_places';
+import placesRoutes from './routes/places';
+import paymentRoutes from './routes/payment';
+import publicTrackingRoutes from './routes/public_tracking';
 
 const app = express();
 
@@ -48,7 +57,18 @@ app.use('/api/v1/services', serviceRoutes);
 app.use('/api/v1/providers', providerRoutes);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/v1/geo', geoRoutes);
+app.use('/api/v1/ai', aiRoutes);
+app.use('/api/v1/learning', learningRoutes);
+app.use('/api/v1/support', supportRoutes);
 app.use('/api/v1/verification', verificationRoutes);
+app.use('/api/v1/food', foodRoutes);
+app.use('/api/v1/pharmacies', pharmacyRoutes);
+app.use('/api/v1/import', importRoutes);
+app.use('/api/v1/places', placesRoutes);
+app.use('/api/v1/payments', paymentRoutes);
+app.use('/api/v1/public', publicTrackingRoutes);
+
+
 
 // 404
 app.use((_req, res) => {

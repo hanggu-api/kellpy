@@ -1,12 +1,16 @@
-{
-  "compatibility_date": "2024-01-01",
-  "name": "uber-backend",
-  "main": "src/index.ts",
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "uber",
-      "database_id": "uber-db"
-    }
-  ]
-}
+name = "uber-backend"
+main = "src/index.ts"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "uber-db"
+database_id = "e362e7e2-e142-429b-a9f7-dbcb83a5b1b2"
+
+[[r2_buckets]]
+binding = "ASSETS_BUCKET"
+bucket_name = "uber-assets"
+
+[[ai]]
+binding = "AI"

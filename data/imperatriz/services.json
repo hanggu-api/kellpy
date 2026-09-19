@@ -1,0 +1,133 @@
+[
+  {
+    "name": "Caixa Econômica Federal",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5190381,
+    "lng": -47.4873439,
+    "category": "services",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:47.313274+00:00",
+    "osm_tags": {
+      "amenity": "bank",
+      "atm": "yes",
+      "brand": "Caixa Econômica Federal",
+      "brand:wikidata": "Q835283"
+    }
+  },
+  {
+    "name": "Banco24Horas",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5265001,
+    "lng": -47.4903882,
+    "category": "services",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:47.313329+00:00",
+    "osm_tags": {
+      "amenity": "atm",
+      "brand": "Banco24Horas",
+      "brand:wikidata": "Q4854069",
+      "fee": "STR - Secretária do Trabalho Regional"
+    }
+  },
+  {
+    "name": "Correios",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5179043,
+    "lng": -47.485531,
+    "category": "services",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:47.313347+00:00",
+    "osm_tags": {
+      "amenity": "post_office",
+      "operator": "Correios",
+      "operator:wikidata": "Q3375004",
+      "operator:wikipedia": "en:Correios",
+      "ref": "Nova Imperatriz"
+    }
+  },
+  {
+    "name": "Banco do Brasil",
+    "address": ", Sítio Novo do Tocantins",
+    "neighborhood": null,
+    "city": "Sítio Novo do Tocantins",
+    "postcode": "77940-000",
+    "lat": -5.6032031,
+    "lng": -47.6407323,
+    "category": "services",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:47.313359+00:00",
+    "osm_tags": {
+      "addr:city": "Sítio Novo do Tocantins",
+      "addr:postcode": "77940-000",
+      "amenity": "bank",
+      "brand": "Banco do Brasil",
+      "brand:wikidata": "Q610817",
+      "brand:wikipedia": "en:Banco do Brasil"
+    }
+  },
+  {
+    "name": "Sem nome",
+    "address": ", Sítio Novo do Tocantins",
+    "neighborhood": null,
+    "city": "Sítio Novo do Tocantins",
+    "postcode": "77940-000",
+    "lat": -5.6033575,
+    "lng": -47.639902,
+    "category": "services",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:47.313370+00:00",
+    "osm_tags": {
+      "addr:city": "Sítio Novo do Tocantins",
+      "addr:postcode": "77940-000",
+      "amenity": "post_office",
+      "operator": "Correios",
+      "operator:wikidata": "Q3375004",
+      "operator:wikipedia": "en:Correios"
+    }
+  },
+  {
+    "name": "Bradesco",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.6031598,
+    "lng": -47.6397366,
+    "category": "services",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:47.313380+00:00",
+    "osm_tags": {
+      "amenity": "bank",
+      "brand": "Bradesco",
+      "brand:wikidata": "Q806181",
+      "brand:wikipedia": "en:Banco Bradesco"
+    }
+  }
+]

@@ -9,8 +9,8 @@ import { VerificationStatus } from '@prisma/client';
 const router = Router();
 router.use(requireAuth, requireRole('ADMIN'), userRateLimit);
 
-// Casos de verificação (identidade/documentos/veículo) para revisão manual.
-// NÃO expõe s3Key — referências privadas ficam somente no servidor.
+// ── Verificação ──────────────────────────────────────────────────────────────
+
 router.get('/verification/cases', asyncHandler(async (req, res) => {
   const status = typeof req.query.status === 'string' ? req.query.status : undefined;
   const cases = await prisma.verificationCase.findMany({
@@ -62,7 +62,8 @@ router.post('/verification/cases/:id/reject', asyncHandler(async (req, res) => {
   res.json({ id: updated.id, status: updated.status, reviewedAt: updated.reviewedAt });
 }));
 
-// Visão geral do painel de controle
+// ── Dashboard ────────────────────────────────────────────────────────────────
+
 router.get('/dashboard', asyncHandler(async (_req, res) => {
   const counts = await Promise.all([
     prisma.user.count(),
@@ -98,26 +99,36 @@ router.get('/dashboard', asyncHandler(async (_req, res) => {
   });
 }));
 
-// Listar todos os usuários
-router.get('/users', asyncHandler(async (_req, res) => {
-  const usersList = await prisma.user.findMany({
-    orderBy: { createdAt: 'desc' },
-    take: 100,
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      phone: true,
-      role: true,
-      active: true,
-      createdAt: true,
-      provider: { select: { available: true, ratingAvg: true } },
-    },
-  });
-  res.json(usersList);
+// ── Usuários (com paginação) ─────────────────────────────────────────────────
+
+router.get('/users', asyncHandler(async (req, res) => {
+  const page = parseInt(req.query.page as string ?? '1', 10);
+  const take = parseInt(req.query.take as string ?? '50', 10);
+  if (isNaN(page) || page < 1) { res.status(400).json({ error: 'Página inválida' }); return; }
+  if (isNaN(take) || take < 1 || take > 100) { res.status(400).json({ error: 'Tamanho inválido (1-100)' }); return; }
+  const skip = (page - 1) * take;
+
+  const [usersList, total] = await Promise.all([
+    prisma.user.findMany({
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take,
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        role: true,
+        active: true,
+        createdAt: true,
+        provider: { select: { available: true, ratingAvg: true } },
+      },
+    }),
+    prisma.user.count(),
+  ]);
+  res.json({ data: usersList, pagination: { page, take, total, hasMore: skip + take < total } });
 }));
 
-// Atualizar status ativo/inativo de um usuário
 router.patch('/users/:id/status', asyncHandler(async (req, res) => {
   const active = req.body.active;
   if (typeof active !== 'boolean') { res.status(400).json({ error: 'Campo active e obrigatorio' }); return; }
@@ -136,35 +147,64 @@ router.patch('/users/:id/status', asyncHandler(async (req, res) => {
   res.json({ id: user.id, active: user.active });
 }));
 
-// Listar todos os prestadores com dados completos
-router.get('/providers', asyncHandler(async (_req, res) => {
-  const providers = await prisma.provider.findMany({
-    orderBy: { createdAt: 'desc' },
-    take: 100,
-    include: {
-      user: { select: { id: true, name: true, email: true, phone: true, active: true } },
-      _count: { select: { reviews: true } },
-    },
-  });
-  res.json(providers);
+// ── Prestadores (com paginação) ──────────────────────────────────────────────
+
+router.get('/providers', asyncHandler(async (req, res) => {
+  const page = parseInt(req.query.page as string ?? '1', 10);
+  const take = parseInt(req.query.take as string ?? '50', 10);
+  if (isNaN(page) || page < 1) { res.status(400).json({ error: 'Página inválida' }); return; }
+  if (isNaN(take) || take < 1 || take > 100) { res.status(400).json({ error: 'Tamanho inválido (1-100)' }); return; }
+  const skip = (page - 1) * take;
+
+  const [providers, total] = await Promise.all([
+    prisma.provider.findMany({
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take,
+      include: {
+        user: { select: { id: true, name: true, email: true, phone: true, active: true } },
+        _count: { select: { requests: true, reviews: true } },
+      },
+    }),
+    prisma.provider.count(),
+  ]);
+  res.json({ data: providers, pagination: { page, take, total, hasMore: skip + take < total } });
 }));
 
-// Listar todos os serviços
-router.get('/services', asyncHandler(async (_req, res) => {
-  const services = await prisma.serviceRequest.findMany({
-    orderBy: { createdAt: 'desc' },
-    take: 100,
-    include: {
-      client: { select: { name: true } },
-      provider: { include: { user: { select: { name: true } } } },
-    },
-  });
-  res.json(services);
+// ── Serviços (com paginação) ─────────────────────────────────────────────────
+
+router.get('/services', asyncHandler(async (req, res) => {
+  const page = parseInt(req.query.page as string ?? '1', 10);
+  const take = parseInt(req.query.take as string ?? '50', 10);
+  if (isNaN(page) || page < 1) { res.status(400).json({ error: 'Página inválida' }); return; }
+  if (isNaN(take) || take < 1 || take > 100) { res.status(400).json({ error: 'Tamanho inválido (1-100)' }); return; }
+  const skip = (page - 1) * take;
+
+  const [services, total] = await Promise.all([
+    prisma.serviceRequest.findMany({
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take,
+      include: {
+        client: { select: { name: true } },
+        provider: { include: { user: { select: { name: true } } } },
+      },
+    }),
+    prisma.serviceRequest.count(),
+  ]);
+  res.json({ data: services, pagination: { page, take, total, hasMore: skip + take < total } });
 }));
 
-// Auditoria operacional para investigacao de incidentes e suporte.
+// ── Auditoria ────────────────────────────────────────────────────────────────
+
 router.get('/audit-logs', asyncHandler(async (req, res) => {
-  const take = Math.min(Math.max(Number(req.query.take ?? 100), 1), 500);
+  const rawTake = req.query.take ?? '100';
+  const requestedTake = parseInt(rawTake as string, 10);
+  if (isNaN(requestedTake) || requestedTake < 1 || requestedTake > 500) {
+    res.status(400).json({ error: 'Quantidade inválida. Use um número entre 1 e 500.' });
+    return;
+  }
+  const take = requestedTake;
   const action = typeof req.query.action === 'string' ? req.query.action : undefined;
   const entityType = typeof req.query.entityType === 'string' ? req.query.entityType : undefined;
   const logs = await prisma.auditLog.findMany({

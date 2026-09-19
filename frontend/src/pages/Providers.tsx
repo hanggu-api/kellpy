@@ -1,28 +1,38 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, setToken } from '../api';
-import type { AdminProvider } from '../api';
+import type { AdminProvidersResponse, AdminProvider } from '../api';
 
 export default function Providers() {
   const navigate = useNavigate();
   const [providers, setProviders] = useState<AdminProvider[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(true);
 
   useEffect(() => {
-    api.get<AdminProvider[]>('/admin/providers')
-      .then((p) => {
-        console.log(`[Providers] ${p.length} prestadores carregados`);
-        setProviders(p);
+    api.get<AdminProvidersResponse>(`/admin/providers?page=${page}&take=50`)
+      .then((res) => {
+        console.log(`[Providers] Página ${page}: ${res.data.length} prestadores (total: ${res.pagination.total})`);
+        setProviders(res.data);
+        setTotal(res.pagination.total);
+        setHasMore(res.pagination.hasMore);
       })
       .catch((e) => {
         console.error('[Providers] Falha ao carregar:', e);
         if (e?.status === 401) { setToken(null); navigate('/login', { replace: true }); return; }
         setError(e instanceof Error ? e.message : 'Erro ao carregar prestadores');
-      });
-  }, [navigate]);
+      })
+      .finally(() => setLoading(false));
+  }, [navigate, page]);
 
   if (error) return <div className="error-msg">{error}</div>;
-  if (providers.length === 0) return <div className="loading">Carregando prestadores…</div>;
+  if (loading) return <div className="loading">Carregando prestadores…</div>;
+  if (providers.length === 0) return <div>Nenhum registro encontrado.</div>;
+
+  const totalPages = Math.ceil(total / 50);
 
   return (
     <>
@@ -56,6 +66,26 @@ export default function Providers() {
             ))}
           </tbody>
         </table>
+      </div>
+      {/* Paginação */}
+      <div className="pagination">
+        <button
+          className="btn btn-sm"
+          disabled={page <= 1}
+          onClick={() => setPage(p => p - 1)}
+        >
+          ← Anterior
+        </button>
+        <span className="pagination-info">
+          Página {page} de {totalPages} ({total} registros)
+        </span>
+        <button
+          className="btn btn-sm"
+          disabled={!hasMore}
+          onClick={() => setPage(p => p + 1)}
+        >
+          Próxima →
+        </button>
       </div>
     </>
   );

@@ -1,8 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 import '../../widgets/osm_map.dart';
 import 'package:provider/provider.dart';
 import '../../providers/service_provider.dart';
@@ -40,6 +38,17 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
         ).showSnackBar(SnackBar(content: Text('Status: ${data['status']}')));
       }
     });
+    // Sessão morta (close 1008): limpa credenciais e volta ao login.
+    _ws.listen('session:invalid', (_) => _forceLogout());
+    _ws.listen('location:update', (data) {
+      if (data['serviceId'] == widget.serviceId && mounted) {
+        context.read<ServiceProvider>().updateDriverLocationLocally(
+          widget.serviceId,
+          (data['lat'] as num).toDouble(),
+          (data['lng'] as num).toDouble(),
+        );
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _refreshRide());
     _pollTimer = Timer.periodic(
       const Duration(seconds: 3),
@@ -50,12 +59,19 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   Future<void> _refreshRide() async {
     if (!mounted) return;
     try {
-      await context.read<ServiceProvider>().refreshService(
-        widget.serviceId,
-      );
+      await context.read<ServiceProvider>().refreshService(widget.serviceId);
     } catch (_) {
       // The WebSocket remains available if a temporary poll fails.
     }
+  }
+
+  /// Chamado quando o servidor fecha o WS com 1008 (sessão inválida):
+  /// faz logout local e redireciona para o login.
+  Future<void> _forceLogout() async {
+    if (!mounted) return;
+    await context.read<AuthProvider>().logout();
+    if (!mounted) return;
+    if (context.mounted) context.go('/login');
   }
 
   @override
@@ -302,14 +318,14 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
           controller: MapController(),
           initialCenter: point,
           initialZoom: 15,
-          markers: [
-            osmVehiclePin(
+          vehicleMarkers: [
+            MapboxVehicleMarker(
               id: 'assigned-driver',
-              point: point,
+              position: point,
               assetPath: driver.vehicleType == 'moto'
                   ? 'assets/map_markers/motorcycle.png'
                   : 'assets/map_markers/car.png',
-              size: 40,
+              title: driver.name,
             ),
           ],
         ),

@@ -22,6 +22,8 @@ class VerificationStatusInfo {
   final List<String> requiredAssets; // tipos obrigatórios para prestador
 
 
+  final Map<String, String>? vehicle;
+
   const VerificationStatusInfo({
     required this.configured,
     this.status,
@@ -30,21 +32,33 @@ class VerificationStatusInfo {
     this.rejectionReason,
     this.assetTypes = const [],
     this.requiredAssets = const [],
+    this.vehicle,
   });
 
-  factory VerificationStatusInfo.fromJson(Map<String, dynamic> json) => VerificationStatusInfo(
-    configured: json['configured'] as bool? ?? false,
-    status: json['status'] as String?,
-    consentAt: json['consentAt'] != null ? DateTime.tryParse(json['consentAt'] as String) : null,
-    reviewedAt: json['reviewedAt'] != null ? DateTime.tryParse(json['reviewedAt'] as String) : null,
-    rejectionReason: json['rejectionReason'] as String?,
-    assetTypes: (json['assets'] as List? ?? [])
-        .map((e) => (e as Map<String, dynamic>)['type'] as String)
-        .toList(),
-    requiredAssets: (json['requiredAssets'] as List? ?? [])
-        .map((e) => e as String)
-        .toList(),
-  );
+  factory VerificationStatusInfo.fromJson(Map<String, dynamic> json) {
+    final v = json['vehicle'] as Map<String, dynamic>?;
+    return VerificationStatusInfo(
+      configured: json['configured'] as bool? ?? false,
+      status: json['status'] as String?,
+      consentAt: json['consentAt'] != null ? DateTime.tryParse(json['consentAt'] as String) : null,
+      reviewedAt: json['reviewedAt'] != null ? DateTime.tryParse(json['reviewedAt'] as String) : null,
+      rejectionReason: json['rejectionReason'] as String?,
+      assetTypes: (json['assets'] as List? ?? [])
+          .map((e) => (e as Map<String, dynamic>)['type'] as String)
+          .toList(),
+      requiredAssets: (json['requiredAssets'] as List? ?? [])
+          .map((e) => e as String)
+          .toList(),
+      vehicle: v != null
+          ? {
+              'vehicleType': (v['vehicleType'] as String?) ?? '',
+              'vehicleModel': (v['vehicleModel'] as String?) ?? '',
+              'vehicleColor': (v['vehicleColor'] as String?) ?? '',
+              'vehiclePlate': (v['vehiclePlate'] as String?) ?? '',
+            }
+          : null,
+    );
+  }
 
   bool get isApproved => status == 'APPROVED';
   bool get isPending => status == 'PENDING' || status == 'IN_REVIEW';

@@ -12,12 +12,36 @@ class ServiceProvider with ChangeNotifier {
   bool _loading = false;
   String? _error;
 
-  ServiceProvider(this._tokenProvider);
+  final http.Client _client;
+
+  ServiceProvider(this._tokenProvider, {http.Client? client})
+    : _client = client ?? http.Client();
+
+  @override
+  void dispose() {
+    _client.close();
+    super.dispose();
+  }
 
   List<ServiceRequest> get requests => _requests;
   ServiceRequest? get currentRequest => _currentRequest;
   bool get loading => _loading;
   String? get error => _error;
+
+  Future<void> loadServices() async {
+    final resp = await _client.get(
+      Uri.parse('${ApiConfig.baseUrl}/services'),
+      headers: _headers,
+    );
+    if (resp.statusCode != 200) {
+      throw Exception('Não foi possível carregar o histórico de viagens');
+    }
+    final data = jsonDecode(resp.body) as List;
+    _requests
+      ..clear()
+      ..addAll(data.map((item) => ServiceRequest.fromJson(item as Map<String, dynamic>)));
+    notifyListeners();
+  }
 
   Map<String, String> get _headers {
     final token = _tokenProvider?.call();
@@ -49,7 +73,7 @@ class ServiceProvider with ChangeNotifier {
     final sw = Stopwatch()..start();
 
     try {
-      final resp = await http.post(
+      final resp = await _client.post(
         Uri.parse('${ApiConfig.baseUrl}/services'),
         headers: _headers,
         body: jsonEncode({
@@ -61,7 +85,7 @@ class ServiceProvider with ChangeNotifier {
           'destAddress': destAddress,
           'destLat': destLat,
           'destLng': destLng,
-          'suggestedPrice': suggestedPrice,
+          'suggestedPrice': ?suggestedPrice,
         }),
       );
 
@@ -71,7 +95,7 @@ class ServiceProvider with ChangeNotifier {
         name: 'ServiceProvider',
       );
 
-      if (resp.statusCode != 201) {
+      if (resp.statusCode != 201 && resp.statusCode != 200) {
         final err = jsonDecode(resp.body)['error'] ?? 'Erro ao solicitar';
         log(
           'SERVICE: Create FAILED - $err',
@@ -110,7 +134,7 @@ class ServiceProvider with ChangeNotifier {
       name: 'ServiceProvider',
     );
 
-    final resp = await http.post(
+    final resp = await _client.post(
       Uri.parse('${ApiConfig.baseUrl}/services/$serviceId/status'),
       headers: _headers,
       body: jsonEncode({
@@ -132,15 +156,37 @@ class ServiceProvider with ChangeNotifier {
 
     final updated = ServiceRequest.fromJson(jsonDecode(resp.body));
     _currentRequest = updated;
-    _requests[_requests.indexWhere((r) => r.id == serviceId)] = updated;
+    final index = _requests.indexWhere((r) => r.id == serviceId);
+    if (index >= 0) {
+      _requests[index] = updated;
+    } else {
+      _requests.insert(0, updated);
+    }
     notifyListeners();
   }
+
+  void updateDriverLocationLocally(String serviceId, double lat, double lng) {
+    final index = _requests.indexWhere((r) => r.id == serviceId);
+    if (index >= 0) {
+      final req = _requests[index];
+      if (req.assignedDriver != null) {
+        _requests[index] = req.copyWith(
+          assignedDriver: req.assignedDriver!.copyWith(lat: lat, lng: lng),
+        );
+        if (_currentRequest?.id == serviceId) {
+          _currentRequest = _requests[index];
+        }
+        notifyListeners();
+      }
+    }
+  }
+
 
   /// Recarrega uma corrida para refletir aceite e avanço do motorista.
   /// O simulador atualiza o banco diretamente, então o polling complementa
   /// o WebSocket sem exigir um segundo aparelho para testar o fluxo.
   Future<ServiceRequest?> refreshService(String serviceId) async {
-    final response = await http.get(
+    final response = await _client.get(
       Uri.parse('${ApiConfig.baseUrl}/services/$serviceId'),
       headers: _headers,
     );
@@ -170,10 +216,13 @@ class ServiceProvider with ChangeNotifier {
       name: 'ServiceProvider',
     );
 
-    final resp = await http.post(
+    final resp = await _client.post(
       Uri.parse('${ApiConfig.baseUrl}/services/$serviceId/review'),
       headers: _headers,
-      body: jsonEncode({'rating': rating, 'comment': comment}),
+      body: jsonEncode({
+        'rating': rating,
+        'comment': ?comment,
+      }),
     );
 
     log(

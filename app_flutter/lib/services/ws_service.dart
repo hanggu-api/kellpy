@@ -27,7 +27,7 @@ class WsService {
   bool get connected => _connected;
   Stream<Map<String, dynamic>> get events => _eventController.stream;
 
-  void connect() {
+  void connect() async {
     if (_disposed) {
       AppLogger.warn(_tag, 'connect() chamado após dispose - ignorando');
       return;
@@ -48,20 +48,16 @@ class WsService {
     );
     AppLogger.info(
       _tag,
-      'Conectando a $uri (tentativa ${_reconnectAttempts + 1})',
+      'Conectando a ${ApiConfig.wsUrl} (tentativa ${_reconnectAttempts + 1})',
     );
 
     _connecting = true;
     try {
       _channel = WebSocketChannel.connect(uri);
-      _connected = true;
-      _connecting = false;
       _subscription?.cancel();
-      AppLogger.info(_tag, '✓ WebSocket conectado');
-      _stableTimer?.cancel();
-      _stableTimer = Timer(const Duration(seconds: 10), resetReconnectAttempts);
 
-      _subscription = _channel!.stream.listen(
+      final channel = _channel!;
+      _subscription = channel.stream.listen(
         (data) {
           AppLogger.debug(_tag, '← Mensagem recebida: $data');
           try {
@@ -94,10 +90,33 @@ class WsService {
         onDone: () {
           _connected = false;
           _connecting = false;
-          AppLogger.warn(_tag, 'WebSocket desconectado (onDone)');
+          final closeCode = _channel?.closeCode;
+          AppLogger.warn(_tag, 'WebSocket desconectado (onDone) closeCode=$closeCode');
+          if (closeCode == 1008) {
+            // 1008 = sessão/token inválido no servidor. Reconectar nunca vai
+            // resolver — para o loop e avisa o app para forçar novo login.
+            AppLogger.error(
+              _tag,
+              'Sessão inválida (close 1008) - interrompendo reconexão e emitindo session:invalid',
+            );
+            _reconnectTimer?.cancel();
+            _stableTimer?.cancel();
+            _eventController.add({
+              'event': 'session:invalid',
+              'data': {'reason': 'Sessão expirada ou inválida'},
+            });
+            return;
+          }
           _scheduleReconnect();
         },
       );
+      await channel.ready;
+      if (_disposed || _channel != channel || !_connecting) return;
+      _connected = true;
+      _connecting = false;
+      AppLogger.info(_tag, '✓ WebSocket conectado');
+      _stableTimer?.cancel();
+      _stableTimer = Timer(const Duration(seconds: 10), resetReconnectAttempts);
     } catch (e, stack) {
       _connected = false;
       _connecting = false;
@@ -108,7 +127,8 @@ class WsService {
 
   /// Reconexão automática com backoff simples e limite de tentativas.
   void _scheduleReconnect() {
-    if (_disposed) return;
+    _stableTimer?.cancel();
+    if (_disposed || (_reconnectTimer?.isActive ?? false)) return;
     if (_reconnectAttempts >= _maxReconnectAttempts) {
       AppLogger.error(
         _tag,

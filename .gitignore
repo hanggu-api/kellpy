@@ -11,6 +11,13 @@ build/
 **/*.jks
 **/*.keystore
 
+# Firebase (chaves públicas do projeto, mas geradas por máquina — cada dev roda flutterfire configure)
+app_flutter/android/app/google-services.json
+app_flutter/ios/Runner/GoogleService-Info.plist
+app_flutter/lib/firebase_options.dart
+app_flutter/firebase.json
+app_flutter/.firebase/
+
 # Binarios/ferramentas locais na raiz (nunca versionar)
 /swiftly
 /swiftly-*.tar.gz
@@ -27,3 +34,12 @@ backend/logs/
 .cursor/
 .idea/
 .vscode/
+
+# Runtime do places_scraper (nunca versionar: cotas, cache e progresso local)
+places_scraper/.scraper_budget.json
+places_scraper/.bounds_cache.json
+places_scraper/.scraper_progress.json
+places_scraper/__pycache__/
+places_scraper/venv/
+places_scraper/*.log
+places_scraper/.env

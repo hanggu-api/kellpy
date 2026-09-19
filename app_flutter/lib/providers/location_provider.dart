@@ -10,6 +10,13 @@ class LocationProvider with ChangeNotifier {
   final String? Function()? tokenProvider;
   Position? _position;
   bool _loading = false;
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() { if (!_disposed) super.notifyListeners(); }
+
+  @override
+  void dispose() { _disposed = true; super.dispose(); }
   String? _error;
 
   Position? get position => _position;
@@ -53,10 +60,10 @@ class LocationProvider with ChangeNotifier {
         ),
       );
     } on TimeoutException {
-      if (lastKnown == null) rethrow;
+      if (lastKnown == null || DateTime.now().difference(lastKnown.timestamp) > const Duration(minutes: 2)) rethrow;
       _position = lastKnown;
     } catch (_) {
-      if (lastKnown == null) rethrow;
+      if (lastKnown == null || DateTime.now().difference(lastKnown.timestamp) > const Duration(minutes: 2)) rethrow;
       _position = lastKnown;
     }
     notifyListeners();
@@ -79,8 +86,8 @@ class LocationProvider with ChangeNotifier {
         body: jsonEncode({
           'lat': lat,
           'lng': lng,
-          'heading': heading,
-          'speedKmh': speedKmh,
+          'heading': ?heading,
+          'speedKmh': ?speedKmh,
         }),
       );
 

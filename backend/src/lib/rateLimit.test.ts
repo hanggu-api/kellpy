@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import type { Request, Response, NextFunction } from 'express';
 import { apiRateLimit, userRateLimit } from './rateLimit';
 
@@ -20,6 +20,8 @@ function mockReq(ip: string, userId?: string): Request {
 
 const next: NextFunction = () => undefined as never;
 
+afterEach(() => vi.useRealTimers());
+
 // Chama o middleware ate esgotar o maximo e verifica quando bloqueia.
 function hitUntil429(limit: number, mw: (req: Request, res: Response, next: NextFunction) => void, makeReq: () => Request) {
   let status: number | null = null;
@@ -35,6 +37,21 @@ function hitUntil429(limit: number, mw: (req: Request, res: Response, next: Next
 }
 
 describe('apiRateLimit (por IP)', () => {
+  it('bloqueia a chamada 301, isola IPs e libera após a janela', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-12T12:00:00Z'));
+    expect(hitUntil429(300, apiRateLimit, () => mockReq('limit-ip'))).toEqual({ ok: 300, status: 429 });
+    const blocked = mockRes();
+    const pass = vi.fn();
+    apiRateLimit(mockReq('limit-ip'), blocked, pass);
+    expect(pass).not.toHaveBeenCalled();
+    expect(blocked.setHeader).toHaveBeenCalledWith('Retry-After', 60);
+    apiRateLimit(mockReq('other-limit-ip'), mockRes(), pass);
+    expect(pass).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(60_000);
+    apiRateLimit(mockReq('limit-ip'), mockRes(), pass);
+    expect(pass).toHaveBeenCalledTimes(2);
+  });
   it('permite ate o limite e bloqueia por IP', () => {
     // api permite 300 req/min: verificamos a primeira janela de passagem
     // sem estourar 300 chamadas reais pesadas no teste unitario.

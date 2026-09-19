@@ -1,6 +1,7 @@
 import { createServer } from 'http';
 import app from './app';
 import { liveHub } from './lib/ws';
+import { seedSearchIndex } from './lib/nlp';
 import logger from './lib/logger';
 
 const PORT = Number(process.env.PORT) || 3001;
@@ -10,6 +11,12 @@ liveHub.attach(server);
 
 server.listen(PORT, () => {
   logger.info('Uber Backend starting', { port: PORT, env: process.env.NODE_ENV, logLevel: process.env.LOG_LEVEL });
+
+  // Popula o índice de busca NLP (idempotente) em segundo plano.
+  // Não bloqueia o start do servidor: falha aqui não derruba a API.
+  void seedSearchIndex()
+    .then((entries) => logger.info('Índice NLP pronto', { entries }))
+    .catch((error: Error) => logger.warn('Falha ao popular índice NLP', { error: error.message }));
 });
 
 // Graceful shutdown

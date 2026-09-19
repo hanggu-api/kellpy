@@ -27,11 +27,15 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>O VeloDireto usa a camera para capturar documentos, foto de perfil e fotos do veiculo na verificacao.</string>
+	<string>O VeloDireto usa a câmera para capturar a foto do motorista, a CNH/documentos e gravar o vídeo de vistoria do veículo.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>O VeloDireto acessa suas fotos para anexar documentos e imagens do veiculo na verificacao.</string>
+	<string>O VeloDireto acessa suas fotos para anexar a CNH/documentos e as fotos do veículo para verificação.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>O VeloDireto utiliza o microfone para gravar o áudio durante o vídeo de vistoria do veículo.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>O VeloDireto usa sua localizacao para encontrar destinos e acompanhar a viagem.</string>
+	<string>O VeloDireto precisa da sua localização para encontrar corridas e acompanhar o trajeto em tempo real.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>O VeloDireto precisa da sua localização em segundo plano para permitir que o motorista acompanhe e receba corridas mesmo com a tela bloqueada.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIApplicationSceneManifest</key>

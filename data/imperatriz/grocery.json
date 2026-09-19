@@ -1,0 +1,225 @@
+[
+  {
+    "name": "Atacadão",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5486499,
+    "lng": -47.4617417,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:36.587743+00:00",
+    "osm_tags": {
+      "brand": "Atacadão",
+      "brand:wikidata": "Q2868739",
+      "brand:wikipedia": "en:Atacadão",
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Supermercado Kelly",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5138671,
+    "lng": -47.4883946,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": "+55 98 3524-3742",
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:36.587778+00:00",
+    "osm_tags": {
+      "phone": "+55 98 3524-3742",
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "mercearia do TIO",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.504919,
+    "lng": -47.4220692,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:36.587785+00:00",
+    "osm_tags": {
+      "shop": "convenience"
+    }
+  },
+  {
+    "name": "Supermercado Irmão Sousa",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5437682,
+    "lng": -47.4733755,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Mo-Sa 07:00-20:00; Su 07:00-12:00",
+    "collected_at": "2026-09-17T19:39:36.587790+00:00",
+    "osm_tags": {
+      "addr:housenumber": "3665",
+      "opening_hours": "Mo-Sa 07:00-20:00; Su 07:00-12:00",
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Mercantio FC",
+    "address": "Rua Godofredo Viana, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5439123,
+    "lng": -47.4741356,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": "Mo-Sa 07:30-22:00, 07:30-18:00",
+    "collected_at": "2026-09-17T19:39:36.587794+00:00",
+    "osm_tags": {
+      "addr:street": "Rua Godofredo Viana",
+      "opening_hours": "Mo-Sa 07:30-22:00, 07:30-18:00",
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Supermecado Tatiana",
+    "address": ", Sítio Novo do Tocantins",
+    "neighborhood": null,
+    "city": "Sítio Novo do Tocantins",
+    "postcode": "77940-000",
+    "lat": -5.6037698,
+    "lng": -47.6398487,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:36.587799+00:00",
+    "osm_tags": {
+      "addr:city": "Sítio Novo do Tocantins",
+      "addr:postcode": "77940-000",
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Supermercado Ribeiro",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5088017,
+    "lng": -47.4650823,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:36.587810+00:00",
+    "osm_tags": {
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Supermercado Econômico",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5108816,
+    "lng": -47.4656027,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:36.587814+00:00",
+    "osm_tags": {
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Supermercado Alex",
+    "address": ", Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": null,
+    "lat": -5.5081454,
+    "lng": -47.4652317,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": null,
+    "website": null,
+    "opening_hours": null,
+    "collected_at": "2026-09-17T19:39:36.587817+00:00",
+    "osm_tags": {
+      "shop": "supermarket"
+    }
+  },
+  {
+    "name": "Mercantil Alencar",
+    "address": "Rua Rio Grande do Norte, 1232, Mercadinho, Imperatriz",
+    "neighborhood": "Mercadinho",
+    "city": "Imperatriz",
+    "postcode": "65901280",
+    "lat": -5.5181388,
+    "lng": -47.4838828,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": "+55 99 991350018",
+    "website": null,
+    "opening_hours": "Mo-Fr 07:45-19:15",
+    "collected_at": "2026-09-17T19:39:36.587822+00:00",
+    "osm_tags": {
+      "addr:housenumber": "1232",
+      "addr:postcode": "65901280",
+      "addr:street": "Rua Rio Grande do Norte",
+      "addr:suburb": "Mercadinho",
+      "contact:instagram": "mercantilalencarsup",
+      "opening_hours": "Mo-Fr 07:45-19:15",
+      "operator": "Mercantil Alencar",
+      "phone": "+55 99 991350018",
+      "shop": "supermarket",
+      "wheelchair": "yes"
+    }
+  },
+  {
+    "name": "Mercantil Alencar",
+    "address": "Rua Rio Grande do Norte, 1232, Imperatriz",
+    "neighborhood": null,
+    "city": "Imperatriz",
+    "postcode": "65901280",
+    "lat": -5.5311257,
+    "lng": -47.4744761,
+    "category": "grocery",
+    "source": "overpass_api",
+    "phone": "+55 99 99135 0018",
+    "website": null,
+    "opening_hours": "Mo-Sa 08:00-19:15; Su 07:45-12:00",
+    "collected_at": "2026-09-17T19:39:36.587826+00:00",
+    "osm_tags": {
+      "addr:housenumber": "1232",
+      "addr:postcode": "65901280",
+      "addr:street": "Rua Rio Grande do Norte",
+      "contact:instagram": "mercantilalencarsup",
+      "opening_hours": "Mo-Sa 08:00-19:15; Su 07:45-12:00",
+      "phone": "+55 99 99135 0018",
+      "shop": "supermarket"
+    }
+  }
+]
