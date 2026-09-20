@@ -92,6 +92,20 @@ class _FoodScreenState extends State<FoodScreen> {
     ).showSnackBar(const SnackBar(content: Text('Copiado')));
   }
 
+  IconData _icon(FoodPlace place) => switch (place.categoryKey) {
+    'pizza' => Icons.local_pizza_rounded,
+    'burger' => Icons.lunch_dining_rounded,
+    'espetinho' => Icons.outdoor_grill_rounded,
+    'acai' => Icons.local_drink_rounded,
+    'ice_cream' => Icons.icecream_rounded,
+    'fast_food' => Icons.fastfood_rounded,
+    'cafe' => Icons.local_cafe_rounded,
+    'bakery' => Icons.bakery_dining_rounded,
+    'pub' => Icons.local_bar_rounded,
+    'food_court' => Icons.storefront_rounded,
+    _ => Icons.restaurant_rounded,
+  };
+
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: BrandColors.background,
@@ -171,14 +185,13 @@ class _FoodScreenState extends State<FoodScreen> {
     return Card(
       child: ListTile(
         leading: image == null
-            ? const Icon(Icons.restaurant, size: 36)
+            ? Icon(_icon(place), size: 36)
             : Image.network(
                 image,
                 width: 48,
                 height: 48,
                 fit: BoxFit.cover,
-                errorBuilder: (_, _, _) =>
-                    const Icon(Icons.restaurant, size: 36),
+                errorBuilder: (_, _, _) => Icon(_icon(place), size: 36),
               ),
         title: Text(place.name),
         subtitle: Text(

@@ -50,13 +50,39 @@ it('valida coordenadas e filtros e não consulta o banco para entrada inválida'
 it('aplica categoria e busca somente aos cadastros ativos de Imperatriz', async () => {
   await withApi(async (url) => {
     await fetch(`${url}/nearby?lat=-5.53&lng=-47.47&category=burger&q=Brothers`);
-    expect(prisma.importedPlace.findMany).toHaveBeenCalledWith({ where: {
-      active: true, city: 'Imperatriz', category: 'burger', OR: [
-        { name: { contains: 'Brothers', mode: 'insensitive' } },
-        { neighborhood: { contains: 'Brothers', mode: 'insensitive' } },
-      ],
-    } });
+    expect(prisma.importedPlace.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        active: true, city: 'Imperatriz', category: 'burger', OR: [
+          { name: { contains: 'Brothers', mode: 'insensitive' } },
+          { neighborhood: { contains: 'Brothers', mode: 'insensitive' } },
+        ],
+      },
+    }));
     expect((await fetch(`${url}/missing`)).status).toBe(404);
     expect(prisma.importedPlace.findFirst).toHaveBeenCalledWith({ where: { id: 'missing', active: true } });
+  });
+});
+it('termo de tipo aponta para as categorias correspondentes (pizza, espetinho, açaí...)', async () => {
+  await withApi(async (url) => {
+    await fetch(`${url}/nearby?lat=-5.53&lng=-47.47&q=pizza`);
+    expect(prisma.importedPlace.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ OR: expect.arrayContaining([{ category: { in: ['pizza'] } }]) }),
+    }));
+    await fetch(`${url}/nearby?lat=-5.53&lng=-47.47&q=onde vende espetinho`);
+    expect(prisma.importedPlace.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ OR: expect.arrayContaining([{ category: { in: ['espetinho'] } }]) }),
+    }));
+    await fetch(`${url}/nearby?lat=-5.53&lng=-47.47&q=hanburge`);
+    expect(prisma.importedPlace.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ OR: expect.arrayContaining([{ category: { in: ['burger'] } }]) }),
+    }));
+    await fetch(`${url}/nearby?lat=-5.53&lng=-47.47&q=açaí`);
+    expect(prisma.importedPlace.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ OR: expect.arrayContaining([{ category: { in: ['acai'] } }]) }),
+    }));
+    await fetch(`${url}/nearby?lat=-5.53&lng=-47.47&q=sorvete`);
+    expect(prisma.importedPlace.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ OR: expect.arrayContaining([{ category: { in: ['ice_cream'] } }]) }),
+    }));
   });
 });

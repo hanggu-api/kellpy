@@ -299,13 +299,42 @@ class GooglePlacesClient:
     def _parse_place(self, data: Dict) -> PlaceResult:
         location = data.get("location", {})
         hours = data.get("regularOpeningHours", {})
+        
+        name = data.get("displayName", {}).get("text", "")
+        types = data.get("types", ["establishment"])
+        category = types[0] if types else "establishment"
+        
+        # Inteligência de Categorização de Comida
+        name_lower = name.lower()
+        food_types = {"restaurant", "food", "meal_takeaway", "meal_delivery", "cafe", "bakery", "bar", "ice_cream_shop", "hamburger_restaurant", "pizza_restaurant", "fast_food_restaurant"}
+        
+        if any(t in food_types for t in types):
+            if 'pizza' in name_lower or 'pizzaria' in name_lower: category = 'pizza'
+            elif 'espetinho' in name_lower or 'espeto' in name_lower or 'churras' in name_lower: category = 'espetinho'
+            elif 'hamburg' in name_lower or 'burger' in name_lower or 'burguer' in name_lower: category = 'burger'
+            elif 'sorvet' in name_lower or 'gelat' in name_lower: category = 'ice_cream'
+            elif 'açai' in name_lower or 'açaí' in name_lower or 'acai' in name_lower: category = 'acai'
+            elif 'padaria' in name_lower or 'panificadora' in name_lower: category = 'bakery'
+            elif 'cafe' in name_lower or 'café' in name_lower: category = 'cafe'
+            else:
+                for t in types:
+                    if 'pizza' in t: category = 'pizza'; break
+                    if 'hamburger' in t: category = 'burger'; break
+                    if 'ice_cream' in t: category = 'ice_cream'; break
+                    if 'cafe' in t: category = 'cafe'; break
+                    if 'bakery' in t: category = 'bakery'; break
+                    if 'fast_food' in t: category = 'fast_food'; break
+                else:
+                    if category in ['meal_takeaway', 'meal_delivery']: category = 'fast_food'
+                    elif category not in ['bar', 'cafe', 'bakery']: category = 'restaurant'
+
         return PlaceResult(
             place_id=data.get("id", ""),
-            name=data.get("displayName", {}).get("text", ""),
+            name=name,
             address=data.get("formattedAddress", ""),
             lat=location.get("latitude", 0.0),
             lng=location.get("longitude", 0.0),
-            category=data.get("types", ["establishment"])[0],
+            category=category,
             phone=data.get("nationalPhoneNumber"),
             website=data.get("websiteUri"),
             opening_hours="; ".join(hours.get("weekdayDescriptions", [])) if hours else None,

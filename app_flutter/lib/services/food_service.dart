@@ -4,13 +4,15 @@ import '../constants/api_config.dart';
 
 const foodCategories = <String, String>{
   '': 'Todos',
-  'restaurant': 'Restaurantes',
-  'fast_food': 'Lanchonetes',
-  'burger': 'Hamburguerias',
   'pizza': 'Pizzarias',
+  'burger': 'Hamburguerias',
+  'espetinho': 'Espetinhos',
+  'acai': 'Açaí',
+  'ice_cream': 'Sorveterias',
+  'fast_food': 'Lanchonetes',
+  'restaurant': 'Restaurantes',
   'cafe': 'Cafeterias',
   'bakery': 'Padarias',
-  'ice_cream': 'Sorveterias',
   'pub': 'Bares',
   'food_court': 'Praças de alimentação',
 };
@@ -19,7 +21,8 @@ class FoodPlace {
   final Map<String, dynamic> data;
   FoodPlace.fromJson(this.data);
   String get name => data['name'] as String;
-  String get category => foodCategories[data['category']] ?? 'Alimentação';
+  String get categoryKey => data['category'] as String? ?? '';
+  String get category => foodCategories[categoryKey] ?? 'Alimentação';
   String? text(String key) => data[key] as String?;
   double get distanceKm => (data['distanceKm'] as num).toDouble();
   String get distanceLabel => distanceKm < 1

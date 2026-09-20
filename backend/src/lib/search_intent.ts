@@ -16,22 +16,91 @@ export function parseSearchInterpretation(result: unknown) {
 export async function interpretSearch(query: string): Promise<SearchAnalysis> {
   const normalized = normalizeSearch(query);
 
-  // 1. Mapeamento heurístico rápido (expressões populares em PT-BR)
-  const INTENT_MAP: Array<{ regex: RegExp; category: string; terms: string[]; searchQuery: string }> = [
-    { regex: /dor\s+de\s+dente|dente|dentista|dente\s+doendo|odonto/i, category: 'dentist', terms: ['dentist', 'dentista', 'odonto'], searchQuery: 'dentista' },
-    { regex: /dor\s+de\s+cabe[cç]a|cabeca\s+doendo|cabe[cç]a\s+t[aá]\s+doendo|enxaqueca|passando\s+mal|tonto|tontura|febre|vomit|enjo|emergencia|urgencia|hospital|medico|socorro|pronto\s+socorro|posto\s+de\s+saude|clinica/i, category: 'hospital', terms: ['hospital', 'doctor', 'medico', 'clinica', 'farmacia'], searchQuery: 'hospital' },
-    { regex: /pet|cachorro|gato|racao|veterinari|veterinario|banho\s+e\s+tosa/i, category: 'pet_store', terms: ['pet_store', 'veterinary_care', 'petshop'], searchQuery: 'pet shop' },
-    { regex: /comer|fome|restaurante|almo[cç]o|jantar|lanche|pizz|hamburgu|sushi|comida|a[cç]a[ií]/i, category: 'restaurant', terms: ['restaurant', 'food', 'bakery', 'barbecue'], searchQuery: 'restaurante' },
-    { regex: /remedio|farmacia|drogaria|remedios|dipirona|paracetamol|analgesico/i, category: 'pharmacy', terms: ['pharmacy', 'drogaria', 'farmacia'], searchQuery: 'farmácia' },
-    { regex: /pao|padaria|cafe|confeitaria/i, category: 'bakery', terms: ['bakery', 'cafe', 'padaria'], searchQuery: 'padaria' },
-    { regex: /mercado|supermercado|compras|feira|hortifruti/i, category: 'supermarket', terms: ['supermarket', 'grocery_or_supermarket'], searchQuery: 'supermercado' },
-    { regex: /posto|gasolina|combustivel|etanol|diesel/i, category: 'gas_station', terms: ['gas_station', 'posto'], searchQuery: 'posto de gasolina' },
+  type IntentItem = {
+    regex: RegExp;
+    category: string;
+    terms: string[];
+    searchQuery: string;
+    kind?: 'address' | 'place' | 'product' | 'service';
+  };
+
+  const INTENT_MAP: IntentItem[] = [
+    // 1. Endereços e Vias Públicas (Padrões de Endereço)
+    {
+      regex: /^(rua|r\.|avenida|av\.|alameda|al\.|travessa|tr\.|pra[cç]a|pc\.|quadra|q\.|lote|lt\.|bairro|br\.|condominio|cond\.|rodovia|rod\.)\s+/i,
+      category: '',
+      terms: [query],
+      searchQuery: query,
+      kind: 'address',
+    },
+    {
+      regex: /\b(quadra|qda|lote|esquina|km\s*\d+|centro|maranhao|imperatriz)\b/i,
+      category: '',
+      terms: [query],
+      searchQuery: query,
+      kind: 'address',
+    },
+
+    // 2. Saúde & Emergência
+    { regex: /dor\s+de\s+dente|dente|dentista|dente\s+doendo|odonto|aparelho\s+dental|canal/i, category: 'dentist', terms: ['dentist', 'dentista', 'odonto'], searchQuery: 'dentista', kind: 'service' },
+    { regex: /dor\s+de\s+cabe[cç]a|cabeca\s+doendo|cabe[cç]a\s+t[aá]\s+doendo|enxaqueca|passando\s+mal|tonto|tontura|febre|vomit|enjo|emergencia|urgencia|hospital|medico|socorro|pronto\s+socorro|posto\s+de\s+saude|clinica/i, category: 'hospital', terms: ['hospital', 'doctor', 'medico', 'clinica', 'farmacia'], searchQuery: 'hospital', kind: 'place' },
+    { regex: /remedio|farmacia|drogaria|remedios|dipirona|paracetamol|analgesico|antibiotico|fralda|curativo/i, category: 'pharmacy', terms: ['pharmacy', 'drogaria', 'farmacia'], searchQuery: 'farmácia', kind: 'product' },
+    { regex: /exame|laboratorio|analise\s+clinica|sangue|urina|radiografia|ultrassom/i, category: 'medical_lab', terms: ['medical_lab', 'laboratorio', 'exames'], searchQuery: 'laboratório de exames', kind: 'service' },
+    { regex: /fisioterapia|fisio|pilates|reabilitac/i, category: 'physiotherapist', terms: ['physiotherapist', 'fisioterapia'], searchQuery: 'fisioterapia', kind: 'service' },
+    { regex: /oculos|otica|lentes\s+de\s+contato|arma[cç]ao/i, category: 'optician', terms: ['optician', 'ótica', 'otica'], searchQuery: 'ótica', kind: 'place' },
+
+    // 3. Pets & Veterinária
+    { regex: /pet|cachorro|gato|racao|veterinari|veterinario|banho\s+e\s+tosa|petshop/i, category: 'pet_store', terms: ['pet_store', 'veterinary_care', 'petshop'], searchQuery: 'pet shop', kind: 'place' },
+
+    // 4. Alimentação & Gastronomia
+    { regex: /pizz|pizza|pizzaria/i, category: 'restaurant', terms: ['pizzaria', 'pizza'], searchQuery: 'pizzaria', kind: 'product' },
+    { regex: /espetinho|espeto|churras|assado|kebab/i, category: 'restaurant', terms: ['espetinho', 'espeto', 'churrasqueira', 'bbq'], searchQuery: 'espetinho', kind: 'product' },
+    { regex: /hamburgu|hambur|burguer|burger|hanburge|amburgue/i, category: 'restaurant', terms: ['hamburgueria', 'hamburger', 'burger'], searchQuery: 'hamburgueria', kind: 'product' },
+    { regex: /a[cç]a[ií]|polpa de fruta/i, category: 'restaurant', terms: ['açaí', 'acai', 'polpa'], searchQuery: 'açaí', kind: 'product' },
+    { regex: /sorvete|sorveteria|geladaria|picole|popsicle/i, category: 'restaurant', terms: ['sorveteria', 'geladaria', 'ice_cream'], searchQuery: 'sorveteria', kind: 'product' },
+    { regex: /sushi|japones|temaki/i, category: 'restaurant', terms: ['sushi', 'japonesa'], searchQuery: 'restaurante japonês', kind: 'product' },
+    { regex: /pastel|pastelaria|caldo\s+de\s+cana/i, category: 'restaurant', terms: ['pastelaria', 'pastel'], searchQuery: 'pastelaria', kind: 'product' },
+    { regex: /marmita|marmitaria|quentinha|prato\s+feito|\bpf\b/i, category: 'restaurant', terms: ['marmitaria', 'marmita', 'restaurante'], searchQuery: 'marmitaria', kind: 'product' },
+    { regex: /peixe|peixaria|camarao|frutos\s+do\s+mar/i, category: 'seafood', terms: ['peixaria', 'seafood'], searchQuery: 'peixaria', kind: 'product' },
+    { regex: /pao|padaria|cafe|confeitaria|bolo|torta/i, category: 'bakery', terms: ['bakery', 'cafe', 'padaria'], searchQuery: 'padaria', kind: 'place' },
+    { regex: /comer|fome|restaurante|almo[cç]o|jantar|lanche|comida/i, category: 'restaurant', terms: ['restaurant', 'food', 'bakery', 'barbecue'], searchQuery: 'restaurante', kind: 'place' },
+
+    // 5. Bebidas & Conveniência
+    { regex: /cerveja|bebida|distribuidora|adega|gelada|refrigerante|chopp/i, category: 'liquor_store', terms: ['liquor_store', 'distribuidora', 'adega'], searchQuery: 'distribuidora de bebidas', kind: 'place' },
+
+    // 6. Veículos & Manutenção
+    { regex: /mecanic|oficina|conserto\s+de\s+carro|revisao\s+automotiva|motor/i, category: 'car_repair', terms: ['car_repair', 'oficina', 'mecanico'], searchQuery: 'oficina mecânica', kind: 'service' },
+    { regex: /borrachar|pneu|remendo\s+de\s+pneu|alinhamento|balanceamento/i, category: 'car_repair', terms: ['borracharia', 'pneu', 'car_repair'], searchQuery: 'borracharia', kind: 'service' },
+    { regex: /guincho|reboque|socorro\s+auto/i, category: 'car_repair', terms: ['guincho', 'reboque'], searchQuery: 'serviço de guincho', kind: 'service' },
+    { regex: /lava\s*jato|lavagem\s+de\s+carro|estetica\s+automotiva/i, category: 'car_wash', terms: ['car_wash', 'lava jato'], searchQuery: 'lava jato', kind: 'service' },
+    { regex: /posto|gasolina|combustivel|etanol|diesel/i, category: 'gas_station', terms: ['gas_station', 'posto'], searchQuery: 'posto de gasolina', kind: 'place' },
+
+    // 7. Serviços Residenciais & Profissionais
+    { regex: /chaveiro|fechadura|copia\s+de\s+chave|troca\s+de\s+segredo/i, category: 'locksmith', terms: ['locksmith', 'chaveiro'], searchQuery: 'chaveiro', kind: 'service' },
+    { regex: /eletricista|fia[cç]ao|disjuntor|curto\s+circuito|instalac[aã]o\s+eletrica/i, category: 'electrician', terms: ['electrician', 'eletricista'], searchQuery: 'eletricista', kind: 'service' },
+    { regex: /encanador|vazamento|desentupidora?|infiltra/i, category: 'plumber', terms: ['plumber', 'encanador', 'desentupidora'], searchQuery: 'encanador', kind: 'service' },
+    { regex: /frete|mudan[cç]a|carreto|transporte\s+de\s+carga/i, category: 'moving_company', terms: ['moving_company', 'frete', 'mudança'], searchQuery: 'serviço de frete e mudança', kind: 'service' },
+
+    // 8. Beleza & Estética
+    { regex: /barbearia|barbeiro|corte\s+de\s+cabelo\s+masculino|degrade/i, category: 'beauty_salon', terms: ['barbearia', 'barber'], searchQuery: 'barbearia', kind: 'service' },
+    { regex: /cabeleireir|salao\s+de\s+beleza|cabelo|escova|tintura/i, category: 'beauty_salon', terms: ['beauty_salon', 'salao de beleza'], searchQuery: 'salão de beleza', kind: 'service' },
+    { regex: /depilac|manicure|pedicure|estetica|unha|sobrancelha/i, category: 'beauty_salon', terms: ['manicure', 'depilacao', 'estetica'], searchQuery: 'centro de estética e beleza', kind: 'service' },
+
+    // 9. Comércio & Compras Generalizadas
+    { regex: /mercado|supermercado|compras|feira|hortifruti|hipermercado/i, category: 'supermarket', terms: ['supermarket', 'grocery_or_supermarket'], searchQuery: 'supermercado', kind: 'place' },
+    { regex: /constru[cç]ao|material\s+de\s+constru|tinta|ferragem|tijolo|cimento/i, category: 'hardware_store', terms: ['hardware_store', 'material de construcao'], searchQuery: 'material de construção', kind: 'place' },
+
+    // 10. Finanças, Utilidade Pública & Hospedagem
+    { regex: /banco|caixa\s+eletronico|caixa\s+24h|loterica|loteria/i, category: 'bank', terms: ['bank', 'atm', 'loterica'], searchQuery: 'banco e caixa eletrônico', kind: 'place' },
+    { regex: /cartorio|tabeliao|registro\s+civil|autenticac/i, category: 'courthouse', terms: ['courthouse', 'cartorio'], searchQuery: 'cartório', kind: 'place' },
+    { regex: /hotel|pousada|motel|hospedagem|quarto/i, category: 'lodging', terms: ['lodging', 'hotel', 'pousada'], searchQuery: 'hotel e pousada', kind: 'place' },
+    { regex: /academia|fit|crossfit|muscula[cç]ao|treino/i, category: 'gym', terms: ['gym', 'academia'], searchQuery: 'academia', kind: 'place' },
   ];
 
   for (const item of INTENT_MAP) {
     if (item.regex.test(query) || item.regex.test(normalized)) {
       return {
-        kind: 'place',
+        kind: item.kind || 'place',
         searchQuery: item.searchQuery,
         category: item.category,
         terms: [item.searchQuery, ...item.terms],
@@ -67,6 +136,8 @@ export async function interpretSearch(query: string): Promise<SearchAnalysis> {
             'Não faça diagnóstico médico. Entenda o contexto completo, negações e nomes próprios. ' +
             'Exemplos semânticos: "qto passando mal" busca hospital; "quero cuidar do meu pet" busca pet shop; ' +
             '"to pensando em sair para comer" busca restaurantes; "estou com dor de dente" busca dentista. ' +
+            'Comida específica tem intenção própria: "pizza" busca pizzaria; "espetinho" busca quem vende espetinho; ' +
+            '"hamburguer" busca hamburgueria; "açaí" busca açaí; "sorvete" busca sorveteria. ' +
             'Também entenda produtos e serviços: "preciso de dipirona", "tenho edera", "preciso de lentes de contato", ' +
             '"quero agendar depilação", "preciso de um mecânico", "quero fonoaudiólogo", ' +
             '"preciso de remédio para gripe", "quero contratar um eletricista". ' +

@@ -509,6 +509,7 @@ class MapsService {
 
     // Suggestions belong to one session and are never persisted.
     final session = _sessionForSearch();
+    final sw = Stopwatch()..start();
 
     try {
       final response = await _client.get(
@@ -525,19 +526,51 @@ class MapsService {
         ),
         headers: {'Authorization': 'Bearer $token'},
       );
-      if (response.statusCode != 200) return [];
+      sw.stop();
+      if (response.statusCode != 200) {
+        AppLogger.warn(
+          'SMART_SEARCH',
+          'HTTP ${response.statusCode} para query "$input" (${sw.elapsedMilliseconds}ms)',
+        );
+        return [];
+      }
       final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final provider = data['provider'] as String? ?? 'desconhecido';
+      final isCatalog = provider == 'catalog';
+      final providerLabel = isCatalog
+          ? '💚 BANCO LOCAL (Custo Zero)'
+          : provider == 'google'
+              ? '🌐 GOOGLE PLACES API'
+              : '🗺️ MAPBOX';
+
       // Salva o NLP do backend para o widget exibir chip de intenção
       if (data['nlp'] is Map) {
         _lastNlp = Map<String, dynamic>.from(data['nlp'] as Map);
       } else {
         _lastNlp = null;
       }
-      return (data['predictions'] as List? ?? [])
+
+      final predictions = (data['predictions'] as List? ?? [])
           .map((item) => PlacePrediction.fromJson(item as Map<String, dynamic>))
           .take(10)
           .toList();
-    } catch (_) {
+
+      final nlpKind = _lastNlp?['kind'] ?? 'desconhecido';
+      final nlpCategory = _lastNlp?['category'] ?? '-';
+      final nlpSource = _lastNlp?['source'] ?? '-';
+
+      AppLogger.info(
+        'SMART_SEARCH',
+        'Query: "$input" | Provedor: $providerLabel | Resultados: ${predictions.length} | NLP: {kind: $nlpKind, cat: $nlpCategory, src: $nlpSource} | Latência: ${sw.elapsedMilliseconds}ms',
+      );
+
+      return predictions;
+    } catch (error) {
+      sw.stop();
+      AppLogger.warn(
+        'SMART_SEARCH',
+        'Falha na busca para "$input" (${sw.elapsedMilliseconds}ms): $error',
+      );
       _lastNlp = null;
       return [];
     }

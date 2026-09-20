@@ -12,8 +12,8 @@ class ApiConfig {
   // Backend único compartilhado por Web, Android e iOS.
   // O ambiente local ainda pode sobrescrever estes valores com dart-define.
   // Backend local apontando para a máquina física (192.168.101.229:3001) para o celular físico (moto g34 5G)
-  static const String _baseUrlRemote = 'http://192.168.101.229:3001/api/v1';
-  static const String _wsUrlRemote = 'ws://192.168.101.229:3001/ws';
+  static const String _baseUrlRemote = 'https://flowi.101service.com.br/api/v1';
+  static const String _wsUrlRemote = 'wss://flowi.101service.com.br/ws';
 
   /// Backend local para Web, Emulador Android e Celular Físico.
   static String get baseUrl {
