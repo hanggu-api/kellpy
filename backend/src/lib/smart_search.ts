@@ -115,7 +115,24 @@ export async function smartSearch(
     }
   }
 
-  // 3. Registra o receipt de seleção (para aprendizado confirmado)
+  // 3. Filtro geográfico estrito: descarta sugestões a mais de 50km (50.000m)
+  // ou que mencionem outros estados distantes (ex: - SP, - MG, - TO, - RJ) quando a busca é em Imperatriz - MA.
+  const isLocalMA = Math.abs(position.lat - (-5.5266)) < 2 && Math.abs(position.lng - (-47.4777)) < 2;
+  predictions = predictions.filter(p => {
+    if (p.distance_meters !== null && p.distance_meters > position.radius) {
+      return false;
+    }
+    if (isLocalMA) {
+      const text = `${p.description} ${p.structured_formatting.secondary_text}`;
+      if (/\b(SP|MG|RJ|PR|RS|SC|BA|GO|PE|CE|DF|ES|MT|MS|AM|AL|PB|RN|SE|PI|AC|AP|RO|RR)\b/i.test(text) &&
+          !/\b(MA|Maranh[aã]o|Imperatriz)\b/i.test(text)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  // 4. Registra o receipt de seleção (para aprendizado confirmado)
   const receipt = predictions.length
     ? await prisma.searchSelectionReceipt
         .create({
