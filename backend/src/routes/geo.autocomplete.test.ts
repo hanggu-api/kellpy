@@ -3,7 +3,10 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import router from './geo';
 
-vi.mock('../lib/auth', () => ({ requireAuth: (req: any, _res: unknown, next: () => void) => { req.auth = { userId: 'mock-user-id' }; next(); } }));
+vi.mock('../lib/auth', () => ({
+  requireAuth: (req: any, _res: unknown, next: () => void) => { req.auth = { userId: 'mock-user-id' }; next(); },
+  optionalAuth: (req: any, _res: unknown, next: () => void) => { req.auth = { userId: 'mock-user-id' }; next(); },
+}));
 vi.mock('../lib/prisma', () => ({ prisma: { searchSelectionReceipt: { create: vi.fn(async () => ({ id: 'mock-receipt-id' })) } } }));
 vi.mock('../lib/nlp', () => ({ analyzeQuery: vi.fn(), learnFromQuery: vi.fn(), learnFromSelection: vi.fn() }));
 vi.mock('../lib/cloudflare_ai', () => ({ CloudflareAiService: class { isEnabled = false; } }));

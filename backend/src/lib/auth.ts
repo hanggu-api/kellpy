@@ -49,6 +49,20 @@ export function verifyToken(token: string): AuthUser {
   }
 }
 
+export async function optionalAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const header = req.headers.authorization;
+  if (header && header.startsWith('Bearer ')) {
+    const token = header.slice(7).trim();
+    try {
+      const tokenAuth = verifyToken(token);
+      req.auth = tokenAuth;
+      return next();
+    } catch { /* se token for inválido, cai no fallback de usuário convidado */ }
+  }
+  req.auth = { userId: 'anonymous-user', role: 'CLIENT', sessionVersion: 0 };
+  next();
+}
+
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {

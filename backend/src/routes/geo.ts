@@ -4,13 +4,12 @@ import { googleConfigured, googlePlaceDetails } from '../lib/google_places';
 import logger from '../lib/logger';
 
 import { Router } from 'express';
-import { requireAuth } from '../lib/auth';
+import { requireAuth, optionalAuth } from '../lib/auth';
 import { asyncHandler } from '../lib/asyncHandler';
 import { prisma } from '../lib/prisma';
 import { haversineKm, h3CellsWithinRadius } from '../lib/geo';
 import { mapboxConfigured, mapboxReverse, mapboxRoute } from '../lib/mapbox';
 import { smartSearch, confirmSearchSelection, SearchUpstreamError } from '../lib/smart_search';
-
 
 const router = Router();
 
@@ -54,7 +53,7 @@ router.get('/providers/nearby', requireAuth, asyncHandler(async (req, res) => {
   res.json(result.sort((a, b) => a.distanceKm - b.distanceKm));
 }));
 
-router.get('/places/autocomplete', requireAuth, asyncHandler(async (req, res) => {
+router.get('/places/autocomplete', optionalAuth, asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const input = String(req.query.input ?? '').trim();
   if (input.length < 3) { res.json({ predictions: [] }); return; }
