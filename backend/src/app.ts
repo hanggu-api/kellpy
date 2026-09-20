@@ -25,8 +25,8 @@ import publicTrackingRoutes from './routes/public_tracking';
 
 const app = express();
 
-app.use(cors({ origin: config.corsOrigins }));
-app.use(helmet());
+app.use(cors({ origin: true, credentials: true }));
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => {
   const requestId = req.header('x-request-id')?.slice(0, 80) || randomUUID();
