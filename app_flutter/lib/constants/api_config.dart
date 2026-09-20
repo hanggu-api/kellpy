@@ -15,26 +15,15 @@ class ApiConfig {
   static const String _baseUrlRemote = 'https://flowi.101service.com.br/api/v1';
   static const String _wsUrlRemote = 'wss://flowi.101service.com.br/ws';
 
-  /// Backend local para Web, Emulador Android e Celular Físico.
+  /// Backend remoto por padrão para Web, Android e iOS.
+  /// Pode ser sobrescrito localmente com --dart-define=API_BASE_URL=...
   static String get baseUrl {
     if (_envBaseUrl.isNotEmpty) return _envBaseUrl;
-    if (kIsWeb) {
-      final host = Uri.base.host;
-      if (host == 'localhost' || host == '127.0.0.1' || host.isEmpty) {
-        return 'http://localhost:3001/api/v1';
-      }
-    }
     return _baseUrlRemote;
   }
 
   static String get wsUrl {
     if (_envWsUrl.isNotEmpty) return _envWsUrl;
-    if (kIsWeb) {
-      final host = Uri.base.host;
-      if (host == 'localhost' || host == '127.0.0.1' || host.isEmpty) {
-        return 'ws://localhost:3001/ws';
-      }
-    }
     return _wsUrlRemote;
   }
 
