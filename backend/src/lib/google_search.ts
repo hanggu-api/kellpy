@@ -50,8 +50,11 @@ function placePrediction(place: GooglePlace, position: SearchPosition): SearchPr
 async function fetchSearch(analysis: SearchAnalysis, position: SearchPosition, session?: string): Promise<SearchPrediction[]> {
   const center = { latitude: position.lat, longitude: position.lng };
   if (analysis.kind === 'address') {
+    const inputWithCity = /\b(imperatriz|maranhao|ma)\b/i.test(analysis.searchQuery)
+      ? analysis.searchQuery
+      : `${analysis.searchQuery}, Imperatriz - MA`;
     const data = await googleRequest('places:autocomplete', {
-      input: analysis.searchQuery, languageCode: 'pt-BR', includedRegionCodes: ['br'],
+      input: inputWithCity, languageCode: 'pt-BR', includedRegionCodes: ['br'],
       locationBias: { circle: { center, radius: position.radius } }, origin: center,
       ...(session ? { sessionToken: session } : {}),
     });

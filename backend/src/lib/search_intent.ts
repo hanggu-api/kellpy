@@ -41,18 +41,97 @@ export async function interpretSearch(query: string): Promise<SearchAnalysis> {
       kind: 'address',
     },
 
-    // 2. Saúde & Emergência
-    { regex: /dor\s+de\s+dente|dente|dentista|dente\s+doendo|odonto|aparelho\s+dental|canal/i, category: 'dentist', terms: ['dentist', 'dentista', 'odonto'], searchQuery: 'dentista', kind: 'service' },
+    // 2. Veículos, Mecânica & Auto Center (Problemas com Carro / Moto)
+    {
+      regex: /trocar\s+o[eó]leo|troca\s+de\s+o[eó]leo|o[eó]leo\s+do\s+motor|filtro\s+de\s+o[eó]leo|oelo|lubrificante|lubrificac|troca\s+de\s+filtro/i,
+      category: 'car_repair',
+      terms: ['troca de óleo', 'car_repair', 'oficina mecânica', 'auto center', 'lubrificantes'],
+      searchQuery: 'troca de óleo oficina mecânica auto center',
+      kind: 'service',
+    },
+    {
+      regex: /barulho\s+no\s+motor|revis[aã]o\s+do\s+carro|embreagem\s+dura|freio\s+rangendo|pastilha\s+de\s+freio|disco\s+de\s+freio|amortecedor|suspens[aã]o|correia\s+dentada|radiador|vazamento\s+de\s+o[eó]leo|velas?\s+de\s+igni[cç][aã]o|bateria\s+descarregada|motor\s+esquentando|escapamento\s+furado|alinhamento|balanceamento|injec[aã]o\s+eletr[oô]nica|conserto\s+de\s+carro|mecanic|oficina/i,
+      category: 'car_repair',
+      terms: ['car_repair', 'oficina mecânica', 'auto center', 'mecanico'],
+      searchQuery: 'oficina mecânica auto center',
+      kind: 'service',
+    },
+    {
+      regex: /pneu\s+furou|pneu\s+murcho|remendo\s+de\s+pneu|borrachar|pneu|bico\s+de\s+pneu|alinhamento\s+de\s+pneu/i,
+      category: 'car_repair',
+      terms: ['borracharia', 'pneu', 'car_repair'],
+      searchQuery: 'borracharia',
+      kind: 'service',
+    },
+    {
+      regex: /guincho|reboque|socorro\s+auto|carro\s+quebrou/i,
+      category: 'car_repair',
+      terms: ['guincho', 'reboque'],
+      searchQuery: 'serviço de guincho 24h',
+      kind: 'service',
+    },
+    {
+      regex: /lava\s*jato|lavagem\s+de\s+carro|estetica\s+automotiva|ducha\s+ecologica/i,
+      category: 'car_wash',
+      terms: ['car_wash', 'lava jato'],
+      searchQuery: 'lava jato',
+      kind: 'service',
+    },
+    {
+      regex: /posto|gasolina|combustivel|etanol|diesel|gnv/i,
+      category: 'gas_station',
+      terms: ['gas_station', 'posto de gasolina'],
+      searchQuery: 'posto de gasolina',
+      kind: 'place',
+    },
+
+    // 3. Materiais de Construção, Elétrica & Hidráulica
+    {
+      regex: /comprar\s+l[aã]mpada|l[aã]mpada\s+queimou|l[aã]mpada\s+led|tomada\s+queimada|fia[cç][aã]o|disjuntor|fita\s+isolante|interruptor|extens[aã]o\s+el[eé]trica|eletricista|instalac[aã]o\s+el[eé]trica/i,
+      category: 'hardware_store',
+      terms: ['hardware_store', 'electrician', 'material de construcao', 'eletrica'],
+      searchQuery: 'loja de material de construção e elétrica',
+      kind: 'product',
+    },
+    {
+      regex: /vazamento\s+na\s+pia|cano\s+quebrado|torneira\s+pingando|registro\s+vazando|caixa\s+d['\s]agua|desentupidor|desentupidora|sif[aã]o|encanador/i,
+      category: 'hardware_store',
+      terms: ['hardware_store', 'plumber', 'encanador', 'hidraulica'],
+      searchQuery: 'loja de material de construção e hidráulica',
+      kind: 'service',
+    },
+    {
+      regex: /cimento|tijolo|tinta|parafuso|prego|chave\s+de\s+fenda|argamassa|piso|telha|ferragem|areia|material\s+de\s+constru/i,
+      category: 'hardware_store',
+      terms: ['hardware_store', 'material de construcao'],
+      searchQuery: 'material de construção',
+      kind: 'place',
+    },
+
+    // 4. Chaveiro & Segurança
+    {
+      regex: /chaveiro|chave\s+emperrada|perdi\s+a\s+chave|abrir\s+porta|fechadura\s+quebrada|copia\s+de\s+chave|trocar\s+segredo/i,
+      category: 'locksmith',
+      terms: ['locksmith', 'chaveiro'],
+      searchQuery: 'chaveiro 24h',
+      kind: 'service',
+    },
+
+    // 5. Saúde, Farmácia & Odontologia
+    { regex: /dor\s+de\s+dente|dente|dentista|dente\s+doendo|odonto|aparelho\s+dental|canal|extracao\s+de\s+dente/i, category: 'dentist', terms: ['dentist', 'dentista', 'odonto'], searchQuery: 'dentista', kind: 'service' },
     { regex: /dor\s+de\s+cabe[cç]a|cabeca\s+doendo|cabe[cç]a\s+t[aá]\s+doendo|enxaqueca|passando\s+mal|tonto|tontura|febre|vomit|enjo|emergencia|urgencia|hospital|medico|socorro|pronto\s+socorro|posto\s+de\s+saude|clinica/i, category: 'hospital', terms: ['hospital', 'doctor', 'medico', 'clinica', 'farmacia'], searchQuery: 'hospital', kind: 'place' },
-    { regex: /remedio|farmacia|drogaria|remedios|dipirona|paracetamol|analgesico|antibiotico|fralda|curativo/i, category: 'pharmacy', terms: ['pharmacy', 'drogaria', 'farmacia'], searchQuery: 'farmácia', kind: 'product' },
+    { regex: /remedio|farmacia|drogaria|remedios|dipirona|paracetamol|analgesico|antibiotico|fralda|curativo|termometro/i, category: 'pharmacy', terms: ['pharmacy', 'drogaria', 'farmacia'], searchQuery: 'farmácia', kind: 'product' },
     { regex: /exame|laboratorio|analise\s+clinica|sangue|urina|radiografia|ultrassom/i, category: 'medical_lab', terms: ['medical_lab', 'laboratorio', 'exames'], searchQuery: 'laboratório de exames', kind: 'service' },
     { regex: /fisioterapia|fisio|pilates|reabilitac/i, category: 'physiotherapist', terms: ['physiotherapist', 'fisioterapia'], searchQuery: 'fisioterapia', kind: 'service' },
     { regex: /oculos|otica|lentes\s+de\s+contato|arma[cç]ao/i, category: 'optician', terms: ['optician', 'ótica', 'otica'], searchQuery: 'ótica', kind: 'place' },
 
-    // 3. Pets & Veterinária
-    { regex: /pet|cachorro|gato|racao|veterinari|veterinario|banho\s+e\s+tosa|petshop/i, category: 'pet_store', terms: ['pet_store', 'veterinary_care', 'petshop'], searchQuery: 'pet shop', kind: 'place' },
+    // 6. Pets & Veterinária
+    { regex: /racao|pet|cachorro|gato|veterinari|veterinario|banho\s+e\s+tosa|petshop|vacina\s+pet|carrapato/i, category: 'pet_store', terms: ['pet_store', 'veterinary_care', 'petshop'], searchQuery: 'pet shop e veterinária', kind: 'place' },
 
-    // 4. Alimentação & Gastronomia
+    // 7. Gráfica, Papelaria & Serviços de Escritório
+    { regex: /impress[aã]o|xerox|encaderna[cç][aã]o|plastifica[cç][aã]o|papel\s+a4|grafica|papelaria/i, category: 'copy_shop', terms: ['copy_shop', 'papelaria', 'grafica'], searchQuery: 'gráfica e papelaria', kind: 'service' },
+
+    // 8. Alimentação & Gastronomia
     { regex: /pizz|pizza|pizzaria/i, category: 'restaurant', terms: ['pizzaria', 'pizza'], searchQuery: 'pizzaria', kind: 'product' },
     { regex: /espetinho|espeto|churras|assado|kebab/i, category: 'restaurant', terms: ['espetinho', 'espeto', 'churrasqueira', 'bbq'], searchQuery: 'espetinho', kind: 'product' },
     { regex: /hamburgu|hambur|burguer|burger|hanburge|amburgue/i, category: 'restaurant', terms: ['hamburgueria', 'hamburger', 'burger'], searchQuery: 'hamburgueria', kind: 'product' },
@@ -65,32 +144,21 @@ export async function interpretSearch(query: string): Promise<SearchAnalysis> {
     { regex: /pao|padaria|cafe|confeitaria|bolo|torta/i, category: 'bakery', terms: ['bakery', 'cafe', 'padaria'], searchQuery: 'padaria', kind: 'place' },
     { regex: /comer|fome|restaurante|almo[cç]o|jantar|lanche|comida/i, category: 'restaurant', terms: ['restaurant', 'food', 'bakery', 'barbecue'], searchQuery: 'restaurante', kind: 'place' },
 
-    // 5. Bebidas & Conveniência
+    // 9. Bebidas, Adega & Conveniência
     { regex: /cerveja|bebida|distribuidora|adega|gelada|refrigerante|chopp/i, category: 'liquor_store', terms: ['liquor_store', 'distribuidora', 'adega'], searchQuery: 'distribuidora de bebidas', kind: 'place' },
 
-    // 6. Veículos & Manutenção
-    { regex: /mecanic|oficina|conserto\s+de\s+carro|revisao\s+automotiva|motor/i, category: 'car_repair', terms: ['car_repair', 'oficina', 'mecanico'], searchQuery: 'oficina mecânica', kind: 'service' },
-    { regex: /borrachar|pneu|remendo\s+de\s+pneu|alinhamento|balanceamento/i, category: 'car_repair', terms: ['borracharia', 'pneu', 'car_repair'], searchQuery: 'borracharia', kind: 'service' },
-    { regex: /guincho|reboque|socorro\s+auto/i, category: 'car_repair', terms: ['guincho', 'reboque'], searchQuery: 'serviço de guincho', kind: 'service' },
-    { regex: /lava\s*jato|lavagem\s+de\s+carro|estetica\s+automotiva/i, category: 'car_wash', terms: ['car_wash', 'lava jato'], searchQuery: 'lava jato', kind: 'service' },
-    { regex: /posto|gasolina|combustivel|etanol|diesel/i, category: 'gas_station', terms: ['gas_station', 'posto'], searchQuery: 'posto de gasolina', kind: 'place' },
-
-    // 7. Serviços Residenciais & Profissionais
-    { regex: /chaveiro|fechadura|copia\s+de\s+chave|troca\s+de\s+segredo/i, category: 'locksmith', terms: ['locksmith', 'chaveiro'], searchQuery: 'chaveiro', kind: 'service' },
-    { regex: /eletricista|fia[cç]ao|disjuntor|curto\s+circuito|instalac[aã]o\s+eletrica/i, category: 'electrician', terms: ['electrician', 'eletricista'], searchQuery: 'eletricista', kind: 'service' },
-    { regex: /encanador|vazamento|desentupidora?|infiltra/i, category: 'plumber', terms: ['plumber', 'encanador', 'desentupidora'], searchQuery: 'encanador', kind: 'service' },
-    { regex: /frete|mudan[cç]a|carreto|transporte\s+de\s+carga/i, category: 'moving_company', terms: ['moving_company', 'frete', 'mudança'], searchQuery: 'serviço de frete e mudança', kind: 'service' },
-
-    // 8. Beleza & Estética
+    // 10. Serviços Pessoais, Beleza & Estética
     { regex: /barbearia|barbeiro|corte\s+de\s+cabelo\s+masculino|degrade/i, category: 'beauty_salon', terms: ['barbearia', 'barber'], searchQuery: 'barbearia', kind: 'service' },
     { regex: /cabeleireir|salao\s+de\s+beleza|cabelo|escova|tintura/i, category: 'beauty_salon', terms: ['beauty_salon', 'salao de beleza'], searchQuery: 'salão de beleza', kind: 'service' },
     { regex: /depilac|manicure|pedicure|estetica|unha|sobrancelha/i, category: 'beauty_salon', terms: ['manicure', 'depilacao', 'estetica'], searchQuery: 'centro de estética e beleza', kind: 'service' },
 
-    // 9. Comércio & Compras Generalizadas
-    { regex: /mercado|supermercado|compras|feira|hortifruti|hipermercado/i, category: 'supermarket', terms: ['supermarket', 'grocery_or_supermarket'], searchQuery: 'supermercado', kind: 'place' },
-    { regex: /constru[cç]ao|material\s+de\s+constru|tinta|ferragem|tijolo|cimento/i, category: 'hardware_store', terms: ['hardware_store', 'material de construcao'], searchQuery: 'material de construção', kind: 'place' },
+    // 11. Serviços Residenciais & Frete
+    { regex: /frete|mudan[cç]a|carreto|transporte\s+de\s+carga/i, category: 'moving_company', terms: ['moving_company', 'frete', 'mudança'], searchQuery: 'serviço de frete e mudança', kind: 'service' },
 
-    // 10. Finanças, Utilidade Pública & Hospedagem
+    // 12. Comércio & Compras Generalizadas
+    { regex: /mercado|supermercado|compras|feira|hortifruti|hipermercado/i, category: 'supermarket', terms: ['supermarket', 'grocery_or_supermarket'], searchQuery: 'supermercado', kind: 'place' },
+
+    // 13. Finanças, Utilidade Pública & Hospedagem
     { regex: /banco|caixa\s+eletronico|caixa\s+24h|loterica|loteria/i, category: 'bank', terms: ['bank', 'atm', 'loterica'], searchQuery: 'banco e caixa eletrônico', kind: 'place' },
     { regex: /cartorio|tabeliao|registro\s+civil|autenticac/i, category: 'courthouse', terms: ['courthouse', 'cartorio'], searchQuery: 'cartório', kind: 'place' },
     { regex: /hotel|pousada|motel|hospedagem|quarto/i, category: 'lodging', terms: ['lodging', 'hotel', 'pousada'], searchQuery: 'hotel e pousada', kind: 'place' },
