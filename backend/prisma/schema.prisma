@@ -239,7 +239,7 @@ model Review {
   serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
 
   @@index([providerId])
-  @@index([serviceRequestId, reviewerId])
+  @@unique([serviceRequestId, reviewerId])
 }
 
 model SearchIndexEntry {

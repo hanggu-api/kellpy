@@ -10,6 +10,8 @@ import 'package:go_router/go_router.dart';
 import '../../theme/brand_theme.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/maps_service.dart';
+import 'ride_rating.dart';
+import '../../constants/api_config.dart';
 
 class RideStatusScreen extends StatefulWidget {
   final String serviceId;
@@ -25,6 +27,8 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   late final MapsService _maps;
   List<LatLng> _driverRoute = const [];
   String? _driverRouteKey;
+  /// Garante que o modal de avaliação apareça apenas uma vez por viagem.
+  bool _ratingShown = false;
 
   @override
   void initState() {
@@ -35,12 +39,21 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
       tokenProvider: () => auth.token,
       serviceId: widget.serviceId,
     );
-    _ws.connect();
+        _ws.connect();
     _ws.listen('service:status', (data) {
       if (data['serviceId'] == widget.serviceId) {
+        final status = data['status'] as String? ?? '';
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('Status: ${data['status']}')));
+        ).showSnackBar(SnackBar(content: Text('Status: $status')));
+        // Quando a viagem é concluída, o modal de avaliação do motorista
+        // aparece automaticamente — sem o usuário precisar tocar em nada.
+        if (status == 'COMPLETED' && !_ratingShown && mounted) {
+          _ratingShown = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _showRatingModal();
+          });
+        }
       }
     });
     // Sessão morta (close 1008): limpa credenciais e volta ao login.
@@ -54,6 +67,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
         );
       }
     });
+    _ws.listen('service:waiting', (data) {
+      if (data['serviceId'] == widget.serviceId && mounted) _refreshRide();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _refreshRide());
     _pollTimer = Timer.periodic(
       const Duration(seconds: 3),
@@ -61,14 +77,48 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     );
   }
 
-  Future<void> _refreshRide() async {
+    Future<void> _refreshRide() async {
     if (!mounted) return;
     try {
       final request = await context.read<ServiceProvider>().refreshService(widget.serviceId);
       if (request != null) await _refreshDriverRoute(request);
+      // Se a corrida já estava concluída (ex.: o app foi aberto direto na
+      // tela de corrida concluída) ou foi concluída sem o evento WS chegar,
+      // mostra o modal de avaliação automaticamente.
+      if (request?.status == 'COMPLETED' && !_ratingShown && mounted) {
+        _ratingShown = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _showRatingModal();
+        });
+      }
     } catch (_) {
       // The WebSocket remains available if a temporary poll fails.
     }
+  }
+
+  /// Exibe o modal de avaliação do motorista de forma automática.
+  /// É chamado quando o status da viagem muda para COMPLETED — seja via
+  /// evento WebSocket (`service:status`) ou via polling no [_refreshRide].
+  Future<void> _showRatingModal() async {
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => AlertDialog(
+        content: SizedBox(
+          width: double.maxFinite,
+          child: RideRatingForm(
+            serviceId: widget.serviceId,
+            onRatingSubmitted: () {
+              Navigator.pop(dialogContext);
+              if (mounted) {
+                GoRouter.of(context).go('/client/home');
+              }
+            },
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _refreshDriverRoute(ServiceRequest request) async {
@@ -103,15 +153,95 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     super.dispose();
   }
 
+  /// Mostra o diálogo de confirmação de cancelamento da viagem.
+  Future<void> _showCancelDialog() async {
+    final reasonCtrl = TextEditingController();
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Cancelar viagem'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Tem a certeza que quer cancelar esta viagem? '
+              'Esta ação pode gerar uma taxa de cancelamento.',
+              style: TextStyle(fontSize: 14),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: reasonCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Motivo (opcional)',
+                border: OutlineInputBorder(),
+              ),
+              maxLength: 300,
+              maxLines: 2,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Manter viagem'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF9B1C1C),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Cancelar viagem'),
+          ),
+        ],
+      ),
+    );
+    if (result != true) return;
+    await _cancelRide(reasonCtrl.text.trim());
+  }
+
+  /// Cancela a viagem atual através da API.
+  Future<void> _cancelRide([String? reason]) async {
+    try {
+      await context.read<ServiceProvider>().updateStatus(
+            widget.serviceId,
+            'CANCELLED',
+            reason: reason,
+          );
+      if (!mounted) return;
+      final cancelled = context.read<ServiceProvider>().currentRequest;
+      final fee = cancelled?.cancellationFee ?? 0.0;
+      final compensationMsg = fee > 0
+          ? 'Viagem cancelada. O motorista recebeu R\$ ' + fee.toStringAsFixed(2) + ' como compensacao.'
+          : 'Viagem cancelada com sucesso.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(compensationMsg),
+          backgroundColor: const Color(0xFF15945B),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Não foi possível cancelar: ${e.toString()}'),
+          backgroundColor: const Color(0xFF9B1C1C),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final service = context.watch<ServiceProvider>();
-    final request =
-        service.currentRequest ??
-        service.requests.firstWhere(
-          (r) => r.id == widget.serviceId,
-          orElse: () => throw Exception(),
-        );
+    final request = service.requests.where((r) => r.id == widget.serviceId).firstOrNull;
+    if (request == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Acompanhamento')),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(title: const Text('Acompanhamento')),
@@ -209,10 +339,30 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                       ),
                     ),
                   ],
+                  if (request.status == 'ARRIVED') ...[
+                    const SizedBox(height: 16),
+                    _pickupPreview(request),
+                    const SizedBox(height: 12),
+                    _waitingPanel(request),
+                  ],
                 ],
               ),
             ),
             const SizedBox(height: 24),
+            if (request.status != 'COMPLETED' && request.status != 'CANCELLED')
+              OutlinedButton.icon(
+                onPressed: _showCancelDialog,
+                icon: const Icon(Icons.cancel_rounded),
+                label: const Text('Cancelar viagem'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF9B1C1C),
+                  minimumSize: const Size.fromHeight(54),
+                  side: const BorderSide(color: Color(0xFF9B1C1C), width: 1.5),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                ),
+              ),
             if (request.status == 'COMPLETED')
               FilledButton.icon(
                 onPressed: () => context.push('/client/rating/${request.id}'),
@@ -228,6 +378,60 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                 label: const Text('Avaliar serviço'),
               ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _waitingPanel(ServiceRequest request) {
+    final remaining = request.waitingFreeUntil == null
+        ? Duration.zero
+        : request.waitingFreeUntil!.difference(DateTime.now());
+    final freeSeconds = remaining.inSeconds.clamp(0, 120);
+    final fee = request.waitingFee;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: fee > 0 ? const Color(0xFFFFF4E5) : const Color(0xFFEAF7F0),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            fee > 0 ? 'Motorista aguardando com cobrança' : 'Motorista aguardando',
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            freeSeconds > 0
+                ? 'Tempo gratuito restante: ${freeSeconds ~/ 60}:${(freeSeconds % 60).toString().padLeft(2, '0')}'
+                : 'A espera já começou a ser cobrada.',
+          ),
+          if (fee > 0)
+            Text('Valor da espera: R\$ ${fee.toStringAsFixed(2).replaceAll('.', ',')}'),
+        ],
+      ),
+    );
+  }
+
+  Widget _pickupPreview(ServiceRequest request) {
+    final token = context.read<AuthProvider>().token;
+    final uri = '${ApiConfig.baseUrl}/geo/streetview/photo?lat=${request.originLat}&lng=${request.originLng}&width=640&height=320';
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: AspectRatio(
+        aspectRatio: 2,
+        child: Image.network(
+          uri,
+          fit: BoxFit.cover,
+          headers: token == null ? null : {'Authorization': 'Bearer $token'},
+          errorBuilder: (_, __, ___) => Container(
+            color: const Color(0xFFE8EDF5),
+            alignment: Alignment.center,
+            child: const Text('Foto do local indisponível; veja o mapa.'),
+          ),
         ),
       ),
     );

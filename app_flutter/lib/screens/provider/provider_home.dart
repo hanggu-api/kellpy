@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 
 import 'package:go_router/go_router.dart';
@@ -46,6 +47,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
   double _simBearing = 0.0;      // direção atual do veículo (graus)
   final NavigationService _navigation = NavigationService();
   final Set<String> _providerRatingShown = <String>{};
+  final Set<String> _providerRatingSubmitted = <String>{};
 
   /// Inicia o simulador GPS seguindo a rota OSRM real a ~35 km/h.
   /// Calcula o bearing entre pontos para rotacionar o mapa como um GPS real.
@@ -282,7 +284,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
     for (final offer in _acceptedOffers) {
       final service = Map<String, dynamic>.from(offer['service'] as Map);
       if (service['status'] == 'COMPLETED' &&
-          !_providerRatingShown.contains(service['id'])) {
+          !_providerRatingShown.contains(service['id']) &&
+          !_providerRatingSubmitted.contains(service['id'])) {
         completed = service;
         break;
       }
@@ -301,11 +304,17 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
             child: RideRatingForm(
               serviceId: serviceId,
               forPassenger: true,
-              onRatingSubmitted: () => Navigator.pop(dialogContext),
+              onRatingSubmitted: () {
+                _providerRatingSubmitted.add(serviceId);
+                Navigator.pop(dialogContext);
+              },
             ),
           ),
         ),
       );
+      if (!_providerRatingSubmitted.contains(serviceId)) {
+        _providerRatingShown.remove(serviceId);
+      }
     });
   }
 
@@ -1557,7 +1566,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
                 child: const Text('Aceitar viagem'),
               ),
             if (next != null) ...[
-              OutlinedButton.icon(
+              if (kDebugMode) OutlinedButton.icon(
                 onPressed: () => _chooseNavigationApp(),
                 icon: const Icon(Icons.settings_rounded),
                 label: const Text('Escolher navegador'),

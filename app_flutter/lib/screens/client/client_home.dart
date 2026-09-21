@@ -1412,7 +1412,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                   _routeAddressTile(
                     icon: Icons.location_on_rounded,
                     label: 'Destino',
-                    address: request.destAddress,
+                    address: request.destAddress ?? 'Destino não informado',
                   ),
                   if (driver != null) ...[
                     const Divider(height: 28),

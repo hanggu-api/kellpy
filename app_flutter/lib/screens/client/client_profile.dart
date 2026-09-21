@@ -179,7 +179,7 @@ class _HistoryTile extends StatelessWidget {
   Widget build(BuildContext context) => Card(
         child: ListTile(
           leading: const CircleAvatar(child: Icon(Icons.route_rounded)),
-          title: Text(request.destAddress, maxLines: 2, overflow: TextOverflow.ellipsis),
+          title: Text(request.destAddress ?? 'Destino não informado', maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: Text('${request.status} • ${request.createdAt.day.toString().padLeft(2, '0')}/${request.createdAt.month.toString().padLeft(2, '0')}/${request.createdAt.year}'),
           trailing: request.suggestedPrice == null ? null : Text('R\$ ${request.suggestedPrice!.toStringAsFixed(2)}'),
         ),

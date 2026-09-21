@@ -6,9 +6,9 @@ class ServiceRequest {
   final double originLat;
   final double originLng;
   final String originAddress;
-  final double destLat;
-  final double destLng;
-  final String destAddress;
+  final double? destLat;
+  final double? destLng;
+  final String? destAddress;
   final double? suggestedPrice;
   final String paymentMethod;
   final String paymentStatus;
@@ -18,6 +18,13 @@ class ServiceRequest {
   final AssignedDriver? assignedDriver;
   final DateTime createdAt;
   final DateTime updatedAt;
+  /// Valor entregue ao motorista quando o cliente cancela a viagem atribuída.
+  final double cancellationFee;
+  final DateTime? waitingStartedAt;
+  final DateTime? waitingFreeUntil;
+  final int? waitingSeconds;
+  final double waitingFee;
+  final double totalAmount;
 
   ServiceRequest({
     required this.id,
@@ -27,9 +34,9 @@ class ServiceRequest {
     required this.originLat,
     required this.originLng,
     required this.originAddress,
-    required this.destLat,
-    required this.destLng,
-    required this.destAddress,
+    this.destLat,
+    this.destLng,
+    this.destAddress,
     this.suggestedPrice,
     this.paymentMethod = 'CASH',
     this.paymentStatus = 'PENDING',
@@ -39,6 +46,12 @@ class ServiceRequest {
     this.assignedDriver,
     required this.createdAt,
     required this.updatedAt,
+    this.cancellationFee = 0.0,
+    this.waitingStartedAt,
+    this.waitingFreeUntil,
+    this.waitingSeconds,
+    this.waitingFee = 0.0,
+    this.totalAmount = 0.0,
   });
 
   factory ServiceRequest.fromJson(Map<String, dynamic> json) => ServiceRequest(
@@ -49,9 +62,9 @@ class ServiceRequest {
     originLat: (json['originLat'] as num).toDouble(),
     originLng: (json['originLng'] as num).toDouble(),
     originAddress: json['originAddress'] as String,
-    destLat: (json['destLat'] as num).toDouble(),
-    destLng: (json['destLng'] as num).toDouble(),
-    destAddress: json['destAddress'] as String,
+    destLat: (json['destLat'] as num?)?.toDouble(),
+    destLng: (json['destLng'] as num?)?.toDouble(),
+    destAddress: json['destAddress'] as String?,
     suggestedPrice: json['suggestedPrice'] != null
         ? (json['suggestedPrice'] as num).toDouble()
         : null,
@@ -69,6 +82,12 @@ class ServiceRequest {
         : null,
     createdAt: DateTime.parse(json['createdAt'] as String),
     updatedAt: DateTime.parse(json['updatedAt'] as String),
+    cancellationFee: (json['cancellationFee'] as num?)?.toDouble() ?? 0.0,
+    waitingStartedAt: json['waitingStartedAt'] != null ? DateTime.tryParse(json['waitingStartedAt'] as String) : null,
+    waitingFreeUntil: json['waitingFreeUntil'] != null ? DateTime.tryParse(json['waitingFreeUntil'] as String) : null,
+    waitingSeconds: (json['waitingSeconds'] as num?)?.toInt(),
+    waitingFee: (json['waitingFee'] as num?)?.toDouble() ?? 0.0,
+    totalAmount: (json['totalAmount'] as num?)?.toDouble() ?? 0.0,
   );
 
   Map<String, dynamic> toJson() => {
@@ -85,6 +104,7 @@ class ServiceRequest {
     'suggestedPrice': suggestedPrice,
     'status': status,
     'providerId': providerId,
+    'cancellationFee': cancellationFee,
     'createdAt': createdAt.toIso8601String(),
     'updatedAt': updatedAt.toIso8601String(),
   };
@@ -109,6 +129,12 @@ class ServiceRequest {
     AssignedDriver? assignedDriver,
     DateTime? createdAt,
     DateTime? updatedAt,
+    double? cancellationFee,
+    DateTime? waitingStartedAt,
+    DateTime? waitingFreeUntil,
+    int? waitingSeconds,
+    double? waitingFee,
+    double? totalAmount,
   }) {
     return ServiceRequest(
       id: id ?? this.id,
@@ -130,6 +156,12 @@ class ServiceRequest {
       assignedDriver: assignedDriver ?? this.assignedDriver,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      cancellationFee: cancellationFee ?? this.cancellationFee,
+      waitingStartedAt: waitingStartedAt ?? this.waitingStartedAt,
+      waitingFreeUntil: waitingFreeUntil ?? this.waitingFreeUntil,
+      waitingSeconds: waitingSeconds ?? this.waitingSeconds,
+      waitingFee: waitingFee ?? this.waitingFee,
+      totalAmount: totalAmount ?? this.totalAmount,
     );
   }
 }

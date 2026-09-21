@@ -74,6 +74,27 @@ Na segunda execução, com `ulimit -n 65536`, `flutter analyze --no-pub` conclui
 
 Este documento é a primeira linha de base; cada correção deve atualizar a matriz e incluir um teste que feche o achado.
 
+## Correções aplicadas nesta rodada
+
+- A espera agora é recalculada no endpoint de detalhe durante o período `ARRIVED`, aparece em `totalAmount`/`waitingFee` e é exibida no acompanhamento do passageiro.
+- O modelo Flutter aceita destino opcional e dados de espera sem lançar exceção.
+- A tela de acompanhamento seleciona a corrida pelo `serviceId`, sem reaproveitar outra corrida do cache.
+- A avaliação bilateral tem índice único por corrida e avaliador; o modal do motorista volta a aparecer quando é fechado sem envio.
+- Push de despacho/aceite/cancelamento direciona motorista para `/provider/home` e passageiro para sua corrida.
+- Street View protegido pelo backend foi conectado à tela de chegada, com fallback quando não houver foto.
+- Simulação GPS foi limitada ao modo debug; produção usa apenas a localização real.
+
+### Validação após as correções
+
+- Backend: 52 testes passaram, build TypeScript passou e schema Prisma válido.
+- Flutter: testes passaram e não há erros no `flutter analyze`; permanecem warnings/infos de limpeza e APIs antigas, sem bloquear compilação.
+
+### Pendências ainda conhecidas
+
+- O valor da espera é calculado por refresh enquanto a corrida está em `ARRIVED`; ainda falta um job/evento contínuo para cobrar sem depender de polling.
+- O app móvel ainda precisa ser compilado e instalado nos dispositivos para validar Street View, foreground, GPS e rotação em hardware real.
+- A média/histórico da avaliação do passageiro ainda não existe no perfil; a avaliação já é persistida no backend.
+
 ## Fluxo-alvo do passageiro e motorista
 
 Este é o fluxo que deve ser implementado antes de polir telas. O backend será a fonte de verdade; WebSocket e push apenas informam mudanças, e o polling serve como recuperação quando uma mensagem é perdida.

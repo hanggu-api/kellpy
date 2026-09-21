@@ -132,7 +132,13 @@ class PushService {
     }
     AppLogger.info(_tag, 'Tap push vai para corrida $serviceId');
     try {
-      router.go('/client/ride/$serviceId');
+        final type = message.data['type']?.toString() ?? '';
+        final providerNotification = type == 'DISPATCH' ||
+          type == 'OFFER_ACCEPTED' ||
+          type == 'RIDE_CANCELLED_COMPENSATION';
+        router.go(providerNotification
+          ? '/provider/home'
+          : '/client/ride/$serviceId');
     } catch (e) {
       AppLogger.warn(_tag, 'Falha navegar tap push: $e');
     }

@@ -63,6 +63,8 @@ function serializeRequest(s: any): any {
   );
   return {
     ...s,
+    waitingFee: dec(s.waitingFee),
+    totalAmount: (dec(s.suggestedPrice) ?? 0) + (dec(s.waitingFee) ?? 0),
     assignedDriver: provider
       ? {
           id: provider.id,
@@ -353,6 +355,23 @@ router.get('/:id', asyncHandler(async (req, res) => {
   });
   if (!svc) { res.status(404).json({ error: 'Solicitação não encontrada' }); return; }
   if (!(await canAccess(req.auth!, svc))) { res.status(403).json({ error: 'Acesso negado' }); return; }
+  const now = new Date();
+  if (svc.status === 'ARRIVED' && svc.waitingStartedAt) {
+    const waitingSeconds = Math.max(0, Math.floor((now.getTime() - svc.waitingStartedAt.getTime()) / 1000));
+    const chargeableSeconds = Math.max(0, waitingSeconds - WAITING_FREE_MINUTES * 60);
+    const waitingFee = Math.round((chargeableSeconds / 60) * WAITING_RATE_PER_MINUTE * 100) / 100;
+    if (waitingSeconds !== svc.waitingSeconds || waitingFee !== dec(svc.waitingFee)) {
+      await prisma.serviceRequest.update({
+        where: { id: svc.id },
+        data: {
+          waitingSeconds,
+          waitingFee,
+          ...(waitingFee > 0 && !svc.waitingChargedAt ? { waitingChargedAt: now } : {}),
+        },
+      });
+      Object.assign(svc, { waitingSeconds, waitingFee });
+    }
+  }
   res.json(serializeRequest(svc as any));
 }));
 
@@ -851,7 +870,11 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
 
   const updated = await prisma.serviceRequest.findUnique({
     where: { id: svc.id },
-    include: { offers: true, negotiations: true },
+    include: {
+      offers: true,
+      negotiations: true,
+      provider: { include: { user: true, services: true, locations: true } },
+    },
   });
   res.json(serializeRequest(updated as any));
 }));
