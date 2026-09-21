@@ -33,8 +33,8 @@ class FareCalculator {
   static const double perMinMoto = 0.18;
   static const double minFareMoto = 6.50;
 
-  // Taxa da plataforma (12%)
-  static const double platformFeeRate = 0.12;
+  // Taxa da plataforma (2.5%)
+  static const double platformFeeRate = 0.025;
 
   // Estimativa de combustível (R$ 5,80/L, consumo médio 12 km/L no carro e 35 km/L na moto)
   static const double fuelPricePerLiter = 5.80;

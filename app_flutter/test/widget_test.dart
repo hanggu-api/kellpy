@@ -19,8 +19,8 @@ void main() {
       ),
     );
 
-    // Tela redesenhada: o slogan antigo saiu; o título atual é "Entrar no App".
-    expect(find.text('Entrar no App'), findsOneWidget);
+    // O título atual prioriza o método de acesso escolhido.
+    expect(find.text('Entrar com Email / Telefone'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(2));
     expect(find.text('Entrar'), findsOneWidget);
   });

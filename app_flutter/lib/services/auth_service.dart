@@ -230,6 +230,25 @@ class AuthService {
     }
   }
 
+  /// Remove o vínculo do aparelho no servidor (logout/troca de conta).
+  /// Envia fcmToken:null — o backend aceita null desde a correção do schema.
+  Future<void> clearFcmToken() async {
+    final currentToken = token;
+    if (currentToken == null) return;
+    try {
+      await _client.patch(
+        Uri.parse('${ApiConfig.baseUrl}/users/me'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $currentToken',
+        },
+        body: jsonEncode({'fcmToken': null}),
+      );
+    } catch (e) {
+      AppLogger.warn(_tag, 'Falha ao limpar FCM token: $e');
+    }
+  }
+
   Future<void> changePassword({required String currentPassword, required String newPassword}) async {
     final currentToken = token;
     final resp = await _client.post(

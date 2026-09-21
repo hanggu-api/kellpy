@@ -33,9 +33,21 @@ router.patch('/me', asyncHandler(async (req, res) => {
       name: data.name ?? current.name,
       email: data.email !== undefined ? (data.email || null) : current.email,
       phone: data.phone !== undefined ? (data.phone || null) : current.phone,
+      // data.fcmToken pode ser: undefined (mantém), null (limpa), string (atualiza).
+      // Antes: `data.fcmToken !== undefined ? data.fcmToken : current.fcmToken`
+      // — funcionava mas não removia token de outro usuário que fez login
+      // no mesmo aparelho. Limpeza cross-user feita abaixo.
       fcmToken: data.fcmToken !== undefined ? data.fcmToken : current.fcmToken,
     },
   });
+  // Se este aparelho/token estava vinculado a OUTRO usuário (troca de conta
+  // no mesmo celular), remove de lá para não vazar push entre contas.
+  if (typeof data.fcmToken === 'string' && data.fcmToken.length > 0) {
+    await prisma.user.updateMany({
+      where: { fcmToken: data.fcmToken, NOT: { id: current.id } },
+      data: { fcmToken: null },
+    });
+  }
   res.json({
     id: user.id,
     name: user.name,

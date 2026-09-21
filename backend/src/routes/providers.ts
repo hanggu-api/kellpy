@@ -5,8 +5,10 @@ import { userRateLimit } from '../lib/rateLimit';
 import { asyncHandler } from '../lib/asyncHandler';
 import { parseBody, becomeProviderSchema, providerProfileSchema, providerServicesSchema, locationSchema, availabilitySchema } from '../lib/validation';
 import { liveHub } from '../lib/ws';
-import { h3CellFor } from '../lib/geo';
+import { h3CellFor, haversineKm } from '../lib/geo';
 import { writeAuditLog } from '../lib/audit';
+import { sendPushToUser } from '../lib/fcm';
+import logger from '../lib/logger';
 
 const router = Router();
 router.use(requireAuth, userRateLimit);
@@ -201,6 +203,58 @@ router.post('/location', requireRole('PROVIDER'), asyncHandler(async (req, res) 
     select: { id: true, clientId: true },
   });
   for (const trip of trips) {
+    // Registra a partida apenas depois de 50 m do ponto em que o motorista aceitou.
+    // Esse marco é a base para uma cobrança de cancelamento justa e auditável.
+    const activeRide = await prisma.serviceRequest.findUnique({
+      where: { id: trip.id },
+      select: {
+        clientId: true, originLat: true, originLng: true,
+        driverStartLat: true, driverStartLng: true, driverMovedAt: true,
+        passenger500mNotifiedAt: true, driverArrivalNotifiedAt: true,
+      },
+    });
+    if (activeRide != null && activeRide.driverMovedAt == null &&
+        activeRide.driverStartLat != null && activeRide.driverStartLng != null &&
+        haversineKm(
+          { lat: activeRide.driverStartLat, lng: activeRide.driverStartLng },
+          { lat: data.lat, lng: data.lng },
+        ) >= 0.05) {
+      await prisma.serviceRequest.update({
+        where: { id: trip.id }, data: { driverMovedAt: new Date() },
+      });
+    }
+    if (activeRide) {
+      const distanceToPassengerKm = haversineKm(
+        { lat: data.lat, lng: data.lng },
+        { lat: activeRide.originLat, lng: activeRide.originLng },
+      );
+      if (distanceToPassengerKm <= 0.5 && activeRide.passenger500mNotifiedAt == null) {
+        const marked = await prisma.serviceRequest.updateMany({
+          where: { id: trip.id, passenger500mNotifiedAt: null },
+          data: { passenger500mNotifiedAt: new Date() },
+        });
+        if (marked.count === 1) {
+          sendPushToUser(activeRide.clientId, {
+            title: 'Motorista a menos de 500 m',
+            body: 'Prepare-se: seu motorista está chegando.',
+            data: { serviceId: trip.id, type: 'DRIVER_NEARBY' },
+          }).catch((error) => logger.warn('Falha push motorista a 500m:', error));
+        }
+      }
+      if (distanceToPassengerKm <= 0.08 && activeRide.driverArrivalNotifiedAt == null) {
+        const marked = await prisma.serviceRequest.updateMany({
+          where: { id: trip.id, driverArrivalNotifiedAt: null },
+          data: { driverArrivalNotifiedAt: new Date() },
+        });
+        if (marked.count === 1) {
+          sendPushToUser(activeRide.clientId, {
+            title: 'Seu motorista chegou',
+            body: 'Ele está no ponto de embarque.',
+            data: { serviceId: trip.id, type: 'DRIVER_ARRIVED' },
+          }).catch((error) => logger.warn('Falha push motorista chegou:', error));
+        }
+      }
+    }
     const payload = { serviceId: trip.id, providerId: provider.id, lat: data.lat, lng: data.lng };
     liveHub.sendToService(trip.id, 'location:update', payload);
     liveHub.sendToUser(trip.clientId, 'location:update', payload);

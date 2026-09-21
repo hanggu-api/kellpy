@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -8,6 +9,7 @@ import '../../providers/auth_provider.dart';
 import '../../providers/location_provider.dart';
 import '../../services/provider_api.dart';
 import '../../services/maps_service.dart';
+import '../../services/navigation_service.dart';
 import '../../services/ws_service.dart';
 import '../../widgets/osm_map.dart';
 import '../../theme/brand_theme.dart';
@@ -38,6 +40,136 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
   List<LatLng> _modalRouteTrip = [];
   String? _modalOfferIdLoaded;
   String? _routeKey;
+  bool _simulatingGps = false;
+  Timer? _simTimer;
+  double _simBearing = 0.0;      // direção atual do veículo (graus)
+  final NavigationService _navigation = NavigationService();
+
+  /// Inicia o simulador GPS seguindo a rota OSRM real a ~35 km/h.
+  /// Calcula o bearing entre pontos para rotacionar o mapa como um GPS real.
+  Future<void> _startGpsSimulation(
+    double targetLat,
+    double targetLng,
+    String tripId,
+    String? nextStatus,
+  ) async {
+    if (_position == null) return;
+    _simTimer?.cancel();
+    setState(() => _simulatingGps = true);
+
+    // 1. Busca rota OSRM real (ou cria lista linear como fallback)
+    List<LatLng> route;
+    if (_maps.isConfigured) {
+      try {
+        final pts = await _maps.getRoute(
+          originLat: _position!.latitude,
+          originLng: _position!.longitude,
+          destLat: targetLat,
+          destLng: targetLng,
+        );
+        route = pts.map((p) => LatLng(p.lat, p.lng)).toList();
+      } catch (_) {
+        route = [];
+      }
+    } else {
+      route = [];
+    }
+
+    // Fallback: rota linear direta
+    if (route.length < 2) {
+      route = [
+        _position!,
+        LatLng(targetLat, targetLng),
+      ];
+    }
+
+    if (!mounted) return;
+
+    // 2. Percorre a rota ponto a ponto
+    // 35 km/h = ~9.72 m/s → com intervalo de 300ms avança ~2.9 m por tick
+    const speedKmH = 35.0;
+    const intervalMs = 300;
+    const speedMs = speedKmH / 3.6; // m/s
+    const advanceM = speedMs * (intervalMs / 1000.0); // metros por tick
+
+    int segIdx = 0;          // índice do segmento atual
+    double traveled = 0.0;   // metros percorridos no segmento atual
+
+    _simTimer = Timer.periodic(const Duration(milliseconds: intervalMs), (timer) async {
+      if (!mounted) { timer.cancel(); return; }
+      if (segIdx >= route.length - 1) {
+        // Chegou ao destino
+        timer.cancel();
+        if (mounted) setState(() { _simulatingGps = false; });
+        if (nextStatus != null) {
+          _action(() async {
+            await _api.request('POST', '/services/$tripId/status', {'status': nextStatus});
+          });
+        }
+        return;
+      }
+
+      final from = route[segIdx];
+      final to   = route[segIdx + 1];
+      final segLen = _haversineDistance(
+        from.latitude, from.longitude, to.latitude, to.longitude,
+      ) * 1000.0; // em metros
+
+      traveled += advanceM;
+
+      // Avança de segmento enquanto tiver excesso de distância
+      double excess = traveled - segLen;
+      while (excess >= 0 && segIdx < route.length - 2) {
+        segIdx++;
+        traveled = excess;
+        final next = route[segIdx + 1];
+        final nextLen = _haversineDistance(
+          route[segIdx].latitude, route[segIdx].longitude,
+          next.latitude, next.longitude,
+        ) * 1000.0;
+        excess = traveled - nextLen;
+      }
+
+      // Interpola posição dentro do segmento atual
+      final curFrom = route[segIdx];
+      final curTo   = (segIdx + 1 < route.length) ? route[segIdx + 1] : route.last;
+      final curSegLen = _haversineDistance(
+        curFrom.latitude, curFrom.longitude, curTo.latitude, curTo.longitude,
+      ) * 1000.0;
+      final t = curSegLen > 0 ? (traveled / curSegLen).clamp(0.0, 1.0) : 1.0;
+      final lat = curFrom.latitude  + (curTo.latitude  - curFrom.latitude)  * t;
+      final lng = curFrom.longitude + (curTo.longitude - curFrom.longitude) * t;
+
+      // Calcula bearing (direção) para rotacionar o mapa
+      final bearing = _bearingBetween(
+        curFrom.latitude, curFrom.longitude, curTo.latitude, curTo.longitude,
+      );
+
+      setState(() {
+        _position    = LatLng(lat, lng);
+        _simBearing  = bearing;
+      });
+
+      // Move e rotaciona o mapa estilo GPS
+      try {
+        _mapController.moveAndRotate(LatLng(lat, lng), 16.5, -bearing);
+      } catch (_) {}
+
+      // Envia posição para o backend
+      try { await _location.updateLocation(lat, lng); } catch (_) {}
+    });
+  }
+
+  /// Calcula o azimute/bearing de (lat1,lng1) → (lat2,lng2) em graus [0..360).
+  double _bearingBetween(double lat1, double lng1, double lat2, double lng2) {
+    final dLng = (lng2 - lng1) * math.pi / 180.0;
+    final phi1 = lat1 * math.pi / 180.0;
+    final phi2 = lat2 * math.pi / 180.0;
+    final y = math.sin(dLng) * math.cos(phi2);
+    final x = math.cos(phi1) * math.sin(phi2) -
+               math.sin(phi1) * math.cos(phi2) * math.cos(dLng);
+    return (math.atan2(y, x) * 180.0 / math.pi + 360.0) % 360.0;
+  }
 
   bool get _available => _profile?['available'] == true;
   Map<String, dynamic>? get _pendingOffer {
@@ -182,6 +314,57 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
     }
   }
 
+  Future<void> _navigateTo({
+    required double latitude,
+    required double longitude,
+    required String label,
+  }) async {
+    var selected = await _navigation.preference();
+    if (!mounted) return;
+    if (selected == NavigationApp.inApp) {
+      await _updateRoute();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Navegação no mapa do app ativada.')),
+        );
+      }
+      return;
+    }
+    final opened = await _navigation.navigate(
+      app: selected, latitude: latitude, longitude: longitude, label: label,
+    );
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Não foi possível abrir o aplicativo de navegação.')),
+      );
+    }
+  }
+
+  Future<void> _chooseNavigationApp() async {
+    final current = await _navigation.preference();
+    if (!mounted) return;
+    final chosen = await showModalBottomSheet<NavigationApp>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const ListTile(title: Text('Como navegar?', style: TextStyle(fontWeight: FontWeight.w800))),
+          for (final app in NavigationApp.values)
+            RadioListTile<NavigationApp>(
+              value: app, groupValue: current,
+              title: Text(switch (app) {
+                NavigationApp.inApp => 'Mapa do VeloDireto',
+                NavigationApp.googleMaps => 'Google Maps',
+                NavigationApp.waze => 'Waze',
+                NavigationApp.system => 'Outro app instalado',
+              }),
+              onChanged: (value) => Navigator.pop(context, value),
+            ),
+        ]),
+      ),
+    );
+    if (chosen != null) await _navigation.savePreference(chosen);
+  }
+
   Future<void> _setAvailable(bool value) => _action(() async {
     if (value) {
       if (_profile?['vehicleType'] == null) {
@@ -280,6 +463,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
     final offerId = offer['offerId'] as String?;
     if (offerId == _modalOfferIdLoaded) return;
     _modalOfferIdLoaded = offerId;
+    HapticFeedback.vibrate();
+    SystemSound.play(SystemSoundType.click);
 
     final trip = Map<String, dynamic>.from(offer['service'] as Map);
     final originLat = (trip['originLat'] as num).toDouble();
@@ -369,21 +554,30 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
                         ),
                       )),
 
-          // Overlay de Oferta em Tela Cheia (Solicitação Recebida)
+          // Oferta como painel inferior: o motorista mantém contexto do mapa.
           if (_pendingOffer != null)
-            Positioned.fill(
-              child: Material(
-                color: Theme.of(context).scaffoldBackgroundColor,
-                child: SafeArea(
-                  child: SingleChildScrollView(
-                    child: _showOfferModalOverlay(_pendingOffer!),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: SafeArea(
+                top: false,
+                child: Material(
+                  elevation: 16,
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                  clipBehavior: Clip.antiAlias,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * .62,
+                    ),
+                    child: SingleChildScrollView(child: _showOfferModalOverlay(_pendingOffer!)),
                   ),
                 ),
               ),
             ),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: _activeTrip != null ? null : NavigationBar(
         selectedIndex: widget.tab,
         onDestinationSelected: (index) {
           if (index != widget.tab) context.go(_paths[index]);
@@ -429,8 +623,52 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
             initialZoom: 15,
             myLocationEnabled: true,
             myLocation: _position,
-            routePoints: _route,
-            markers: [if (_activeTrip != null) ..._tripMarkers(_activeTrip!)],
+            // routePoints vazio — usamos extraPolylines para controlar a cor
+            routePoints: const [],
+            extraPolylines: [
+              if (_route.isNotEmpty)
+                Polyline(
+                  points: _route,
+                  strokeWidth: 5.5,
+                  // Verde vibrante ao se dirigir ao passageiro,
+                  // roxo suave durante a viagem (IN_PROGRESS)
+                  color: (_activeTrip?['status'] == 'IN_PROGRESS')
+                      ? const Color(0xFF9C27B0).withValues(alpha: 0.38)
+                      : const Color(0xFF27AE60),
+                  borderColor: Colors.white.withValues(alpha: 0.4),
+                  borderStrokeWidth: 2,
+                ),
+            ],
+            markers: [
+              if (_activeTrip != null) ..._tripMarkers(_activeTrip!),
+              // Marcador de veículo rotacionado durante simulação GPS
+              if (_simulatingGps && _position != null)
+                Marker(
+                  point: _position!,
+                  width: 48,
+                  height: 48,
+                  child: Transform.rotate(
+                    angle: _simBearing * math.pi / 180.0,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: Colors.black87,
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.4),
+                            blurRadius: 8,
+                          ),
+                        ],
+                      ),
+                      child: const Icon(
+                        Icons.navigation,
+                        color: Colors.white,
+                        size: 28,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
 
@@ -641,7 +879,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
   Widget _showOfferModalOverlay(Map<String, dynamic> offer) {
     final trip = Map<String, dynamic>.from(offer['service'] as Map);
     final grossPrice = (num.tryParse('${offer['price']}') ?? 0).toDouble();
-    final platformFee = grossPrice * 0.12;
+    final platformFee = grossPrice * 0.025;
     final netEarnings = grossPrice - platformFee;
 
     final originLat = (trip['originLat'] as num).toDouble();
@@ -745,14 +983,14 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
                   if (routeToPassenger.isNotEmpty)
                     Polyline(
                       points: routeToPassenger,
-                      strokeWidth: 5.0,
-                      color: Colors.blueAccent,
+                      strokeWidth: 5.5,
+                      color: const Color(0xFF27AE60),
                     ),
                   if (routeTrip.isNotEmpty)
                     Polyline(
                       points: routeTrip,
-                      strokeWidth: 5.0,
-                      color: Colors.green.shade800,
+                      strokeWidth: 4.0,
+                      color: const Color(0xFF9C27B0).withValues(alpha: 0.45),
                     ),
                 ],
                 markers: [
@@ -1028,7 +1266,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
 
     // Cálculos detalhados Uber/99
     final grossPrice = (num.tryParse('${offer['price']}') ?? 0).toDouble();
-    final platformFee = grossPrice * 0.12; // 12% da plataforma
+    final platformFee = grossPrice * 0.025; // 2.5% da plataforma
     final netEarnings = grossPrice - platformFee;
 
     // Distâncias
@@ -1077,21 +1315,24 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
                     context,
                   ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.green.shade100,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    'Seu ganho: ${_money(netEarnings)}',
-                    style: TextStyle(
-                      color: Colors.green.shade900,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 13,
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.green.shade100,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      'Seu ganho: ${_money(netEarnings)}',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.green.shade900,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
                     ),
                   ),
                 ),
@@ -1130,7 +1371,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       const Text(
-                        'Taxa da plataforma (12%):',
+                        'Taxa da plataforma (2,5%):',
                         style: TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                       Text(
@@ -1267,7 +1508,52 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
                       }),
                 child: const Text('Aceitar viagem'),
               ),
-            if (next != null)
+            if (next != null) ...[
+              OutlinedButton.icon(
+                onPressed: () => _chooseNavigationApp(),
+                icon: const Icon(Icons.settings_rounded),
+                label: const Text('Escolher navegador'),
+                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+              ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: () => _navigateTo(
+                  latitude: (status == 'ACCEPTED' || status == 'ARRIVED')
+                      ? originLat : (destLat ?? originLat),
+                  longitude: (status == 'ACCEPTED' || status == 'ARRIVED')
+                      ? originLng : (destLng ?? originLng),
+                  label: (status == 'ACCEPTED' || status == 'ARRIVED')
+                      ? (trip['originAddress'] as String) : (trip['destAddress'] as String? ?? 'Destino'),
+                ),
+                icon: const Icon(Icons.navigation_rounded),
+                label: const Text('Navegar para o destino'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _simulatingGps
+                    ? null
+                    : () {
+                        final tLat = (status == 'ACCEPTED' || status == 'ARRIVED')
+                            ? originLat
+                            : (destLat ?? originLat);
+                        final tLng = (status == 'ACCEPTED' || status == 'ARRIVED')
+                            ? originLng
+                            : (destLng ?? originLng);
+                        _startGpsSimulation(tLat, tLng, trip['id'] as String, next);
+                      },
+                icon: Icon(_simulatingGps
+                    ? Icons.directions_run_rounded
+                    : Icons.navigation_rounded),
+                label: Text(_simulatingGps
+                    ? 'Simulando movimento GPS...'
+                    : 'Simular Trajeto no Mapa'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(46),
+                  foregroundColor: Colors.blue.shade800,
+                  side: BorderSide(color: Colors.blue.shade300),
+                ),
+              ),
+              const SizedBox(height: 8),
               FilledButton(
                 onPressed: _busy
                     ? null
@@ -1280,6 +1566,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
                       }),
                 child: Text(label),
               ),
+            ],
             if (status == 'COMPLETED' && trip['paymentStatus'] != 'PAID')
               FilledButton(
                 onPressed: _busy
