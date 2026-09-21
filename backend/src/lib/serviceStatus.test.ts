@@ -8,7 +8,7 @@ describe('service status transitions', () => {
   expect(canTransitionServiceStatus(ServiceStatus.OFFERED, ServiceStatus.ACCEPTED)).toBe(true);
   expect(canTransitionServiceStatus(ServiceStatus.ACCEPTED, ServiceStatus.ARRIVED)).toBe(true);
   expect(canTransitionServiceStatus(ServiceStatus.ARRIVED, ServiceStatus.IN_PROGRESS)).toBe(true);
-    expect(canTransitionServiceStatus(ServiceStatus.ACCEPTED, ServiceStatus.IN_PROGRESS)).toBe(true);
+    expect(canTransitionServiceStatus(ServiceStatus.ACCEPTED, ServiceStatus.IN_PROGRESS)).toBe(false);
     expect(canTransitionServiceStatus(ServiceStatus.IN_PROGRESS, ServiceStatus.COMPLETED)).toBe(true);
     expect(canTransitionServiceStatus(ServiceStatus.ACCEPTED, ServiceStatus.COMPLETED)).toBe(false);
   });

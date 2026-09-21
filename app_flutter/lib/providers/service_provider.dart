@@ -209,7 +209,9 @@ class ServiceProvider with ChangeNotifier {
   Future<void> submitReview(
     String serviceId,
     int rating,
-    String? comment,
+    String? comment, {
+    bool asProvider = false,
+  }
   ) async {
     log(
       'SERVICE: Submitting review - serviceId=$serviceId, rating=$rating',
@@ -221,6 +223,7 @@ class ServiceProvider with ChangeNotifier {
       headers: _headers,
           body: jsonEncode({
             'rating': rating,
+            if (asProvider) 'subject': 'PROVIDER_TO_CLIENT',
             if (comment != null) 'comment': comment,
           }),
     );

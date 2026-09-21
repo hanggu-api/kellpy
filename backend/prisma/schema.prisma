@@ -228,12 +228,14 @@ model Review {
   serviceRequestId String
   subject          ReviewSubject  @default(CLIENT_TO_PROVIDER)
   reviewerId       String
-  providerId       String
+  providerId       String?
   rating           Int
   comment          String?
   createdAt        DateTime       @default(now())
-  provider         Provider       @relation("ProviderReviews", fields: [providerId], references: [id])
+  targetUserId     String?
+  provider         Provider?      @relation("ProviderReviews", fields: [providerId], references: [id])
   reviewer         User           @relation("Reviewer", fields: [reviewerId], references: [id], onDelete: Cascade)
+  targetUser       User?          @relation("ReviewTarget", fields: [targetUserId], references: [id], onDelete: Cascade)
   serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
 
   @@index([providerId])
@@ -323,6 +325,13 @@ model ServiceRequest {
   driverMovedAt      DateTime?
   passenger500mNotifiedAt DateTime?
   driverArrivalNotifiedAt DateTime?
+  arrivedAt          DateTime?
+  waitingStartedAt   DateTime?
+  waitingFreeUntil   DateTime?
+  waitingChargedAt   DateTime?
+  waitingSeconds     Int?
+  waitingFee         Decimal?           @db.Decimal(10, 2)
+  lastProviderLocationAt DateTime?
   negotiations       NegotiationOffer[]
   reviews            Review[]
   offers             ServiceOffer[]
@@ -367,6 +376,7 @@ model User {
   pendingCancellationFee Decimal @default(0) @db.Decimal(10, 2)
   provider       Provider?
   reviewsGiven   Review[]          @relation("Reviewer")
+  reviewsReceived Review[]         @relation("ReviewTarget")
   offers         ServiceOffer[]
   requests       ServiceRequest[]  @relation("ClientRequests")
   tickets        SupportTicket[]

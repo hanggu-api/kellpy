@@ -18,7 +18,7 @@ import { liveHub } from '../lib/ws';
 import { calculateFare } from '../lib/fare';
 import { canTransitionServiceStatus, serviceStatusError } from '../lib/serviceStatus';
 import { canChangeServiceStatus } from '../lib/servicePolicy';
-import { cancellationFee } from '../lib/cancellationPolicy';
+import { cancellationFee, driverCompensation } from '../lib/cancellationPolicy';
 import { writeAuditLog } from '../lib/audit';
 import { sendPushToUser } from '../lib/fcm';
 import logger from '../lib/logger';
@@ -27,6 +27,10 @@ const router = Router();
 router.use(requireAuth, userRateLimit);
 const OFFER_TTL_MS = 45_000;
 const MAX_OFFER_ATTEMPTS = 3;
+const ARRIVAL_RADIUS_KM = 0.08;
+const LOCATION_FRESHNESS_MS = 90_000;
+const WAITING_FREE_MINUTES = 2;
+const WAITING_RATE_PER_MINUTE = 0.1;
 
 function dec(v: unknown): number | null {
   if (v == null) return null;
@@ -669,6 +673,24 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
   const providerLocation = svc.providerId
     ? await prisma.providerLocation.findUnique({ where: { providerId: svc.providerId } })
     : null;
+  if (data.status === 'ARRIVED') {
+    if (!providerLocation) {
+      res.status(409).json({ error: 'Atualize sua localização antes de confirmar a chegada' });
+      return;
+    }
+    if (Date.now() - providerLocation.updatedAt.getTime() > LOCATION_FRESHNESS_MS) {
+      res.status(409).json({ error: 'A localização do motorista está desatualizada' });
+      return;
+    }
+    const distanceToOriginKm = haversineKm(
+      { lat: providerLocation.lat, lng: providerLocation.lng },
+      { lat: svc.originLat, lng: svc.originLng },
+    );
+    if (distanceToOriginKm > ARRIVAL_RADIUS_KM) {
+      res.status(409).json({ error: 'Você ainda está distante do ponto de embarque' });
+      return;
+    }
+  }
   const movedDistanceKm = providerLocation != null && svc.driverStartLat != null && svc.driverStartLng != null
     ? haversineKm(
       { lat: svc.driverStartLat, lng: svc.driverStartLng },
@@ -677,23 +699,62 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     : 0;
   const fee = data.status === 'CANCELLED'
     ? cancellationFee({
-      current: svc.status,
-      actor: req.auth!.role,
-      driverMovedAt: svc.driverMovedAt,
-      driverAcceptedAt: svc.driverAcceptedAt,
-      distanceKm: movedDistanceKm,
-      fare: dec(svc.suggestedPrice),
-    })
+        current: svc.status,
+        actor: req.auth!.role,
+        driverMovedAt: svc.driverMovedAt,
+        driverAcceptedAt: svc.driverAcceptedAt,
+        distanceKm: movedDistanceKm,
+        fare: dec(svc.suggestedPrice),
+      })
     : 0;
+  const now = new Date();
+  const waitingSeconds = data.status === 'IN_PROGRESS' && svc.waitingStartedAt
+    ? Math.max(0, Math.floor((now.getTime() - svc.waitingStartedAt.getTime()) / 1000))
+    : null;
+  const chargeableWaitingSeconds = waitingSeconds == null
+    ? null
+    : Math.max(0, waitingSeconds - WAITING_FREE_MINUTES * 60);
+  const waitingFee = chargeableWaitingSeconds == null
+    ? null
+    : Math.round((chargeableWaitingSeconds / 60) * WAITING_RATE_PER_MINUTE * 100) / 100;
+
+  // Compensation paid to the assigned driver when the client cancels.
+  // Per product decision: driver receives the full suggested price.
+  const compensation = data.status === 'CANCELLED' && req.auth!.role === 'CLIENT' && svc.providerId != null
+    ? driverCompensation({
+        current: svc.status,
+        actor: req.auth!.role,
+        driverMovedAt: svc.driverMovedAt,
+        driverAcceptedAt: svc.driverAcceptedAt,
+        distanceKm: movedDistanceKm,
+        fare: dec(svc.suggestedPrice),
+        suggestedPrice: dec(svc.suggestedPrice),
+      })
+    : 0;
+
   const updatedCount = await prisma.serviceRequest.updateMany({
     where: { id: svc.id, status: svc.status },
     data: {
       status: data.status,
+      ...(data.status === 'ARRIVED'
+        ? {
+            arrivedAt: now,
+            waitingStartedAt: now,
+            waitingFreeUntil: new Date(now.getTime() + WAITING_FREE_MINUTES * 60_000),
+          }
+        : {}),
+      ...(data.status === 'IN_PROGRESS'
+        ? {
+            waitingChargedAt: waitingFee != null && waitingFee > 0 ? now : null,
+            waitingSeconds,
+            waitingFee,
+          }
+        : {}),
       ...(data.status === 'CANCELLED'
         ? {
             cancelledBy: req.auth!.userId,
             cancellationReason: data.reason ?? 'Cancelamento solicitado',
-            cancellationFee: fee,
+            cancellationFee: compensation, // valor entregue ao motorista (compensação)
           }
         : {}),
     },
@@ -702,6 +763,29 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     res.status(409).json({ error: 'A solicitação foi atualizada por outra operação' });
     return;
   }
+
+  // Registrar pagamento do motorista (compensação da viagem cancelada).
+  if (data.status === 'CANCELLED' && compensation > 0) {
+    const paymentUpdate = await prisma.serviceRequest.updateMany({
+      where: { id: svc.id, paymentStatus: 'PENDING' },
+      data: {
+        paymentStatus: 'PAID',
+        paidAt: new Date(),
+        paymentMethod: 'CANCELLATION',
+      },
+    });
+    if (paymentUpdate.count === 1) {
+      await writeAuditLog({
+        actorId: req.auth!.userId,
+        action: 'CANCELLATION_COMPENSATION_PAID',
+        entityType: 'ServiceRequest',
+        entityId: svc.id,
+        metadata: { compensation, driverUserId: assignedProvider?.userId },
+        ip: req.ip,
+      });
+    }
+  }
+
   if (data.status === 'CANCELLED' && fee > 0 && req.auth!.role === 'CLIENT') {
     await prisma.user.update({
       where: { id: svc.clientId },
@@ -713,9 +797,21 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
   if (assignedProvider?.userId) {
     liveHub.sendToUser(assignedProvider.userId, 'service:status', { serviceId: svc.id, status: data.status });
   }
+  if (data.status === 'ARRIVED' || data.status === 'IN_PROGRESS') {
+    const waiting = {
+      serviceId: svc.id,
+      waitingStartedAt: data.status === 'ARRIVED' ? now.toISOString() : svc.waitingStartedAt?.toISOString() ?? null,
+      waitingFreeUntil: data.status === 'ARRIVED'
+        ? new Date(now.getTime() + WAITING_FREE_MINUTES * 60_000).toISOString()
+        : svc.waitingFreeUntil?.toISOString() ?? null,
+      waitingSeconds,
+      waitingFee,
+    };
+    liveHub.sendToService(svc.id, 'service:waiting', waiting);
+    liveHub.sendToUser(svc.clientId, 'service:waiting', waiting);
+  }
 
-  // Push FCM de acordo com o status. Best-effort com log (nunca .catch vazio).
-  // Antes: fire-and-forget sem await, sem CANCELLED, sem push p/ motorista.
+  // Push FCM de acordo com o status.
   const statusPush: Record<string, { title: string; body: string }> = {
     ARRIVED: { title: 'Seu motorista chegou!', body: 'O motorista ja esta no local de embarque.' },
     IN_PROGRESS: { title: 'Viagem iniciada!', body: 'Tenha uma excelente viagem.' },
@@ -732,10 +828,10 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     // Motorista também precisa saber (ex.: cliente cancelou).
     if (assignedProvider?.userId && data.status === 'CANCELLED') {
       sendPushToUser(assignedProvider.userId, {
-        title: 'Corrida cancelada',
-        body: data.reason ?? 'O cliente cancelou a corrida.',
-        data: { serviceId: svc.id, status: data.status, type: 'RIDE_STATUS' },
-      }).catch((err) => logger.warn('Falha push status p/ motorista:', err));
+        title: 'Viagem cancelada — compensação creditada',
+        body: `A viagem foi cancelada. Voce recebeu R$ ${compensation.toFixed(2)} como compensacao.`,
+        data: { serviceId: svc.id, status: data.status, type: 'RIDE_CANCELLED_COMPENSATION', compensation: compensation.toString() },
+      }).catch((err) => logger.warn('Falha push compensacao p/ motorista:', err));
     }
   }
   await writeAuditLog({
@@ -747,7 +843,7 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
       from: svc.status,
       to: data.status,
       ...(data.status === 'CANCELLED'
-        ? { reason: data.reason ?? 'Cancelamento solicitado', fee }
+        ? { reason: data.reason ?? 'Cancelamento solicitado', fee, compensation }
         : {}),
     },
     ip: req.ip,
@@ -828,20 +924,34 @@ router.post('/:id/review', asyncHandler(async (req, res) => {
   const already = svc.reviews.some((r: any) => r.reviewerId === req.auth!.userId);
   if (already) { res.status(409).json({ error: 'Você já avaliou' }); return; }
 
+  const isClient = svc.clientId === req.auth!.userId;
+  const assignedProvider = await prisma.provider.findUnique({
+    where: { id: svc.providerId },
+    select: { userId: true },
+  });
+  const isProvider = assignedProvider?.userId === req.auth!.userId;
+  if (!isClient && !isProvider) {
+    res.status(403).json({ error: 'Apenas os participantes podem avaliar' });
+    return;
+  }
+
+  const subject = isClient ? 'CLIENT_TO_PROVIDER' : 'PROVIDER_TO_CLIENT';
+
   const review = await prisma.review.create({
     data: {
       serviceRequestId: svc.id,
-      subject: 'CLIENT_TO_PROVIDER',
+      subject,
       reviewerId: req.auth!.userId,
-      providerId: svc.providerId,
+      providerId: isClient ? svc.providerId : null,
+      targetUserId: isProvider ? svc.clientId : null,
       rating: data.rating,
       comment: data.comment,
     },
   });
 
-  const provider = await prisma.provider.findUnique({
+  const provider = isClient ? await prisma.provider.findUnique({
     where: { id: svc.providerId },
-  });
+  }) : null;
   if (provider) {
     const count = provider.ratingCount + 1;
     const avg = (provider.ratingAvg * provider.ratingCount + data.rating) / count;

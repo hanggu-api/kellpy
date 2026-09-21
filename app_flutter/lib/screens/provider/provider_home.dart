@@ -13,6 +13,7 @@ import '../../services/navigation_service.dart';
 import '../../services/ws_service.dart';
 import '../../widgets/osm_map.dart';
 import '../../theme/brand_theme.dart';
+import '../client/ride_rating.dart';
 
 class ProviderHomeScreen extends StatefulWidget {
   final int tab;
@@ -44,6 +45,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
   Timer? _simTimer;
   double _simBearing = 0.0;      // direção atual do veículo (graus)
   final NavigationService _navigation = NavigationService();
+  final Set<String> _providerRatingShown = <String>{};
 
   /// Inicia o simulador GPS seguindo a rota OSRM real a ~35 km/h.
   /// Calcula o bearing entre pontos para rotacionar o mapa como um GPS real.
@@ -265,12 +267,46 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
       });
       await _updateRoute();
       await _updateModalRoutes();
+      _showPendingProviderRating();
     } catch (e) {
       if (mounted) setState(() => _error = _message(e));
     } finally {
       _refreshing = false;
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  void _showPendingProviderRating() {
+    if (!mounted) return;
+    Map<String, dynamic>? completed;
+    for (final offer in _acceptedOffers) {
+      final service = Map<String, dynamic>.from(offer['service'] as Map);
+      if (service['status'] == 'COMPLETED' &&
+          !_providerRatingShown.contains(service['id'])) {
+        completed = service;
+        break;
+      }
+    }
+    if (completed == null) return;
+    final serviceId = completed['id'] as String;
+    _providerRatingShown.add(serviceId);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        builder: (dialogContext) => AlertDialog(
+          content: SizedBox(
+            width: double.maxFinite,
+            child: RideRatingForm(
+              serviceId: serviceId,
+              forPassenger: true,
+              onRatingSubmitted: () => Navigator.pop(dialogContext),
+            ),
+          ),
+        ),
+      );
+    });
   }
 
   String _message(Object e) => e.toString().replaceFirst('Exception: ', '');
@@ -399,6 +435,18 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen> {
         _position = LatLng(position.latitude, position.longitude);
         _locationError = null;
       });
+      if (position.speed.isFinite && position.speed > 1 && position.heading.isFinite) {
+        _mapController.moveAndRotate(
+          LatLng(position.latitude, position.longitude),
+          _activeTrip == null ? 15.5 : 16.5,
+          -position.heading,
+        );
+      } else {
+        _mapController.move(
+          LatLng(position.latitude, position.longitude),
+          _activeTrip == null ? 15.5 : 16.5,
+        );
+      }
       return true;
     } catch (e) {
       if (mounted) setState(() => _locationError = _message(e));

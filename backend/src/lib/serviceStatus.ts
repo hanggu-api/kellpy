@@ -3,7 +3,7 @@ import { ServiceStatus } from '@prisma/client';
 const allowedTransitions: Record<ServiceStatus, readonly ServiceStatus[]> = {
   PENDING: ['CANCELLED'],
   OFFERED: ['ACCEPTED', 'CANCELLED'],
-  ACCEPTED: ['ARRIVED', 'IN_PROGRESS', 'CANCELLED'],
+  ACCEPTED: ['ARRIVED', 'CANCELLED'],
   ARRIVED: ['IN_PROGRESS', 'CANCELLED'],
   IN_PROGRESS: ['COMPLETED', 'CANCELLED'],
   COMPLETED: [],

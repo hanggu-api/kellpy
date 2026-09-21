@@ -15,7 +15,7 @@ export function canChangeServiceStatus(input: {
   if (input.actor.role !== 'PROVIDER' || !input.isAssignedProvider) return false;
 
   if (input.next === 'ARRIVED') return input.current === 'ACCEPTED';
-  if (input.next === 'IN_PROGRESS') return input.current === 'ACCEPTED' || input.current === 'ARRIVED';
+  if (input.next === 'IN_PROGRESS') return input.current === 'ARRIVED';
   if (input.next === 'COMPLETED') return input.current === 'IN_PROGRESS';
   if (input.next === 'CANCELLED') {
     return input.current === 'ACCEPTED' || input.current === 'ARRIVED' || input.current === 'IN_PROGRESS';

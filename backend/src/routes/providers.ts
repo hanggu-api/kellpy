@@ -224,6 +224,10 @@ router.post('/location', requireRole('PROVIDER'), asyncHandler(async (req, res) 
       });
     }
     if (activeRide) {
+      await prisma.serviceRequest.update({
+        where: { id: trip.id },
+        data: { lastProviderLocationAt: new Date() },
+      });
       const distanceToPassengerKm = haversineKm(
         { lat: data.lat, lng: data.lng },
         { lat: activeRide.originLat, lng: activeRide.originLng },
