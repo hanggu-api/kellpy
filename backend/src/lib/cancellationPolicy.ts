@@ -29,3 +29,17 @@ export function cancellationFee(context: CancellationContext): number {
   const cap = fare > 0 ? fare * 0.3 : 5;
   return Math.round(Math.min(calculated, cap, 12) * 100) / 100;
 }
+
+/**
+ * Quando o cliente cancela uma viagem já atribuída a um motorista,
+ * o motorista recebe o valor total da viagem sugerida como compensação.
+ *
+ * Devolve 0 se não houver motorista atribuído ou se não for o cliente a cancelar.
+ */
+export function driverCompensation(
+  context: CancellationContext & { suggestedPrice?: number | null },
+): number {
+  if (context.actor !== 'CLIENT') return 0;
+  const fare = Math.max(0, context.suggestedPrice ?? context.fare ?? 0);
+  return fare;
+}
