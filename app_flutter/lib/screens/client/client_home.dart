@@ -12,7 +12,6 @@ import '../../providers/location_provider.dart';
 import '../../providers/service_provider.dart';
 import '../../models/service_model.dart';
 import '../../services/maps_service.dart';
-import '../../services/pharmacy_service.dart';
 import '../../services/fare_calculator.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/address_autocomplete_field.dart';
@@ -79,6 +78,15 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _useCurrentLocation();
+      context.read<ServiceProvider>().loadServices().then((_) {
+        if (!mounted) return;
+        final active = context.read<ServiceProvider>().requests.where(
+          (request) => ['PENDING', 'OFFERED', 'ACCEPTED', 'ARRIVED', 'IN_PROGRESS'].contains(request.status),
+        ).firstOrNull;
+        if (active != null) _startTracking(active.id);
+      }).catchError((_) {
+        // A tela continua utilizável se a rede estiver indisponível ao abrir.
+      });
     });
   }
 
@@ -708,51 +716,22 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
           const SizedBox(width: 8),
           _homeShortcut(Icons.shopping_bag_rounded, 'Comprar', 'compras'),
           const SizedBox(width: 8),
-          _homeShortcut(Icons.restaurant_rounded, 'Comer', 'restaurante',
-              onTap: () => context.push('/client/food')),
+          _homeShortcut(Icons.restaurant_rounded, 'Comer', 'restaurante'),
           const SizedBox(width: 8),
-          _homeShortcut(
-            Icons.medication_rounded,
-            'Remédios',
-            'farmácia',
-            onTap: _openPharmacies,
-          ),
+          _homeShortcut(Icons.medication_rounded, 'Remédios', 'farmácia'),
         ],
       ),
     ],
   );
 
-  Future<void> _openPharmacies() async {
-    final selection = await context
-        .push<({Pharmacy pharmacy, String category})>('/client/pharmacies');
-    if (!mounted || selection == null) return;
-    final pharmacy = selection.pharmacy;
-    _categoryCtrl.text = selection.category;
-    _selectedRide = selection.category == 'moto' ? 1 : 0;
-    _destCtrl.text = '${pharmacy.name} — ${pharmacy.address}';
-    _priceCtrl.clear();
-    await _onDestinationSelected(
-      PlaceLocation(
-        lat: pharmacy.lat,
-        lng: pharmacy.lng,
-        formattedAddress: _destCtrl.text,
-      ),
-    );
-  }
-
-  Widget _homeShortcut(
-    IconData icon,
-    String label,
-    String query, {
-    VoidCallback? onTap,
-  }) => Expanded(
+  /// Mesmo comportamento do grid "Encontre um lugar perto de você":
+  /// preenche o campo de destino com o termo e abre a tela de busca.
+  Widget _homeShortcut(IconData icon, String label, String query) => Expanded(
     child: InkWell(
-      onTap:
-          onTap ??
-          () {
-            _destCtrl.text = query;
-            setState(() => _destinationSearchOpen = true);
-          },
+      onTap: () {
+        _destCtrl.text = query;
+        setState(() => _destinationSearchOpen = true);
+      },
       borderRadius: BorderRadius.circular(14),
       child: Container(
         height: 40,
@@ -1020,6 +999,68 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       ('Carro', 'carro', 'Viagem confortável', Icons.directions_car_rounded),
       ('Moto', 'moto', 'Mais rápido e econômico', Icons.two_wheeler_rounded),
     ];
+
+    Widget optionCard(int index) {
+      final option = options[index];
+      final selected = _selectedRide == index;
+      return GestureDetector(
+        onTap: () => _chooseRide(index, option.$2),
+        child: Container(
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            color: selected
+                ? BrandColors.surfaceHigh
+                : BrandColors.background,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: selected
+                  ? BrandColors.primary
+                  : const Color(0xFFD8E2F4),
+              width: selected ? 1.6 : 1,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    option.$4,
+                    size: 24,
+                    color: selected ? BrandColors.primary : BrandColors.ink,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    option.$1,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: selected ? BrandColors.primary : BrandColors.ink,
+                    ),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              Text(
+                _fareLabel(option.$2),
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: BrandColors.ink,
+                ),
+              ),
+              Text(
+                option.$3,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: BrandColors.muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1033,73 +1074,19 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         const SizedBox(height: 12),
         SizedBox(
           height: 122,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: options.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 10),
-            itemBuilder: (_, index) {
-              final option = options[index];
-              final selected = _selectedRide == index;
-              return GestureDetector(
-                onTap: () => _chooseRide(index, option.$2),
-                child: Container(
-                  width: 146,
-                  padding: const EdgeInsets.all(13),
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? BrandColors.surfaceHigh
-                        : BrandColors.background,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: selected
-                          ? BrandColors.primary
-                          : const Color(0xFFD8E2F4),
-                      width: selected ? 1.6 : 1,
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            option.$4,
-                            size: 24,
-                            color: selected
-                                ? BrandColors.primary
-                                : BrandColors.ink,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            option.$1,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              color: selected
-                                  ? BrandColors.primary
-                                  : BrandColors.ink,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const Spacer(),
-                      Text(
-                        _fareLabel(option.$2),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: BrandColors.ink,
-                        ),
-                      ),
-                      Text(
-                        option.$3,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: BrandColors.muted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // Cada card ocupa 45% da largura, lado a lado, com 10% de respiro
+              // entre eles (somam 100%: não sobra espaço nem rolagem lateral).
+              final cardWidth = constraints.maxWidth * 0.45;
+              final gap = constraints.maxWidth * 0.10;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(width: cardWidth, child: optionCard(0)),
+                  SizedBox(width: gap),
+                  SizedBox(width: cardWidth, child: optionCard(1)),
+                ],
               );
             },
           ),
@@ -1150,15 +1137,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     ),
     child: Row(
       children: [
-        Container(
-          width: 42,
-          height: 42,
-          decoration: BoxDecoration(
-            color: const Color(0xFF18A66A),
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: const Icon(Icons.attach_money, color: Colors.white),
-        ),
+       
         const SizedBox(width: 12),
         const Expanded(
           child: Column(
@@ -1391,8 +1370,55 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                       ],
                     ),
                   ],
-                  const SizedBox(height: 20),
-                  _trackingTimeline(request.status),
+                  if (request.status == 'ARRIVED') ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: Colors.green.shade400, width: 2),
+                        color: Colors.green.shade50,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          AspectRatio(
+                            aspectRatio: 16 / 9,
+                            child: Image.network(
+                              'https://staticmap.openstreetmap.de/staticmap.php?center=${request.originLat},${request.originLng}&zoom=17&size=600x300&markers=${request.originLat},${request.originLng},red-pushpin',
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Container(
+                                color: Colors.grey.shade200,
+                                alignment: Alignment.center,
+                                child: const Icon(Icons.location_on_rounded, size: 40, color: Colors.red),
+                              ),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.check_circle_rounded, color: Colors.green, size: 22),
+                                const SizedBox(width: 8),
+                                const Expanded(
+                                  child: Text(
+                                    'Motorista no local de embarque! Foto do ponto no mapa.',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13,
+                                      color: Colors.green,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  _trackingProgressBar(request.status),
                 ],
               ),
             ),
@@ -1429,6 +1455,53 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _trackingProgressBar(String status) {
+    final progress = switch (status) {
+      'PENDING' || 'OFFERED' => 0.25,
+      'ACCEPTED' => 0.50,
+      'ARRIVED' => 0.75,
+      'IN_PROGRESS' => 0.90,
+      'COMPLETED' => 1.0,
+      _ => 0.1,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'Progresso da corrida',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: Colors.grey.shade700,
+              ),
+            ),
+            Text(
+              '${(progress * 100).toInt()}%',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+                color: BrandColors.primary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: LinearProgressIndicator(
+            value: progress,
+            minHeight: 8,
+            backgroundColor: Colors.grey.shade200,
+            valueColor: const AlwaysStoppedAnimation<Color>(BrandColors.primary),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1500,7 +1573,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Cancelar corrida?'),
         content: const Text(
-          'A solicitação será encerrada e os motoristas serão liberados.',
+          'Se o motorista ainda não saiu, você não paga nada. Após a partida, '
+          'a taxa é proporcional ao tempo, distância e valor da corrida e entra '
+          'na sua próxima viagem. Se o motorista cancelar, você não paga.',
         ),
         actions: [
           TextButton(

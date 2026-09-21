@@ -19,7 +19,9 @@ export const updateMeSchema = z.object({
   name: z.string().min(2).max(120).optional(),
   email: z.string().email().optional().or(z.literal('')),
   phone: z.string().min(8).max(20).optional(),
-  fcmToken: z.string().optional(),
+  // Token FCM: null limpa o token (logout/troca de aparelho).
+  // Limite 500 chars + sem espacos (tokens reais tem ~150-200 chars).
+  fcmToken: z.string().min(10).max(500).regex(/^\S+$/).nullable().optional(),
 });
 
 export const becomeProviderSchema = z.object({

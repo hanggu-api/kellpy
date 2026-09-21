@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loginSchema, parseBody, registerSchema } from './validation';
+import { loginSchema, parseBody, registerSchema, updateMeSchema } from './validation';
 
 describe('request validation', () => {
   it('applies the client role by default during registration', () => {
@@ -30,5 +30,23 @@ describe('request validation', () => {
 
     expect(result.data).toBeUndefined();
     expect(result.error).toBeTruthy();
+  });
+
+  it('accepts a valid FCM token on profile update', () => {
+    const result = parseBody(updateMeSchema, { fcmToken: 'e'.repeat(150) });
+    expect(result.error).toBeUndefined();
+    expect(result.data).toMatchObject({ fcmToken: 'e'.repeat(150) });
+  });
+
+  it('accepts null FCM token to unlink the device (logout)', () => {
+    const result = parseBody(updateMeSchema, { fcmToken: null });
+    expect(result.error).toBeUndefined();
+    expect(result.data).toMatchObject({ fcmToken: null });
+  });
+
+  it('rejects empty or malformed FCM tokens', () => {
+    expect(parseBody(updateMeSchema, { fcmToken: '' }).data).toBeUndefined();
+    expect(parseBody(updateMeSchema, { fcmToken: 'abc' }).data).toBeUndefined();
+    expect(parseBody(updateMeSchema, { fcmToken: 'tok en com espaco ok 1234567890' }).data).toBeUndefined();
   });
 });

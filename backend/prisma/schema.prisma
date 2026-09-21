@@ -317,6 +317,12 @@ model ServiceRequest {
   cancelledBy        String?
   cancellationReason String?
   cancellationFee    Decimal?           @db.Decimal(10, 2)
+  driverAcceptedAt   DateTime?
+  driverStartLat     Float?
+  driverStartLng     Float?
+  driverMovedAt      DateTime?
+  passenger500mNotifiedAt DateTime?
+  driverArrivalNotifiedAt DateTime?
   negotiations       NegotiationOffer[]
   reviews            Review[]
   offers             ServiceOffer[]
@@ -358,6 +364,7 @@ model User {
   updatedAt      DateTime          @updatedAt
   sessionVersion Int               @default(0)
   fcmToken       String?
+  pendingCancellationFee Decimal @default(0) @db.Decimal(10, 2)
   provider       Provider?
   reviewsGiven   Review[]          @relation("Reviewer")
   offers         ServiceOffer[]
@@ -507,4 +514,13 @@ model SearchSelectionReceipt {
   expiresAt DateTime
 
   @@index([expiresAt])
+}
+
+model SystemSetting {
+  id          String   @id @default(uuid())
+  key         String   @unique
+  value       String
+  description String?
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
 }

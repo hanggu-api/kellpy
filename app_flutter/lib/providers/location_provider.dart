@@ -70,6 +70,9 @@ class LocationProvider with ChangeNotifier {
     return _position!;
   }
 
+  Future<void> updateLocation(double lat, double lng) =>
+      updateProviderLocation(lat: lat, lng: lng);
+
   Future<void> updateProviderLocation({
     required double lat,
     required double lng,
@@ -86,12 +89,12 @@ class LocationProvider with ChangeNotifier {
         body: jsonEncode({
           'lat': lat,
           'lng': lng,
-          'heading': ?heading,
-          'speedKmh': ?speedKmh,
+          if (heading != null) 'heading': heading,
+          if (speedKmh != null) 'speedKmh': speedKmh,
         }),
       );
 
-      if (resp.statusCode != 201) {
+      if (resp.statusCode != 201 && resp.statusCode != 200) {
         throw Exception(
           jsonDecode(resp.body)['error'] ?? 'Erro ao atualizar localização',
         );

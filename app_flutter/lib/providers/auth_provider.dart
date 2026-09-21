@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
-import 'package:firebase_messaging/firebase_messaging.dart';
 import '../services/auth_service.dart';
+import '../services/push_service.dart';
 import '../models/user_model.dart';
 
 class AuthProvider with ChangeNotifier {
@@ -28,13 +29,27 @@ class AuthProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Envia um token FCM já obtido ao backend. Usado pelo PushService.init
+  /// (callback) — evita o AuthProvider precisar importar firebase_messaging.
+  Future<void> syncTokenToBackend(String fcmToken) async {
+    try {
+      await _authService?.updateFcmToken(fcmToken);
+    } catch (e) {
+      debugPrint('Erro ao enviar FCM token ao backend: $e');
+    }
+  }
+
+  /// Envia o token FCM atual ao backend. Agora delega a obtencao do token
+  /// ao PushService (que trata permissao, refresh e iOS/APNs). Mantido o
+  /// nome para nao quebrar chamadas existentes.
   Future<void> syncFcmToken() async {
     try {
-      final messaging = FirebaseMessaging.instance;
-      await messaging.requestPermission();
-      final token = await messaging.getToken();
-      if (token != null) {
-        await _authService?.updateFcmToken(token);
+      // Se o PushService ja foi inicializado no main, o token inicial ja foi
+      // sincronizado pelo callback. Este caminho cobre login/registro feitos
+      // DEPOIS do init (token pode ter mudado ou ainda nao ter sido enviado).
+      final messagingToken = await PushService.getTokenForSync();
+      if (messagingToken != null && messagingToken.isNotEmpty) {
+        await _authService?.updateFcmToken(messagingToken);
       }
     } catch (e) {
       debugPrint('Erro ao sincronizar FCM token: $e');
@@ -151,7 +166,12 @@ class AuthProvider with ChangeNotifier {
   }
 
   Future<void> logout() async {
-
+    // Limpa o fcmToken no servidor ANTES do logout local, para este aparelho
+    // parar de receber push da conta antiga (troca de conta no mesmo celular).
+    try {
+      await _authService?.clearFcmToken();
+    } catch (_) {}
+    await FirebaseMessaging.instance.deleteToken().catchError((_) => null);
     await _authService?.logout();
     _user = null;
     notifyListeners();

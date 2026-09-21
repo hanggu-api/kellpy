@@ -6,6 +6,7 @@ export const FARE_CONFIG = {
   base: 5.5,
   perKm: 1.65,
   minimum: 8,
+  platformFeeRate: 0.025, // 2.5% da plataforma
   categoryMultiplier: {
     carro: 1,
     moto: 0.85,

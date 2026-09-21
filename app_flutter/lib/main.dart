@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'firebase_options.dart';
 import 'providers/auth_provider.dart';
 import 'providers/service_provider.dart';
+import 'services/push_service.dart';
 import 'constants/api_config.dart';
 import 'screens/shared/login_screen.dart';
 import 'screens/shared/register_screen.dart';
@@ -27,11 +28,16 @@ void main() async {
 
   // ── Firebase (FCM para notificações de despacho/status do backend) ──
   // google-services.json e firebase_options.dart já estão configurados.
+  // iOS: falta GoogleService-Info.plist + capability Push Notifications +
+  // APNs key no Firebase Console — sem isso, push no iPhone NAO chega
+  // (Android funciona). Ver docs/PUSH_SETUP.md.
   // Em plataformas sem config (ex.: web sem projeto Firebase), falha suave.
+  bool firebaseOk = false;
   try {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
     );
+    firebaseOk = true;
     AppLogger.info('Main', 'Firebase inicializado');
   } catch (e) {
     AppLogger.warn('Main', 'Firebase não inicializado (plataforma sem config?): $e');
@@ -83,6 +89,25 @@ void main() async {
       child: const MyApp(),
     ),
   );
+
+  // ── Push (FCM): listeners de foreground/background/tap + envio do token.
+  // DEPOIS do runApp: o PushService usa o navigatorKey do router para
+  // snackbar/navegação por tap — antes do runApp não há contexto montado.
+  // Antes: ninguém chamava nada — token era obtido no AuthProvider mas
+  // nenhuma mensagem era escutada. PushService.init registra tudo de uma vez.
+  // Só inicializa se o Firebase subiu (evita crash no iOS sem plist / web).
+  if (firebaseOk) {
+    try {
+      await PushService.init(
+        router: _router,
+        syncToken: (fcmToken) => globalAuthProvider.syncTokenToBackend(fcmToken),
+      );
+    } catch (e) {
+      AppLogger.warn('Main', 'Push não inicializado: $e');
+    }
+  } else {
+    AppLogger.warn('Main', 'Push desativado (Firebase indisponível)');
+  }
 }
 
 /// Provider de autenticação global, inicializado no main antes do runApp

@@ -13,13 +13,15 @@ import {
   paymentSchema,
   parseBody,
 } from '../lib/validation';
-import { findNearbyProviders } from '../lib/geo';
+import { findNearbyProviders, haversineKm } from '../lib/geo';
 import { liveHub } from '../lib/ws';
 import { calculateFare } from '../lib/fare';
 import { canTransitionServiceStatus, serviceStatusError } from '../lib/serviceStatus';
 import { canChangeServiceStatus } from '../lib/servicePolicy';
 import { cancellationFee } from '../lib/cancellationPolicy';
 import { writeAuditLog } from '../lib/audit';
+import { sendPushToUser } from '../lib/fcm';
+import logger from '../lib/logger';
 
 const router = Router();
 router.use(requireAuth, userRateLimit);
@@ -110,6 +112,13 @@ async function dispatch(req: any): Promise<string[]> {
       },
     });
     liveHub.sendToUser(p.userId, 'service:dispatch', { serviceId: req.id, offerId: offer.id });
+    // Push é best-effort: awaited com catch para não derrubar o despacho,
+    // mas SEM engolir o erro com .catch(()=>{}) silencioso.
+    sendPushToUser(p.userId, {
+      title: 'Nova corrida disponivel!',
+      body: `Corrida de ${req.category} solicitada. Toque para ver detalhes.`,
+      data: { serviceId: req.id, offerId: offer.id, type: 'DISPATCH' },
+    }).catch((err) => logger.warn('Falha push dispatch (best-effort):', err));
     created.push(offer.id);
   }
   if (created.length > 0) {
@@ -223,6 +232,17 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     }
   }
 
+  const client = await prisma.user.findUnique({
+    where: { id: req.auth!.userId },
+    select: { pendingCancellationFee: true },
+  });
+  const pendingCancellationFee = dec(client?.pendingCancellationFee) ?? 0;
+  const quotedFare = data.suggestedPrice ?? calculateFare(
+    { lat: data.originLat, lng: data.originLng },
+    { lat: data.destLat ?? data.originLat, lng: data.destLng ?? data.originLng },
+    data.category,
+  ).fare;
+  const totalSuggestedPrice = quotedFare + pendingCancellationFee;
   let service;
   try {
     service = await prisma.serviceRequest.create({
@@ -238,11 +258,7 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
         destAddress: data.destAddress,
         destLat: data.destLat,
         destLng: data.destLng,
-        suggestedPrice: (data.suggestedPrice ?? calculateFare(
-          { lat: data.originLat, lng: data.originLng },
-          { lat: data.destLat ?? data.originLat, lng: data.destLng ?? data.originLng },
-          data.category,
-        ).fare),
+        suggestedPrice: totalSuggestedPrice,
         status: 'PENDING',
       },
     });
@@ -258,6 +274,20 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
       }
     }
     throw error;
+  }
+  if (pendingCancellationFee > 0) {
+    await prisma.user.update({
+      where: { id: req.auth!.userId },
+      data: { pendingCancellationFee: 0 },
+    });
+    await writeAuditLog({
+      actorId: req.auth!.userId,
+      action: 'CANCELLATION_FEE_APPLIED_TO_NEXT_RIDE',
+      entityType: 'ServiceRequest',
+      entityId: service.id,
+      metadata: { pendingCancellationFee, quotedFare, totalSuggestedPrice },
+      ip: req.ip,
+    });
   }
 
   await dispatch(service as any);
@@ -365,6 +395,12 @@ router.post('/:id/offers', requireRole('PROVIDER'), asyncHandler(async (req, res
   });
   liveHub.sendToService(svc.id, 'service:offer', { offerId: offer.id, price: dec(offer.price) });
   liveHub.sendToUser(svc.clientId, 'service:offer', { serviceId: svc.id, offerId: offer.id, price: dec(offer.price) });
+  // Cliente precisa de push na nova oferta (antes: só WS).
+  sendPushToUser(svc.clientId, {
+    title: 'Nova oferta recebida!',
+    body: `Motorista ofereceu R$ ${Number(data.price).toFixed(2)}. Toque para avaliar.`,
+    data: { serviceId: svc.id, offerId: offer.id, type: 'NEW_OFFER' },
+  }).catch((err) => logger.warn('Falha push nova oferta:', err));
   res.status(201).json({ ...serializeOffer(offer), userId: req.auth!.userId });
 }));
 
@@ -387,7 +423,10 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
     return;
   }
 
-  const provider = await prisma.provider.findUnique({ where: { userId: req.auth!.userId } });
+  const provider = await prisma.provider.findUnique({
+    where: { userId: req.auth!.userId },
+    include: { locations: true },
+  });
   if (!provider) { res.status(404).json({ error: 'Perfil de prestador não encontrado' }); return; }
 
   const accepted = await prisma.$transaction(async (tx) => {
@@ -407,7 +446,12 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
         providerId: null,
         acceptedOfferId: null,
       },
-      data: { status: 'ACCEPTED', providerId: provider.id, acceptedOfferId: offer.id },
+      data: {
+        status: 'ACCEPTED', providerId: provider.id, acceptedOfferId: offer.id,
+        driverAcceptedAt: new Date(),
+        driverStartLat: provider.locations?.lat ?? null,
+        driverStartLng: provider.locations?.lng ?? null,
+      },
     });
     if (claimed.count !== 1) return 'closed' as const;
     await tx.serviceOffer.updateMany({
@@ -437,6 +481,12 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
     serviceId: offer.serviceRequestId,
     providerId: provider.id,
   });
+  // Cliente precisa de push quando o motorista aceita (app pode estar fechado).
+  sendPushToUser(offer.serviceRequest.clientId, {
+    title: 'Motorista a caminho!',
+    body: 'Sua corrida foi aceita. Acompanhe a chegada.',
+    data: { serviceId: offer.serviceRequestId, type: 'RIDE_ACCEPTED' },
+  }).catch((err) => logger.warn('Falha push corrida aceita:', err));
   await writeAuditLog({
     actorId: req.auth!.userId,
     action: 'RIDE_ACCEPTED_BY_PROVIDER',
@@ -511,6 +561,13 @@ router.post('/offers/:offerId/accept', requireRole('CLIENT'), asyncHandler(async
 
   liveHub.sendToService(offer.serviceRequestId, 'service:accepted', { offerId: offer.id, providerId: offer.providerId });
   liveHub.sendToUser(offer.providerId, 'service:accepted', { serviceId: offer.serviceRequestId, offerId: offer.id });
+  // LINHA NOVA: motorista não recebia push quando o cliente aceita a oferta.
+  // Antes: só WS (morto com app fechado). Agora: push best-effort.
+  sendPushToUser(offer.providerId, {
+    title: 'Oferta aceita!',
+    body: 'O cliente aceitou sua oferta. Prepare-se para a corrida.',
+    data: { serviceId: offer.serviceRequestId, offerId: offer.id, type: 'OFFER_ACCEPTED' },
+  }).catch((err) => logger.warn('Falha push oferta aceita:', err));
   await writeAuditLog({
     actorId: req.auth!.userId,
     action: 'RIDE_ACCEPTED_BY_CLIENT',
@@ -609,8 +666,24 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     return;
   }
 
+  const providerLocation = svc.providerId
+    ? await prisma.providerLocation.findUnique({ where: { providerId: svc.providerId } })
+    : null;
+  const movedDistanceKm = providerLocation != null && svc.driverStartLat != null && svc.driverStartLng != null
+    ? haversineKm(
+      { lat: svc.driverStartLat, lng: svc.driverStartLng },
+      { lat: providerLocation.lat, lng: providerLocation.lng },
+    )
+    : 0;
   const fee = data.status === 'CANCELLED'
-    ? cancellationFee(svc.status, req.auth!.role)
+    ? cancellationFee({
+      current: svc.status,
+      actor: req.auth!.role,
+      driverMovedAt: svc.driverMovedAt,
+      driverAcceptedAt: svc.driverAcceptedAt,
+      distanceKm: movedDistanceKm,
+      fare: dec(svc.suggestedPrice),
+    })
     : 0;
   const updatedCount = await prisma.serviceRequest.updateMany({
     where: { id: svc.id, status: svc.status },
@@ -629,8 +702,42 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     res.status(409).json({ error: 'A solicitação foi atualizada por outra operação' });
     return;
   }
+  if (data.status === 'CANCELLED' && fee > 0 && req.auth!.role === 'CLIENT') {
+    await prisma.user.update({
+      where: { id: svc.clientId },
+      data: { pendingCancellationFee: { increment: fee } },
+    });
+  }
   liveHub.sendToService(svc.id, 'service:status', { serviceId: svc.id, status: data.status });
   liveHub.sendToUser(svc.clientId, 'service:status', { serviceId: svc.id, status: data.status });
+  if (assignedProvider?.userId) {
+    liveHub.sendToUser(assignedProvider.userId, 'service:status', { serviceId: svc.id, status: data.status });
+  }
+
+  // Push FCM de acordo com o status. Best-effort com log (nunca .catch vazio).
+  // Antes: fire-and-forget sem await, sem CANCELLED, sem push p/ motorista.
+  const statusPush: Record<string, { title: string; body: string }> = {
+    ARRIVED: { title: 'Seu motorista chegou!', body: 'O motorista ja esta no local de embarque.' },
+    IN_PROGRESS: { title: 'Viagem iniciada!', body: 'Tenha uma excelente viagem.' },
+    COMPLETED: { title: 'Viagem concluida!', body: 'Obrigado! Avalie seu motorista.' },
+    CANCELLED: { title: 'Corrida cancelada', body: data.reason ?? 'A corrida foi cancelada.' },
+  };
+  const push = statusPush[data.status];
+  if (push) {
+    sendPushToUser(svc.clientId, {
+      title: push.title,
+      body: push.body,
+      data: { serviceId: svc.id, status: data.status, type: 'RIDE_STATUS' },
+    }).catch((err) => logger.warn('Falha push status p/ cliente:', err));
+    // Motorista também precisa saber (ex.: cliente cancelou).
+    if (assignedProvider?.userId && data.status === 'CANCELLED') {
+      sendPushToUser(assignedProvider.userId, {
+        title: 'Corrida cancelada',
+        body: data.reason ?? 'O cliente cancelou a corrida.',
+        data: { serviceId: svc.id, status: data.status, type: 'RIDE_STATUS' },
+      }).catch((err) => logger.warn('Falha push status p/ motorista:', err));
+    }
+  }
   await writeAuditLog({
     actorId: req.auth!.userId,
     action: `RIDE_STATUS_${data.status}`,
@@ -693,6 +800,11 @@ router.post('/:id/payment', requireRole('PROVIDER'), asyncHandler(async (req, re
   });
   liveHub.sendToService(svc.id, 'service:payment', { serviceId: svc.id, paymentStatus: 'PAID' });
   liveHub.sendToUser(svc.clientId, 'service:payment', { serviceId: svc.id, paymentStatus: 'PAID' });
+  sendPushToUser(svc.clientId, {
+    title: 'Pagamento confirmado',
+    body: 'O pagamento da sua corrida foi confirmado.',
+    data: { serviceId: svc.id, type: 'PAYMENT' },
+  }).catch((err) => logger.warn('Falha push pagamento:', err));
   res.json(serializeRequest(current as any));
 }));
 

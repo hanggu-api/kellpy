@@ -9,6 +9,7 @@ import '../../services/ws_service.dart';
 import 'package:go_router/go_router.dart';
 import '../../theme/brand_theme.dart';
 import '../../providers/auth_provider.dart';
+import '../../services/maps_service.dart';
 
 class RideStatusScreen extends StatefulWidget {
   final String serviceId;
@@ -21,11 +22,15 @@ class RideStatusScreen extends StatefulWidget {
 class _RideStatusScreenState extends State<RideStatusScreen> {
   late WsService _ws;
   Timer? _pollTimer;
+  late final MapsService _maps;
+  List<LatLng> _driverRoute = const [];
+  String? _driverRouteKey;
 
   @override
   void initState() {
     super.initState();
     final auth = context.read<AuthProvider>();
+    _maps = MapsService(tokenProvider: () => auth.token);
     _ws = WsService(
       tokenProvider: () => auth.token,
       serviceId: widget.serviceId,
@@ -59,10 +64,26 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   Future<void> _refreshRide() async {
     if (!mounted) return;
     try {
-      await context.read<ServiceProvider>().refreshService(widget.serviceId);
+      final request = await context.read<ServiceProvider>().refreshService(widget.serviceId);
+      if (request != null) await _refreshDriverRoute(request);
     } catch (_) {
       // The WebSocket remains available if a temporary poll fails.
     }
+  }
+
+  Future<void> _refreshDriverRoute(ServiceRequest request) async {
+    final driver = request.assignedDriver;
+    if (driver?.lat == null || driver?.lng == null ||
+        !['ACCEPTED', 'ARRIVED'].contains(request.status)) return;
+    final key = '${driver!.lat!.toStringAsFixed(4)}:${driver.lng!.toStringAsFixed(4)}:${request.status}';
+    if (key == _driverRouteKey) return;
+    _driverRouteKey = key;
+    final points = await _maps.getRoute(
+      originLat: driver.lat!, originLng: driver.lng!,
+      destLat: request.originLat, destLng: request.originLng,
+    );
+    if (!mounted || key != _driverRouteKey) return;
+    setState(() => _driverRoute = points.map((point) => LatLng(point.lat, point.lng)).toList());
   }
 
   /// Chamado quando o servidor fecha o WS com 1008 (sessão inválida):
@@ -78,6 +99,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   void dispose() {
     _ws.dispose();
     _pollTimer?.cancel();
+    _maps.dispose();
     super.dispose();
   }
 
@@ -163,7 +185,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     const SizedBox(height: 18),
                     if (request.assignedDriver!.lat != null &&
                         request.assignedDriver!.lng != null)
-                      _driverMap(request.assignedDriver!),
+                      _driverMap(request, request.assignedDriver!),
                     const SizedBox(height: 14),
                     _driverCard(request.assignedDriver!),
                   ],
@@ -308,7 +330,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     );
   }
 
-  Widget _driverMap(AssignedDriver driver) {
+  Widget _driverMap(ServiceRequest request, AssignedDriver driver) {
     final point = LatLng(driver.lat!, driver.lng!);
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
@@ -318,6 +340,15 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
           controller: MapController(),
           initialCenter: point,
           initialZoom: 15,
+          routePoints: _driverRoute,
+          routeColor: BrandColors.primary,
+          markers: [
+            osmPin(
+              point: LatLng(request.originLat, request.originLng),
+              icon: Icons.person_pin_circle_rounded,
+              color: BrandColors.secondary,
+            ),
+          ],
           vehicleMarkers: [
             MapboxVehicleMarker(
               id: 'assigned-driver',
