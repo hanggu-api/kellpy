@@ -1,4 +1,5 @@
 import admin from 'firebase-admin';
+import fs from 'fs';
 import logger from './logger';
 import { prisma } from './prisma';
 
@@ -28,7 +29,13 @@ function initAdminOnce(): boolean {
       admin.initializeApp({ credential: admin.credential.cert(credential) });
       adminReady = true;
     } else if (filePath) {
-      admin.initializeApp({ credential: admin.credential.applicationDefault() });
+      // Lê o JSON da conta de serviço do caminho informado. (applicationDefault()
+      // sozinho NÃO lê FIREBASE_SERVICE_ACCOUNT_PATH — ele usa
+      // GOOGLE_APPLICATION_CREDENTIALS ou o metadata do GCP — por isso o
+      // fs.readFileSync explícito aqui.)
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const credential = JSON.parse(raw);
+      admin.initializeApp({ credential: admin.credential.cert(credential) });
       adminReady = true;
     } else {
       logger.warn(

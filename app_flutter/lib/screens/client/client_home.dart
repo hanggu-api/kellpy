@@ -420,6 +420,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       _buildRouteSummary(),
+                      const SizedBox(height: 16),
+                      _buildExploreSection(),
                       if (_destination != null) ...[
                         const SizedBox(height: 22),
                         _buildRideOptions(),
@@ -695,6 +697,113 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     return _buildDestinationHome();
   }
 
+  Widget _buildExploreSection() => Container(
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Explore',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w900,
+            color: BrandColors.ink,
+            letterSpacing: -.5,
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 90,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.only(right: 14),
+            children: [
+              _exploreCard(
+                icon: Icons.restaurant_rounded,
+                iconColor: const Color(0xFFE65100),
+                label: 'Comer',
+                sublabel: 'Restaurantes & lanchonetes',
+                route: '/client/food',
+              ),
+              _exploreCard(
+                icon: Icons.local_pharmacy_rounded,
+                iconColor: BrandColors.primary,
+                label: 'Farmácias',
+                sublabel: 'Remédios & saúde',
+                route: '/client/pharmacies',
+              ),
+              _exploreCard(
+                icon: Icons.shopping_bag_rounded,
+                iconColor: const Color(0xFF1565C0),
+                label: 'Compras',
+                sublabel: 'Supermercados & mais',
+                route: '/client/food',
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _exploreCard({
+    required IconData icon,
+    required Color iconColor,
+    required String label,
+    required String sublabel,
+    required String route,
+  }) => GestureDetector(
+    onTap: () => context.push(route),
+    child: Container(
+      width: 180,
+      margin: const EdgeInsets.only(right: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE8ECF4)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A000000),
+            blurRadius: 8,
+            offset: Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          CircleAvatar(
+            radius: 18,
+            backgroundColor: iconColor.withValues(alpha: .12),
+            child: Icon(icon, color: iconColor, size: 22),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: BrandColors.ink,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            sublabel,
+            style: const TextStyle(
+              fontSize: 10,
+              color: BrandColors.muted,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    ),
+  );
+
   Widget _buildDestinationHome() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
@@ -714,11 +823,11 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       Row(
         children: [
           const SizedBox(width: 8),
-          _homeShortcut(Icons.shopping_bag_rounded, 'Comprar', 'compras'),
-          const SizedBox(width: 8),
-          _homeShortcut(Icons.restaurant_rounded, 'Comer', 'restaurante'),
-          const SizedBox(width: 8),
-          _homeShortcut(Icons.medication_rounded, 'Remédios', 'farmácia'),
+                  _homeShortcut(Icons.shopping_bag_rounded, 'Compras', 'compras', route: '/client/food'),
+                  const SizedBox(width: 8),
+                  _homeShortcut(Icons.restaurant_rounded, 'Comer', 'restaurante', route: '/client/food'),
+                  const SizedBox(width: 8),
+                  _homeShortcut(Icons.medication_rounded, 'Farmácias', 'farmácia', route: '/client/pharmacies'),
         ],
       ),
     ],
@@ -726,9 +835,13 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
 
   /// Mesmo comportamento do grid "Encontre um lugar perto de você":
   /// preenche o campo de destino com o termo e abre a tela de busca.
-  Widget _homeShortcut(IconData icon, String label, String query) => Expanded(
+  Widget _homeShortcut(IconData icon, String label, String query, {String? route}) => Expanded(
     child: InkWell(
       onTap: () {
+        if (route != null) {
+          context.push(route);
+          return;
+        }
         _destCtrl.text = query;
         setState(() => _destinationSearchOpen = true);
       },
@@ -1137,14 +1250,14 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     ),
     child: Row(
       children: [
-       
+        const Icon(Icons.pix_rounded, color: Color(0xFF32BCAD), size: 28),
         const SizedBox(width: 12),
         const Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'pagamento direto com motorista ',
+                'pagamento direto com motorista',
                 style: TextStyle(
                   fontWeight: FontWeight.w800,
                   color: BrandColors.ink,

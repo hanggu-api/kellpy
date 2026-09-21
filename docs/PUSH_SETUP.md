@@ -36,12 +36,23 @@
 
 ## Configuração necessária (fora do código)
 
-1. **Backend — credencial Firebase** (escolha UMA):
-   - `FIREBASE_SERVICE_ACCOUNT_PATH=/caminho/seguro/firebase-service-account.json`, ou
-   - `FIREBASE_SERVICE_ACCOUNT_JSON={"type":"service_account",...}`
-   - Gerar em: Firebase Console → Configurações do projeto → Contas de serviço → Gerar nova chave privada.
-   - `npm install` no `backend/` (nova dep `firebase-admin`).
-2. **Android**: já funciona — `google-services.json` presente, package `com.velodireto.app` confere.
+1. **VPS — deploy automático (recomendado):**
+   ```bash
+   cd /home/irismar/uber
+   bash tools/setup_firebase_vps.sh 104.251.211.12 root \
+     ~/Downloads/agencia-8febf-firebase-adminsdk-fbsvc-223bb5d06c.json
+   ```
+   O script: valida o JSON (`type=service_account`, `project_id=agencia-8febf`,
+   `private_key` presente — sem exibir o segredo) → `scp` para
+   `/opt/uber-irismar-backend/deploy/vps/secrets/firebase-service-account.json`
+   (modo 600) → garante `FIREBASE_SERVICE_ACCOUNT_PATH=/run/secrets/...` no
+   `.env` da VPS (com backup) → `git pull` + rebuild + migrations + `up -d` →
+   verifica montagem, health e logs de push.
+   Alternativa manual: os passos 1 a 1 estão comentados dentro do script.
+2. **DEV local (opcional):** copie o JSON para fora do repo
+   (`~/.secrets/firebase-service-account.json`, modo 600) e descomente
+   `FIREBASE_SERVICE_ACCOUNT_PATH` no `backend/.env`.
+3. **Android**: já funciona — `google-services.json` presente, package `com.velodireto.app` confere.
 3. **iOS (ainda NÃO funciona)**: falta
    - `ios/Runner/GoogleService-Info.plist` (baixar do Firebase Console, bundle `com.velodireto.app`),
    - capability **Push Notifications** + **Background Modes → Remote notifications** no Xcode,

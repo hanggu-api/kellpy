@@ -85,7 +85,7 @@ class ServiceProvider with ChangeNotifier {
           'destAddress': destAddress,
           'destLat': destLat,
           'destLng': destLng,
-          'suggestedPrice': ?suggestedPrice,
+          if (suggestedPrice != null) 'suggestedPrice': suggestedPrice,
         }),
       );
 
@@ -137,10 +137,10 @@ class ServiceProvider with ChangeNotifier {
     final resp = await _client.post(
       Uri.parse('${ApiConfig.baseUrl}/services/$serviceId/status'),
       headers: _headers,
-      body: jsonEncode({
-        'status': status,
-        ...?reason == null ? null : {'reason': reason},
-      }),
+          body: jsonEncode({
+            'status': status,
+            if (reason != null) 'reason': reason,
+          }),
     );
 
     log(
@@ -219,10 +219,10 @@ class ServiceProvider with ChangeNotifier {
     final resp = await _client.post(
       Uri.parse('${ApiConfig.baseUrl}/services/$serviceId/review'),
       headers: _headers,
-      body: jsonEncode({
-        'rating': rating,
-        'comment': ?comment,
-      }),
+          body: jsonEncode({
+            'rating': rating,
+            if (comment != null) 'comment': comment,
+          }),
     );
 
     log(

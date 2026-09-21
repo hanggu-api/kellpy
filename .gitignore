@@ -43,3 +43,9 @@ places_scraper/__pycache__/
 places_scraper/venv/
 places_scraper/*.log
 places_scraper/.env
+
+# Segredo Firebase (conta de serviço com private_key — NUNCA versionar).
+# Na VPS fica em deploy/vps/secrets/ (montado em /run/secrets no container).
+deploy/vps/secrets/
+**/firebase-service-account.json
+**/*firebase-adminsdk*.json
