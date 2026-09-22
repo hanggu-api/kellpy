@@ -51,10 +51,10 @@ export const serviceRequestSchema = z.object({
   originAddress: z.string().min(3).max(300),
   originLat: z.number().min(-90).max(90),
   originLng: z.number().min(-180).max(180),
-  destAddress: z.string().max(300).optional(),
-  destLat: z.number().min(-90).max(90).optional(),
-  destLng: z.number().min(-180).max(180).optional(),
-  suggestedPrice: z.number().positive().optional(),
+  destAddress: z.string().min(3).max(300),
+  destLat: z.number().min(-90).max(90),
+  destLng: z.number().min(-180).max(180),
+  paymentMethod: z.enum(['PIX', 'CARD', 'CASH']),
 });
 
 export const offerSchema = z.object({
@@ -80,6 +80,27 @@ export const reviewSchema = z.object({
 export const paymentSchema = z.object({
   method: z.literal('CASH'),
 });
+
+export const checkoutSchema = z.object({
+  cardToken: z.string().min(8).max(500).optional(),
+  paymentMethodId: z.string().min(2).max(80).optional(),
+  paymentMethodType: z.enum(['credit_card', 'debit_card']).optional(),
+  installments: z.number().int().min(1).max(12).optional(),
+}).superRefine((value, context) => {
+  const supplied = [value.cardToken, value.paymentMethodId, value.paymentMethodType]
+    .filter((item) => item !== undefined);
+  if (supplied.length > 0 && supplied.length < 3) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Dados do cartão incompletos' });
+  }
+});
+
+export const routeChangeSchema = z.object({
+  destAddress: z.string().min(3).max(300),
+  destLat: z.number().min(-90).max(90),
+  destLng: z.number().min(-180).max(180),
+});
+
+export const rideStopSchema = routeChangeSchema;
 
 export const locationSchema = z.object({
   lat: z.number().min(-90).max(90),

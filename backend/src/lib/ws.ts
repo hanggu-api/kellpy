@@ -89,6 +89,13 @@ class LiveHub {
 
       this.clients.set(ws, { ws, userId, role, serviceId: serviceId ?? undefined });
 
+      // Keep the connection active through reverse proxies that close idle
+      // WebSockets after roughly one minute.
+      const heartbeat = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) ws.ping();
+      }, 25_000);
+      heartbeat.unref?.();
+
       if (serviceId) {
         const room = this.serviceRooms.get(serviceId) ?? new Set<WebSocket>();
         room.add(ws);
@@ -108,9 +115,13 @@ class LiveHub {
           userId,
           event: typeof parsed?.event === 'string' ? parsed.event : '(unknown)',
         });
+        if (parsed?.event === 'ping' || parsed?.type === 'ping') {
+          ws.send(JSON.stringify({ event: 'pong', data: { timestamp: Date.now() } }));
+        }
       });
 
       ws.on('close', (code: number, reason: Buffer) => {
+        clearInterval(heartbeat);
         logger.info('WS Client disconnected', { userId, code, reason: reason.toString() });
         this.clients.delete(ws);
         if (serviceId) {

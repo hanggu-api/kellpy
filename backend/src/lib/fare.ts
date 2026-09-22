@@ -22,6 +22,13 @@ export function calculateFare(
   category = 'transporte',
 ): { distanceKm: number; fare: number } {
   const distanceKm = haversineKm(origin, destination);
+  return calculateFareForDistance(distanceKm, category);
+}
+
+export function calculateFareForDistance(
+  distanceKm: number,
+  category = 'transporte',
+): { distanceKm: number; fare: number } {
   const multiplier = FARE_CONFIG.categoryMultiplier[category] ?? 1;
   const rawFare = (FARE_CONFIG.base + distanceKm * FARE_CONFIG.perKm) * multiplier;
   const fare = Math.max(FARE_CONFIG.minimum, rawFare);

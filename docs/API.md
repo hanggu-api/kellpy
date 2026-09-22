@@ -11,7 +11,7 @@ Documentação completa dos endpoints REST e WebSocket.
 
 | Role | Descrição |
 |------|-----------|
-| `CLIENT` | Passageiro — cria solicitações, aceita/recusa ofertas, negocia e avalia |
+| `CLIENT` | Passageiro — cria e acompanha solicitações, escolhe o pagamento e avalia |
 | `PROVIDER` | Motorista — publica serviços, faz ofertas, executa corridas, confirma pagamento |
 | `ADMIN` | Painel de operações — métricas, moderação, verificação, auditoria |
 
@@ -82,14 +82,13 @@ Respostas incluem os headers `RateLimit-Limit`, `RateLimit-Remaining` e, ao exce
 
 | Método | Rota | Auth | Descrição |
 |--------|------|------|-----------|
-| POST | `/services` | CLIENT | Cria solicitação. Body: `{ title, category?, originAddress, originLat, originLng, destAddress?, destLat?, destLng?, suggestedPrice?, idempotencyKey? }` → despacho automático |
+| POST | `/services` | CLIENT | Cria solicitação. Body: `{ title, category?, originAddress, originLat, originLng, destAddress, destLat, destLng, paymentMethod: PIX\|CARD\|CASH }` → tarifa-base calculada no servidor e despacho automático por até 5 min |
 | GET | `/services` | ✅ | Lista por papel: CLIENT vê as próprias, PROVIDER vê PENDING/OFFERED, ADMIN tudo |
 | GET | `/services/:id` | ✅ | Detalhe (participantes e ADMIN) |
-| POST | `/services/:id/offers` | PROVIDER | Faz oferta. Body: `{ price, message? }` |
 | POST | `/services/offers/:offerId/accept-provider` | PROVIDER | Motorista aceita oferta do radar (transação serializável, 1 corrida ativa por prestador) |
-| POST | `/services/offers/:offerId/accept` | CLIENT | Cliente aceita uma oferta recebida |
-| POST | `/services/offers/:offerId/decline` | CLIENT | Cliente recusa uma oferta |
-| POST | `/services/:id/negotiate` | ✅ participantes | Contraproposta. Body: `{ price, message? }` |
+| POST | `/services/offers/:offerId/decline` | PROVIDER | Motorista recusa a oferta privada do radar |
+| POST | `/services/:id/route-change` | CLIENT dono da corrida | Altera destino durante `IN_PROGRESS`; o servidor calcula a diferença a partir do GPS recente do motorista e a registra como adicional auditável. Body: `{ destAddress, destLat, destLng }` |
+| POST | `/services/:id/stops` | CLIENT dono da corrida | Solicita uma parada durante `IN_PROGRESS`; o servidor cota somente o trajeto adicional e o registra no demonstrativo. Body: `{ destAddress, destLat, destLng }` |
 | POST | `/services/:id/status` | ✅ participantes | Transição de status. Body: `{ status: ARRIVED\|IN_PROGRESS\|COMPLETED\|CANCELLED, reason? }` |
 | POST | `/services/:id/payment` | PROVIDER | Confirma pagamento em dinheiro. Body: `{ method: 'CASH' }` |
 | POST | `/services/:id/review` | ✅ participantes | Avaliação. Body: `{ rating: 1..5, comment? }` |
@@ -98,11 +97,36 @@ Respostas incluem os headers `RateLimit-Limit`, `RateLimit-Remaining` e, ao exce
 
 ```
 PENDING → OFFERED → ACCEPTED → ARRIVED → IN_PROGRESS → COMPLETED
-   ↑         \                                            
-   └──────────┴──── (sem ofertas pendentes)      (qualquer ativo) → CANCELLED
+  \
+   └── CANCELLED (cancelamento ou NO_DRIVER_FOUND após 5 min)
 ```
 
 A política de quem pode mudar cada status (`canChangeServiceStatus`) e a taxa de cancelamento (`cancellationFee`) vivem em `src/lib/serviceStatus.ts` e `src/lib/cancellationPolicy.ts`.
+
+Cada resposta de corrida contém `baseFare`, `routeDistanceM`, `routeDurationS`, `fareAdjustments[]` e `finalAmount`. A tarifa-base é imutável; apenas adicionais registrados pelo servidor compõem o total final.
+
+## 5b. Payments (`/payments`)
+
+| Método | Rota | Auth | Descrição |
+|---|---|---|---|
+| POST | `/payments/checkout/:serviceId` | CLIENT dono da corrida | Cria uma Order Mercado Pago para Pix/cartão após `COMPLETED`; usa somente o `finalAmount` persistido. |
+| POST | `/payments/webhooks/mercadopago` | Mercado Pago + assinatura | Recebe atualizações do tópico `order`, consulta a Order na API Mercado Pago, valida `external_reference` e `total_amount`, e atualiza o estado de forma idempotente. |
+| POST | `/payments/pix/verify` | CLIENT dono da corrida | Consulta o estado persistido do pagamento. |
+
+O pagamento em dinheiro continua em `POST /services/:id/payment`, exclusivamente para corridas cuja forma escolhida foi `CASH`.
+
+### Integração recomendada
+
+O projeto usa **Checkout API via Orders**. Para Pix, o backend cria uma Order após a corrida ser concluída e retorna QR Code, Pix Copia e Cola e `ticketUrl`. Para cartão, o aplicativo deve tokenizar o cartão com a `MERCADO_PAGO_PUBLIC_KEY` e enviar apenas o token, a bandeira e as parcelas; dados brutos de cartão nunca passam pelo backend. O Access Token fica somente no backend. O webhook deve ser uma URL HTTPS pública configurada para o tópico `order` e protegida por `MERCADO_PAGO_WEBHOOK_SECRET`; o backend rejeita chamadas sem assinatura válida, consulta a Order diretamente no Mercado Pago e nunca confia no valor enviado pelo cliente.
+
+Para configurar:
+
+1. Crie uma aplicação no painel do Mercado Pago e gere `MERCADO_PAGO_ACCESS_TOKEN` e `MERCADO_PAGO_PUBLIC_KEY` de teste.
+2. Publique `POST /api/v1/payments/webhooks/mercadopago` e registre a URL em `MERCADO_PAGO_WEBHOOK_URL`.
+3. Copie o segredo de assinatura do webhook para `MERCADO_PAGO_WEBHOOK_SECRET`.
+4. Aplique a migration Prisma antes de iniciar o backend: `cd backend && npx prisma migrate deploy`.
+
+O Flutter envia `POST /payments/checkout/:serviceId` com o JWT do cliente. Para Pix, exibe os dados Pix devolvidos pela API; para cartão, inclui apenas o token gerado pelo SDK. Não coloque Access Token, segredo ou valor final no aplicativo.
 
 ---
 
@@ -182,6 +206,8 @@ Seed: `npx tsx prisma/seed_pharmacies.ts` (9 farmácias reais via OSM + 8 reméd
 | `service:accepted` | Corrida aceita | `{ serviceId, providerId, … }` |
 | `service:status` | Mudança de status | `{ serviceId, status }` |
 | `service:payment` | Pagamento confirmado | `{ serviceId, … }` |
+| `service:fare` | Demonstrativo atualizado | `{ serviceId, finalAmount, fareAdjustments[] }` |
+| `service:expired` | Nenhum motorista aceitou em 5 min | `{ serviceId, reason: 'NO_DRIVER_FOUND' }` |
 | `provider:location` | Posição do motorista (durante corrida ativa) | `{ lat, lng, heading?, speedKmh? }` |
 
 ---

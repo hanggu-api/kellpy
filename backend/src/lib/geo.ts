@@ -1,4 +1,5 @@
 import { getHexagonEdgeLengthAvg, gridDisk, latLngToCell } from 'h3-js';
+import logger from './logger';
 
 export interface LatLng {
   lat: number;
@@ -7,6 +8,43 @@ export interface LatLng {
 
 const EARTH_RADIUS_KM = 6371;
 export const PROVIDER_H3_RESOLUTION = 7;
+
+export type VehicleCategory = 'carro' | 'moto';
+
+export function normalizeVehicleCategory(value: unknown): VehicleCategory | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLocaleLowerCase('pt-BR').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (['carro', 'car', 'auto', 'automovel', 'automobile'].includes(normalized)) return 'carro';
+  if (['moto', 'motocicleta', 'motorcycle', 'motorbike'].includes(normalized)) return 'moto';
+  return null;
+}
+
+export interface ProviderCategoryData {
+  vehicleType?: string | null;
+  services: Array<{ category: string; active?: boolean }>;
+}
+
+export function providerMatchesVehicleCategory(
+  provider: ProviderCategoryData,
+  requestedCategory: string,
+): boolean {
+  const requestedVehicle = normalizeVehicleCategory(requestedCategory);
+  if (!requestedVehicle) return provider.services.some((service) =>
+    service.active !== false && service.category === requestedCategory,
+  );
+
+  const vehicleType = normalizeVehicleCategory(provider.vehicleType);
+  const activeServices = provider.services.filter((service) => service.active !== false);
+  const matchingService = activeServices.some((service) =>
+    normalizeVehicleCategory(service.category) === requestedVehicle,
+  );
+  const hasTransportService = activeServices.some((service) =>
+    normalizeVehicleCategory(service.category) !== null,
+  );
+
+  if (vehicleType && vehicleType !== requestedVehicle) return false;
+  return matchingService || (!hasTransportService && vehicleType === requestedVehicle);
+}
 
 export function h3CellFor(point: LatLng): string {
   return latLngToCell(point.lat, point.lng, PROVIDER_H3_RESOLUTION);
@@ -61,14 +99,16 @@ export async function findNearbyProviders(
   });
 
   const result: NearbyProvider[] = [];
+  let withinRadiusCount = 0;
+  let categoryMismatchCount = 0;
   for (const p of providers) {
     const loc = p.locations;
     if (!loc) continue;
     const distance = haversineKm({ lat, lng }, { lat: loc.lat, lng: loc.lng });
     if (distance <= Math.min(radiusKm, p.serviceAreaRadiusKm)) {
-      const matchesCategory = !category
-        || p.services.some((s: { category: string }) => s.category === category);
-      if (!matchesCategory) continue;
+      withinRadiusCount++;
+      const matchesCategory = !category || providerMatchesVehicleCategory(p, category);
+      if (!matchesCategory) { categoryMismatchCount++; continue; }
       result.push({
         providerId: p.id,
         userId: p.userId,
@@ -79,6 +119,14 @@ export async function findNearbyProviders(
       });
     }
   }
+
+  logger.info('Nearby provider eligibility evaluated', {
+    category: category ?? 'any',
+    availableProviderCount: providers.length,
+    withinRadiusCount,
+    categoryMismatchCount,
+    eligibleCount: result.length,
+  });
 
   return result.sort((a, b) => a.distanceKm - b.distanceKm);
 }

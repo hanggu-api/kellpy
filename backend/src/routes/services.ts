@@ -11,11 +11,14 @@ import {
   statusSchema,
   reviewSchema,
   paymentSchema,
+  routeChangeSchema,
+  rideStopSchema,
   parseBody,
 } from '../lib/validation';
 import { findNearbyProviders, haversineKm } from '../lib/geo';
 import { liveHub } from '../lib/ws';
-import { calculateFare } from '../lib/fare';
+import { quoteRide } from '../lib/rideQuote';
+import { calculateFareForDistance } from '../lib/fare';
 import { canTransitionServiceStatus, serviceStatusError } from '../lib/serviceStatus';
 import { canChangeServiceStatus } from '../lib/servicePolicy';
 import { cancellationFee, driverCompensation } from '../lib/cancellationPolicy';
@@ -26,7 +29,7 @@ import logger from '../lib/logger';
 const router = Router();
 router.use(requireAuth, userRateLimit);
 const OFFER_TTL_MS = 45_000;
-const MAX_OFFER_ATTEMPTS = 3;
+const REQUEST_TTL_MS = 5 * 60_000;
 const ARRIVAL_RADIUS_KM = 0.08;
 const LOCATION_FRESHNESS_MS = 90_000;
 const WAITING_FREE_MINUTES = 2;
@@ -64,7 +67,9 @@ function serializeRequest(s: any): any {
   return {
     ...s,
     waitingFee: dec(s.waitingFee),
-    totalAmount: (dec(s.suggestedPrice) ?? 0) + (dec(s.waitingFee) ?? 0),
+    baseFare: dec(s.baseFare) ?? dec(s.suggestedPrice),
+    finalAmount: dec(s.finalAmount) ?? (dec(s.baseFare) ?? dec(s.suggestedPrice) ?? 0) + (dec(s.waitingFee) ?? 0),
+    totalAmount: dec(s.finalAmount) ?? (dec(s.baseFare) ?? dec(s.suggestedPrice) ?? 0) + (dec(s.waitingFee) ?? 0),
     assignedDriver: provider
       ? {
           id: provider.id,
@@ -78,6 +83,7 @@ function serializeRequest(s: any): any {
         }
       : null,
     suggestedPrice: dec(s.suggestedPrice),
+    fareAdjustments: (s.fareAdjustments ?? []).map((adjustment: any) => ({ ...adjustment, amount: dec(adjustment.amount) })),
     offers: (s.offers ?? []).map((o: any) => serializeOffer(o)),
     negotiations: (s.negotiations ?? []).map((n: any) => serializeNegotiation(n)),
   };
@@ -85,19 +91,23 @@ function serializeRequest(s: any): any {
 
 async function dispatch(req: any): Promise<string[]> {
   const nearby = await findNearbyProviders(req.originLat, req.originLng, 50, req.category);
+  logger.info('Dispatch candidates resolved', {
+    category: req.category,
+    candidateCount: nearby.length,
+  });
+  if (nearby.length === 0) {
+    logger.info('Dispatch found no eligible providers', {
+      category: req.category,
+      reason: 'no active nearby provider with matching vehicle category',
+    });
+  }
   const previousOffers = await prisma.serviceOffer.findMany({
     where: { serviceRequestId: req.id },
     select: { providerId: true },
   });
   const alreadyContacted = new Set(previousOffers.map((offer) => offer.providerId));
   const created: string[] = [];
-  const calculatedPrice = req.destLat != null && req.destLng != null
-    ? calculateFare(
-      { lat: req.originLat, lng: req.originLng },
-      { lat: req.destLat, lng: req.destLng },
-      req.category,
-  ).fare
-    : 5.5;
+  const calculatedPrice = req.baseFare ?? req.suggestedPrice ?? 5.5;
   for (const p of nearby.filter((provider) => !alreadyContacted.has(provider.userId)).slice(0, 10)) {
     const offer = await prisma.serviceOffer.upsert({
       where: {
@@ -114,7 +124,7 @@ async function dispatch(req: any): Promise<string[]> {
         providerId: p.userId,
         price: (req.suggestedPrice ?? calculatedPrice),
         message: 'Despacho automático',
-        expiresAt: new Date(Date.now() + OFFER_TTL_MS),
+        expiresAt: new Date(Math.min(Date.now() + OFFER_TTL_MS, req.expiresAt?.getTime?.() ?? Date.now() + OFFER_TTL_MS)),
       },
     });
     liveHub.sendToUser(p.userId, 'service:dispatch', { serviceId: req.id, offerId: offer.id });
@@ -137,45 +147,46 @@ async function dispatch(req: any): Promise<string[]> {
 }
 
 async function renewExpiredOffers(): Promise<void> {
-  const expired = await prisma.serviceOffer.findMany({
-    where: { status: 'PENDING', expiresAt: { lte: new Date() } },
-    select: { id: true, serviceRequestId: true, providerId: true, attempts: true },
+  const now = new Date();
+  const expiredRequests = await prisma.serviceRequest.findMany({
+    where: { status: { in: ['PENDING', 'OFFERED'] }, expiresAt: { lte: now } },
+    select: { id: true, clientId: true },
     take: 200,
-  });
-  for (const offer of expired) {
-    if (offer.attempts >= MAX_OFFER_ATTEMPTS) {
-      await prisma.serviceOffer.updateMany({
-        where: { id: offer.id, status: 'PENDING' },
-        data: { status: 'DECLINED', respondedAt: new Date() },
-      });
-      await writeAuditLog({
-        action: 'OFFER_EXPIRED',
-        entityType: 'ServiceOffer',
-        entityId: offer.id,
-        metadata: { serviceRequestId: offer.serviceRequestId, attempts: offer.attempts },
-      });
-      const pendingOffers = await prisma.serviceOffer.count({
-        where: { serviceRequestId: offer.serviceRequestId, status: 'PENDING' },
-      });
-      if (pendingOffers === 0) {
-        const reopened = await prisma.serviceRequest.updateMany({
-          where: { id: offer.serviceRequestId, status: 'OFFERED' },
-          data: { status: 'PENDING' },
+  } as any) as Array<{ id: string; clientId: string }>;
+  for (const request of expiredRequests) {
+    const closed = await prisma.$transaction(async (tx) => {
+      const result = await tx.serviceRequest.updateMany({
+        where: { id: request.id, status: { in: ['PENDING', 'OFFERED'] }, expiresAt: { lte: now } },
+        data: { status: 'CANCELLED', cancellationReason: 'NO_DRIVER_FOUND' },
+      } as any);
+      if (result.count === 1) {
+        await tx.serviceOffer.updateMany({
+          where: { serviceRequestId: request.id, status: 'PENDING' },
+          data: { status: 'DECLINED', respondedAt: now },
         });
-        if (reopened.count === 1) {
-          const request = await prisma.serviceRequest.findUnique({
-            where: { id: offer.serviceRequestId },
-          });
-          if (request) await dispatch(request);
-        }
       }
-      continue;
-    }
+      return result.count === 1;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    if (!closed) continue;
+    liveHub.sendToUser(request.clientId, 'service:expired', { serviceId: request.id, reason: 'NO_DRIVER_FOUND' });
+    sendPushToUser(request.clientId, {
+      title: 'Nenhum motorista encontrado',
+      body: 'Não encontramos um motorista disponível em cinco minutos.',
+      data: { serviceId: request.id, type: 'RIDE_EXPIRED' },
+    }).catch((err) => logger.warn('Falha push corrida expirada:', err));
+    await writeAuditLog({ action: 'RIDE_EXPIRED_NO_DRIVER', entityType: 'ServiceRequest', entityId: request.id });
+  }
+  const expired = await prisma.serviceOffer.findMany({
+    where: { status: 'PENDING', expiresAt: { lte: now }, serviceRequest: { expiresAt: { gt: now } } },
+    select: { id: true, serviceRequestId: true, providerId: true, attempts: true, serviceRequest: { select: { expiresAt: true } } },
+    take: 200,
+  } as any) as unknown as Array<{ id: string; serviceRequestId: string; providerId: string; attempts: number; serviceRequest: { expiresAt: Date | null } }>;
+  for (const offer of expired) {
     const renewed = await prisma.serviceOffer.updateMany({
       where: { id: offer.id, status: 'PENDING' },
       data: {
         attempts: { increment: 1 },
-        expiresAt: new Date(Date.now() + OFFER_TTL_MS),
+        expiresAt: new Date(Math.min(Date.now() + OFFER_TTL_MS, offer.serviceRequest.expiresAt!.getTime())),
         respondedAt: null,
       },
     });
@@ -243,12 +254,8 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     select: { pendingCancellationFee: true },
   });
   const pendingCancellationFee = dec(client?.pendingCancellationFee) ?? 0;
-  const quotedFare = data.suggestedPrice ?? calculateFare(
-    { lat: data.originLat, lng: data.originLng },
-    { lat: data.destLat ?? data.originLat, lng: data.destLng ?? data.originLng },
-    data.category,
-  ).fare;
-  const totalSuggestedPrice = quotedFare + pendingCancellationFee;
+  const quote = await quoteRide({ ...data, category: data.category ?? 'transporte' });
+  const totalSuggestedPrice = quote.baseFare + pendingCancellationFee;
   let service;
   try {
     service = await prisma.serviceRequest.create({
@@ -265,8 +272,14 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
         destLat: data.destLat,
         destLng: data.destLng,
         suggestedPrice: totalSuggestedPrice,
+        baseFare: quote.baseFare,
+        finalAmount: totalSuggestedPrice,
+        routeDistanceM: quote.distanceM,
+        routeDurationS: quote.durationS,
+        expiresAt: new Date(Date.now() + REQUEST_TTL_MS),
+        paymentMethod: data.paymentMethod,
         status: 'PENDING',
-      },
+      } as any,
     });
   } catch (error) {
     if (idempotencyKey && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -291,7 +304,7 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
       action: 'CANCELLATION_FEE_APPLIED_TO_NEXT_RIDE',
       entityType: 'ServiceRequest',
       entityId: service.id,
-      metadata: { pendingCancellationFee, quotedFare, totalSuggestedPrice },
+      metadata: { pendingCancellationFee, quotedFare: quote.baseFare, totalSuggestedPrice },
       ip: req.ip,
     });
   }
@@ -303,13 +316,13 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     action: 'RIDE_CREATED',
     entityType: 'ServiceRequest',
     entityId: service.id,
-    metadata: { category: service.category },
+    metadata: { category: service.category, quoteSource: quote.source, baseFare: quote.baseFare },
     ip: req.ip,
   });
 
   const full = await prisma.serviceRequest.findUnique({
     where: { id: service.id },
-    include: { offers: true, negotiations: true },
+    include: { offers: true, negotiations: true, fareAdjustments: true } as any,
   });
   res.status(201).json(serializeRequest(full as any));
 }));
@@ -521,102 +534,56 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
   res.json({ message: 'Viagem aceita', serviceId: offer.serviceRequestId });
 }));
 
-// Cliente aceita oferta
-router.post('/offers/:offerId/accept', requireRole('CLIENT'), asyncHandler(async (req, res) => {
+// Cliente ou prestador recusa oferta
+router.post('/offers/:offerId/decline', requireRole('CLIENT', 'PROVIDER'), asyncHandler(async (req, res) => {
   const offer = await prisma.serviceOffer.findUnique({
     where: { id: req.params.offerId },
     include: { serviceRequest: true },
   });
   if (!offer) { res.status(404).json({ error: 'Oferta não encontrada' }); return; }
-  if (offer.serviceRequest.clientId !== req.auth!.userId) {
-    res.status(403).json({ error: 'Apenas o solicitante pode aceitar' });
-    return;
-  }
-  if (offer.status !== 'PENDING' || (offer.expiresAt && offer.expiresAt <= new Date())) {
-    res.status(409).json({ error: 'Oferta não está pendente ou expirou' });
-    return;
-  }
-
-  const provider = await prisma.provider.findUnique({
-    where: { userId: offer.providerId },
-  });
-  if (!provider) { res.status(400).json({ error: 'Prestador não encontrado' }); return; }
-
-  const accepted = await prisma.$transaction(async (tx) => {
-    const activeRide = await tx.serviceRequest.count({
-      where: {
-        providerId: provider.id,
-        id: { not: offer.serviceRequestId },
-        status: { in: ['ACCEPTED', 'ARRIVED', 'IN_PROGRESS'] },
-      },
-    });
-    if (activeRide > 0) return 'busy' as const;
-
-    const claimed = await tx.serviceRequest.updateMany({
-      where: {
-        id: offer.serviceRequestId,
-        status: { in: ['PENDING', 'OFFERED'] },
-        providerId: null,
-        acceptedOfferId: null,
-      },
-      data: { status: 'ACCEPTED', providerId: provider.id, acceptedOfferId: offer.id },
-    });
-    if (claimed.count !== 1) return 'closed' as const;
-
-    await tx.serviceOffer.updateMany({
-      where: { serviceRequestId: offer.serviceRequestId, status: 'PENDING' },
-      data: { status: 'DECLINED', respondedAt: new Date() },
-    });
-    await tx.serviceOffer.update({
-      where: { id: offer.id },
-      data: { status: 'ACCEPTED', respondedAt: new Date() },
-    });
-    return 'accepted' as const;
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  if (accepted === 'busy') {
-    res.status(409).json({ error: 'O prestador já possui uma corrida ativa' });
-    return;
-  }
-  if (accepted !== 'accepted') {
-    res.status(409).json({ error: 'A solicitação já foi aceita ou fechada' });
-    return;
-  }
-
-  liveHub.sendToService(offer.serviceRequestId, 'service:accepted', { offerId: offer.id, providerId: offer.providerId });
-  liveHub.sendToUser(offer.providerId, 'service:accepted', { serviceId: offer.serviceRequestId, offerId: offer.id });
-  // LINHA NOVA: motorista não recebia push quando o cliente aceita a oferta.
-  // Antes: só WS (morto com app fechado). Agora: push best-effort.
-  sendPushToUser(offer.providerId, {
-    title: 'Oferta aceita!',
-    body: 'O cliente aceitou sua oferta. Prepare-se para a corrida.',
-    data: { serviceId: offer.serviceRequestId, offerId: offer.id, type: 'OFFER_ACCEPTED' },
-  }).catch((err) => logger.warn('Falha push oferta aceita:', err));
-  await writeAuditLog({
-    actorId: req.auth!.userId,
-    action: 'RIDE_ACCEPTED_BY_CLIENT',
-    entityType: 'ServiceRequest',
-    entityId: offer.serviceRequestId,
-    metadata: { offerId: offer.id, providerId: offer.providerId },
-    ip: req.ip,
-  });
-  res.json({ message: 'Oferta aceita', serviceId: offer.serviceRequestId });
-}));
-
-// Cliente recusa oferta
-router.post('/offers/:offerId/decline', requireRole('CLIENT'), asyncHandler(async (req, res) => {
-  const offer = await prisma.serviceOffer.findUnique({
-    where: { id: req.params.offerId },
-    include: { serviceRequest: true },
-  });
-  if (!offer) { res.status(404).json({ error: 'Oferta não encontrada' }); return; }
-  if (offer.serviceRequest.clientId !== req.auth!.userId) {
+  const isClient = offer.serviceRequest.clientId === req.auth!.userId;
+  const isProvider = offer.providerId === req.auth!.userId;
+  if ((req.auth!.role === 'CLIENT' && !isClient) || (req.auth!.role === 'PROVIDER' && !isProvider)) {
     res.status(403).json({ error: 'Apenas o solicitante pode recusar' });
     return;
   }
-  await prisma.serviceOffer.update({
-    where: { id: offer.id },
-    data: { status: 'DECLINED', respondedAt: new Date() },
-  });
+  if (req.auth!.role === 'PROVIDER') {
+    const declined = await prisma.$transaction(async (tx) => {
+      const result = await tx.serviceOffer.updateMany({
+        where: { id: offer.id, providerId: req.auth!.userId, status: 'PENDING' },
+        data: { status: 'DECLINED', respondedAt: new Date() },
+      });
+      if (result.count !== 1) return false;
+
+      const pendingOffers = await tx.serviceOffer.count({
+        where: { serviceRequestId: offer.serviceRequestId, status: 'PENDING' },
+      });
+      if (pendingOffers === 0) {
+        await tx.serviceRequest.updateMany({
+          where: { id: offer.serviceRequestId, status: 'OFFERED' },
+          data: { status: 'PENDING' },
+        });
+      }
+      return true;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    if (!declined) {
+      res.status(409).json({ error: 'Oferta não está pendente ou já foi respondida' });
+      return;
+    }
+
+    const pendingOffers = await prisma.serviceOffer.count({
+      where: { serviceRequestId: offer.serviceRequestId, status: 'PENDING' },
+    });
+    if (pendingOffers === 0) {
+      const request = await prisma.serviceRequest.findUnique({ where: { id: offer.serviceRequestId } });
+      if (request?.status === 'PENDING') await dispatch(request);
+    }
+  } else {
+    await prisma.serviceOffer.updateMany({
+      where: { id: offer.id, status: 'PENDING' },
+      data: { status: 'DECLINED', respondedAt: new Date() },
+    });
+  }
   await writeAuditLog({
     actorId: req.auth!.userId,
     action: 'RIDE_OFFER_DECLINED',
@@ -658,6 +625,125 @@ router.post('/:id/negotiate', asyncHandler(async (req, res) => {
   });
   liveHub.sendToService(svc.id, 'service:negotiation', { negotiation: serializeNegotiation(neg) });
   res.status(201).json(serializeNegotiation(neg));
+}));
+
+router.post('/:id/stops', requireRole('CLIENT'), asyncHandler(async (req, res) => {
+  const parsed = parseBody(rideStopSchema, req.body);
+  if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
+  const stop = parsed.data;
+  const service = await prisma.serviceRequest.findUnique({
+    where: { id: req.params.id },
+    include: { provider: { include: { locations: true } } },
+  });
+  if (!service || service.clientId !== req.auth!.userId) { res.status(404).json({ error: 'Corrida não encontrada' }); return; }
+  if (service.status !== 'IN_PROGRESS' || service.destLat == null || service.destLng == null) {
+    res.status(409).json({ error: 'A parada só pode ser solicitada durante a viagem' }); return;
+  }
+  const location = service.provider?.locations;
+  if (!location || Date.now() - location.updatedAt.getTime() > LOCATION_FRESHNESS_MS) {
+    res.status(409).json({ error: 'A localização atual do motorista é necessária para cotar a parada' }); return;
+  }
+  const current = { originLat: location.lat, originLng: location.lng, category: service.category };
+  const [direct, toStop, toDestination] = await Promise.all([
+    quoteRide({ ...current, destLat: service.destLat, destLng: service.destLng }),
+    quoteRide({ ...current, destLat: stop.destLat, destLng: stop.destLng }),
+    quoteRide({ originLat: stop.destLat, originLng: stop.destLng, destLat: service.destLat, destLng: service.destLng, category: service.category }),
+  ]);
+  const viaStopFare = calculateFareForDistance((toStop.distanceM + toDestination.distanceM) / 1000, service.category).fare;
+  const directFare = calculateFareForDistance(direct.distanceM / 1000, service.category).fare;
+  const routeFee = Math.max(0, Math.round((viaStopFare - directFare) * 100) / 100);
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    await (tx as any).rideStop.create({ data: { serviceRequestId: service.id, address: stop.destAddress, lat: stop.destLat, lng: stop.destLng, routeFee } });
+    if (routeFee > 0) {
+      await (tx as any).fareAdjustment.create({ data: {
+        serviceRequestId: service.id, type: 'STOP', amount: routeFee,
+        reason: 'Parada solicitada pelo passageiro', startedAt: now,
+        metadata: { stop: { address: stop.destAddress, lat: stop.destLat, lng: stop.destLng }, directRoute: direct, routeViaStop: { toStop, toDestination } },
+      } });
+      await tx.serviceRequest.update({ where: { id: service.id }, data: { finalAmount: { increment: routeFee } } as any });
+    }
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  const updated = await prisma.serviceRequest.findUnique({ where: { id: service.id }, include: { fareAdjustments: true, stops: true, offers: true, negotiations: true } as any });
+  const payload = serializeRequest(updated as any);
+  liveHub.sendToService(service.id, 'service:fare', { serviceId: service.id, finalAmount: payload.finalAmount, fareAdjustments: payload.fareAdjustments });
+  liveHub.sendToUser(service.clientId, 'service:fare', { serviceId: service.id, finalAmount: payload.finalAmount, fareAdjustments: payload.fareAdjustments });
+  await writeAuditLog({ actorId: req.auth!.userId, action: 'RIDE_STOP_REQUESTED', entityType: 'ServiceRequest', entityId: service.id, metadata: { address: stop.destAddress, routeFee }, ip: req.ip });
+  res.status(201).json(payload);
+}));
+
+router.post('/:id/route-change', requireRole('CLIENT'), asyncHandler(async (req, res) => {
+  const parsed = parseBody(routeChangeSchema, req.body);
+  if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
+  const routeChange = parsed.data;
+  const service = await prisma.serviceRequest.findUnique({
+    where: { id: req.params.id },
+    include: { provider: { include: { locations: true } } },
+  });
+  if (!service || service.clientId !== req.auth!.userId) {
+    res.status(404).json({ error: 'Corrida não encontrada' });
+    return;
+  }
+  if (service.status !== 'IN_PROGRESS' || !service.destLat || !service.destLng) {
+    res.status(409).json({ error: 'O destino só pode ser alterado durante a viagem' });
+    return;
+  }
+  const location = service.provider?.locations;
+  if (!location || Date.now() - location.updatedAt.getTime() > LOCATION_FRESHNESS_MS) {
+    res.status(409).json({ error: 'A localização atual do motorista é necessária para recalcular a rota' });
+    return;
+  }
+  const current = { originLat: location.lat, originLng: location.lng, category: service.category };
+  const [previousQuote, nextQuote] = await Promise.all([
+    quoteRide({ ...current, destLat: service.destLat, destLng: service.destLng }),
+    quoteRide({ ...current, ...routeChange }),
+  ]);
+  const additional = Math.max(0, Math.round((nextQuote.baseFare - previousQuote.baseFare) * 100) / 100);
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    await tx.serviceRequest.update({
+      where: { id: service.id },
+      data: {
+        destAddress: routeChange.destAddress,
+        destLat: routeChange.destLat,
+        destLng: routeChange.destLng,
+        ...(additional > 0 ? { finalAmount: { increment: additional } } : {}),
+      } as any,
+    });
+    if (additional > 0) {
+      await (tx as any).fareAdjustment.create({
+        data: {
+          serviceRequestId: service.id,
+          type: 'ROUTE_CHANGE',
+          amount: additional,
+          reason: 'Mudança de destino solicitada pelo passageiro',
+          createdAt: now,
+          metadata: {
+            previousDestination: { address: service.destAddress, lat: service.destLat, lng: service.destLng },
+            requestedDestination: routeChange,
+            previousRoute: previousQuote,
+            newRoute: nextQuote,
+          },
+        },
+      });
+    }
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  const updated = await prisma.serviceRequest.findUnique({
+    where: { id: service.id },
+    include: { fareAdjustments: true, provider: { include: { user: true, services: true, locations: true } }, offers: true, negotiations: true } as any,
+  });
+  const payload = serializeRequest(updated as any);
+  liveHub.sendToService(service.id, 'service:fare', { serviceId: service.id, finalAmount: payload.finalAmount, fareAdjustments: payload.fareAdjustments });
+  liveHub.sendToUser(service.clientId, 'service:fare', { serviceId: service.id, finalAmount: payload.finalAmount, fareAdjustments: payload.fareAdjustments });
+  await writeAuditLog({
+    actorId: req.auth!.userId,
+    action: 'RIDE_ROUTE_CHANGED',
+    entityType: 'ServiceRequest',
+    entityId: service.id,
+    metadata: { additional, previousDestination: service.destAddress, requestedDestination: routeChange.destAddress },
+    ip: req.ip,
+  });
+  res.json(payload);
 }));
 
 // Atualização de status
@@ -751,33 +837,56 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
       })
     : 0;
 
-  const updatedCount = await prisma.serviceRequest.updateMany({
-    where: { id: svc.id, status: svc.status },
-    data: {
-      status: data.status,
-      ...(data.status === 'ARRIVED'
-        ? {
-            arrivedAt: now,
-            waitingStartedAt: now,
-            waitingFreeUntil: new Date(now.getTime() + WAITING_FREE_MINUTES * 60_000),
-          }
-        : {}),
-      ...(data.status === 'IN_PROGRESS'
-        ? {
-            waitingChargedAt: waitingFee != null && waitingFee > 0 ? now : null,
-            waitingSeconds,
-            waitingFee,
-          }
-        : {}),
-      ...(data.status === 'CANCELLED'
-        ? {
-            cancelledBy: req.auth!.userId,
-            cancellationReason: data.reason ?? 'Cancelamento solicitado',
-            cancellationFee: compensation, // valor entregue ao motorista (compensação)
-          }
-        : {}),
-    },
-  });
+  const updatedCount = await prisma.$transaction(async (tx) => {
+    const result = await tx.serviceRequest.updateMany({
+      where: { id: svc.id, status: svc.status },
+      data: {
+        status: data.status,
+        ...(data.status === 'ARRIVED'
+          ? {
+              arrivedAt: now,
+              waitingStartedAt: now,
+              waitingFreeUntil: new Date(now.getTime() + WAITING_FREE_MINUTES * 60_000),
+            }
+          : {}),
+        ...(data.status === 'IN_PROGRESS'
+          ? {
+              waitingChargedAt: waitingFee != null && waitingFee > 0 ? now : null,
+              waitingSeconds,
+              waitingFee,
+              ...(waitingFee != null && waitingFee > 0 ? { finalAmount: { increment: waitingFee } } : {}),
+            }
+          : {}),
+        ...(data.status === 'CANCELLED'
+          ? {
+              cancelledBy: req.auth!.userId,
+              cancellationReason: data.reason ?? 'Cancelamento solicitado',
+              cancellationFee: compensation, // valor entregue ao motorista (compensação)
+            }
+          : {}),
+      } as any,
+    });
+    if (result.count === 1 && data.status === 'IN_PROGRESS' && waitingFee != null && waitingFee > 0) {
+      await (tx as any).fareAdjustment.create({
+        data: {
+          serviceRequestId: svc.id,
+          type: 'WAITING',
+          amount: waitingFee,
+          reason: 'Tempo de espera após a franquia',
+          startedAt: svc.waitingFreeUntil ?? svc.waitingStartedAt,
+          endedAt: now,
+          metadata: { waitingSeconds, freeMinutes: WAITING_FREE_MINUTES, ratePerMinute: WAITING_RATE_PER_MINUTE },
+        },
+      });
+    }
+    if (result.count === 1 && data.status === 'CANCELLED') {
+      await tx.serviceOffer.updateMany({
+        where: { serviceRequestId: svc.id, status: 'PENDING' },
+        data: { status: 'DECLINED', respondedAt: now },
+      });
+    }
+    return result;
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   if (updatedCount.count !== 1) {
     res.status(409).json({ error: 'A solicitação foi atualizada por outra operação' });
     return;
@@ -873,8 +982,9 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     include: {
       offers: true,
       negotiations: true,
+      fareAdjustments: true,
       provider: { include: { user: true, services: true, locations: true } },
-    },
+    } as any,
   });
   res.json(serializeRequest(updated as any));
 }));
@@ -895,6 +1005,10 @@ router.post('/:id/payment', requireRole('PROVIDER'), asyncHandler(async (req, re
   }
   if (svc.status !== 'COMPLETED') {
     res.status(409).json({ error: 'O pagamento só pode ser confirmado após a conclusão' });
+    return;
+  }
+  if (svc.paymentMethod !== 'CASH') {
+    res.status(409).json({ error: 'Esta corrida deve ser confirmada pelo Mercado Pago' });
     return;
   }
 

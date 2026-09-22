@@ -4,6 +4,9 @@ dotenv.config();
 
 const isProduction = process.env.NODE_ENV === 'production';
 const jwtSecret = process.env.JWT_SECRET?.trim();
+const mercadoPagoAccessToken = process.env.MERCADO_PAGO_ACCESS_TOKEN?.trim();
+const mercadoPagoPublicKey = process.env.MERCADO_PAGO_PUBLIC_KEY?.trim();
+const mercadoPagoWebhookSecret = process.env.MERCADO_PAGO_WEBHOOK_SECRET?.trim();
 
 if (isProduction && (!jwtSecret || jwtSecret.length < 32)) {
   throw new Error('JWT_SECRET deve ter pelo menos 32 caracteres em produção');
@@ -21,4 +24,8 @@ export const config = {
   isProduction,
   jwtSecret: jwtSecret || 'uber_dev_secret_change_me',
   corsOrigins: isProduction ? configuredOrigins : '*',
+  mercadoPagoAccessToken,
+  mercadoPagoPublicKey,
+  mercadoPagoWebhookUrl: process.env.MERCADO_PAGO_WEBHOOK_URL?.trim(),
+  mercadoPagoWebhookSecret,
 };

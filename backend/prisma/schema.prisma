@@ -307,6 +307,11 @@ model ServiceRequest {
   destLat            Float?
   destLng            Float?
   suggestedPrice     Decimal?           @db.Decimal(10, 2)
+  baseFare           Decimal?           @db.Decimal(10, 2)
+  finalAmount        Decimal?           @db.Decimal(10, 2)
+  routeDistanceM     Int?
+  routeDurationS     Int?
+  expiresAt          DateTime?
   status             ServiceStatus      @default(PENDING)
   providerId         String?
   acceptedOfferId    String?            @unique
@@ -315,6 +320,8 @@ model ServiceRequest {
   paymentMethod      String             @default("CASH")
   paymentStatus      PaymentStatus      @default(PENDING)
   paidAt             DateTime?
+  paymentExternalId  String?
+  paymentTransactions PaymentTransaction[]
   idempotencyKey     String?
   cancelledBy        String?
   cancellationReason String?
@@ -335,6 +342,8 @@ model ServiceRequest {
   negotiations       NegotiationOffer[]
   reviews            Review[]
   offers             ServiceOffer[]
+  fareAdjustments    FareAdjustment[]
+  stops              RideStop[]
   client             User               @relation("ClientRequests", fields: [clientId], references: [id], onDelete: Cascade)
   provider           Provider?          @relation("AssignedProvider", fields: [providerId], references: [id])
 
@@ -342,6 +351,54 @@ model ServiceRequest {
   @@index([clientId, status])
   @@index([providerId])
   @@index([status, createdAt])
+  @@index([status, expiresAt])
+}
+
+model RideStop {
+  id               String         @id @default(uuid())
+  serviceRequestId String
+  address          String
+  lat              Float
+  lng              Float
+  routeFee         Decimal        @db.Decimal(10, 2)
+  requestedAt      DateTime       @default(now())
+  arrivedAt        DateTime?
+  completedAt      DateTime?
+  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+
+  @@index([serviceRequestId, requestedAt])
+}
+
+model FareAdjustment {
+  id               String         @id @default(uuid())
+  serviceRequestId String
+  type             FareAdjustmentType
+  amount           Decimal        @db.Decimal(10, 2)
+  reason           String
+  startedAt        DateTime?
+  endedAt          DateTime?
+  metadata         Json?
+  createdAt        DateTime       @default(now())
+  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+
+  @@index([serviceRequestId, createdAt])
+}
+
+model PaymentTransaction {
+  id               String         @id @default(uuid())
+  serviceRequestId String
+  method           String
+  status           PaymentStatus  @default(PENDING)
+  amount           Decimal        @db.Decimal(10, 2)
+  idempotencyKey   String         @unique
+  externalId       String?        @unique
+  checkoutUrl      String?
+  providerPayload  Json?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  serviceRequest   ServiceRequest @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+
+  @@index([serviceRequestId, status])
 }
 
 model SupportTicket {
@@ -428,6 +485,15 @@ enum OfferStatus {
 enum PaymentStatus {
   PENDING
   PAID
+  FAILED
+  REFUNDED
+}
+
+enum FareAdjustmentType {
+  WAITING
+  TRAFFIC_DELAY
+  STOP
+  ROUTE_CHANGE
 }
 
 enum ReviewSubject {
