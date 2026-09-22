@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { randomInt } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { requireAuth, requireRole } from '../lib/auth';
@@ -30,6 +31,7 @@ const router = Router();
 router.use(requireAuth, userRateLimit);
 const OFFER_TTL_MS = 45_000;
 const REQUEST_TTL_MS = 5 * 60_000;
+const DISPATCH_MAX_PROVIDERS = Math.max(1, Number(process.env.DISPATCH_MAX_PROVIDERS ?? 50));
 const ARRIVAL_RADIUS_KM = 0.08;
 const LOCATION_FRESHNESS_MS = 90_000;
 const WAITING_FREE_MINUTES = 2;
@@ -59,7 +61,7 @@ function serializeNegotiation(n: any): any {
   return { ...n, price: dec(n.price) };
 }
 
-function serializeRequest(s: any): any {
+function serializeRequest(s: any, includeSensitive = false): any {
   const provider = s.provider;
   const vehicleService = provider?.services?.find((service: any) =>
     service.category === 'carro' || service.category === 'moto',
@@ -74,18 +76,26 @@ function serializeRequest(s: any): any {
       ? {
           id: provider.id,
           name: provider.user?.name ?? 'Motorista',
+          avatarUrl: provider.user?.avatarUrl ?? null,
+          ratingAvg: provider.ratingAvg ?? 0,
+          ratingCount: provider.ratingCount ?? 0,
+          completedTrips: Array.isArray(provider.requests)
+            ? provider.requests.filter((request: any) => request.status === 'COMPLETED').length
+            : 0,
           vehicleType: provider.vehicleType ?? vehicleService?.category ?? s.category,
           vehicleModel: provider.vehicleModel,
           vehicleColor: provider.vehicleColor,
           vehiclePlate: provider.vehiclePlate,
           lat: provider.locations?.lat ?? null,
           lng: provider.locations?.lng ?? null,
+          speedKmh: provider.locations?.speedKmh ?? null,
         }
       : null,
     suggestedPrice: dec(s.suggestedPrice),
     fareAdjustments: (s.fareAdjustments ?? []).map((adjustment: any) => ({ ...adjustment, amount: dec(adjustment.amount) })),
     offers: (s.offers ?? []).map((o: any) => serializeOffer(o)),
     negotiations: (s.negotiations ?? []).map((n: any) => serializeNegotiation(n)),
+    ...(includeSensitive && s.startPin ? { startPin: s.startPin } : {}),
   };
 }
 
@@ -108,7 +118,9 @@ async function dispatch(req: any): Promise<string[]> {
   const alreadyContacted = new Set(previousOffers.map((offer) => offer.providerId));
   const created: string[] = [];
   const calculatedPrice = req.baseFare ?? req.suggestedPrice ?? 5.5;
-  for (const p of nearby.filter((provider) => !alreadyContacted.has(provider.userId)).slice(0, 10)) {
+  for (const p of nearby
+    .filter((provider) => !alreadyContacted.has(provider.userId))
+    .slice(0, DISPATCH_MAX_PROVIDERS)) {
     const offer = await prisma.serviceOffer.upsert({
       where: {
         serviceRequestId_providerId: {
@@ -130,10 +142,18 @@ async function dispatch(req: any): Promise<string[]> {
     liveHub.sendToUser(p.userId, 'service:dispatch', { serviceId: req.id, offerId: offer.id });
     // Push é best-effort: awaited com catch para não derrubar o despacho,
     // mas SEM engolir o erro com .catch(()=>{}) silencioso.
+    const destination = typeof req.destAddress === 'string' && req.destAddress.trim()
+      ? req.destAddress.trim()
+      : 'o destino informado';
     sendPushToUser(p.userId, {
       title: 'Nova corrida disponivel!',
-      body: `Corrida de ${req.category} solicitada. Toque para ver detalhes.`,
-      data: { serviceId: req.id, offerId: offer.id, type: 'DISPATCH' },
+      body: `Corrida para ${destination}. Toque para ver e aceitar.`,
+      data: {
+        serviceId: req.id,
+        offerId: offer.id,
+        type: 'DISPATCH',
+        destination,
+      },
     }).catch((err) => logger.warn('Falha push dispatch (best-effort):', err));
     created.push(offer.id);
   }
@@ -278,6 +298,7 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
         routeDurationS: quote.durationS,
         expiresAt: new Date(Date.now() + REQUEST_TTL_MS),
         paymentMethod: data.paymentMethod,
+        startPin: String(randomInt(1000, 10000)),
         status: 'PENDING',
       } as any,
     });
@@ -324,7 +345,7 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     where: { id: service.id },
     include: { offers: true, negotiations: true, fareAdjustments: true } as any,
   });
-  res.status(201).json(serializeRequest(full as any));
+  res.status(201).json(serializeRequest(full as any, true));
 }));
 
 // Listar conforme o papel
@@ -356,9 +377,10 @@ router.get('/:id', asyncHandler(async (req, res) => {
       client: { select: { id: true, name: true, phone: true } },
       provider: {
         include: {
-          user: { select: { id: true, name: true, phone: true } },
+          user: { select: { id: true, name: true, phone: true, avatarUrl: true } },
           services: { where: { active: true }, select: { category: true } },
           locations: true,
+          requests: { select: { status: true } },
         },
       },
       offers: true,
@@ -385,7 +407,7 @@ router.get('/:id', asyncHandler(async (req, res) => {
       Object.assign(svc, { waitingSeconds, waitingFee });
     }
   }
-  res.json(serializeRequest(svc as any));
+  res.json(serializeRequest(svc as any, req.auth!.role === 'CLIENT' && svc.clientId === req.auth!.userId));
 }));
 
 // Prestador faz oferta
@@ -775,6 +797,17 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     return;
   }
 
+  if (data.status === 'IN_PROGRESS') {
+    if (req.auth!.role !== 'PROVIDER' || !data.pin) {
+      res.status(400).json({ error: 'Informe o PIN de embarque de 4 dígitos' });
+      return;
+    }
+    if (svc.startPin !== data.pin) {
+      res.status(400).json({ error: 'PIN de embarque inválido' });
+      return;
+    }
+  }
+
   const providerLocation = svc.providerId
     ? await prisma.providerLocation.findUnique({ where: { providerId: svc.providerId } })
     : null;
@@ -851,6 +884,7 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
           : {}),
         ...(data.status === 'IN_PROGRESS'
           ? {
+              pinVerifiedAt: now,
               waitingChargedAt: waitingFee != null && waitingFee > 0 ? now : null,
               waitingSeconds,
               waitingFee,
@@ -986,7 +1020,7 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
       provider: { include: { user: true, services: true, locations: true } },
     } as any,
   });
-  res.json(serializeRequest(updated as any));
+  res.json(serializeRequest(updated as any, req.auth!.role === 'CLIENT' && svc.clientId === req.auth!.userId));
 }));
 
 // Confirmacao de recebimento em dinheiro pelo motorista vinculado.

@@ -321,6 +321,8 @@ model ServiceRequest {
   paymentStatus      PaymentStatus      @default(PENDING)
   paidAt             DateTime?
   paymentExternalId  String?
+  startPin           String?
+  pinVerifiedAt      DateTime?
   paymentTransactions PaymentTransaction[]
   idempotencyKey     String?
   cancelledBy        String?

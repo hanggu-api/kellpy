@@ -259,7 +259,13 @@ router.post('/location', requireRole('PROVIDER'), asyncHandler(async (req, res) 
         }
       }
     }
-    const payload = { serviceId: trip.id, providerId: provider.id, lat: data.lat, lng: data.lng };
+    const payload = {
+      serviceId: trip.id,
+      providerId: provider.id,
+      lat: data.lat,
+      lng: data.lng,
+      speedKmh: data.speedKmh ?? null,
+    };
     liveHub.sendToService(trip.id, 'location:update', payload);
     liveHub.sendToUser(trip.clientId, 'location:update', payload);
   }
@@ -299,7 +305,13 @@ router.get('/active-requests', requireRole('PROVIDER'), asyncHandler(async (req,
             { status: 'COMPLETED', paymentStatus: 'PENDING' }] } },
       ],
     },
-    include: { serviceRequest: true },
+    include: {
+      serviceRequest: {
+        include: {
+          client: { select: { name: true, avatarUrl: true } },
+        },
+      },
+    },
     orderBy: { createdAt: 'desc' },
     take: 50,
   });

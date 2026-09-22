@@ -69,6 +69,7 @@ export const negotiationSchema = z.object({
 
 export const statusSchema = z.object({
   status: z.enum(['ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']),
+  pin: z.string().regex(/^\d{4}$/).optional(),
   reason: z.string().min(3).max(300).optional(),
 });
 
