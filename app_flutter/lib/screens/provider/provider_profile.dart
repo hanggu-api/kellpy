@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/provider_api.dart';
+import '../../models/home_layout.dart';
+import '../../widgets/block_renderer.dart';
 import '../../widgets/account_deletion_button.dart';
+import '../../widgets/screen_layout_body.dart';
 
 class ProviderProfileScreen extends StatefulWidget {
   final ProviderApi? api;
@@ -20,6 +23,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
   final _plate = TextEditingController();
   late final ProviderApi _api;
   String? _vehicle, _error;
+  String _serverTitle = 'Perfil e veículo';
   bool _loading = true, _saving = false;
 
   @override
@@ -30,8 +34,106 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     _load();
   }
 
+  /// Montadores dos blocos genéricos. Os valores (controladores, validação) são
+  /// do app; o que o servidor manda é a apresentação.
+  Map<String, BlockBuilder> get _builders => {
+    'banner': (context, block) => LayoutBlocks.banner(context, block),
+    'list_row': (context, block) => LayoutBlocks.listRow(context, block),
+    'text_block': (context, block) => LayoutBlocks.text(context, block),
+    'spacer': (context, block) => LayoutBlocks.spacer(block),
+    'divider': (context, block) => LayoutBlocks.divider(context, block),
+    'screen_title': (context, block) => const SizedBox.shrink(),
+    'field': (context, block) => _field(block),
+    'select': (context, block) => _select(block),
+  };
+
+  Widget _field(LayoutBlock block) {
+    final name = block.props['name'] as String?;
+    if (name == null) return const SizedBox.shrink();
+    final controller = _controllerFor(name);
+    if (controller == null) return const SizedBox.shrink();
+    return TextFormField(
+      controller: controller,
+      maxLength: _intProp(block, 'maxLength', 120),
+      maxLines: _intProp(block, 'maxLines', 1),
+      keyboardType: LayoutBlocks.keyboardOf(block),
+      textCapitalization: LayoutBlocks.capitalizationOf(block),
+      decoration: InputDecoration(
+        labelText: block.textOr('', 'label'),
+        helperText: block.props['helper'] as String?,
+      ),
+      validator: _validatorFor(name),
+    );
+  }
+
+  Widget _select(LayoutBlock block) {
+    final name = block.props['name'] as String?;
+    final options = RideOption.listFrom(block.props, 'options');
+    if (name == null || name != 'vehicle' || options.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return DropdownButtonFormField<String>(
+      initialValue: _vehicle,
+      decoration: InputDecoration(labelText: block.textOr('', 'label')),
+      items: [
+        for (final option in options)
+          DropdownMenuItem(value: option.key, child: Text(option.label)),
+      ],
+      onChanged: _saving ? null : (value) => setState(() => _vehicle = value),
+      validator: (v) =>
+          v == null ? block.textOr('Selecione uma opção', 'error') : null,
+    );
+  }
+
+  int _intProp(LayoutBlock block, String key, int fallback) {
+    final value = block.props[key];
+    return value is num ? value.toInt().clamp(1, 500) : fallback;
+  }
+
+  TextEditingController? _controllerFor(String name) {
+    switch (name) {
+      case 'bio':
+        return _bio;
+      case 'radius':
+        return _radius;
+      case 'vehicleModel':
+        return _model;
+      case 'vehicleColor':
+        return _color;
+      case 'vehiclePlate':
+        return _plate;
+      default:
+        return null;
+    }
+  }
+
+  /// Validações ficam no código: são regra de negócio, não apresentação.
+  /// O painel controla o rótulo e a dica (`helper`).
+  String? Function(String?) _validatorFor(String name) => (value) {
+    final text = value?.trim() ?? '';
+    switch (name) {
+      case 'vehicleModel':
+      case 'vehicleColor':
+        return text.length < 2 ? 'Campo obrigatório' : null;
+      case 'vehiclePlate':
+        return RegExp(r'^[A-Za-z0-9-]{4,10}$').hasMatch(text)
+            ? null
+            : 'Placa inválida';
+      case 'radius':
+        final n = double.tryParse(text.replaceAll(',', '.'));
+        return n == null || !n.isFinite || n < 1 || n > 500
+            ? 'Informe um raio entre 1 e 500 km'
+            : null;
+      default:
+        return null;
+    }
+  };
+
   Future<void> _load() async {
-    setState(() { _loading = true; _error = null; });
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final profile = await _api.request('GET', '/providers/me') as Map;
       if (!mounted) return;
@@ -40,7 +142,9 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
       _model.text = profile['vehicleModel'] as String? ?? '';
       _color.text = profile['vehicleColor'] as String? ?? '';
       _plate.text = profile['vehiclePlate'] as String? ?? '';
-      _vehicle = ['carro', 'moto'].contains(profile['vehicleType']) ? profile['vehicleType'] as String : null;
+      _vehicle = ['carro', 'moto'].contains(profile['vehicleType'])
+          ? profile['vehicleType'] as String
+          : null;
     } catch (e) {
       if (mounted) _error = e.toString().replaceFirst('Exception: ', '');
     } finally {
@@ -48,18 +152,29 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     }
   }
 
-  Future<void> _save() async {
-    if (_saving || !_form.currentState!.validate()) return;
+  Future<void> _save({bool validate = true}) async {
+    if (_saving || (validate && !_form.currentState!.validate())) return;
     setState(() => _saving = true);
     try {
       await _api.request('PUT', '/providers/me', {
-        'bio': _bio.text.trim(), 'serviceAreaRadiusKm': double.parse(_radius.text.replaceAll(',', '.')),
-        'vehicleType': _vehicle, 'vehicleModel': _model.text.trim(),
-        'vehicleColor': _color.text.trim(), 'vehiclePlate': _plate.text.trim().toUpperCase(),
+        'bio': _bio.text.trim(),
+        'serviceAreaRadiusKm': double.parse(_radius.text.replaceAll(',', '.')),
+        'vehicleType': _vehicle,
+        'vehicleModel': _model.text.trim(),
+        'vehicleColor': _color.text.trim(),
+        'vehiclePlate': _plate.text.trim().toUpperCase(),
       });
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Perfil e veículo salvos.')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Perfil e veículo salvos.')),
+        );
+      }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -67,7 +182,9 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
 
   @override
   void dispose() {
-    for (final controller in [_bio, _radius, _model, _color, _plate]) { controller.dispose(); }
+    for (final controller in [_bio, _radius, _model, _color, _plate]) {
+      controller.dispose();
+    }
     _api.dispose();
     super.dispose();
   }
@@ -75,40 +192,129 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
-    return Scaffold(appBar: AppBar(title: const Text('Perfil e veículo')),
-      body: _loading ? const Center(child: CircularProgressIndicator()) : _error != null
-        ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Text(_error!), TextButton(onPressed: _load, child: const Text('Tentar novamente'))]))
-        : Form(key: _form, child: ListView(padding: const EdgeInsets.all(20), children: [
-          Text(auth.user?.name ?? 'Motorista', style: Theme.of(context).textTheme.headlineSmall),
-          const SizedBox(height: 8), Text(auth.user?.phone ?? auth.user?.email ?? ''),
-          const SizedBox(height: 24), const Text('Seu veículo determina quais viagens você recebe.'),
-          const SizedBox(height: 16),
-          DropdownButtonFormField<String>(initialValue: _vehicle, decoration: const InputDecoration(labelText: 'Tipo de veículo'),
-            items: const [DropdownMenuItem(value: 'carro', child: Text('Carro')), DropdownMenuItem(value: 'moto', child: Text('Moto'))],
-            onChanged: _saving ? null : (value) => setState(() => _vehicle = value),
-            validator: (v) => v == null ? 'Selecione carro ou moto' : null),
-          const SizedBox(height: 16),
-          TextFormField(controller: _model, maxLength: 80, decoration: const InputDecoration(labelText: 'Modelo do veículo'),
-            validator: (v) => (v?.trim().length ?? 0) < 2 ? 'Informe o modelo' : null),
-          const SizedBox(height: 8),
-          TextFormField(controller: _color, maxLength: 40, decoration: const InputDecoration(labelText: 'Cor'),
-            validator: (v) => (v?.trim().length ?? 0) < 2 ? 'Informe a cor' : null),
-          const SizedBox(height: 8),
-          TextFormField(controller: _plate, maxLength: 10, textCapitalization: TextCapitalization.characters,
-            decoration: const InputDecoration(labelText: 'Placa'),
-            validator: (v) => RegExp(r'^[A-Za-z0-9-]{4,10}$').hasMatch(v?.trim() ?? '') ? null : 'Informe uma placa válida'),
-          const SizedBox(height: 8),
-          TextFormField(controller: _radius, keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(labelText: 'Raio de atendimento (km)'), validator: (v) {
-              final n = double.tryParse((v ?? '').replaceAll(',', '.'));
-              return n == null || !n.isFinite || n < 1 || n > 500 ? 'Informe um raio entre 1 e 500 km' : null;
-            }),
-          const SizedBox(height: 16),
-          TextFormField(controller: _bio, maxLength: 500, maxLines: 3, decoration: const InputDecoration(labelText: 'Sobre você')),
-          const SizedBox(height: 16),
-          FilledButton(onPressed: _saving ? null : _save, child: Text(_saving ? 'Salvando…' : 'Salvar perfil e veículo')),
-          const SizedBox(height: 24), const AccountDeletionButton(),
-        ])),
+    final fallbackWidgets = _fixedBody(auth)..removeLast();
+    return Scaffold(
+      appBar: AppBar(title: Text(_serverTitle)),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(_error!),
+                  TextButton(
+                    onPressed: _load,
+                    child: const Text('Tentar novamente'),
+                  ),
+                ],
+              ),
+            )
+          : Column(
+              children: [
+                Expanded(
+                  child: ScreenLayoutBody(
+                    screenKey: 'provider_profile',
+                    tokenProvider: () => context.read<AuthProvider>().token,
+                    useChildWhenUnconfigured: true,
+                    onLayoutLoaded: (layout) {
+                      final title = LayoutBlocks.appBarTitle(layout);
+                      if (mounted && title != null && title != _serverTitle) {
+                        setState(() => _serverTitle = title);
+                      }
+                    },
+                    builders: _builders,
+                    actions: {
+                      'provider.profile.save': (_) => _save(validate: false),
+                      'save_profile': (_) => _save(validate: false),
+                    },
+                    child: Form(
+                      key: _form,
+                      child: ListView(
+                        padding: const EdgeInsets.all(20),
+                        children: fallbackWidgets,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const AccountDeletionButton(),
+              ],
+            ),
     );
   }
+
+  /// Tela em código: usada enquanto o layout não existir no banco.
+  List<Widget> _fixedBody(dynamic auth) => [
+    Text(
+      auth.user?.name ?? 'Motorista',
+      style: Theme.of(context).textTheme.headlineSmall,
+    ),
+    const SizedBox(height: 8),
+    Text(auth.user?.phone ?? auth.user?.email ?? ''),
+    const SizedBox(height: 24),
+    const Text('Seu veículo determina quais viagens você recebe.'),
+    const SizedBox(height: 16),
+    DropdownButtonFormField<String>(
+      initialValue: _vehicle,
+      decoration: const InputDecoration(labelText: 'Tipo de veículo'),
+      items: const [
+        DropdownMenuItem(value: 'carro', child: Text('Carro')),
+        DropdownMenuItem(value: 'moto', child: Text('Moto')),
+      ],
+      onChanged: _saving ? null : (value) => setState(() => _vehicle = value),
+      validator: (v) => v == null ? 'Selecione carro ou moto' : null,
+    ),
+    const SizedBox(height: 16),
+    TextFormField(
+      controller: _model,
+      maxLength: 80,
+      decoration: const InputDecoration(labelText: 'Modelo do veículo'),
+      validator: (v) => (v?.trim().length ?? 0) < 2 ? 'Informe o modelo' : null,
+    ),
+    const SizedBox(height: 8),
+    TextFormField(
+      controller: _color,
+      maxLength: 40,
+      decoration: const InputDecoration(labelText: 'Cor'),
+      validator: (v) => (v?.trim().length ?? 0) < 2 ? 'Informe a cor' : null,
+    ),
+    const SizedBox(height: 8),
+    TextFormField(
+      controller: _plate,
+      maxLength: 10,
+      textCapitalization: TextCapitalization.characters,
+      decoration: const InputDecoration(labelText: 'Placa'),
+      validator: (v) =>
+          RegExp(r'^[A-Za-z0-9-]{4,10}$').hasMatch(v?.trim() ?? '')
+          ? null
+          : 'Informe uma placa válida',
+    ),
+    const SizedBox(height: 8),
+    TextFormField(
+      controller: _radius,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: const InputDecoration(labelText: 'Raio de atendimento (km)'),
+      validator: (v) {
+        final n = double.tryParse((v ?? '').replaceAll(',', '.'));
+        return n == null || !n.isFinite || n < 1 || n > 500
+            ? 'Informe um raio entre 1 e 500 km'
+            : null;
+      },
+    ),
+    const SizedBox(height: 16),
+    TextFormField(
+      controller: _bio,
+      maxLength: 500,
+      maxLines: 3,
+      decoration: const InputDecoration(labelText: 'Sobre você'),
+    ),
+    const SizedBox(height: 16),
+    FilledButton(
+      onPressed: _saving ? null : _save,
+      child: Text(_saving ? 'Salvando…' : 'Salvar perfil e veículo'),
+    ),
+    const SizedBox(height: 24),
+    const AccountDeletionButton(),
+  ];
 }

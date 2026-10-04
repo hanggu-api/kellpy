@@ -9,6 +9,7 @@ import '../../providers/auth_provider.dart';
 import '../../providers/location_provider.dart';
 import '../../services/pharmacy_service.dart';
 import '../../theme/brand_theme.dart';
+import '../../widgets/screen_layout_body.dart';
 
 /// Tela "Remédios / Farmácias": busca o remédio, clica e vê as
 /// farmácias de Imperatriz ordenadas por distância (haversine no backend).
@@ -29,6 +30,7 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
   List<Pharmacy> _nearby = const [];
   Medicine? _selected;
   bool _loading = false;
+  String _screenTitle = 'Farmácias';
   double? _lat;
   double? _lng;
 
@@ -102,65 +104,97 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
     return Scaffold(
       backgroundColor: BrandColors.background,
       appBar: AppBar(
-        title: const Text('Farmácias'),
+        title: Text(_screenTitle),
         backgroundColor: BrandColors.surface,
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-        children: [
-          TextField(
-            controller: _searchCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Buscar remédio',
-              hintText: 'Ex: dipirona, paracetamol...',
-              prefixIcon: Icon(Icons.medication_rounded),
-            ),
-            onChanged: _search,
-          ),
-          if (_medicines.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Card(
-              child: Column(
-                children: [
-                  for (final m in _medicines)
-                    ListTile(
-                      leading: const Icon(Icons.medication_outlined),
-                      title: Text(m.name),
-                      subtitle: Text(m.category),
-                      onTap: () => _selectMedicine(m),
-                    ),
-                ],
+      body: ScreenLayoutBody(
+        screenKey: 'client_pharmacies',
+        tokenProvider: () => context.read<AuthProvider>().token,
+        renderScreenTitle: false,
+        onLayoutLoaded: (layout) {
+          final title = layout.screenTitle;
+          if (mounted && title != null && title != _screenTitle) {
+            setState(() => _screenTitle = title);
+          }
+        },
+        controllers: {'query': _searchCtrl},
+        actions: {
+          'pharmacy.search_medicine': (values) =>
+              _search(values['query']?.toString() ?? _searchCtrl.text),
+          'pharmacy.select_medicine': (values) async {
+            final id = values['medicineId']?.toString();
+            final medicine = _medicines
+                .where((item) => item.id == id)
+                .firstOrNull;
+            if (medicine != null) await _selectMedicine(medicine);
+          },
+          'pharmacy.order_whatsapp': (values) async {
+            final id = values['pharmacyId']?.toString();
+            final pharmacy = [
+              ..._nearby,
+              ..._offers.map((offer) => offer.pharmacy),
+            ].where((item) => item.id == id).firstOrNull;
+            if (pharmacy != null) await _orderOnWhatsApp(pharmacy);
+          },
+          'navigation.client.home': (_) async => context.go('/client/home'),
+        },
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+          children: [
+            TextField(
+              controller: _searchCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Buscar remédio',
+                hintText: 'Ex: dipirona, paracetamol...',
+                prefixIcon: Icon(Icons.medication_rounded),
               ),
+              onChanged: _search,
             ),
-          ],
-          const SizedBox(height: 12),
-          if (_loading) const Center(child: CircularProgressIndicator()),
-          if (!_loading && _selected != null) ...[
-            Text(
-              '${_selected!.name} — por distância',
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w900,
-                color: BrandColors.ink,
+            if (_medicines.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Card(
+                child: Column(
+                  children: [
+                    for (final m in _medicines)
+                      ListTile(
+                        leading: const Icon(Icons.medication_outlined),
+                        title: Text(m.name),
+                        subtitle: Text(m.category),
+                        onTap: () => _selectMedicine(m),
+                      ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-            for (final offer in _offers)
-              _pharmacyCard(offer.pharmacy, trailing: offer.priceLabel),
-          ],
-          if (!_loading && _selected == null) ...[
-            const Text(
-              'Farmácias próximas',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w900,
-                color: BrandColors.ink,
+            ],
+            const SizedBox(height: 12),
+            if (_loading) const Center(child: CircularProgressIndicator()),
+            if (!_loading && _selected != null) ...[
+              Text(
+                '${_selected!.name} — por distância',
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                  color: BrandColors.ink,
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-            for (final p in _nearby) _pharmacyCard(p),
+              const SizedBox(height: 8),
+              for (final offer in _offers)
+                _pharmacyCard(offer.pharmacy, trailing: offer.priceLabel),
+            ],
+            if (!_loading && _selected == null) ...[
+              const Text(
+                'Farmácias próximas',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                  color: BrandColors.ink,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final p in _nearby) _pharmacyCard(p),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -283,8 +317,8 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
                         ? null
                         : () => _orderOnWhatsApp(p),
                     style: IconButton.styleFrom(
-                      foregroundColor: const Color(0xFF128C7E),
-                      disabledForegroundColor: const Color(0xFF128C7E),
+                      foregroundColor: BrandColors.ink,
+                      disabledForegroundColor: BrandColors.muted,
                       minimumSize: const Size(48, 48),
                     ),
                     icon: const FaIcon(FontAwesomeIcons.whatsapp, size: 26),

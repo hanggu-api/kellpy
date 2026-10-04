@@ -4,9 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:velodireto/services/maps_service.dart';
-import 'package:velodireto/services/search_cache_service.dart';
-import 'package:velodireto/widgets/address_autocomplete_field.dart';
+import 'package:flowai/services/maps_service.dart';
+import 'package:flowai/services/search_cache_service.dart';
+import 'package:flowai/widgets/address_autocomplete_field.dart';
 
 const address = 'Avenida Bernardo Sayão, 245, Centro, Imperatriz';
 final fixture = <String, dynamic>{

@@ -4,7 +4,13 @@ import {
   GetCredentialsForIdentityCommand,
   GetOpenIdTokenForDeveloperIdentityCommand,
 } from '@aws-sdk/client-cognito-identity';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+  S3ServiceException,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomUUID } from 'crypto';
 
@@ -96,5 +102,45 @@ export async function createUploadUrl(input: {
     ContentLength: input.sizeBytes,
     ServerSideEncryption: 'AES256',
   });
-  return { key, uploadUrl: await getSignedUrl(s3, command, { expiresIn: 600 }) };
+  return {
+    key,
+    uploadUrl: await getSignedUrl(s3, command, {
+      expiresIn: 600,
+      signableHeaders: new Set(['content-type']),
+    }),
+  };
+}
+
+export async function verifyVerificationAsset(input: {
+  s3Key: string;
+  contentType: string;
+  sizeBytes: number;
+}): Promise<boolean> {
+  if (!s3 || !bucket) throw new Error('S3 de verificacao nao configurado');
+  try {
+    const object = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: input.s3Key }));
+    return object.ContentLength === input.sizeBytes && object.ContentType === input.contentType;
+  } catch (error) {
+    if (error instanceof S3ServiceException && error.$metadata.httpStatusCode === 404) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+export async function createVerificationAssetDownloadUrl(input: {
+  s3Key: string;
+  contentType: string;
+}): Promise<string> {
+  if (!s3 || !bucket) throw new Error('S3 de verificacao nao configurado');
+  return getSignedUrl(
+    s3,
+    new GetObjectCommand({
+      Bucket: bucket,
+      Key: input.s3Key,
+      ResponseContentType: input.contentType,
+      ResponseContentDisposition: 'inline',
+    }),
+    { expiresIn: 60 },
+  );
 }

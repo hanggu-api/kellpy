@@ -28,7 +28,7 @@ class MapboxWebFallback extends StatelessWidget {
     this.initialZoom = 14,
     this.markers = const [],
     this.routePoints = const [],
-    this.routeColor = const Color(0xFF8F00FF),
+    this.routeColor = Colors.white,
     this.onTap,
     this.myLocationEnabled = false,
     this.myLocation,
@@ -43,9 +43,9 @@ class MapboxWebFallback extends StatelessWidget {
   }
 
   String get _tileUrl {
-    // mapboxStyle = 'mapbox://styles/mapbox/streets-v12' -> id 'mapbox/streets-v12'
+    // mapboxStyle = 'mapbox://styles/mapbox/light-v11' -> id 'mapbox/light-v11'
     var styleId = ApiConfig.mapboxStyle.replaceFirst('mapbox://styles/', '');
-    if (styleId.isEmpty) styleId = 'mapbox/streets-v12';
+    if (styleId.isEmpty) styleId = 'mapbox/light-v11';
     final token = ApiConfig.mapboxPublicToken;
     return 'https://api.mapbox.com/styles/v1/$styleId'
         '/tiles/256/{z}/{x}/{y}@2x?access_token=$token';
@@ -72,7 +72,7 @@ class MapboxWebFallback extends StatelessWidget {
           )
         else
           const ColoredBox(
-            color: Color(0xFFEDE7F6),
+            color: Colors.white,
             child: Center(child: Text('Configure MAPBOX_PUBLIC_TOKEN')),
           ),
         if (routePoints.length >= 2)
@@ -82,7 +82,7 @@ class MapboxWebFallback extends StatelessWidget {
                 points: routePoints.map(_ll).toList(),
                 color: routeColor,
                 strokeWidth: 5,
-                borderColor: Colors.white.withValues(alpha: 0.4),
+                borderColor: const Color(0xCC202124),
                 borderStrokeWidth: 2,
               ),
             ],
@@ -104,13 +104,11 @@ class MapboxWebFallback extends StatelessWidget {
         MarkerLayer(
           markers: [
             if (myLocationEnabled && myLocation != null)
-              _dot(point: _ll(myLocation!), color: const Color(0xFF8F00FF)),
+              _dot(point: _ll(myLocation!), color: Colors.white),
             for (final m in markers)
               _dot(
                 point: _ll(m.position),
-                color: m.isDestination
-                    ? Colors.red
-                    : const Color(0xFF8F00FF),
+                color: m.isDestination ? Colors.red : Colors.white,
               ),
           ],
         ),
@@ -125,18 +123,16 @@ class MapboxWebFallback extends StatelessWidget {
   }
 
   Marker _dot({required LatLng point, required Color color}) => Marker(
-        point: point,
-        width: 28,
-        height: 28,
-        child: Container(
-          decoration: BoxDecoration(
-            color: color,
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white, width: 3),
-            boxShadow: const [
-              BoxShadow(color: Colors.black26, blurRadius: 4),
-            ],
-          ),
-        ),
-      );
+    point: point,
+    width: 28,
+    height: 28,
+    child: Container(
+      decoration: BoxDecoration(
+        color: color,
+        shape: BoxShape.circle,
+        border: Border.all(color: const Color(0xFF202124), width: 2),
+        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
+      ),
+    ),
+  );
 }

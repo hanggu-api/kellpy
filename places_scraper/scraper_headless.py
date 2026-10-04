@@ -21,6 +21,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from storage import create_store, describe_store, normalize_storage  # noqa: E402
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s"
@@ -110,8 +113,49 @@ GOOGLE_PLACE_TYPES = [
     "tourist_attraction", "national_park", "state_park",
     "natural_feature", "volcano", "cave", "waterfall",
     "lake", "river", "ocean", "island", "mountain",
-    "valley", "forest", "desert", "glacier", "wetland"
+    "valley", "forest", "desert", "glacier", "wetland",
+    # Tipos oficiais aceitos por searchNearby (Table 1/2). Sem estes, o
+    # filtro de includedTypes descartaria a categoria em silencio.
+    "ice_cream_shop", "food_court", "deli", "confectionery", "tea_house",
+    "juice_bar", "brunch_restaurant", "steak_house", "sushi_restaurant",
+    "pizza_restaurant", "seafood_restaurant", "brazilian_restaurant",
+    "buffet_restaurant", "hamburger_restaurant", "fast_food_restaurant",
+    "chinese_restaurant", "japanese_restaurant", "italian_restaurant",
+    "mexican_restaurant", "middle_eastern_restaurant", "vegan_restaurant",
+    "vegetarian_restaurant", "bar_and_grill", "night_club", "wine_bar", "pub",
+    "grocery", "food_court_store", "mobile_phone_store", "computer_store",
+    "appliance_store", "shoe_store", "bag_shop", "watch_store", "newsstand",
+    "stationery_store", "motorcycle_dealer", "sports_store", "wine_shop",
+    "tobacco_shop", "beauty_supply_store", "cosmetics_store", "discount_store",
+    "auto_parts_store", "tire_shop", "auto_club", "oil_change_station",
+    "transmission_shop", "tire_battery_shop", "driving_school",
+    "motorcycle_repair", "motorcycle_shop",
+    "nail_salon", "massage", "tattoo_parlor", "barber_shop", "day_spa",
+    "sauna", "cosmetology_school",
+    "physiotherapist", "optometrist", "laboratory", "medical_clinic",
+    "psychologist",
+    "carpenter", "flooring_store", "paint_store", "lumber_store",
+    "garden_center", "landscaping_service", "laundromat",
+    "house_cleaning_service", "solar_studio", "window_manufacturer",
+    "aluminum_fabricator",
+    "performing_arts_theater", "event_venue", "conference_center",
+    "arts_center", "sports_complex", "credit_union", "hospital_emergency",
+    "electric_utility", "water_utility", "waste_management",
+    "telecommunications",
 ]
+
+# Tipos agregadores: Near-by devolve qualquer coisa sem includedType, o que
+# polui o catalogo. Ficam fora da varredura em grade.
+EXCLUDED_NOISE_TYPES = {"point_of_interest", "establishment", "food"}
+
+
+def _unsupported_from(message: str) -> set:
+    """'Unsupported types: a, b, c' -> {'a','b','c'}. Vazio se nao for esse erro."""
+    marker = "Unsupported types:"
+    if marker not in message:
+        return set()
+    tail = message.split(marker, 1)[1]
+    return {t.strip().strip('".') for t in tail.split(",") if t.strip().strip('".')}
 
 
 class GooglePlacesClient:
@@ -164,7 +208,12 @@ class GooglePlacesClient:
         included_types: Optional[List[str]] = None,
         max_results: int = 20,
         page_token: Optional[str] = None
-    ) -> Tuple[List[PlaceResult], Optional[str]]:
+    ) -> Tuple[List[PlaceResult], Optional[str], set]:
+        """Retorna (lugares, nextPageToken, tipos_rejeitados).
+
+        O terceiro valor alimenta o 'learning' do scrape_bulk: um 400 invalida o
+        lote inteiro, entao o chamador precisa saber quais tipos tirar.
+        """
         url = f"{self.base_url}/places:searchNearby"
         headers = {
             "Content-Type": "application/json",
@@ -192,19 +241,31 @@ class GooglePlacesClient:
             self._debit(self.sku)  # trava de orcamento ANTES de gastar
             resp = self.session.post(url, json=payload, headers=headers, timeout=30)
             if resp.status_code != 200:
-                logger.error(f"Erro {resp.status_code}: {resp.text[:500]}")
-                return [], None
+                if resp.status_code == 400:
+                    try:
+                        msg = resp.json()["error"]["message"]
+                    except (ValueError, KeyError, TypeError):
+                        msg = resp.text
+                    bad = _unsupported_from(msg)
+                    if bad:
+                        logger.error("Tipos recusados pelo Google (%d): %s",
+                                     len(bad), " ".join(sorted(bad)))
+                    else:
+                        logger.error("Erro 400: %s", resp.text[:500])
+                else:
+                    logger.error(f"Erro {resp.status_code}: {resp.text[:500]}")
+                return [], None, set()
             resp.raise_for_status()
             data = resp.json()
             places = data.get("places", [])
             next_token = data.get("nextPageToken")
-            return [self._parse_place(p) for p in places], next_token
+            return [self._parse_place(p) for p in places], next_token, set()
         except requests.HTTPError as e:
             logger.error(f"HTTP Error: {e.response.status_code} - {e.response.text[:500]}")
-            return [], None
+            return [], None, set()
         except requests.RequestException as e:
             logger.error(f"Request Error: {type(e).__name__}: {e}")
-            return [], None
+            return [], None, set()
 
     def _parse_place(self, data: Dict) -> PlaceResult:
         location = data.get("location", {})
@@ -222,6 +283,56 @@ class GooglePlacesClient:
             rating=data.get("rating"),
             user_ratings_total=data.get("userRatingCount"),
         )
+
+
+class MapboxClient:
+    """Busca complementar no Mapbox Geocoding; nao substitui o Google."""
+    def __init__(self, token: str):
+        self.token = token
+
+    def search(self, query: str, lat: float, lng: float, category: str) -> List[PlaceResult]:
+        if not self.token:
+            return []
+        try:
+            response = requests.get(
+                f"https://api.mapbox.com/geocoding/v5/mapbox.places/{requests.utils.quote(query)}.json",
+                params={"access_token": self.token, "limit": 10, "language": "pt", "proximity": f"{lng},{lat}"},
+                timeout=15,
+            )
+            if response.status_code != 200:
+                return []
+            results = response.json().get("features", [])
+            return [PlaceResult(
+                place_id="", name=str(item.get("text") or item.get("place_name", "")),
+                address=str(item.get("place_name", "")),
+                lat=float(item["center"][1]), lng=float(item["center"][0]),
+                category=category or "place", source="mapbox",
+            ) for item in results if item.get("center") and len(item["center"]) == 2]
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return []
+
+
+class OpenStreetMapClient:
+    """Fonte gratuita complementar via Nominatim."""
+    def search(self, query: str, lat: float, lng: float, category: str) -> List[PlaceResult]:
+        try:
+            response = requests.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"format": "jsonv2", "q": query, "limit": 10, "addressdetails": 1},
+                headers={"User-Agent": "VeloDireto-Scraper/1.0 (contato@velodireto.app)"},
+                timeout=15,
+            )
+            if response.status_code != 200:
+                return []
+            results = response.json()
+            return [PlaceResult(
+                place_id="", name=str(item.get("display_name", "")).split(",")[0],
+                address=str(item.get("display_name", "")),
+                lat=float(item["lat"]), lng=float(item["lon"]),
+                category=category or str(item.get("type", "place")), source="openstreetmap",
+            ) for item in results if item.get("lat") and item.get("lon")]
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return []
 
 
 class CityBoundsResolver:
@@ -444,6 +555,7 @@ def scrape_city(
     budget=None,
     bounds_override=None,
     allow_pagination: bool = False,
+    storage: str = "",
 ) -> bool:
     from economy import BoundsCache, BudgetConfig, BudgetExceeded, BudgetGuard
     base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -520,13 +632,23 @@ def scrape_city(
     logger.info("Pre-flight OK: %d reqs estimadas, ~US$ %.3f | modo=%s",
                 reqs, usd, detail_mode)
 
-    # Conectar banco
-    db = DatabaseManager(db_url)
+    # Conectar destino (Cloudflare D1 remoto e/ou PostgreSQL local)
+    try:
+        db = create_store(storage, db_url, DatabaseManager)
+    except Exception as exc:
+        logger.error("Falha ao preparar o destino de gravacao: %s", exc)
+        return False
+    logger.info("Destino de gravacao: %s", describe_store(db))
     if not db.connect():
+        logger.error("Falha ao conectar no destino: %s", describe_store(db))
         return False
     db.ensure_schema()
 
     client = GooglePlacesClient(api_key, budget=budget, detail_mode=detail_mode)
+    sources = {item.strip().lower() for item in os.getenv("PLACES_SOURCES", "google,mapbox,osm").split(",") if item.strip()}
+    mapbox = MapboxClient(os.getenv("MAPBOX_ACCESS_TOKEN", "").strip()) if "mapbox" in sources else None
+    osm = OpenStreetMapClient() if "osm" in sources else None
+    logger.info("Fontes ativas: %s", ", ".join(sorted(sources)))
     city_context = f"{city}-{state}"
 
     # Determinar tipos
@@ -541,19 +663,17 @@ def scrape_city(
     stats = {"cells_done": 0, "total_cells": total_cells, "places_found": 0,
              "places_saved": 0, "duplicates": 0, "errors": 0, "api_errors": 0}
     seen_ids = set()
+    seen_spots = set()
     radius_m = cell_km * 1000 * 0.707
 
     for i, cell in enumerate(cells):
         logger.info(f"[{i+1}/{total_cells}] Célula {cell.cell_id} - Centro: {cell.center_lat:.6f}, {cell.center_lng:.6f}")
 
         try:
-            places, next_token = client.nearby_search(
-                lat=cell.center_lat,
-                lng=cell.center_lng,
-                radius=radius_m,
-                included_types=included,
-                max_results=max_per_cell
-            )
+            places, next_token, _ = client.nearby_search(
+                lat=cell.center_lat, lng=cell.center_lng, radius=radius_m,
+                included_types=included, max_results=max_per_cell,
+            ) if "google" in sources else ([], None, set())
         except BudgetExceeded as e:
             logger.error(str(e))
             break
@@ -561,9 +681,28 @@ def scrape_city(
             logger.info("  nextPageToken ignorado (paginacao desligada p/ economizar; "
                         "cada pagina = nova cobranca)")
 
-        fresh = [p for p in places if p.place_id not in seen_ids]
-        for p in fresh:
-            seen_ids.add(p.place_id)
+        query = f"{category if category != 'all' else 'place'} {city}, {state}, Brasil"
+        if mapbox:
+            places.extend(mapbox.search(query, cell.center_lat, cell.center_lng, category))
+        if osm:
+            places.extend(osm.search(query, cell.center_lat, cell.center_lng, category))
+
+        def dedup_key(place: PlaceResult):
+            normalized = " ".join(place.name.lower().strip().split())
+            return (normalized, round(place.lat, 3), round(place.lng, 3))
+
+        fresh = []
+        for place in places:
+            key = place.place_id or dedup_key(place)
+            if place.place_id and place.place_id in seen_ids:
+                continue
+            if not place.place_id and key in seen_spots:
+                continue
+            if place.place_id:
+                seen_ids.add(place.place_id)
+            else:
+                seen_spots.add(key)
+            fresh.append(place)
         stats["places_found"] += len(fresh)
         if len(places) != len(fresh):
             logger.info("  %d duplicados entre celulas ignorados (sem custo extra de banco)",
@@ -590,6 +729,12 @@ def scrape_city(
         time.sleep(delay)
 
     db.disconnect()
+
+    exact = getattr(db, "totals", None)
+    if exact:
+        stats["places_saved"] = exact.get("saved", 0)
+        stats["duplicates"] = exact.get("duplicates", 0)
+        stats["errors"] = exact.get("errors", 0)
 
     logger.info(f"=== CONCLUÍDO: {city}-{state} ===")
     logger.info(f"Células: {stats['cells_done']}/{stats['total_cells']}")
@@ -622,6 +767,10 @@ if __name__ == "__main__":
                         help="Seguir nextPageToken (cada pagina = nova cobranca)")
     parser.add_argument("--yes", action="store_true",
                         help="Pula confirmacao interativa do pre-flight")
+    parser.add_argument("--storage", default=None,
+                        choices=["cloudflare", "postgres", "both"],
+                        help="Destino: cloudflare=D1 remoto, postgres=local, "
+                             "both=os dois (padrao: PLACES_STORAGE do .env)")
     args = parser.parse_args()
 
     api_key = os.getenv("GOOGLE_PLACES_API_KEY")
@@ -630,7 +779,12 @@ if __name__ == "__main__":
     if not api_key:
         logger.error("GOOGLE_PLACES_API_KEY não configurado no .env")
         sys.exit(1)
-    if not db_url and not args.dry_run:
+    try:
+        storage = normalize_storage(args.storage)
+    except ValueError as exc:
+        logger.error(str(exc))
+        sys.exit(1)
+    if storage in ("postgres", "both") and not db_url and not args.dry_run:
         logger.error("DATABASE_URL não configurado no .env (ou use --dry-run)")
         sys.exit(1)
 
@@ -655,6 +809,7 @@ if __name__ == "__main__":
         dry_run=args.dry_run,
         bounds_override=bounds_override,
         allow_pagination=args.allow_pagination,
+        storage=storage,
     )
 
     sys.exit(0 if success else 1)

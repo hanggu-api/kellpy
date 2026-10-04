@@ -18,7 +18,9 @@ it('suggest e retrieve usam a mesma sessão e resolvem longitude/latitude', asyn
   expect(results.predictions[0].meta).toEqual({ sessionToken: session });
   expect(results.predictions[0].source).toBe('mapbox_searchbox');
   const detail = await searchBoxRetrieve(results.predictions[0].place_id, session);
-  expect(detail).toEqual({ lat: -5.53, lng: -47.47, address: 'Rua Teste, Imperatriz', provider: 'mapbox_searchbox' });
+  // O endereco ja sai no padrao do projeto: via + numero, bairro e CEP —
+  // cidade e estado sao omitidos por poluirem a leitura.
+  expect(detail).toEqual({ lat: -5.53, lng: -47.47, address: 'Rua Teste', provider: 'mapbox_searchbox' });
   const urls = request.mock.calls.map((call) => call[0] as URL);
   expect(urls[0].pathname).toBe('/search/searchbox/v1/suggest');
   expect(urls[1].pathname).toBe('/search/searchbox/v1/retrieve/test-id');

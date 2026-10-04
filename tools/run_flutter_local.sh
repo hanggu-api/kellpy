@@ -56,8 +56,19 @@ if [[ -z "$host_ip" ]]; then
   exit 1
 fi
 
-api_url="${API_BASE_URL:-http://${host_ip}:3001/api/v1}"
-ws_url="${WS_BASE_URL:-ws://${host_ip}:3001/ws}"
+# Respeita a porta definida em backend/.env (default 3001 no repositorio).
+# Sem isto o helper aponta para 3001 enquanto o backend sobe em outra porta.
+backend_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../backend" && pwd)"
+api_port="${PORT:-3001}"
+if [[ -f "${backend_dir}/.env" ]]; then
+  env_port="$(grep -E '^PORT=' "${backend_dir}/.env" | tail -n 1 | cut -d= -f2- | tr -d '[:space:]')"
+  if [[ -n "${env_port}" ]]; then
+    api_port="${env_port}"
+  fi
+fi
+
+api_url="${API_BASE_URL:-http://${host_ip}:${api_port}/api/v1}"
+ws_url="${WS_BASE_URL:-ws://${host_ip}:${api_port}/ws}"
 
 if [[ -z "${MAPBOX_PUBLIC_TOKEN:-}" ]]; then
   echo "ERRO: exporte MAPBOX_PUBLIC_TOKEN antes de iniciar o Flutter." >&2

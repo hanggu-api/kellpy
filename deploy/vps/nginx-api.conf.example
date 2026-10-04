@@ -1,7 +1,21 @@
-# Nova rota isolada para a API. Substitua o domínio e instale em sites-enabled.
+# API Flowai. Instalar como /etc/nginx/sites-available/flowai-api.
 server {
     listen 80;
-    server_name api.seu-dominio.com;
+    listen [::]:80;
+    server_name api-flowai.101service.com.br;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name api-flowai.101service.com.br;
+
+    ssl_certificate /etc/letsencrypt/live/api-flowai.101service.com.br/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api-flowai.101service.com.br/privkey.pem;
+    access_log /var/log/nginx/flowai-api.access.log;
+    error_log /var/log/nginx/flowai-api.error.log;
+    add_header X-Flowai-Route "flowai-node" always;
 
     location / {
         proxy_pass http://127.0.0.1:3011;
@@ -19,5 +33,7 @@ server {
         proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+        proxy_buffering off;
     }
 }

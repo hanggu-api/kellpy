@@ -82,9 +82,10 @@ Respostas incluem os headers `RateLimit-Limit`, `RateLimit-Remaining` e, ao exce
 
 | Método | Rota | Auth | Descrição |
 |--------|------|------|-----------|
-| POST | `/services` | CLIENT | Cria solicitação. Body: `{ title, category?, originAddress, originLat, originLng, destAddress, destLat, destLng, paymentMethod: PIX\|CARD\|CASH }` → tarifa-base calculada no servidor e despacho automático por até 5 min |
+| POST | `/services` | CLIENT | Cria solicitação. Body: `{ title, category?, originAddress, originLat, originLng, destAddress, destLat, destLng, paymentMethod: PIX\|CARD\|CASH }`; para `CARD`, também envia token, bandeira, tipo e `identificationNumber` (CPF com 11 dígitos) → tarifa-base calculada no servidor e despacho automático por até 5 min |
 | GET | `/services` | ✅ | Lista por papel: CLIENT vê as próprias, PROVIDER vê PENDING/OFFERED, ADMIN tudo |
 | GET | `/services/:id` | ✅ | Detalhe (participantes e ADMIN) |
+| POST | `/services/:id/locations` | CLIENT dono ou PROVIDER atribuído | Sincroniza lote de 1–100 pontos `{ points: [{ id, lat, lng, capturedAt }] }`; IDs repetidos são ignorados e pontos fora da janela de 30 dias são rejeitados |
 | POST | `/services/offers/:offerId/accept-provider` | PROVIDER | Motorista aceita oferta do radar (transação serializável, 1 corrida ativa por prestador) |
 | POST | `/services/offers/:offerId/decline` | PROVIDER | Motorista recusa a oferta privada do radar |
 | POST | `/services/:id/route-change` | CLIENT dono da corrida | Altera destino durante `IN_PROGRESS`; o servidor calcula a diferença a partir do GPS recente do motorista e a registra como adicional auditável. Body: `{ destAddress, destLat, destLng }` |
@@ -105,11 +106,15 @@ A política de quem pode mudar cada status (`canChangeServiceStatus`) e a taxa d
 
 Cada resposta de corrida contém `baseFare`, `routeDistanceM`, `routeDurationS`, `fareAdjustments[]` e `finalAmount`. A tarifa-base é imutável; apenas adicionais registrados pelo servidor compõem o total final.
 
+Os apps capturam posição a cada 15 segundos enquanto a tela da corrida está ativa. Amostras ficam em fila local quando a conexão falha, são reenviadas em lotes idempotentes e mantêm `capturedAt` para a interface distinguir posição recente de posição desatualizada. A API remove pontos com mais de 30 dias durante a sincronização.
+
 ## 5b. Payments (`/payments`)
 
 | Método | Rota | Auth | Descrição |
 |---|---|---|---|
-| POST | `/payments/checkout/:serviceId` | CLIENT dono da corrida | Cria uma Order Mercado Pago para Pix/cartão após `COMPLETED`; usa somente o `finalAmount` persistido. |
+| POST | `/payments/checkout/:serviceId` | CLIENT dono da corrida | Cria uma Order Mercado Pago para Pix/cartão após `COMPLETED`; usa somente o `finalAmount` persistido. Se criar uma Order de cartão, envia token e CPF do titular. |
+| GET | `/payments/cards` | CLIENT autenticado | Lista cartões salvos no Mercado Pago, retornando somente marca e últimos quatro dígitos. |
+| POST | `/payments/cards` | CLIENT autenticado | Salva um cartão previamente tokenizado pelos campos seguros do Mercado Pago. |
 | POST | `/payments/webhooks/mercadopago` | Mercado Pago + assinatura | Recebe atualizações do tópico `order`, consulta a Order na API Mercado Pago, valida `external_reference` e `total_amount`, e atualiza o estado de forma idempotente. |
 | POST | `/payments/pix/verify` | CLIENT dono da corrida | Consulta o estado persistido do pagamento. |
 
@@ -117,16 +122,18 @@ O pagamento em dinheiro continua em `POST /services/:id/payment`, exclusivamente
 
 ### Integração recomendada
 
-O projeto usa **Checkout API via Orders**. Para Pix, o backend cria uma Order após a corrida ser concluída e retorna QR Code, Pix Copia e Cola e `ticketUrl`. Para cartão, o aplicativo deve tokenizar o cartão com a `MERCADO_PAGO_PUBLIC_KEY` e enviar apenas o token, a bandeira e as parcelas; dados brutos de cartão nunca passam pelo backend. O Access Token fica somente no backend. O webhook deve ser uma URL HTTPS pública configurada para o tópico `order` e protegida por `MERCADO_PAGO_WEBHOOK_SECRET`; o backend rejeita chamadas sem assinatura válida, consulta a Order diretamente no Mercado Pago e nunca confia no valor enviado pelo cliente.
+O projeto usa **Checkout API via Orders**. Cada Order inclui a corrida como item de serviço, com rota, valor e ID para conciliação; o pagador inclui nome e, em pagamentos com cartão, CPF. O CPF é transmitido ao Mercado Pago durante a autorização/checkout, mas não é salvo no banco nem nos logs da aplicação. Para Pix, o backend cria uma Order após a corrida ser concluída e retorna QR Code, Pix Copia e Cola e `ticketUrl`. Para cartão, o aplicativo deve tokenizar o cartão com a `MERCADO_PAGO_PUBLIC_KEY`; dados brutos do cartão nunca passam pelo backend. O Access Token fica somente no backend. O webhook deve ser uma URL HTTPS pública configurada para o tópico `order` e protegida por `MERCADO_PAGO_WEBHOOK_SECRET`; o backend rejeita chamadas sem assinatura válida, consulta a Order diretamente no Mercado Pago e nunca confia no valor enviado pelo cliente.
 
 Para configurar:
 
-1. Crie uma aplicação no painel do Mercado Pago e gere `MERCADO_PAGO_ACCESS_TOKEN` e `MERCADO_PAGO_PUBLIC_KEY` de teste.
-2. Publique `POST /api/v1/payments/webhooks/mercadopago` e registre a URL em `MERCADO_PAGO_WEBHOOK_URL`.
+1. Crie uma aplicação no painel do Mercado Pago e gere `MERCADO_PAGO_ACCESS_TOKEN` e `MERCADO_PAGO_PUBLIC_KEY` de teste. Configure o access token como segredo do Worker e a chave pública como variável `MERCADO_PAGO_PUBLIC_KEY`; o endpoint `GET /api/v1/payments/public-config` entrega somente essa chave ao checkout web.
+2. No Mercado Pago, registre a URL de produção da API: `https://api-flowai.101service.com.br/api/v1/payments/webhooks/mercadopago`.
 3. Copie o segredo de assinatura do webhook para `MERCADO_PAGO_WEBHOOK_SECRET`.
 4. Aplique a migration Prisma antes de iniciar o backend: `cd backend && npx prisma migrate deploy`.
 
-O Flutter envia `POST /payments/checkout/:serviceId` com o JWT do cliente. Para Pix, exibe os dados Pix devolvidos pela API; para cartão, inclui apenas o token gerado pelo SDK. Não coloque Access Token, segredo ou valor final no aplicativo.
+O Flutter envia `POST /payments/checkout/:serviceId` com o JWT do cliente. Para Pix, exibe os dados Pix devolvidos pela API; para uma nova cobrança de cartão, envia o token e o CPF digitado no formulário. Não coloque Access Token, segredo ou valor final no aplicativo.
+
+No app Flutter, ao selecionar cartão, consulte `GET /payments/cards`; se a lista estiver vazia, abra o cadastro com campos iframe do SDK Mercado Pago. Envie apenas o token resultante a `POST /payments/cards`. O backend mantém somente o vínculo do usuário com o customer do Mercado Pago; PAN e CVV não são armazenados pela aplicação.
 
 ---
 

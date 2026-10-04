@@ -1,6 +1,6 @@
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:go_router/go_router.dart';
 import '../utils/app_logger.dart';
 
@@ -14,12 +14,17 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
 class PushService {
   static const String _tag = 'PushService';
+  static const String _channelId = 'rides';
+  static const String _channelName = 'Corridas';
   static bool _initialized = false;
   static GoRouter? _router;
+  static final FlutterLocalNotificationsPlugin _localNotifications =
+      FlutterLocalNotificationsPlugin();
 
   /// Retorna o token FCM atual (ou null). Usado pelo AuthProvider para
   /// reenviar o token apos login/registro sem duplicar logica de permissao.
   static Future<String?> getTokenForSync() async {
+    if (kIsWeb) return null;
     try {
       return await FirebaseMessaging.instance.getToken();
     } catch (e) {
@@ -35,6 +40,7 @@ class PushService {
     if (_initialized) return;
     _initialized = true;
     _router = router;
+    await _initLocalNotifications();
     final messaging = FirebaseMessaging.instance;
     try {
       await messaging.setForegroundNotificationPresentationOptions(
@@ -84,7 +90,7 @@ class PushService {
     });
     FirebaseMessaging.onMessage.listen((message) {
       AppLogger.info(_tag, 'Push foreground: ${message.notification?.title}');
-      _showForegroundSnack(message);
+      _showSystemNotification(message);
     });
     FirebaseMessaging.onMessageOpenedApp.listen(_handleTap);
     try {
@@ -103,45 +109,80 @@ class PushService {
     }
   }
 
-  static void _showForegroundSnack(RemoteMessage message) {
-    final ctx = _router?.routerDelegate.navigatorKey.currentContext;
-    if (ctx == null) return;
+  static Future<void> _initLocalNotifications() async {
+    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const settings = InitializationSettings(android: android);
+    await _localNotifications.initialize(
+      settings,
+      onDidReceiveNotificationResponse: (response) {
+        final serviceId = response.payload;
+        if (serviceId == null || serviceId.isEmpty) return;
+        _handleTapData({'serviceId': serviceId});
+      },
+    );
+    final androidPlugin = _localNotifications
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    await androidPlugin?.createNotificationChannel(
+      const AndroidNotificationChannel(
+        _channelId,
+        _channelName,
+        description: 'Alertas de corridas e atualizações do serviço',
+        importance: Importance.max,
+        playSound: true,
+      ),
+    );
+    await androidPlugin?.requestNotificationsPermission();
+  }
+
+  static Future<void> _showSystemNotification(RemoteMessage message) async {
     final title = message.notification?.title ?? 'Nova atualizacao';
     final body = message.notification?.body ?? '';
     try {
-      ScaffoldMessenger.of(ctx).showSnackBar(
-        SnackBar(
-          content: Text('$title${body.isNotEmpty ? "\n$body" : ""}'),
-          duration: const Duration(seconds: 5),
-          action: message.data['serviceId'] != null
-              ? SnackBarAction(label: 'Ver', onPressed: () => _handleTap(message))
-              : null,
+      await _localNotifications.show(
+        message.hashCode,
+        title,
+        body,
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _channelId,
+            _channelName,
+            channelDescription: 'Alertas de corridas e atualizações do serviço',
+            importance: Importance.max,
+            priority: Priority.high,
+            playSound: true,
+            icon: '@mipmap/ic_launcher',
+          ),
         ),
+        payload: message.data['serviceId']?.toString(),
       );
     } catch (e) {
-      debugPrint('Push foreground (sem scaffold): $title — $e');
+      AppLogger.warn(_tag, 'Falha ao mostrar notificacao do sistema: $e');
     }
   }
 
   static void _handleTap(RemoteMessage message) {
+    _handleTapData(message.data);
+  }
+
+  static void _handleTapData(Map<String, dynamic> data) {
     final router = _router;
-    final serviceId = message.data['serviceId']?.toString();
+    final serviceId = data['serviceId']?.toString();
     if (router == null || serviceId == null || serviceId.isEmpty) {
       AppLogger.warn(_tag, 'Tap push sem serviceId — ignorado');
       return;
     }
     AppLogger.info(_tag, 'Tap push vai para corrida $serviceId');
     try {
-        final type = message.data['type']?.toString() ?? '';
-        final providerNotification = type == 'DISPATCH' ||
+      final type = data['type']?.toString() ?? '';
+      final providerNotification =
+          type == 'DISPATCH' ||
           type == 'OFFER_ACCEPTED' ||
           type == 'RIDE_CANCELLED_COMPENSATION';
-        router.go(providerNotification
-          ? '/provider/home'
-          : '/client/ride/$serviceId');
+      router.go(providerNotification ? '/provider/home' : '/client/home');
     } catch (e) {
       AppLogger.warn(_tag, 'Falha navegar tap push: $e');
     }
   }
 }
-

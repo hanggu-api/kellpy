@@ -1,0 +1,1 @@
+ALTER TABLE "ServiceOutboxEvent" ADD COLUMN "payload" JSONB;

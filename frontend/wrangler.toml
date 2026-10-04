@@ -1,0 +1,6 @@
+name = "velodireto-admin"
+pages_build_output_dir = "./dist"
+compatibility_date = "2026-09-27"
+
+[vars]
+API_ORIGIN = "https://api-flowai.101service.com.br"

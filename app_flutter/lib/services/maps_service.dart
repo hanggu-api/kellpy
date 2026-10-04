@@ -8,7 +8,6 @@ import '../utils/app_logger.dart';
 import 'fare_calculator.dart';
 import 'package:uuid/uuid.dart';
 
-
 typedef TokenProvider = String? Function();
 
 /// Erro de autenticação ao buscar motoristas próximos: o token expirou ou
@@ -22,11 +21,11 @@ enum PlacePredictionKind { address, place, product, service }
 
 /// Ações disponíveis para cada resultado (construídas pelo backend).
 class PredictionActions {
-  final bool rideHere;       // Pode pedir corrida até aqui
-  final String? whatsapp;    // Link wa.me/<número>
-  final String? phone;       // Número para ligar
-  final String? orderUrl;    // Link de pedido online
-  final String? websiteUrl;  // Site do estabelecimento
+  final bool rideHere; // Pode pedir corrida até aqui
+  final String? whatsapp; // Link wa.me/<número>
+  final String? phone; // Número para ligar
+  final String? orderUrl; // Link de pedido online
+  final String? websiteUrl; // Site do estabelecimento
 
   const PredictionActions({
     this.rideHere = false,
@@ -47,7 +46,11 @@ class PredictionActions {
   }
 
   bool get hasAnyAction =>
-      rideHere || whatsapp != null || phone != null || orderUrl != null || websiteUrl != null;
+      rideHere ||
+      whatsapp != null ||
+      phone != null ||
+      orderUrl != null ||
+      websiteUrl != null;
 }
 
 /// Modelos simples para os resultados do Google Maps Platform.
@@ -90,10 +93,10 @@ class PlacePrediction {
         : null;
     final rawKind = metaMap?['kind'] as String? ?? 'address';
     final kind = switch (rawKind) {
-      'place'   => PlacePredictionKind.place,
+      'place' => PlacePredictionKind.place,
       'product' => PlacePredictionKind.product,
       'service' => PlacePredictionKind.service,
-      _         => PlacePredictionKind.address,
+      _ => PlacePredictionKind.address,
     };
     return PlacePrediction(
       placeId: json['place_id'] as String,
@@ -108,7 +111,8 @@ class PlacePrediction {
       openNow: metaMap?['openNow'] as bool?,
       actions: json['actions'] is Map
           ? PredictionActions.fromJson(
-              Map<String, dynamic>.from(json['actions'] as Map))
+              Map<String, dynamic>.from(json['actions'] as Map),
+            )
           : const PredictionActions(),
       meta: metaMap,
     );
@@ -118,9 +122,14 @@ class PlacePrediction {
   PlaceLocation? get location {
     final lat = meta?['lat'];
     final lng = meta?['lng'];
-    if (lat is! num || lng is! num ||
-        !lat.isFinite || !lng.isFinite ||
-        lat.abs() > 90 || lng.abs() > 180) return null;
+    if (lat is! num ||
+        lng is! num ||
+        !lat.isFinite ||
+        !lng.isFinite ||
+        lat.abs() > 90 ||
+        lng.abs() > 180) {
+      return null;
+    }
     return PlaceLocation(
       lat: lat.toDouble(),
       lng: lng.toDouble(),
@@ -149,7 +158,6 @@ class PlacePrediction {
   }
 
   String get distanceLabel {
-
     final meters = distanceMeters;
     if (meters == null) return '';
     if (meters < 1000) return '${meters}m';
@@ -190,7 +198,6 @@ class PlacePrediction {
     return parts.join('  •  ');
   }
 
-
   String fareLabel({required bool motorcycle}) {
     final km = (distanceMeters ?? 0) / 1000.0;
     // FareCalculator trabalha com graus geográficos. O código anterior
@@ -201,10 +208,7 @@ class PlacePrediction {
       origin: const PlaceLocation(lat: 0, lng: 0),
       destination: PlaceLocation(lat: destinationLat, lng: 0),
       category: motorcycle ? 'moto' : 'carro',
-      route: [
-        const MapPoint(0, 0),
-        MapPoint(destinationLat, 0),
-      ],
+      route: [const MapPoint(0, 0), MapPoint(destinationLat, 0)],
     );
     final prefix = distanceMeters == null ? 'a partir de ' : '';
     return '${prefix}R\$ ${estimate.price.toStringAsFixed(2).replaceAll('.', ',')}';
@@ -308,26 +312,42 @@ class PoiResult {
 
   String get emoji {
     switch (osmType) {
-      case 'restaurant': return '🍽️';
-      case 'fast_food': return '🍔';
-      case 'cafe': return '☕';
-      case 'bakery': return '🥖';
-      case 'pharmacy': return '💊';
-      case 'hospital': return '🏥';
+      case 'restaurant':
+        return '🍽️';
+      case 'fast_food':
+        return '🍔';
+      case 'cafe':
+        return '☕';
+      case 'bakery':
+        return '🥖';
+      case 'pharmacy':
+        return '💊';
+      case 'hospital':
+        return '🏥';
       case 'clinic':
-      case 'doctors': return '🩺';
-      case 'dentist': return '🦷';
+      case 'doctors':
+        return '🩺';
+      case 'dentist':
+        return '🦷';
       case 'clothes':
       case 'fashion':
-      case 'boutique': return '👗';
-      case 'shoes': return '👟';
-      case 'supermarket': return '🛒';
+      case 'boutique':
+        return '👗';
+      case 'shoes':
+        return '👟';
+      case 'supermarket':
+        return '🛒';
       case 'convenience':
-      case 'grocery': return '🛍️';
-      case 'bank': return '🏦';
-      case 'atm': return '💳';
-      case 'fuel': return '⛽';
-      default: return '📍';
+      case 'grocery':
+        return '🛍️';
+      case 'bank':
+        return '🏦';
+      case 'atm':
+        return '💳';
+      case 'fuel':
+        return '⛽';
+      default:
+        return '📍';
     }
   }
 }
@@ -355,13 +375,16 @@ class MapsService {
   String? _searchSession;
   DateTime? _sessionStarted;
   int _sessionRequests = 0;
+  DateTime? _nearbyUnavailableUntil;
+  bool _nearbyNetworkWarningLogged = false;
 
   /// Última resposta NLP do backend (salva para o widget consumir após searchPlaces).
   Map<String, dynamic>? _lastNlp;
   Map<String, dynamic>? get lastNlp => _lastNlp;
 
   String _sessionForSearch() {
-    if (_searchSession == null || _sessionRequests >= 49 ||
+    if (_searchSession == null ||
+        _sessionRequests >= 49 ||
         DateTime.now().difference(_sessionStarted!).inSeconds >= 170) {
       _searchSession = const Uuid().v4();
       _sessionStarted = DateTime.now();
@@ -387,6 +410,10 @@ class MapsService {
   }) async {
     final token = tokenProvider?.call();
     if (token == null || token.isEmpty) return [];
+    final unavailableUntil = _nearbyUnavailableUntil;
+    if (unavailableUntil != null && DateTime.now().isBefore(unavailableUntil)) {
+      return [];
+    }
     try {
       final response = await _client
           .get(
@@ -408,6 +435,8 @@ class MapsService {
         );
         return [];
       }
+      _nearbyUnavailableUntil = null;
+      _nearbyNetworkWarningLogged = false;
       final data = jsonDecode(response.body) as List;
       return data
           .map((item) => NearbyDriver.fromJson(item as Map<String, dynamic>))
@@ -415,7 +444,14 @@ class MapsService {
     } on NearbyDriversAuthError {
       rethrow;
     } catch (error) {
-      AppLogger.warn('MapsService', 'NearbyDrivers indisponível: $error');
+      _nearbyUnavailableUntil = DateTime.now().add(const Duration(seconds: 30));
+      if (!_nearbyNetworkWarningLogged) {
+        AppLogger.warn(
+          'MapsService',
+          'NearbyDrivers indisponível; nova tentativa em 30s: $error',
+        );
+        _nearbyNetworkWarningLogged = true;
+      }
       return [];
     }
   }
@@ -446,9 +482,15 @@ class MapsService {
   }
 
   /// Resolve a seleção com a sessão que produziu a sugestão.
-  Future<PlaceLocation?> getPlaceDetails(String placeId, {String? sessionToken}) async {
+  Future<PlaceLocation?> getPlaceDetails(
+    String placeId, {
+    String? sessionToken,
+  }) async {
     try {
-      return await _getPlaceDetailsOnBackend(placeId, sessionToken: sessionToken);
+      return await _getPlaceDetailsOnBackend(
+        placeId,
+        sessionToken: sessionToken,
+      );
     } finally {
       endSearchSession();
     }
@@ -492,7 +534,7 @@ class MapsService {
     }
   }
 
-    Future<List<PlacePrediction>> _searchPlacesOnBackend(
+  Future<List<PlacePrediction>> _searchPlacesOnBackend(
     String input, {
     String? language,
     String? region,
@@ -540,8 +582,10 @@ class MapsService {
       final providerLabel = isCatalog
           ? '💚 BANCO LOCAL (Custo Zero)'
           : provider == 'google'
-              ? '🌐 GOOGLE PLACES API'
-              : '🗺️ MAPBOX';
+          ? '🌐 GOOGLE PLACES API'
+          : provider == 'osm'
+          ? '🗺️ OPENSTREETMAP'
+          : '🗺️ MAPBOX';
 
       // Salva o NLP do backend para o widget exibir chip de intenção
       if (data['nlp'] is Map) {
@@ -550,7 +594,32 @@ class MapsService {
         _lastNlp = null;
       }
 
-      final predictions = (data['predictions'] as List? ?? [])
+      // Workers antigos retornam `suggestions`; versões novas retornam
+      // `predictions`. Aceitar ambos evita que o autocomplete fique vazio
+      // enquanto o worker publicado é atualizado.
+      final rawPredictions = data['predictions'] as List?;
+      final rawSuggestions = data['suggestions'] as List?;
+      final predictionsJson =
+          rawPredictions ??
+          (rawSuggestions ?? []).map((item) {
+            final suggestion = Map<String, dynamic>.from(item as Map);
+            return {
+              'place_id': 'osm:${suggestion['placeId']}',
+              'description': suggestion['description'] ?? '',
+              'structured_formatting': {
+                'main_text': suggestion['description'] ?? '',
+                'secondary_text': '',
+              },
+              'types': ['geocode'],
+              'source': 'mapbox',
+              'meta': {
+                'lat': suggestion['lat'],
+                'lng': suggestion['lng'],
+                'kind': 'address',
+              },
+            };
+          }).toList();
+      final predictions = predictionsJson
           .map((item) => PlacePrediction.fromJson(item as Map<String, dynamic>))
           .take(10)
           .toList();
@@ -576,17 +645,21 @@ class MapsService {
     }
   }
 
-  Future<PlaceLocation?> _getPlaceDetailsOnBackend(String placeId, {String? sessionToken}) async {
+  Future<PlaceLocation?> _getPlaceDetailsOnBackend(
+    String placeId, {
+    String? sessionToken,
+  }) async {
     final token = tokenProvider?.call();
-    if (token == null || token.isEmpty) return null;
+    if (token?.isEmpty ?? true) return null;
     try {
       final response = await _client.get(
-        Uri.parse(
-          '${ApiConfig.baseUrl}/geo/places/details',
-        ).replace(queryParameters: {
-          'placeId': placeId,
-          if (sessionToken != null) 'sessionToken': sessionToken,
-        }),
+        Uri.parse('${ApiConfig.baseUrl}/geo/places/details').replace(
+          queryParameters: {
+            'placeId': placeId,
+            if (sessionToken != null && sessionToken.isNotEmpty)
+              'sessionToken': sessionToken,
+          },
+        ),
         headers: {'Authorization': 'Bearer $token'},
       );
       if (response.statusCode != 200) return null;
@@ -611,8 +684,10 @@ class MapsService {
       endSearchSession();
       return prediction.location;
     }
-    return getPlaceDetails(prediction.placeId,
-        sessionToken: prediction.meta?['sessionToken'] as String?);
+    return getPlaceDetails(
+      prediction.placeId,
+      sessionToken: prediction.meta?['sessionToken'] as String?,
+    );
   }
 
   /// Converte coordenadas em endereço (Geocoding reverso).
@@ -669,11 +744,94 @@ class MapsService {
       }
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       final encoded = data['encoded'] as String?;
-      return encoded == null ? [] : decodePolyline(encoded);
+      final points = encoded != null
+          ? decodePolyline(encoded)
+          : (data['points'] as List? ?? const [])
+                .whereType<Map>()
+                .map(
+                  (point) => MapPoint(
+                    (point['lat'] as num).toDouble(),
+                    (point['lng'] as num).toDouble(),
+                  ),
+                )
+                .toList();
+      if (!_isPlausibleRoute(
+        points,
+        originLat: originLat,
+        originLng: originLng,
+        destLat: destLat,
+        destLng: destLng,
+      )) {
+        AppLogger.warn(
+          'MapsService',
+          'Discarded implausible directions geometry',
+        );
+        return [];
+      }
+      return points;
     } catch (_) {
       return [];
     }
   }
+
+  bool _isPlausibleRoute(
+    List<MapPoint> points, {
+    required double originLat,
+    required double originLng,
+    required double destLat,
+    required double destLng,
+  }) {
+    if (points.length < 2 ||
+        points.any(
+          (point) =>
+              !point.lat.isFinite ||
+              !point.lng.isFinite ||
+              point.lat.abs() > 90 ||
+              point.lng.abs() > 180,
+        )) {
+      return false;
+    }
+
+    const endpointSnapToleranceKm = 2.0;
+    final directDistanceKm = _distanceKm(
+      originLat,
+      originLng,
+      destLat,
+      destLng,
+    );
+    if (_distanceKm(originLat, originLng, points.first.lat, points.first.lng) >
+            endpointSnapToleranceKm ||
+        _distanceKm(destLat, destLng, points.last.lat, points.last.lng) >
+            endpointSnapToleranceKm) {
+      return false;
+    }
+
+    var routeDistanceKm = 0.0;
+    for (var index = 1; index < points.length; index++) {
+      routeDistanceKm += _distanceKm(
+        points[index - 1].lat,
+        points[index - 1].lng,
+        points[index].lat,
+        points[index].lng,
+      );
+    }
+    return routeDistanceKm <=
+        math.max(directDistanceKm * 8, directDistanceKm + 5);
+  }
+
+  double _distanceKm(double lat1, double lng1, double lat2, double lng2) {
+    const earthRadiusKm = 6371.0;
+    final dLat = _radians(lat2 - lat1);
+    final dLng = _radians(lng2 - lng1);
+    final a =
+        math.pow(math.sin(dLat / 2), 2) +
+        math.pow(math.sin(dLng / 2), 2) *
+            math.cos(_radians(lat1)) *
+            math.cos(_radians(lat2));
+    return 2 * earthRadiusKm * math.asin(math.sqrt(a));
+  }
+
+  double _radians(double degrees) => degrees * math.pi / 180;
 
   /// Decodifica polilinha (mesmo algoritmo Google/OSRM).
   static List<MapPoint> decodePolyline(String encoded) {

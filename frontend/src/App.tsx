@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
-import { getToken } from './api';
+import { getToken, getTokenRole } from './api';
 import Layout from './components/Layout';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
@@ -7,9 +7,23 @@ import Users from './pages/Users';
 import Providers from './pages/Providers';
 import Services from './pages/Services';
 import Audit from './pages/Audit';
+import Approvals from './pages/Approvals';
 import ClientHome from './pages/ClientHome';
 import ClientRide from './pages/ClientRide';
+import ClientPaymentMethod from './pages/ClientPaymentMethod';
 import ProviderHome from './pages/ProviderHome';
+import LayoutEditor from './pages/LayoutEditor';
+
+/**
+ * Hosts liberados a acessar o painel. O domínio antigo (admin.101service.com.br)
+ * é de outro projeto e não pode mais ser aceito aqui por engano.
+ */
+const ADMIN_HOSTS = ['velodireto.101service.com.br', 'velodireto-admin.pages.dev'];
+const LOCAL_HOSTS = ['localhost', '127.0.0.1'];
+
+function isAdminHost(hostname: string): boolean {
+  return LOCAL_HOSTS.includes(hostname) || ADMIN_HOSTS.includes(hostname);
+}
 
 function RequireAuth({ children, role }: { children: JSX.Element; role?: string }) {
   const token = getToken();
@@ -18,10 +32,17 @@ function RequireAuth({ children, role }: { children: JSX.Element; role?: string 
     return <Navigate to="/login" replace />;
   }
   if (role) {
-    // Validação básica por função - para validação completa, verificar no backend
-    console.log(`[Auth] Acesso exigindo função: ${role}`);
+    const tokenRole = getTokenRole();
+    if (tokenRole !== role) {
+      const destination = tokenRole === 'ADMIN'
+        ? '/dashboard'
+        : tokenRole === 'PROVIDER'
+          ? '/provider/home'
+          : '/client/home';
+      return <Navigate to={destination} replace />;
+    }
   }
-  if (role === 'ADMIN' && window.location.hostname !== 'admin.101service.com.br') {
+  if (role === 'ADMIN' && !isAdminHost(window.location.hostname)) {
     return <HostBlocked />;
   }
   return <Layout>{children}</Layout>;
@@ -31,7 +52,7 @@ function HostBlocked() {
   return (
     <main style={{ padding: 40, fontFamily: 'system-ui', textAlign: 'center' }}>
       <h1>Acesso indisponível</h1>
-      <p>O painel administrativo está disponível somente em admin.101service.com.br.</p>
+      <p>O painel administrativo está disponível somente em {ADMIN_HOSTS[0]}.</p>
     </main>
   );
 }
@@ -40,7 +61,7 @@ export default function App() {
   const path = window.location.pathname;
   const isAdminPath = path === '/admin' || path.startsWith('/admin/');
   if (isAdminPath) {
-    if (window.location.hostname === 'admin.101service.com.br') {
+    if (isAdminHost(window.location.hostname)) {
       window.history.replaceState({}, '', '/dashboard');
     } else {
       return <HostBlocked />;
@@ -58,10 +79,13 @@ export default function App() {
       <Route path="/providers" element={<RequireAuth role="ADMIN"><Providers /></RequireAuth>} />
       <Route path="/services" element={<RequireAuth role="ADMIN"><Services /></RequireAuth>} />
       <Route path="/audit" element={<RequireAuth role="ADMIN"><Audit /></RequireAuth>} />
+      <Route path="/approvals" element={<RequireAuth role="ADMIN"><Approvals /></RequireAuth>} />
+      <Route path="/layout" element={<RequireAuth role="ADMIN"><LayoutEditor /></RequireAuth>} />
 
       {/* Passageiro (Cliente) */}
       <Route path="/client/home" element={<RequireAuth role="CLIENT"><ClientHome /></RequireAuth>} />
-      <Route path="/client/ride/:id" element={<RequireAuth><ClientRide /></RequireAuth>} />
+      <Route path="/client/ride/:id" element={<RequireAuth role="CLIENT"><ClientRide /></RequireAuth>} />
+      <Route path="/client/ride/:id/payment" element={<RequireAuth role="CLIENT"><ClientPaymentMethod /></RequireAuth>} />
 
       {/* Motorista (Prestador) */}
       <Route path="/provider/home" element={<RequireAuth role="PROVIDER"><ProviderHome /></RequireAuth>} />

@@ -17,7 +17,7 @@ export interface SearchPrediction {
   structured_formatting: { main_text: string; secondary_text: string };
   distance_meters: number | null;
   types: string[];
-  source: 'catalog' | 'google' | 'mapbox';
+  source: 'catalog' | 'google' | 'mapbox' | 'osm';
   meta: {
     lat: number | null; lng: number | null;
     kind: SearchInterpretation['kind'];

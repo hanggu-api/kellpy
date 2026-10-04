@@ -1,0 +1,83 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
+
+const prismaMock = vi.hoisted(() => ({
+  verificationCase: {
+    findUnique: vi.fn(),
+    update: vi.fn(),
+  },
+}));
+
+const awsMock = vi.hoisted(() => ({
+  createLivenessSession: vi.fn(),
+  createUploadUrl: vi.fn(),
+  getLivenessResult: vi.fn(),
+  getTemporaryLivenessCredentials: vi.fn(),
+  verifyVerificationAsset: vi.fn(),
+  createVerificationAssetDownloadUrl: vi.fn(),
+  verificationConfigured: true,
+  livenessCredentialsConfigured: true,
+}));
+
+vi.mock('../lib/prisma', () => ({ prisma: prismaMock }));
+vi.mock('../lib/awsVerification', () => awsMock);
+vi.mock('../lib/auth', () => ({
+  requireAuth: (req: { auth?: { userId: string; role: string } }, _res: unknown, next: () => void) => {
+    req.auth = { userId: 'provider-user-1', role: 'PROVIDER' };
+    next();
+  },
+  requireRole: (...roles: string[]) =>
+    (req: { auth?: { role: string } }, res: { status: (code: number) => { json: (body: unknown) => void } }, next: () => void) => {
+      if (req.auth && roles.includes(req.auth.role)) next();
+      else res.status(403).json({ error: 'Acesso negado' });
+    },
+}));
+vi.mock('../lib/rateLimit', () => ({ userRateLimit: (_req: unknown, _res: unknown, next: () => void) => next() }));
+vi.mock('../lib/audit', () => ({ writeAuditLog: vi.fn(async () => undefined) }));
+
+import router from './verification';
+
+const requiredAssets = [
+  { type: 'ID_FRONT', s3Key: 'front', contentType: 'image/jpeg', sizeBytes: 100 },
+  { type: 'ID_BACK', s3Key: 'back', contentType: 'image/jpeg', sizeBytes: 100 },
+  { type: 'VEHICLE_PHOTO', s3Key: 'photo', contentType: 'image/jpeg', sizeBytes: 100 },
+  { type: 'VEHICLE_VIDEO', s3Key: 'video', contentType: 'video/mp4', sizeBytes: 100 },
+];
+
+async function withApi(run: (url: string) => Promise<void>) {
+  const app = express();
+  app.use(express.json());
+  app.use('/verification', router);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  try {
+    await run(`http://127.0.0.1:${(server.address() as AddressInfo).port}/verification`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+}
+
+afterEach(() => vi.clearAllMocks());
+
+describe('provider verification submission', () => {
+  it('does not submit until every S3 object matches its recorded metadata', async () => {
+    prismaMock.verificationCase.findUnique.mockResolvedValue({ id: 'case-1', assets: requiredAssets } as never);
+    prismaMock.verificationCase.update.mockResolvedValue({ id: 'case-1', status: 'IN_REVIEW' } as never);
+    awsMock.verifyVerificationAsset
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/provider/submit`, { method: 'POST' });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: 'Um ou mais arquivos estão ausentes ou não correspondem ao envio' });
+    });
+
+    expect(awsMock.verifyVerificationAsset).toHaveBeenCalledTimes(4);
+    expect(prismaMock.verificationCase.update).not.toHaveBeenCalled();
+  });
+});

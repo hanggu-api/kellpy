@@ -34,21 +34,30 @@ mapas, sem "Always", sem push nesta versão.
    `docs/PRIVACY_POLICY.md` — precisa de revisão legal antes de publicar.
 4. **E-mail de suporte/privacidade** operacional
    (ex.: `privacidade@velodireto.com.br`).
-5. **API de produção HTTPS + WSS** (ex.: `https://opus.101service.com.br/api/v1`
-   e `wss://opus.101service.com.br/ws`). O build de loja deve usar
-   `--dart-define=API_BASE_URL=... --dart-define=WS_BASE_URL=...`.
+5. **API de produção HTTPS + WSS**: o app de release usa
+   `https://api-flowai.101service.com.br/api/v1` e
+   `wss://api-flowai.101service.com.br/ws`.
 6. **Contas demo para os revisores** (obrigatório Apple): 1 passageiro + 1
    motorista, com credenciais e roteiro passo a passo. O app tem exclusão de
    conta acessível ao usuário (item obrigatório Apple 5.1.1 v).
 
 ## 3. Builds de loja (comandos)
 
+Builds de release sempre usam o Worker de produção, mesmo que variáveis ou
+`--dart-define` apontem para outro ambiente. Overrides são aceitos somente em
+debug para desenvolvimento local. O helper Web rejeita URLs diferentes das de
+produção:
+
+```bash
+./tools/build_flutter_web.sh
+```
+
 ```bash
 # Android — AAB de release assinado (usa android/key.properties, NÃO versionado)
 cd app_flutter
 flutter build appbundle --release \
-  --dart-define=API_BASE_URL=https://SEU_DOMINIO/api/v1 \
-  --dart-define=WS_BASE_URL=wss://SEU_DOMINIO/ws
+   --dart-define=API_BASE_URL=https://api-flowai.101service.com.br/api/v1 \
+   --dart-define=WS_BASE_URL=wss://api-flowai.101service.com.br/ws
 
 # Android — APK debug para teste interno
 flutter build apk --debug
@@ -56,8 +65,8 @@ flutter build apk --debug
 # iOS — requer macOS + Xcode (não é possível nesta máquina Linux)
 cd app_flutter
 flutter build ipa --release \
-  --dart-define=API_BASE_URL=https://SEU_DOMINIO/api/v1 \
-  --dart-define=WS_BASE_URL=wss://SEU_DOMINIO/ws
+   --dart-define=API_BASE_URL=https://api-flowai.101service.com.br/api/v1 \
+   --dart-define=WS_BASE_URL=wss://api-flowai.101service.com.br/ws
 ```
 
 A assinatura Android usa `android/key.properties` (modelo em

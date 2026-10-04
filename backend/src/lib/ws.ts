@@ -1,7 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import { Server, IncomingMessage } from 'http';
 import logger from './logger';
-import { verifyToken } from './auth';
+import { verifyTokenAsync } from './auth';
 import { prisma } from './prisma';
 
 export interface WsClient {
@@ -33,7 +33,7 @@ class LiveHub {
 
       let auth;
       try {
-        auth = verifyToken(token);
+        auth = await verifyTokenAsync(token);
       } catch {
         ws.close(1008, 'Token inválido');
         return;

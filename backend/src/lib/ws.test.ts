@@ -14,7 +14,7 @@ vi.mock('ws', () => ({
 vi.mock('./prisma', () => ({ prisma: {
   user: { findUnique: mocks.user }, serviceRequest: { findUnique: mocks.service },
 } }));
-vi.mock('./auth', () => ({ verifyToken: mocks.verifyToken }));
+vi.mock('./auth', () => ({ verifyTokenAsync: mocks.verifyToken }));
 vi.mock('./logger', () => ({ default: { info: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
 
 import { liveHub } from './ws';

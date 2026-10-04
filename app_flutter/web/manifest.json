@@ -1,11 +1,11 @@
 {
-  "name": "VeloDireto",
-  "short_name": "VeloDireto",
+    "name": "Flowai",
+    "short_name": "Flowai",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "VeloDireto - Mobilidade local em Imperatriz.",
+    "description": "Flowai - Mobilidade local em Imperatriz.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

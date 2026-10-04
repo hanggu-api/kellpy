@@ -1,13 +1,15 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import type { ReactNode } from 'react';
-import { setToken } from '../api';
+import { logout } from '../api';
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Visão geral', icon: '⌂' },
+  { to: '/services', label: 'Viagens', icon: '↗' },
   { to: '/users', label: 'Usuários', icon: '◉' },
   { to: '/providers', label: 'Prestadores', icon: '◌' },
-  { to: '/services', label: 'Serviços', icon: '↗' },
-  { to: '/audit', label: 'Auditoria', icon: '✓' },
+  { to: '/approvals', label: 'Aprovações', icon: '✓' },
+  { to: '/audit', label: 'Auditoria', icon: '⎗' },
+  { to: '/layout', label: 'Layout do App', icon: '▤' },
 ];
 
 interface Props {
@@ -18,9 +20,9 @@ interface Props {
 export default function Layout({ children, adminName }: Props) {
   const navigate = useNavigate();
 
-  function handleLogout() {
+  async function handleLogout() {
     console.log('[Auth] Logout do painel admin');
-    setToken(null);
+    await logout();
     navigate('/login', { replace: true });
   }
 
@@ -28,7 +30,7 @@ export default function Layout({ children, adminName }: Props) {
     <div className="layout">
       <aside className="sidebar">
         <div className="brand-lockup">
-          <div className="brand-mark" style={{ background: 'linear-gradient(135deg, #ff00bf, #e600ac)', color: '#fff' }}>L</div>
+          <div className="brand-mark">L</div>
           <div className="logo">Lyft<span>Taxi</span></div>
         </div>
         <div className="workspace-label">Central de operações</div>

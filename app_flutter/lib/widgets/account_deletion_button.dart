@@ -15,44 +15,10 @@ class _AccountDeletionButtonState extends State<AccountDeletionButton> {
   bool _loading = false;
 
   Future<void> _deleteAccount() async {
-    final passwordController = TextEditingController();
     final password = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Excluir conta?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text(
-              'Essa ação remove seus dados pessoais, encerra a sessão e cancela '
-              'corridas ativas. Ela não pode ser desfeita.',
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: passwordController,
-              obscureText: true,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Digite sua senha',
-                prefixIcon: Icon(Icons.lock_outline_rounded),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Manter conta'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(passwordController.text),
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Excluir conta'),
-          ),
-        ],
-      ),
+      builder: (dialogContext) => const _DeleteAccountDialog(),
     );
-    passwordController.dispose();
     if (password == null || password.isEmpty || !mounted) return;
 
     setState(() => _loading = true);
@@ -82,5 +48,62 @@ class _AccountDeletionButtonState extends State<AccountDeletionButton> {
         : const Icon(Icons.delete_outline_rounded),
     label: const Text('Excluir minha conta'),
     style: TextButton.styleFrom(foregroundColor: Colors.red.shade700),
+  );
+}
+
+/// Diálogo de confirmação de exclusão de conta.
+///
+/// O controller pertence ao ciclo de vida deste widget e só é descartado em
+/// [dispose], quando a árvore do diálogo já desmontou — disposições imediatas
+/// após `showDialog` retornar disparam `'_dependents.isEmpty': is not true`.
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog();
+
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  final _passwordController = TextEditingController();
+
+  @override
+  void dispose() {
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Excluir conta?'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text(
+          'Essa ação remove seus dados pessoais, encerra a sessão e cancela '
+          'corridas ativas. Ela não pode ser desfeita.',
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _passwordController,
+          obscureText: true,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Digite sua senha',
+            prefixIcon: Icon(Icons.lock_outline_rounded),
+          ),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Manter conta'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.of(context).pop(_passwordController.text),
+        style: FilledButton.styleFrom(backgroundColor: Colors.red),
+        child: const Text('Excluir conta'),
+      ),
+    ],
   );
 }

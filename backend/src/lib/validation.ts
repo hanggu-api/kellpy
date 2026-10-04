@@ -47,14 +47,37 @@ export const providerServicesSchema = z.object({
 export const serviceRequestSchema = z.object({
   title: z.string().min(3).max(120),
   description: z.string().max(1000).optional(),
-  category: z.string().min(2).max(60).default('geral'),
+  category: z.enum(['carro', 'moto']),
   originAddress: z.string().min(3).max(300),
   originLat: z.number().min(-90).max(90),
   originLng: z.number().min(-180).max(180),
   destAddress: z.string().min(3).max(300),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum(['PIX', 'CARD', 'CASH']),
+  paymentMethod: z.enum(['DIRECT', 'PIX', 'CARD', 'CASH']),
+  cardToken: z.string().min(8).max(500).optional(),
+  paymentMethodId: z.string().min(2).max(80).optional(),
+  paymentMethodType: z.literal('credit_card').optional(),
+  installments: z.literal(1).optional(),
+  identificationNumber: z.string().regex(/^\d{11}$/).optional(),
+}).superRefine((value, context) => {
+  const cardFields = [value.cardToken, value.paymentMethodId, value.paymentMethodType]
+    .filter((item) => item !== undefined);
+  if (value.paymentMethod === 'CARD' && cardFields.length !== 3) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Pré-autorização exige um cartão de crédito válido' });
+  }
+  if (value.paymentMethod !== 'CARD' && (cardFields.length > 0 || value.identificationNumber !== undefined)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Dados de cartão só são aceitos para corridas no crédito' });
+  }
+});
+
+export const rideQuoteSchema = z.object({
+  category: z.enum(['carro', 'moto']),
+  originLat: z.number().min(-90).max(90),
+  originLng: z.number().min(-180).max(180),
+  destLat: z.number().min(-90).max(90),
+  destLng: z.number().min(-180).max(180),
+  paymentMethod: z.enum(['DIRECT', 'PIX', 'CARD', 'CASH']),
 });
 
 export const offerSchema = z.object({
@@ -68,9 +91,13 @@ export const negotiationSchema = z.object({
 });
 
 export const statusSchema = z.object({
-  status: z.enum(['ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']),
+  // 'ACCEPTED' aparece para o motorista voltar ao ponto de embarque depois de
+  // registrar que passou do ponto; a política de ator limita isso a ele.
+  status: z.enum(['ACCEPTED', 'MISSED_PICKUP', 'ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']),
   pin: z.string().regex(/^\d{4}$/).optional(),
   reason: z.string().min(3).max(300).optional(),
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
 });
 
 export const reviewSchema = z.object({
@@ -79,20 +106,29 @@ export const reviewSchema = z.object({
 });
 
 export const paymentSchema = z.object({
-  method: z.literal('CASH'),
+  method: z.enum(['CASH', 'DIRECT']),
+});
+
+export const paymentMethodChangeSchema = z.object({
+  method: z.enum(['PIX', 'DIRECT']),
 });
 
 export const checkoutSchema = z.object({
   cardToken: z.string().min(8).max(500).optional(),
   paymentMethodId: z.string().min(2).max(80).optional(),
-  paymentMethodType: z.enum(['credit_card', 'debit_card']).optional(),
+  paymentMethodType: z.literal('credit_card').optional(),
   installments: z.number().int().min(1).max(12).optional(),
+  identificationNumber: z.string().regex(/^\d{11}$/).optional(),
 }).superRefine((value, context) => {
   const supplied = [value.cardToken, value.paymentMethodId, value.paymentMethodType]
     .filter((item) => item !== undefined);
   if (supplied.length > 0 && supplied.length < 3) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: 'Dados do cartão incompletos' });
   }
+});
+
+export const savedCardSchema = z.object({
+  token: z.string().min(8).max(500),
 });
 
 export const routeChangeSchema = z.object({

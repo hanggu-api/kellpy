@@ -1,48 +1,124 @@
 import 'dart:convert';
+
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
 import '../constants/api_config.dart';
 import '../models/user_model.dart';
 import '../utils/app_logger.dart';
 
+class _AuthRequestException implements Exception {
+  final int statusCode;
+  final String message;
+
+  const _AuthRequestException(this.statusCode, this.message);
+
+  @override
+  String toString() => message;
+}
+
 class AuthService {
-  static const String _tag = 'AuthService';
-  static const String _tokenKey = 'auth_token';
-  static const String _userKey = 'auth_user';
-
-  final http.Client _client;
   final SharedPreferences _prefs;
+  final http.Client _client;
+  final bool _ownsClient;
+  static const _tokenKey = 'cloudflare_auth_token';
 
-  AuthService(this._client, this._prefs);
+  AuthService(this._prefs, {http.Client? client})
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null;
 
-  /// Último token já logado. Evita spam de debug a cada leitura (cada header
-  /// HTTP, cada poll de motoristas a cada 5s) — só loga quando o valor muda.
-  String? _lastLoggedToken;
-
-  String? get token {
-    final t = _prefs.getString(_tokenKey);
-    if (t != _lastLoggedToken) {
-      _lastLoggedToken = t;
-      AppLogger.debug(_tag, 'token ${t != null ? "definido" : "ausente"}');
-    }
-    return t;
+  void dispose() {
+    if (_ownsClient) _client.close();
   }
 
+  String? get token => _prefs.getString(_tokenKey);
+
   User? get user {
-    final data = _prefs.getString(_userKey);
-    if (data == null) return null;
+    final value = _prefs.getString('auth_user');
+    if (value == null) return null;
     try {
-      return User.fromJson(jsonDecode(data));
-    } catch (e, stack) {
-      AppLogger.error(
-        _tag,
-        'Usuário em cache corrompido - limpando',
-        error: e,
-        stack: stack,
-      );
-      _prefs.remove(_userKey);
+      return User.fromJson(Map<String, dynamic>.from(jsonDecode(value)));
+    } catch (_) {
       return null;
     }
+  }
+
+  Future<Map<String, dynamic>> _request(
+    String method,
+    String path, [
+    Map<String, dynamic>? body,
+  ]) async {
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (token != null) headers['Authorization'] = 'Bearer $token';
+    final uri = Uri.parse('${ApiConfig.baseUrl}$path');
+    final payload = jsonEncode(body ?? {});
+    late final http.Response response;
+    try {
+      response = switch (method) {
+        'GET' => await _client.get(uri, headers: headers),
+        'PATCH' => await _client.patch(uri, headers: headers, body: payload),
+        'DELETE' => await _client.delete(uri, headers: headers, body: payload),
+        _ => await _client.post(uri, headers: headers, body: payload),
+      };
+    } catch (error, stack) {
+      if (path == '/auth/login') {
+        AppLogger.error(
+          'AuthService',
+          'POST ${uri.origin}${uri.path} falhou antes da resposta HTTP',
+          error: error,
+          stack: stack,
+        );
+      }
+      rethrow;
+    }
+    Object? decoded = <String, dynamic>{};
+    if (response.body.isNotEmpty) {
+      try {
+        decoded = jsonDecode(response.body);
+      } on FormatException {
+        decoded = {'error': 'Resposta HTTP não JSON (${response.body.length} bytes)'};
+      }
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (path == '/auth/login') {
+        final details = decoded is Map ? decoded : const <String, dynamic>{};
+        final code = details['code'] is String ? details['code'] as String : 'NO_ERROR_CODE';
+        final requestId = details['requestId'] is String
+            ? details['requestId'] as String
+            : 'unavailable';
+        final message = details['error'] is String
+            ? details['error'] as String
+            : 'Resposta sem mensagem de erro';
+        final diagnostic =
+            'Login falhou | HTTP ${response.statusCode} | código $code | referência $requestId | $message';
+        AppLogger.error('AuthService', diagnostic);
+        throw _AuthRequestException(response.statusCode, message);
+      }
+      throw _AuthRequestException(
+        response.statusCode,
+        _friendlyError(response.statusCode, decoded),
+      );
+    }
+    return Map<String, dynamic>.from(decoded as Map);
+  }
+
+  /// Converte a resposta de erro em uma mensagem util para o usuario, sem o
+  /// prefixo "Exception:" que o `throw Exception(...)` injeta no `toString()`.
+  static String _friendlyError(int status, Object? decoded) {
+    final backendError = decoded is Map && decoded['error'] is String
+        ? (decoded['error'] as String).trim()
+        : '';
+    if (status == 503 || status == 502 || status == 504) {
+      return backendError.isNotEmpty
+          ? backendError
+          : 'O serviço está temporariamente indisponível. Tente novamente em alguns instantes.';
+    }
+    if (status == 0 || status == 400 && backendError.isEmpty) {
+      return 'Não foi possível falar com o servidor. Verifique sua internet e o endereço da API.';
+    }
+    return backendError.isNotEmpty
+        ? backendError
+        : 'Falha de comunicação com o backend';
   }
 
   Future<User> register({
@@ -50,272 +126,113 @@ class AuthService {
     required String phone,
     required String email,
     required String password,
-    required String role,
   }) async {
-    AppLogger.info(
-      _tag,
-      'Registrando usuário: name=$name, email=$email, role=$role',
-    );
-
-    return AppLogger.timed(_tag, 'POST /auth/register', () async {
-      final resp = await _client.post(
-        Uri.parse('${ApiConfig.baseUrl}/auth/register'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'name': name,
-          'phone': phone,
-          'email': email,
-          'password': password,
-          'role': role,
-        }),
-      );
-
-      if (resp.statusCode != 201) {
-        final err = jsonDecode(resp.body)['error'] ?? 'Erro no registro';
-        AppLogger.error(_tag, 'Registro FALHOU (${resp.statusCode}): $err');
-        throw Exception(err);
-      }
-
-      final body = jsonDecode(resp.body);
-      await _saveAuth(body['token'], body['user']);
-      AppLogger.info(
-        _tag,
-        '✓ Registro OK - userId=${body['user']['id']}, role=${body['user']['role']}',
-      );
-      return User.fromJson(body['user']);
+    final data = await _request('POST', '/auth/register', {
+      'name': name.trim(),
+      'phone': phone.trim(),
+      'email': email.trim(),
+      'password': password,
     });
+    return _save(data);
   }
 
   Future<User> login({
     required String identifier,
     required String password,
   }) async {
-    AppLogger.info(_tag, 'Login: identifier=$identifier');
+    final data = await _request('POST', '/auth/login', {
+      'identifier': identifier.trim(),
+      'password': password,
+    });
+    return _save(data);
+  }
 
-    return AppLogger.timed(_tag, 'POST /auth/login', () async {
-      final resp = await _client.post(
-        Uri.parse('${ApiConfig.baseUrl}/auth/login'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'identifier': identifier, 'password': password}),
-      );
-
-      if (resp.statusCode != 200) {
-        final err = jsonDecode(resp.body)['error'] ?? 'Credenciais inválidas';
-        AppLogger.error(_tag, 'Login FALHOU (${resp.statusCode}): $err');
-        throw Exception(err);
+  Future<User?> loadCurrentUser() async {
+    if (token == null) return null;
+    try {
+      return _save(await _request('GET', '/auth/me'));
+    } on _AuthRequestException catch (error) {
+      if (error.statusCode == 401) {
+        await logout();
+        return null;
       }
+      return user;
+    } catch (_) {
+      return user;
+    }
+  }
 
-      final body = jsonDecode(resp.body);
-      await _saveAuth(body['token'], body['user']);
-      AppLogger.info(
-        _tag,
-        '✓ Login OK - userId=${body['user']['id']}, role=${body['user']['role']}',
-      );
-      return User.fromJson(body['user']);
+  Future<User> updateProfile({
+    required String name,
+    String? phone,
+    String? email,
+  }) async {
+    final data = await _request('PATCH', '/users/me', {
+      'name': name,
+      'phone': ?phone,
+      'email': ?email,
+    });
+    return _save(data);
+  }
+
+  /// Envia o FCM ao backend. Sem sessão ativa não há a quem associar o token:
+  /// a API responde 401 e o app logava "Sessao expirada" a cada boot, antes
+  /// mesmo de o usuario entrar. Nesse caso o token fica pendente no
+  /// AuthProvider e e reenviado logo apos o login.
+  Future<void> updateFcmToken(String value) async {
+    if (token == null || token!.isEmpty) return;
+    await _request('PATCH', '/users/me', {'fcmToken': value});
+  }
+
+  Future<void> clearFcmToken() async {
+    if (token == null || token!.isEmpty) return;
+    await _request('PATCH', '/users/me', {'fcmToken': null});
+  }
+
+  Future<void> becomeProvider() async {
+    await _request('POST', '/providers/become');
+  }
+
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    await _request('POST', '/auth/change-password', {
+      'currentPassword': currentPassword,
+      'newPassword': newPassword,
     });
   }
 
+  Future<void> deleteAccount(String password) async {
+    await _request('DELETE', '/auth/me', {'password': password});
+  }
   Future<User> loginWithGoogle({
     required String googleId,
     required String email,
     required String name,
     String? avatarUrl,
-  }) async {
-    AppLogger.info(_tag, 'Login com Google: email=$email');
-    return AppLogger.timed(_tag, 'POST /auth/google', () async {
-      final resp = await _client.post(
-        Uri.parse('${ApiConfig.baseUrl}/auth/google'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'googleId': googleId,
-          'email': email,
-          'name': name,
-          'avatarUrl': avatarUrl,
-        }),
-      );
-
-      if (resp.statusCode != 200) {
-        final err = jsonDecode(resp.body)['error'] ?? 'Erro no login Google';
-        AppLogger.error(_tag, 'Login Google FALHOU (${resp.statusCode}): $err');
-        throw Exception(err);
-      }
-
-      final body = jsonDecode(resp.body);
-      await _saveAuth(body['token'], body['user']);
-      return User.fromJson(body['user']);
-    });
-  }
-
+  }) => throw UnsupportedError(
+    'OAuth Google ainda não está habilitado no Worker',
+  );
   Future<User> loginWithApple({
     required String appleId,
     required String email,
     required String name,
-  }) async {
-    AppLogger.info(_tag, 'Login com Apple: appleId=$appleId');
-    return AppLogger.timed(_tag, 'POST /auth/apple', () async {
-      final resp = await _client.post(
-        Uri.parse('${ApiConfig.baseUrl}/auth/apple'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'appleId': appleId,
-          'email': email,
-          'name': name,
-        }),
-      );
-
-      if (resp.statusCode != 200) {
-        final err = jsonDecode(resp.body)['error'] ?? 'Erro no login Apple';
-        AppLogger.error(_tag, 'Login Apple FALHOU (${resp.statusCode}): $err');
-        throw Exception(err);
-      }
-
-      final body = jsonDecode(resp.body);
-      await _saveAuth(body['token'], body['user']);
-      return User.fromJson(body['user']);
-    });
-  }
-
-
-  Future<void> becomeProvider() async {
-    final currentToken = token;
-    final resp = await _client.post(
-      Uri.parse('${ApiConfig.baseUrl}/providers/become'),
-      headers: {
-        'Content-Type': 'application/json',
-        if (currentToken != null) 'Authorization': 'Bearer $currentToken',
-      },
-      body: jsonEncode({}),
-    );
-    if (resp.statusCode != 201) {
-      final err =
-          jsonDecode(resp.body)['error'] ??
-          'Nao foi possivel ativar o perfil de motorista';
-      throw Exception(err);
-    }
-  }
-
-  Future<User> updateProfile({required String name, String? phone, String? email}) async {
-    final currentToken = token;
-    final resp = await _client.patch(
-      Uri.parse('${ApiConfig.baseUrl}/users/me'),
-      headers: {
-        'Content-Type': 'application/json',
-        if (currentToken != null) 'Authorization': 'Bearer $currentToken',
-      },
-      body: jsonEncode({'name': name, 'phone': phone ?? '', 'email': email ?? ''}),
-    );
-    if (resp.statusCode != 200) {
-      final body = resp.body.isEmpty ? <String, dynamic>{} : jsonDecode(resp.body);
-      throw Exception(body['error'] ?? 'Não foi possível atualizar o perfil');
-    }
-    final user = User.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
-    await _prefs.setString(_userKey, jsonEncode(user.toJson()));
-    return user;
-  }
-
-  Future<void> updateFcmToken(String fcmToken) async {
-    final currentToken = token;
-    if (currentToken == null) return;
-    try {
-      await _client.patch(
-        Uri.parse('${ApiConfig.baseUrl}/users/me'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $currentToken',
-        },
-        body: jsonEncode({'fcmToken': fcmToken}),
-      );
-    } catch (e) {
-      AppLogger.warn(_tag, 'Falha ao sincronizar FCM token: $e');
-    }
-  }
-
-  /// Remove o vínculo do aparelho no servidor (logout/troca de conta).
-  /// Envia fcmToken:null — o backend aceita null desde a correção do schema.
-  Future<void> clearFcmToken() async {
-    final currentToken = token;
-    if (currentToken == null) return;
-    try {
-      await _client.patch(
-        Uri.parse('${ApiConfig.baseUrl}/users/me'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $currentToken',
-        },
-        body: jsonEncode({'fcmToken': null}),
-      );
-    } catch (e) {
-      AppLogger.warn(_tag, 'Falha ao limpar FCM token: $e');
-    }
-  }
-
-  Future<void> changePassword({required String currentPassword, required String newPassword}) async {
-    final currentToken = token;
-    final resp = await _client.post(
-      Uri.parse('${ApiConfig.baseUrl}/auth/change-password'),
-      headers: {
-        'Content-Type': 'application/json',
-        if (currentToken != null) 'Authorization': 'Bearer $currentToken',
-      },
-      body: jsonEncode({'currentPassword': currentPassword, 'newPassword': newPassword}),
-    );
-    if (resp.statusCode != 204) {
-      final body = resp.body.isEmpty ? <String, dynamic>{} : jsonDecode(resp.body);
-      throw Exception(body['error'] ?? 'Não foi possível alterar a senha');
-    }
-    await logout();
-  }
+  }) =>
+      throw UnsupportedError('OAuth Apple ainda não está habilitado no Worker');
 
   Future<void> logout() async {
-    final currentToken = token;
-    if (currentToken != null) {
-      try {
-        await _client.post(
-          Uri.parse('${ApiConfig.baseUrl}/auth/logout'),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $currentToken',
-          },
-        );
-      } catch (e) {
-        // O logout local continua mesmo sem rede; a sessao sera invalidada
-        // pelo servidor quando o usuario conseguir sair novamente.
-        AppLogger.warn(_tag, 'Logout remoto indisponivel: $e');
-      }
-    }
-    AppLogger.info(_tag, 'Logout - limpando credenciais locais');
     await _prefs.remove(_tokenKey);
-    await _prefs.remove(_userKey);
-    AppLogger.debug(_tag, '✓ Credenciais removidas');
+    await _prefs.remove('auth_user');
   }
 
-  Future<void> deleteAccount(String password) async {
-    final currentToken = token;
-    if (currentToken == null || currentToken.isEmpty) {
-      throw Exception('Sessao expirada');
+  Future<User> _save(Map<String, dynamic> data) async {
+    if (data['token'] != null) {
+      await _prefs.setString(_tokenKey, data['token'] as String);
     }
-    final resp = await _client.delete(
-      Uri.parse('${ApiConfig.baseUrl}/auth/me'),
-      headers: {
-        'Authorization': 'Bearer $currentToken',
-        'Content-Type': 'application/json',
-      },
-      body: jsonEncode({'password': password}),
-    );
-    if (resp.statusCode != 204) {
-      final body = resp.body.isEmpty
-          ? <String, dynamic>{}
-          : jsonDecode(resp.body);
-      throw Exception(body['error'] ?? 'Nao foi possivel excluir a conta');
-    }
-    await _prefs.remove(_tokenKey);
-    await _prefs.remove(_userKey);
-    _lastLoggedToken = null;
-  }
-
-  Future<void> _saveAuth(String token, Map<String, dynamic> userJson) async {
-    AppLogger.debug(_tag, 'Persistindo token + user no SharedPreferences');
-    await _prefs.setString(_tokenKey, token);
-    await _prefs.setString(_userKey, jsonEncode(userJson));
+    final raw = data['user'] ?? data;
+    final user = User.fromJson(Map<String, dynamic>.from(raw as Map));
+    await _prefs.setString('auth_user', jsonEncode(user.toJson()));
+    return user;
   }
 }

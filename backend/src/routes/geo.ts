@@ -1,5 +1,5 @@
 import { searchBoxRetrieve, validSearchSession } from '../lib/mapbox_searchbox';
-import { overpassPOISearch } from '../lib/osm';
+import { osmPlaceDetails, overpassPOISearch } from '../lib/osm';
 import { googleConfigured, googlePlaceDetails } from '../lib/google_places';
 import logger from '../lib/logger';
 
@@ -60,7 +60,7 @@ router.get('/places/autocomplete', optionalAuth, asyncHandler(async (req, res) =
   if (input.length > 160) { res.status(400).json({ error: 'Texto de busca muito longo' }); return; }
   const lat = req.query.lat === undefined ? -5.5266 : Number(req.query.lat);
   const lng = req.query.lng === undefined ? -47.4777 : Number(req.query.lng);
-  const radius = Number(req.query.radius ?? 30000);
+  const radius = Number(req.query.radius ?? 50000);
   if (req.query.lat === '' || req.query.lng === '' ||
       (req.query.lat === undefined) !== (req.query.lng === undefined) ||
       !validCoordinates(lat, lng) || !Number.isFinite(radius) || radius <= 0 || radius > 50000) {
@@ -95,6 +95,12 @@ router.get('/places/details', requireAuth, asyncHandler(async (req, res) => {
   const placeId = String(req.query.placeId ?? '').trim();
   if (!placeId) { res.status(400).json({ error: 'Lugar não informado' }); return; }
   if (placeId.length > 300) { res.status(400).json({ error: 'Identificador de lugar inválido' }); return; }
+  if (placeId.startsWith('osm:')) {
+    const details = await osmPlaceDetails(placeId);
+    if (!details) { res.status(404).json({ error: 'Detalhes do endereço não encontrados' }); return; }
+    res.json({ lat: details.lat, lng: details.lng, address: details.address, provider: 'osm' });
+    return;
+  }
   // place_id do Google Places (ChIJ.../Ei.../Ej...): resolver via Place Details API.
   if (!placeId.startsWith('mapbox:') && !placeId.startsWith('osm:')) {
     if (!googleConfigured()) {
@@ -316,4 +322,3 @@ router.get('/pois', requireAuth, asyncHandler(async (req, res) => {
 }));
 
 export default router;
-

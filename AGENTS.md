@@ -72,3 +72,10 @@ Constraints for each level:
 - MUST flag best practices and explain trade-offs
 - MUST still execute the user's choice if they disagree with a suggestion
 <!-- END AWS Agent Toolkit rules -->
+
+## Production backend deployment
+
+- After backend code changes, run the backend tests, lint, typechecks, and production build. If they pass, deploy to `104.251.211.12` with `bash tools/deploy_vps.sh` without asking for confirmation.
+- Preserve VPS data and secrets: use the deploy script's filtered, non-deleting sync; never use a broad `rsync --delete`.
+- Back up the production database before applying migrations, then verify the API health check and backend logs.
+- Stop and report a failed validation, unavailable VPS, or migration that could delete or irreversibly alter production data.

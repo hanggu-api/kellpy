@@ -1,16 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import '../services/auth_service.dart';
 import '../services/push_service.dart';
+import '../services/active_service_storage.dart';
+import '../services/ride_location_sync.dart';
 import '../models/user_model.dart';
+import '../utils/app_logger.dart';
 
 class AuthProvider with ChangeNotifier {
+  AuthProvider({this.client});
+
+  final http.Client? client;
   AuthService? _authService;
   User? _user;
   bool _loading = false;
   String? _error;
+
+  /// Token FCM recebido antes de existir sessão; reenviado no próximo login.
+  String? _pendingFcmToken;
 
   User? get user => _user;
   bool get loading => _loading;
@@ -19,10 +28,22 @@ class AuthProvider with ChangeNotifier {
   bool get isProvider => _user?.role == 'PROVIDER';
   bool get isAdmin => _user?.role == 'ADMIN';
 
+  @override
+  void dispose() {
+    _authService?.dispose();
+    client?.close();
+    super.dispose();
+  }
+
+  /// `throw Exception('x')` vira "Exception: x" no `toString()`. A tela mostra
+  /// `error` direto, entao removemos o prefixo para o usuario ver so a causa.
+  static String _message(Object error) =>
+      error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    _authService = AuthService(http.Client(), prefs);
-    _user = _authService!.user;
+    _authService = AuthService(prefs, client: client);
+    _user = await _authService!.loadCurrentUser() ?? _authService!.user;
     if (_user != null) {
       syncFcmToken();
     }
@@ -31,11 +52,22 @@ class AuthProvider with ChangeNotifier {
 
   /// Envia um token FCM já obtido ao backend. Usado pelo PushService.init
   /// (callback) — evita o AuthProvider precisar importar firebase_messaging.
+  /// Sem sessão ativa o envio é ignorado (a API exige autenticação) e o token
+  /// fica guardado para ser reenviado no próximo login.
   Future<void> syncTokenToBackend(String fcmToken) async {
+    if (_authService?.token == null) {
+      _pendingFcmToken = fcmToken;
+      AppLogger.info(
+        'AuthProvider',
+        'Token FCM guardado: sem sessão, reenviar após o login',
+      );
+      return;
+    }
     try {
       await _authService?.updateFcmToken(fcmToken);
+      _pendingFcmToken = null;
     } catch (e) {
-      debugPrint('Erro ao enviar FCM token ao backend: $e');
+      AppLogger.warn('AuthProvider', 'Erro ao enviar FCM token: $e');
     }
   }
 
@@ -43,16 +75,21 @@ class AuthProvider with ChangeNotifier {
   /// ao PushService (que trata permissao, refresh e iOS/APNs). Mantido o
   /// nome para nao quebrar chamadas existentes.
   Future<void> syncFcmToken() async {
+    if (_authService?.token == null || _authService?.token!.isEmpty == true) {
+      return; // sem sessão: nada a associar (o token segue como pendente)
+    }
     try {
       // Se o PushService ja foi inicializado no main, o token inicial ja foi
       // sincronizado pelo callback. Este caminho cobre login/registro feitos
       // DEPOIS do init (token pode ter mudado ou ainda nao ter sido enviado).
-      final messagingToken = await PushService.getTokenForSync();
+      final pending = _pendingFcmToken;
+      final messagingToken = pending ?? await PushService.getTokenForSync();
       if (messagingToken != null && messagingToken.isNotEmpty) {
         await _authService?.updateFcmToken(messagingToken);
+        _pendingFcmToken = null;
       }
     } catch (e) {
-      debugPrint('Erro ao sincronizar FCM token: $e');
+      AppLogger.warn('AuthProvider', 'Erro ao sincronizar FCM token: $e');
     }
   }
 
@@ -72,7 +109,6 @@ class AuthProvider with ChangeNotifier {
         phone: phone,
         email: email,
         password: password,
-        role: 'CLIENT',
       );
       if (role == 'PROVIDER') {
         await _authService!.becomeProvider();
@@ -86,7 +122,7 @@ class AuthProvider with ChangeNotifier {
     } catch (e) {
       await _authService?.logout();
       _user = null;
-      _error = e.toString();
+      _error = _message(e);
     } finally {
       _loading = false;
       notifyListeners();
@@ -108,7 +144,7 @@ class AuthProvider with ChangeNotifier {
       syncFcmToken();
       notifyListeners();
     } catch (e) {
-      _error = e.toString();
+      _error = _message(e);
     } finally {
       _loading = false;
       notifyListeners();
@@ -134,7 +170,7 @@ class AuthProvider with ChangeNotifier {
       syncFcmToken();
       notifyListeners();
     } catch (e) {
-      _error = e.toString();
+      _error = _message(e);
     } finally {
       _loading = false;
       notifyListeners();
@@ -158,7 +194,7 @@ class AuthProvider with ChangeNotifier {
       syncFcmToken();
       notifyListeners();
     } catch (e) {
-      _error = e.toString();
+      _error = _message(e);
     } finally {
       _loading = false;
       notifyListeners();
@@ -166,26 +202,54 @@ class AuthProvider with ChangeNotifier {
   }
 
   Future<void> logout() async {
-    // Limpa o fcmToken no servidor ANTES do logout local, para este aparelho
-    // parar de receber push da conta antiga (troca de conta no mesmo celular).
+    final userId = _user?.id;
     try {
+      // Remove o vínculo do aparelho antes de invalidar a sessão local.
       await _authService?.clearFcmToken();
     } catch (_) {}
-    await FirebaseMessaging.instance.deleteToken().catchError((_) => null);
-    await _authService?.logout();
-    _user = null;
+    try {
+      await FirebaseMessaging.instance.deleteToken();
+    } catch (e) {
+      debugPrint('Erro ao remover token FCM no logout: $e');
+    }
+    try {
+      await _authService?.logout();
+    } catch (e) {
+      // A sessão local deve ser encerrada mesmo sem conexão com o backend.
+      debugPrint('Erro no logout remoto: $e');
+    } finally {
+      if (userId != null) {
+        await ActiveServiceStorage.clear(userId);
+        await RideLocationSync.clearForUser(userId);
+      }
+      _user = null;
+      _error = null;
+      notifyListeners();
+    }
+  }
+
+  Future<void> updateProfile({
+    required String name,
+    String? phone,
+    String? email,
+  }) async {
+    _user = await _authService!.updateProfile(
+      name: name,
+      phone: phone,
+      email: email,
+    );
     notifyListeners();
   }
 
-  Future<void> updateProfile({required String name, String? phone, String? email}) async {
-    _user = await _authService!.updateProfile(name: name, phone: phone, email: email);
-    notifyListeners();
-  }
-
-  Future<void> changePassword({required String currentPassword, required String newPassword}) async {
-    await _authService!.changePassword(currentPassword: currentPassword, newPassword: newPassword);
-    _user = null;
-    notifyListeners();
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    await _authService!.changePassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
+    await logout();
   }
 
   Future<void> deleteAccount(String password) async {
@@ -193,10 +257,10 @@ class AuthProvider with ChangeNotifier {
     _error = null;
     notifyListeners();
     try {
-      await _authService?.deleteAccount(password);
-      _user = null;
+      await _authService!.deleteAccount(password);
+      await logout();
     } catch (e) {
-      _error = e.toString();
+      _error = _message(e);
       rethrow;
     } finally {
       _loading = false;

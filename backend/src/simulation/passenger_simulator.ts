@@ -65,8 +65,10 @@ async function createRequest(token: string, index: number): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('Simulador de passageiros bloqueado em produção');
+  if (process.env.ALLOW_PASSENGER_SIMULATOR !== 'true') {
+    throw new Error(
+      'Simulador de passageiros desativado (defina ALLOW_PASSENGER_SIMULATOR=true somente em ambiente de teste)',
+    );
   }
   const passengers = await Promise.all(
     Array.from({ length: PASSENGER_COUNT }, (_, i) => loginOrRegister(i + 1)),

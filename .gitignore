@@ -11,11 +11,7 @@ build/
 **/*.jks
 **/*.keystore
 
-# Firebase (chaves públicas do projeto, mas geradas por máquina — cada dev roda flutterfire configure)
-app_flutter/android/app/google-services.json
-app_flutter/ios/Runner/GoogleService-Info.plist
-app_flutter/lib/firebase_options.dart
-app_flutter/firebase.json
+# Firebase client config (public identifiers/API keys) is versioned for reproducible builds.
 app_flutter/.firebase/
 
 # Binarios/ferramentas locais na raiz (nunca versionar)
@@ -29,6 +25,9 @@ __pycache__/
 # Saida de runtime local (nunca versionar)
 backend/logs/
 .cache/
+**/.wrangler/
+**/*.swp
+**/*.deb
 
 # Config local de IDE/editor
 .cursor/
@@ -43,6 +42,9 @@ places_scraper/__pycache__/
 places_scraper/venv/
 places_scraper/*.log
 places_scraper/.env
+places_scraper/.*_state.json
+places_scraper/.unsupported_types.json
+places_scraper/backup_importedplace_*.json
 
 # Segredo Firebase (conta de serviço com private_key — NUNCA versionar).
 # Na VPS fica em deploy/vps/secrets/ (montado em /run/secrets no container).

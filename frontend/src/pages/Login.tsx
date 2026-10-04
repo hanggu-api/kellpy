@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, Navigate } from 'react-router-dom';
-import { api, setToken, getToken } from '../api';
+import { api, setToken, getToken, getTokenRole } from '../api';
 
 export default function Login() {
   const navigate = useNavigate();
@@ -10,7 +10,8 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
 
   if (getToken()) {
-    return <Navigate to="/dashboard" replace />;
+    const role = getTokenRole();
+    return <Navigate to={role === 'ADMIN' ? '/dashboard' : role === 'PROVIDER' ? '/provider/home' : '/client/home'} replace />;
   }
 
   async function handleSubmit(e: React.FormEvent) {

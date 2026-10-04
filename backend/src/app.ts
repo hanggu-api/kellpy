@@ -22,10 +22,24 @@ import importRoutes from './routes/import_places';
 import placesRoutes from './routes/places';
 import paymentRoutes from './routes/payment';
 import publicTrackingRoutes from './routes/public_tracking';
+import layoutRoutes from './routes/layout';
+import notificationRoutes from './routes/notifications';
 
 const app = express();
 
-app.use(cors({ origin: true, credentials: true }));
+app.use(cors({
+  origin: config.isProduction
+    ? (origin, callback) => {
+        const isLocalFlutterOrigin = origin != null &&
+          /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+        callback(
+          null,
+          origin == null || config.corsOrigins.includes(origin) || isLocalFlutterOrigin,
+        );
+      }
+    : true,
+  credentials: true,
+}));
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => {
@@ -67,6 +81,8 @@ app.use('/api/v1/import', importRoutes);
 app.use('/api/v1/places', placesRoutes);
 app.use('/api/v1/payments', paymentRoutes);
 app.use('/api/v1/public', publicTrackingRoutes);
+app.use('/api/v1/layout', layoutRoutes);
+app.use('/api/v1/notifications', notificationRoutes);
 
 
 
@@ -76,8 +92,12 @@ app.use((_req, res) => {
 });
 
 // Error handler centralizado
-app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  logger.error('Unhandled error', { error: err.message, stack: err.stack });
+app.use((err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  logger.error('Unhandled error', {
+    requestId: req.header('x-request-id') ?? res.getHeader('x-request-id'),
+    error: err.message,
+    stack: err.stack,
+  });
   res.status(500).json({ error: 'Erro interno do servidor' });
 });
 

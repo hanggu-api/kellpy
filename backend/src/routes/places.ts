@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { asyncHandler } from '../lib/asyncHandler';
 import { prisma } from '../lib/prisma';
 import { haversineKm } from '../lib/geo';
+import logger from '../lib/logger';
 
 const router = Router();
 // Sem autenticação para autocomplete público
@@ -78,9 +79,7 @@ router.get('/autocomplete', asyncHandler(async (req, res) => {
   params.push(limit);
 
   try {
-    console.log('Executing SQL with params:', params);
     const places = await prisma.$queryRawUnsafe<ImportedPlace[]>(sql, ...params);
-    console.log('Found places:', places.length);
 
     // Calcular distância e filtrar por raio
     const withDistance = places
@@ -98,7 +97,7 @@ router.get('/autocomplete', asyncHandler(async (req, res) => {
 
     res.json(withDistance);
   } catch (error) {
-    console.error('Erro ao buscar lugares:', error);
+    logger.error('Erro ao buscar lugares', { error: error instanceof Error ? error.message : String(error) });
     res.status(500).json({ error: 'Erro interno ao buscar lugares' });
   }
 }));

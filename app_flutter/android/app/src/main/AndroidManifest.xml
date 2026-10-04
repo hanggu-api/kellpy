@@ -11,7 +11,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <application
-        android:label="VeloDireto"
+        android:label="Flowai"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <!-- Canal "rides": o backend envia channelId=rides. Sem canal, no

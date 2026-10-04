@@ -1,92 +1,127 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, setToken } from '../api';
-import type { AdminProvidersResponse, AdminProvider } from '../api';
+import type { AdminProvidersResponse, AdminProvider, Pagination } from '../api';
 
 export default function Providers() {
   const navigate = useNavigate();
   const [providers, setProviders] = useState<AdminProvider[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [hasMore, setHasMore] = useState(true);
+  const [pagination, setPagination] = useState<Pagination | null>(null);
+  const [query, setQuery] = useState('');
 
-  useEffect(() => {
-    api.get<AdminProvidersResponse>(`/admin/providers?page=${page}&take=50`)
+  const load = useCallback((pageNum: number) => {
+    const params = new URLSearchParams({ page: String(pageNum), take: '50' });
+    if (query.trim()) params.set('q', query.trim());
+    setLoading(true);
+    api.get<AdminProvidersResponse>(`/admin/providers?${params}`)
       .then((res) => {
-        console.log(`[Providers] Página ${page}: ${res.data.length} prestadores (total: ${res.pagination.total})`);
         setProviders(res.data);
-        setTotal(res.pagination.total);
-        setHasMore(res.pagination.hasMore);
+        setPagination(res.pagination);
+        setError(null);
       })
       .catch((e) => {
-        console.error('[Providers] Falha ao carregar:', e);
         if (e?.status === 401) { setToken(null); navigate('/login', { replace: true }); return; }
         setError(e instanceof Error ? e.message : 'Erro ao carregar prestadores');
       })
       .finally(() => setLoading(false));
-  }, [navigate, page]);
+  }, [navigate, query]);
 
-  if (error) return <div className="error-msg">{error}</div>;
-  if (loading) return <div className="loading">Carregando prestadores…</div>;
-  if (providers.length === 0) return <div>Nenhum registro encontrado.</div>;
+  useEffect(() => { setPage(1); }, [query]);
+  useEffect(() => { load(page); }, [page, load]);
 
-  const totalPages = Math.ceil(total / 50);
+  async function toggleActive(p: AdminProvider) {
+    setBusyId(p.id);
+    try {
+      // O backend suspende a conta do usuário junto com o perfil do prestador.
+      await api.patch(`/admin/providers/${p.id}/status`, { active: !p.user.active });
+      load(page);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Erro ao atualizar prestador');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const totalPages = pagination ? Math.max(1, Math.ceil(pagination.total / pagination.take)) : 1;
 
   return (
     <>
       <h1 className="page-title">Prestadores</h1>
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Nome</th><th>Contato</th><th>Disponibilidade</th><th>Nota média</th><th>Serviços</th><th>Avaliações</th><th>Conta</th>
-            </tr>
-          </thead>
-          <tbody>
-            {providers.map((p) => (
-              <tr key={p.id}>
-                <td>{p.user.name}</td>
-                <td>{p.user.email ?? p.user.phone ?? '—'}</td>
-                <td>
-                  <span className={`badge ${p.available ? 'green' : 'gray'}`}>
-                    {p.available ? 'Disponível' : 'Offline'}
-                  </span>
-                </td>
-                <td>{p.ratingAvg != null ? `★ ${Number(p.ratingAvg).toFixed(1)}` : '—'}</td>
-                <td>{p._count.requests}</td>
-                <td>{p._count.reviews}</td>
-                <td>
-                  <span className={`badge ${p.user.active ? 'green' : 'red'}`}>
-                    {p.user.active ? 'Ativo' : 'Bloqueado'}
-                  </span>
-                </td>
+
+      <div className="filter-bar">
+        <input
+          className="filter-search"
+          placeholder="Buscar por nome, e-mail ou telefone…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
+
+      {error && <div className="error-msg">{error}</div>}
+      {loading && providers.length === 0 && <div className="loading">Carregando prestadores…</div>}
+      {!loading && providers.length === 0 && !error && (
+        <div className="empty">Nenhum prestador encontrado.</div>
+      )}
+
+      {providers.length > 0 && (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Nome</th><th>Contato</th><th>Disponibilidade</th><th>Nota média</th><th>Serviços</th><th>Avaliações</th><th>Conta</th><th>Ações</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {/* Paginação */}
-      <div className="pagination">
-        <button
-          className="btn btn-sm"
-          disabled={page <= 1}
-          onClick={() => setPage(p => p - 1)}
-        >
-          ← Anterior
-        </button>
-        <span className="pagination-info">
-          Página {page} de {totalPages} ({total} registros)
-        </span>
-        <button
-          className="btn btn-sm"
-          disabled={!hasMore}
-          onClick={() => setPage(p => p + 1)}
-        >
-          Próxima →
-        </button>
-      </div>
+            </thead>
+            <tbody>
+              {providers.map((p) => (
+                <tr key={p.id}>
+                  <td>{p.user.name}</td>
+                  <td>{p.user.email ?? p.user.phone ?? '—'}</td>
+                  <td>
+                    <span className={`badge ${p.available ? 'green' : 'gray'}`}>
+                      {p.available ? 'Disponível' : 'Offline'}
+                    </span>
+                  </td>
+                  <td>{p.ratingAvg != null ? `★ ${Number(p.ratingAvg).toFixed(1)}` : '—'}</td>
+                  <td>{p._count.requests}</td>
+                  <td>{p._count.reviews}</td>
+                  <td>
+                    <span className={`badge ${p.user.active ? 'green' : 'red'}`}>
+                      {p.user.active ? 'Ativo' : 'Suspenso'}
+                    </span>
+                  </td>
+                  <td className="row-actions">
+                    <button
+                      className={`btn btn-sm ${p.user.active ? 'danger' : ''}`}
+                      disabled={busyId === p.id}
+                      onClick={() => toggleActive(p)}
+                    >
+                      {busyId === p.id ? '…' : p.user.active ? 'Suspender' : 'Reativar'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {pagination && (
+        <div className="pagination">
+          <button className="btn btn-sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+            ← Anterior
+          </button>
+          <span className="pagination-info">
+            Página {page} de {totalPages} ({pagination.total} registros)
+          </span>
+          <button className="btn btn-sm" disabled={!pagination.hasMore} onClick={() => setPage((p) => p + 1)}>
+            Próxima →
+          </button>
+        </div>
+      )}
     </>
   );
 }
