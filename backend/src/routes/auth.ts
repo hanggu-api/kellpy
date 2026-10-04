@@ -79,119 +79,14 @@ router.post('/register', asyncHandler(async (req, res) => {
 }));
 
 /** Login com Google (Web / Mobile) */
-router.post('/google', asyncHandler(async (req, res) => {
-  const { googleId, email, name, avatarUrl } = req.body || {};
-  if (!googleId || typeof googleId !== 'string') {
-    res.status(400).json({ error: 'googleId e obrigatorio' });
-    return;
-  }
-
-  let user = await prisma.user.findFirst({
-    where: {
-      OR: [
-        { googleId },
-        ...(email ? [{ email }] : []),
-      ],
-    },
-  });
-
-  if (user) {
-    if (!user.googleId) {
-      user = await prisma.user.update({
-        where: { id: user.id },
-        data: { googleId, avatarUrl: avatarUrl || user.avatarUrl, authProvider: 'GOOGLE' },
-      });
-    }
-  } else {
-    user = await prisma.user.create({
-      data: {
-        id: randomUUID(),
-        name: name || 'Usuario Google',
-        email: email || null,
-        googleId,
-        avatarUrl: avatarUrl || null,
-        authProvider: 'GOOGLE',
-        role: 'CLIENT',
-        updatedAt: new Date(),
-      },
-    });
-  }
-
-  if (!user.active) {
-    res.status(403).json({ error: 'Conta desativada' });
-    return;
-  }
-
-  await writeAuditLog({
-    actorId: user.id,
-    action: 'USER_LOGGED_IN_GOOGLE',
-    entityType: 'User',
-    entityId: user.id,
-    ip: req.ip,
-  });
-
-  res.json({
-    token: signToken(user.id, user.role as 'CLIENT' | 'PROVIDER', user.sessionVersion),
-    user: sanitize(user),
-  });
-}));
+router.post('/google', (_req, res) => {
+  res.status(501).json({ error: 'Login com Google indisponível até validar a credencial do provedor' });
+});
 
 /** Login com Apple (Web / Mobile) */
-router.post('/apple', asyncHandler(async (req, res) => {
-  const { appleId, email, name } = req.body || {};
-  if (!appleId || typeof appleId !== 'string') {
-    res.status(400).json({ error: 'appleId e obrigatorio' });
-    return;
-  }
-
-  let user = await prisma.user.findFirst({
-    where: {
-      OR: [
-        { appleId },
-        ...(email ? [{ email }] : []),
-      ],
-    },
-  });
-
-  if (user) {
-    if (!user.appleId) {
-      user = await prisma.user.update({
-        where: { id: user.id },
-        data: { appleId, authProvider: 'APPLE' },
-      });
-    }
-  } else {
-    user = await prisma.user.create({
-      data: {
-        id: randomUUID(),
-        name: name || 'Usuario Apple',
-        email: email || null,
-        appleId,
-        authProvider: 'APPLE',
-        role: 'CLIENT',
-        updatedAt: new Date(),
-      },
-    });
-  }
-
-  if (!user.active) {
-    res.status(403).json({ error: 'Conta desativada' });
-    return;
-  }
-
-  await writeAuditLog({
-    actorId: user.id,
-    action: 'USER_LOGGED_IN_APPLE',
-    entityType: 'User',
-    entityId: user.id,
-    ip: req.ip,
-  });
-
-  res.json({
-    token: signToken(user.id, user.role as 'CLIENT' | 'PROVIDER', user.sessionVersion),
-    user: sanitize(user),
-  });
-}));
+router.post('/apple', (_req, res) => {
+  res.status(501).json({ error: 'Login com Apple indisponível até validar a credencial do provedor' });
+});
 
 
 router.post('/login', asyncHandler(async (req, res) => {

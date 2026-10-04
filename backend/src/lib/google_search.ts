@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { prisma } from './prisma';
 import logger from './logger';
 import { haversineKm } from './geo';
+import { normalizeAddressText } from './addressFormat';
 import type { SearchAnalysis, SearchPosition, SearchPrediction } from './search_types';
 
 const API = 'https://places.googleapis.com/v1';
@@ -35,7 +36,11 @@ function placePrediction(place: GooglePlace, position: SearchPosition): SearchPr
   const distance = Math.round(haversineKm(position, { lat: loc.latitude, lng: loc.longitude }) * 1000);
   if (distance > position.radius) return null;
   return {
-    place_id: place.id, description: [place.displayName?.text, place.formattedAddress].filter(Boolean).join(', '),
+    place_id: place.id,
+    // O normalizador remove a repeticao do nome do POI, que alguns
+    // provedores devolvem dentro do proprio endereco.
+    description: normalizeAddressText(
+      [place.displayName?.text, place.formattedAddress].filter(Boolean).join(', ')),
     structured_formatting: { main_text: place.displayName?.text ?? place.formattedAddress ?? '', secondary_text: place.formattedAddress ?? '' },
     distance_meters: distance, types: place.types ?? [], source: 'google',
     meta: { lat: loc.latitude, lng: loc.longitude, kind: 'place',
@@ -118,5 +123,11 @@ export async function googleDetails(placeId: string, session?: string) {
   const place = await googleRequest(`places/${encodeURIComponent(placeId)}?${query}`, undefined, 'id,displayName,formattedAddress,location') as GooglePlace;
   const loc = place.location;
   if (!loc) return null;
-  return { placeId, name: place.displayName?.text ?? '', address: place.formattedAddress ?? '', lat: loc.latitude, lng: loc.longitude };
+  return {
+    placeId,
+    name: place.displayName?.text ?? '',
+    address: normalizeAddressText(place.formattedAddress),
+    lat: loc.latitude,
+    lng: loc.longitude,
+  };
 }

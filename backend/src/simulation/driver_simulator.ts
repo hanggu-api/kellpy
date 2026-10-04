@@ -1,13 +1,13 @@
 import 'dotenv/config';
 import { prisma } from '../lib/prisma';
-import { hashPassword } from '../lib/auth';
-import { calculateFare } from '../lib/fare';
-import { h3CellFor, haversineKm } from '../lib/geo';
+import { hashPassword, signToken } from '../lib/auth';
+import { h3CellFor } from '../lib/geo';
 
 const CAR_COUNT = Number(process.env.SIM_CAR_COUNT ?? 30);
 const MOTO_COUNT = Number(process.env.SIM_MOTO_COUNT ?? 50);
 const DRIVER_COUNT = CAR_COUNT + MOTO_COUNT;
 const UPDATE_INTERVAL_MS = 5000;
+const API_BASE_URL = (process.env.SIM_API_BASE_URL ?? 'http://localhost:3001/api/v1').replace(/\/$/, '');
 const IMPERATRIZ = { lat: -5.5058, lng: -47.4537 };
 const GOOGLE_KEY = process.env.SIM_USE_DIRECTIONS === 'true'
   ? process.env.GOOGLE_MAPS_API_KEY
@@ -18,14 +18,7 @@ const COLORS = ['Branco', 'Prata', 'Preto', 'Vermelho', 'Azul'];
 
 type Point = { lat: number; lng: number };
 type Vehicle = 'carro' | 'moto';
-type Trip = {
-  id: string;
-  phase: 'pickup' | 'waiting' | 'dropoff';
-  path: Point[];
-  index: number;
-  waitingUntil?: number;
-};
-type Driver = { id: string; userId: string; vehicle: Vehicle; position: Point; path: Point[]; index: number; trip?: Trip };
+type Driver = { id: string; userId: string; vehicle: Vehicle; position: Point; path: Point[]; index: number };
 
 const drivers = new Map<string, Driver>();
 
@@ -162,102 +155,27 @@ async function updateLocation(driver: Driver): Promise<void> {
   }
   driver.position = point;
   driver.index++;
-  await saveProviderLocation(driver.id, point, driver.vehicle);
-}
-
-async function assignRequests(): Promise<void> {
-  const requests = await prisma.serviceRequest.findMany({
-    where: { status: { in: ['PENDING', 'OFFERED'] }, category: { in: ['carro', 'moto'] } },
-    orderBy: { createdAt: 'asc' },
-    take: 20,
+  const response = await fetch(`${API_BASE_URL}/providers/location`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${signToken(driver.userId, 'PROVIDER')}`,
+    },
+    body: JSON.stringify({
+      lat: point.lat,
+      lng: point.lng,
+      speedKmh: driver.vehicle === 'moto' ? 32 : 25,
+    }),
   });
-  for (const request of requests) {
-    if (request.providerId) continue;
-    const candidates = [...drivers.values()].filter((driver) => !driver.trip && driver.vehicle === request.category);
-    if (!candidates.length) continue;
-    const driver = candidates.sort((a, b) =>
-      haversineKm(a.position, { lat: request.originLat, lng: request.originLng }) -
-      haversineKm(b.position, { lat: request.originLat, lng: request.originLng }),
-    )[0];
-    const offerPrice = request.suggestedPrice?.toNumber() ?? calculateFare(
-      { lat: request.originLat, lng: request.originLng },
-      { lat: request.destLat ?? request.originLat, lng: request.destLng ?? request.originLng },
-      driver.vehicle,
-    ).fare;
-    const offer = await prisma.serviceOffer.upsert({
-      where: { serviceRequestId_providerId: { serviceRequestId: request.id, providerId: driver.userId } },
-      update: { price: offerPrice, status: 'ACCEPTED', respondedAt: new Date() },
-      create: { serviceRequestId: request.id, providerId: driver.userId, price: offerPrice, message: 'Motorista da central de simulação', status: 'ACCEPTED', respondedAt: new Date() },
-    });
-    await prisma.serviceOffer.updateMany({ where: { serviceRequestId: request.id, id: { not: offer.id }, status: 'PENDING' }, data: { status: 'DECLINED', respondedAt: new Date() } });
-    await prisma.serviceRequest.update({ where: { id: request.id }, data: { status: 'ACCEPTED', providerId: driver.id, acceptedOfferId: offer.id } });
-    driver.trip = { id: request.id, phase: 'pickup', path: await directions(driver.position, { lat: request.originLat, lng: request.originLng }), index: 1 };
-    console.log(`[sim] ${driver.vehicle} ${driver.id.slice(0, 8)} assigned ${request.id.slice(0, 8)}`);
-  }
-}
-
-async function advanceTrips(): Promise<void> {
-  for (const driver of drivers.values()) {
-    const trip = driver.trip;
-    if (!trip) continue;
-    const request = await prisma.serviceRequest.findUnique({ where: { id: trip.id } });
-    if (!request) { driver.trip = undefined; continue; }
-    if (trip.phase === 'waiting') {
-      if ((trip.waitingUntil ?? 0) > Date.now()) continue;
-      await prisma.serviceRequest.update({
-        where: { id: request.id },
-        data: { status: 'IN_PROGRESS' },
-      });
-      console.log(`[sim] passageiro embarcou na corrida ${request.id.slice(0, 8)}`);
-      trip.phase = 'dropoff';
-      trip.path = await directions(driver.position, {
-        lat: request.destLat ?? request.originLat,
-        lng: request.destLng ?? request.originLng,
-      });
-      trip.index = 1;
-      continue;
-    }
-    const point = trip.path[trip.index];
-    if (point) {
-      driver.position = point;
-      trip.index++;
-      await saveProviderLocation(driver.id, point, driver.vehicle);
-      continue;
-    }
-    if (trip.phase === 'pickup') {
-      await prisma.serviceRequest.update({
-        where: { id: request.id },
-        data: { status: 'ARRIVED' },
-      });
-      trip.phase = 'waiting';
-      trip.waitingUntil = Date.now() + 30_000;
-      console.log(`[sim] motorista chegou na origem ${request.id.slice(0, 8)}; aguardando passageiro`);
-    } else {
-      await prisma.serviceRequest.update({
-        where: { id: request.id },
-        data: {
-          status: 'COMPLETED',
-          paymentStatus: 'PAID',
-          paymentMethod: 'CASH',
-          paidAt: new Date(),
-        },
-      });
-      console.log(`[sim] corrida ${request.id.slice(0, 8)} concluida; dinheiro recebido`);
-      driver.trip = undefined;
-    }
+  if (!response.ok) {
+    throw new Error(`Falha ao publicar localização do simulador: HTTP ${response.status}`);
   }
 }
 
 async function main(): Promise<void> {
-  // Por segurança o simulador é bloqueado em produção, a menos que seja
-  // explicitamente habilitado com ALLOW_DRIVER_SIMULATOR=true (útil para
-  // demonstrações/validação em um ambiente de produção controlado).
-  const blockedInProd =
-    process.env.NODE_ENV === 'production' &&
-    process.env.ALLOW_DRIVER_SIMULATOR !== 'true';
-  if (blockedInProd) {
+  if (process.env.ALLOW_DRIVER_SIMULATOR !== 'true') {
     throw new Error(
-      'Simulador de motoristas bloqueado em produção (defina ALLOW_DRIVER_SIMULATOR=true para habilitar)'
+      'Simulador de motoristas desativado (defina ALLOW_DRIVER_SIMULATOR=true somente em ambiente de teste)'
     );
   }
   await seedDrivers();
@@ -265,9 +183,7 @@ async function main(): Promise<void> {
   for (const driver of drivers.values()) await createWanderRoute(driver);
   setInterval(async () => {
     try {
-      await assignRequests();
-      await advanceTrips();
-      for (const driver of drivers.values()) if (!driver.trip) await updateLocation(driver);
+      for (const driver of drivers.values()) await updateLocation(driver);
     } catch (error) {
       console.error('[sim] ciclo falhou:', error);
     }

@@ -79,7 +79,6 @@ class RideCategorySelector extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Text(
@@ -96,27 +95,37 @@ class RideCategorySelector extends StatelessWidget {
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: categories.length,
-            separatorBuilder: (context, index) => const Divider(height: 1, indent: 64),
+            separatorBuilder: (context, index) =>
+                const Divider(height: 1, indent: 64),
             itemBuilder: (context, index) {
               final category = categories[index];
               final isSelected = category.id == selectedCategoryId;
-              final calculatedPrice = (basePrice * category.priceMultiplier).toStringAsFixed(2);
+              final calculatedPrice = (basePrice * category.priceMultiplier)
+                  .toStringAsFixed(2);
 
               return Material(
-                color: isSelected ? Colors.purple.withValues(alpha: 0.08) : Colors.transparent,
+                color: isSelected
+                    ? Colors.black.withValues(alpha: 0.08)
+                    : Colors.transparent,
                 child: ListTile(
                   onTap: () => onCategorySelected(category),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 4,
+                  ),
                   leading: Container(
                     width: 48,
                     height: 48,
                     decoration: BoxDecoration(
-                      color: isSelected ? const Color(0xFF8F00FF) : Colors.grey.shade100,
+                      color: Colors.white,
+                      border: Border.all(
+                        color: isSelected ? Colors.black : Colors.transparent,
+                      ),
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
                       category.fallbackIcon,
-                      color: isSelected ? Colors.white : Colors.black87,
+                      color: Colors.black87,
                       size: 24,
                     ),
                   ),
@@ -125,21 +134,29 @@ class RideCategorySelector extends StatelessWidget {
                       Text(
                         category.name,
                         style: TextStyle(
-                          fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                          fontWeight: isSelected
+                              ? FontWeight.w800
+                              : FontWeight.w600,
                           fontSize: 15,
-                          color: isSelected ? const Color(0xFF8F00FF) : Colors.black,
+                          color: Colors.black,
                         ),
                       ),
                       const SizedBox(width: 8),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
                         decoration: BoxDecoration(
                           color: Colors.grey.shade200,
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
                           '${category.etaMinutes} min',
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ],
@@ -153,7 +170,7 @@ class RideCategorySelector extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w900,
-                      color: isSelected ? const Color(0xFF8F00FF) : Colors.black87,
+                      color: Colors.black87,
                     ),
                   ),
                 ),

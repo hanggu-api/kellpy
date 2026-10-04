@@ -1,73 +1,212 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api, setToken } from '../api';
+import { api, logout } from '../api';
 import type { ProviderProfile, Earnings } from '../api';
+
+interface DriverOffer {
+  offerId: string;
+  price: number | null;
+  message: string | null;
+  status: string;
+  service: {
+    id: string;
+    title: string;
+    status: string;
+    category: string;
+    originAddress: string;
+    destAddress: string | null;
+    createdAt: string;
+    paymentMethod: string;
+    paymentStatus: string;
+  };
+}
+
+const ACTIVE_RIDE_STATUSES = ['ACCEPTED', 'MISSED_PICKUP', 'ARRIVED', 'IN_PROGRESS'];
+
+function currentPosition(): Promise<GeolocationPosition> {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error('Este navegador não oferece localização GPS.'));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(resolve, reject, {
+      enableHighAccuracy: true,
+      maximumAge: 10_000,
+      timeout: 15_000,
+    });
+  });
+}
+
+function positionPayload(position: GeolocationPosition) {
+  return {
+    lat: position.coords.latitude,
+    lng: position.coords.longitude,
+    ...(position.coords.heading == null ? {} : { heading: position.coords.heading }),
+    ...(position.coords.speed == null ? {} : { speedKmh: position.coords.speed * 3.6 }),
+  };
+}
 
 export default function ProviderHome() {
   const navigate = useNavigate();
   const [profile, setProfile] = useState<ProviderProfile | null>(null);
-  const [requests, setRequests] = useState<any[]>([]);
+  const [requests, setRequests] = useState<DriverOffer[]>([]);
   const [earnings, setEarnings] = useState<Earnings | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'radar' | 'wallet' | 'activity'>('radar');
   const [error, setError] = useState<string | null>(null);
+  const [locationStatus, setLocationStatus] = useState<string | null>(null);
+  const [updatingAvailability, setUpdatingAvailability] = useState(false);
+  const [workingServiceId, setWorkingServiceId] = useState<string | null>(null);
+  const [pinByService, setPinByService] = useState<Record<string, string>>({});
+  const [refreshVersion, setRefreshVersion] = useState(0);
 
   useEffect(() => {
+    let active = true;
     const loadData = async () => {
       try {
         const [profileData, requestsData, earningsData] = await Promise.all([
           api.get<ProviderProfile>('/providers/me'),
-          api.get<any[]>('/providers/active-requests'),
+          api.get<DriverOffer[]>('/providers/active-requests'),
           api.get<Earnings>('/providers/earnings'),
         ]);
-        setProfile(profileData);
-        setRequests(requestsData);
-        setEarnings(earningsData);
+        if (active) {
+          setProfile(profileData);
+          setRequests(requestsData);
+          setEarnings(earningsData);
+          setError(null);
+        }
       } catch (err) {
         console.error('[ProviderHome] Erro ao carregar dados:', err);
-        setError('Erro ao carregar dados');
+        if (active) setError(err instanceof Error ? err.message : 'Erro ao carregar dados');
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
-    loadData();
-  }, []);
+    void loadData();
+    const refreshTimer = window.setInterval(() => void loadData(), 10_000);
+    return () => {
+      active = false;
+      window.clearInterval(refreshTimer);
+    };
+  }, [refreshVersion]);
 
-  const handleStatusUpdate = async (serviceId: string, status: string) => {
+  const hasActiveRide = requests.some((offer) => ACTIVE_RIDE_STATUSES.includes(offer.service.status));
+
+  useEffect(() => {
+    if (!profile?.available && !hasActiveRide) return;
+    if (!navigator.geolocation) {
+      setLocationStatus('GPS indisponível neste navegador');
+      return;
+    }
+
+    let lastSentAt = 0;
+    const watchId = navigator.geolocation.watchPosition((position) => {
+      if (Date.now() - lastSentAt < 10_000) return;
+      lastSentAt = Date.now();
+      void api.post('/providers/location', positionPayload(position))
+        .then(() => setLocationStatus('GPS atualizado'))
+        .catch((locationError) => {
+          setLocationStatus(locationError instanceof Error ? locationError.message : 'Falha ao enviar GPS');
+        });
+    }, (geoError) => {
+      setLocationStatus(geoError.message || 'Permita o acesso à localização para receber corridas');
+    }, { enableHighAccuracy: true, maximumAge: 10_000, timeout: 20_000 });
+
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [hasActiveRide, profile?.available]);
+
+  const handleAvailabilityChange = async (available: boolean) => {
+    setUpdatingAvailability(true);
+    setError(null);
     try {
-      await api.post(`/services/${serviceId}/status`, { status });
-      setRequests(requests.map((r) => 
-        r.serviceRequest?.id === serviceId 
-          ? { ...r, serviceRequest: { ...r.serviceRequest, status } }
-          : r
-      ));
-    } catch (err) {
-      console.error('[ProviderHome] Erro ao atualizar status:', err);
-      setError('Erro ao atualizar status');
+      if (available) {
+        const position = await currentPosition();
+        await api.post('/providers/location', positionPayload(position));
+      }
+      const updated = await api.patch<{ available: boolean }>('/providers/availability', { available });
+      setProfile((current) => current ? { ...current, available: updated.available } : current);
+      setLocationStatus(available ? 'GPS atualizado' : null);
+    } catch (availabilityError) {
+      setError(availabilityError instanceof Error ? availabilityError.message : 'Não foi possível alterar disponibilidade');
+    } finally {
+      setUpdatingAvailability(false);
+    }
+  };
+
+  const handleStatusUpdate = async (serviceId: string, status: string, pin?: string) => {
+    setWorkingServiceId(serviceId);
+    setError(null);
+    try {
+      const body: { status: string; pin?: string } = { status };
+      if (status === 'ARRIVED') {
+        const position = await currentPosition();
+        await api.post('/providers/location', positionPayload(position));
+      }
+      if (pin) body.pin = pin;
+      await api.post(`/services/${serviceId}/status`, body);
+      if (status === 'IN_PROGRESS') {
+        setPinByService((current) => ({ ...current, [serviceId]: '' }));
+      }
+      setRefreshVersion((version) => version + 1);
+    } catch (statusError) {
+      setError(statusError instanceof Error ? statusError.message : 'Erro ao atualizar status');
+    } finally {
+      setWorkingServiceId(null);
     }
   };
 
   const handleAcceptOffer = async (offerId: string) => {
+    const offer = requests.find((item) => item.offerId === offerId);
+    if (!offer) return;
+    setWorkingServiceId(offer.service.id);
     try {
+      setError(null);
       await api.post(`/services/offers/${offerId}/accept-provider`);
-      setRequests(requests.filter((r) => r.offerId !== offerId));
-    } catch (err) {
-      console.error('[ProviderHome] Erro ao aceitar oferta:', err);
-      setError('Erro ao aceitar oferta');
+      setRefreshVersion((version) => version + 1);
+    } catch (acceptError) {
+      setError(acceptError instanceof Error ? acceptError.message : 'Erro ao aceitar oferta');
+    } finally {
+      setWorkingServiceId(null);
     }
   };
 
-  const handlePaymentConfirm = async (serviceId: string) => {
+  const handleDeclineOffer = async (offerId: string, serviceId: string) => {
+    setWorkingServiceId(serviceId);
     try {
-      await api.post(`/services/${serviceId}/payment`, { method: 'CASH' });
-      setRequests(requests.map((r) =>
-        r.serviceRequest?.id === serviceId
-          ? { ...r, serviceRequest: { ...r.serviceRequest, paymentStatus: 'PAID' } }
-          : r
-      ));
-    } catch (err) {
-      console.error('[ProviderHome] Erro ao confirmar pagamento:', err);
-      setError('Erro ao confirmar pagamento');
+      setError(null);
+      await api.post(`/services/offers/${offerId}/decline`);
+      setRefreshVersion((version) => version + 1);
+    } catch (declineError) {
+      setError(declineError instanceof Error ? declineError.message : 'Erro ao recusar oferta');
+    } finally {
+      setWorkingServiceId(null);
+    }
+  };
+
+  const handleCancelRide = async (serviceId: string) => {
+    if (!window.confirm('Cancelar esta corrida?')) return;
+    setWorkingServiceId(serviceId);
+    try {
+      setError(null);
+      await api.post(`/services/${serviceId}/status`, {
+        status: 'CANCELLED',
+        reason: 'Cancelamento solicitado pelo motorista',
+      });
+      setRefreshVersion((version) => version + 1);
+    } catch (cancelError) {
+      setError(cancelError instanceof Error ? cancelError.message : 'Erro ao cancelar corrida');
+    } finally {
+      setWorkingServiceId(null);
+    }
+  };
+
+  const handlePaymentConfirm = async (serviceId: string, method: 'CASH' | 'DIRECT') => {
+    try {
+      setError(null);
+      await api.post(`/services/${serviceId}/payment`, { method });
+      setRefreshVersion((version) => version + 1);
+    } catch (paymentError) {
+      setError(paymentError instanceof Error ? paymentError.message : 'Erro ao confirmar pagamento');
     }
   };
 
@@ -81,12 +220,19 @@ export default function ProviderHome() {
           <p className="text-dim">{profile?.user?.name || 'Motorista'}</p>
         </div>
         <div className="header-actions">
-          <span className={`badge ${profile?.available ? 'green' : 'gray'}`}>
-            {profile?.available ? 'Disponível' : 'Indisponível'}
-          </span>
-          <button className="btn btn-secondary" onClick={() => { setToken(null); navigate('/login'); }}>Sair</button>
+          <label className="availability-toggle">
+            <input
+              type="checkbox"
+              checked={Boolean(profile?.active && profile.available)}
+              disabled={updatingAvailability || !profile?.active}
+              onChange={(event) => void handleAvailabilityChange(event.target.checked)}
+            />
+            <span>{!profile?.active ? 'Cadastro inativo' : updatingAvailability ? 'Atualizando...' : profile.available ? 'Disponível' : 'Ficar disponível'}</span>
+          </label>
+          <button className="btn btn-secondary" onClick={() => void logout().then(() => navigate('/login'))}>Sair</button>
         </div>
       </header>
+      {locationStatus && <p className="text-xs text-dim" role="status">{locationStatus}</p>}
 
       {/* Abas */}
       <div className="tabs">
@@ -94,7 +240,7 @@ export default function ProviderHome() {
           className={`tab ${activeTab === 'radar' ? 'active' : ''}`}
           onClick={() => setActiveTab('radar')}
         >
-          Radar ({requests.filter((r) => r.status === 'PENDING').length})
+          Radar ({requests.filter((offer) => offer.status === 'PENDING').length})
         </button>
         <button
           className={`tab ${activeTab === 'wallet' ? 'active' : ''}`}
@@ -123,14 +269,15 @@ export default function ProviderHome() {
             </div>
           ) : (
             requests.map((offer) => {
-              const svc = offer.serviceRequest;
+              const svc = offer.service;
               const isPending = offer.status === 'PENDING';
+              const isWorking = workingServiceId === svc.id;
               return (
                 <div key={offer.offerId} className="request-card">
                   <div className="request-card-header">
                     <span className="request-title">{svc?.title || 'Sem título'}</span>
-                    <span className={`badge ${isPending ? 'yellow' : offer.status === 'ACCEPTED' ? 'blue' : 'green'}`}>
-                      {offer.status}
+                    <span className={`badge ${isPending ? 'yellow' : svc.status === 'COMPLETED' ? 'green' : 'blue'}`}>
+                      {svc.status}
                     </span>
                   </div>
                   <div className="request-card-body">
@@ -143,46 +290,92 @@ export default function ProviderHome() {
                       <span className="price-label">Valor ofertado:</span>
                       <span className="price-value">R$ {offer.price != null ? offer.price.toFixed(2) : 'N/A'}</span>
                     </div>
+                    <div className="text-xs text-dim">
+                      Pagamento: {svc.paymentMethod === 'DIRECT' ? 'Direto com o motorista' : svc.paymentMethod}
+                    </div>
                   </div>
                   <div className="request-actions">
                     {isPending && (
+                      <>
+                        <button
+                          className="btn btn-primary"
+                          disabled={isWorking}
+                          onClick={() => void handleAcceptOffer(offer.offerId)}
+                        >
+                          Aceitar Viagem
+                        </button>
+                        <button
+                          className="btn btn-secondary"
+                          disabled={isWorking}
+                          onClick={() => void handleDeclineOffer(offer.offerId, svc.id)}
+                        >
+                          Recusar
+                        </button>
+                      </>
+                    )}
+                    {['ACCEPTED', 'MISSED_PICKUP'].includes(svc.status) && (
                       <button
                         className="btn btn-primary"
-                        onClick={() => handleAcceptOffer(offer.offerId)}
+                        disabled={isWorking}
+                        onClick={() => void handleStatusUpdate(svc.id, 'ARRIVED')}
                       >
-                        Aceitar Viagem
+                        {isWorking ? 'Atualizando...' : 'Marcar chegada'}
                       </button>
                     )}
-                    {offer.status === 'ACCEPTED' && (
-                      <button
-                        className="btn btn-primary"
-                        onClick={() => handleStatusUpdate(svc?.id, 'ARRIVED')}
-                      >
-                        Marcar Chegada
-                      </button>
+                    {svc.status === 'ARRIVED' && (
+                      <div className="driver-pin-action">
+                        <label htmlFor={`boarding-pin-${svc.id}`}>PIN de embarque</label>
+                        <input
+                          id={`boarding-pin-${svc.id}`}
+                          className="form-input"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={4}
+                          pattern="[0-9]{4}"
+                          value={pinByService[svc.id] ?? ''}
+                          onChange={(event) => setPinByService((current) => ({
+                            ...current,
+                            [svc.id]: event.target.value.replace(/\D/g, '').slice(0, 4),
+                          }))}
+                        />
+                        <button
+                          className="btn btn-primary"
+                          disabled={isWorking || (pinByService[svc.id] ?? '').length !== 4}
+                          onClick={() => void handleStatusUpdate(svc.id, 'IN_PROGRESS', pinByService[svc.id])}
+                        >
+                          Iniciar viagem
+                        </button>
+                      </div>
                     )}
-                    {offer.status === 'ARRIVED' && (
+                    {svc.status === 'IN_PROGRESS' && (
                       <button
                         className="btn btn-primary"
-                        onClick={() => handleStatusUpdate(svc?.id, 'IN_PROGRESS')}
-                      >
-                        Iniciar Viagem
-                      </button>
-                    )}
-                    {offer.status === 'IN_PROGRESS' && (
-                      <button
-                        className="btn btn-primary"
-                        onClick={() => handleStatusUpdate(svc?.id, 'COMPLETED')}
+                        disabled={isWorking}
+                        onClick={() => void handleStatusUpdate(svc.id, 'COMPLETED')}
                       >
                         Concluir Viagem
                       </button>
                     )}
-                    {offer.status === 'COMPLETED' && svc?.paymentStatus === 'PENDING' && (
+                    {svc.status === 'COMPLETED' && svc.paymentStatus === 'PENDING' && ['CASH', 'DIRECT'].includes(svc.paymentMethod) && (
                       <button
                         className="btn btn-success"
-                        onClick={() => handlePaymentConfirm(svc?.id)}
+                        disabled={isWorking}
+                        onClick={() => void handlePaymentConfirm(
+                          svc.id,
+                          svc.paymentMethod === 'DIRECT' ? 'DIRECT' : 'CASH',
+                        )}
                       >
-                        ✓ Confirmar Pagamento
+                        ✓ Confirmar recebimento
+                      </button>
+                    )}
+                    {ACTIVE_RIDE_STATUSES.includes(svc.status) && (
+                      <button
+                        className="btn btn-secondary"
+                        disabled={isWorking}
+                        onClick={() => void handleCancelRide(svc.id)}
+                      >
+                        Cancelar corrida
                       </button>
                     )}
                   </div>
@@ -224,7 +417,7 @@ export default function ProviderHome() {
       {activeTab === 'activity' && (
         <div className="activity-list">
           <h2 className="section-title">Atividade Recente</h2>
-          {requests.filter((r) => r.status !== 'PENDING').length === 0 ? (
+          {requests.filter((offer) => !['PENDING', 'OFFERED'].includes(offer.service.status)).length === 0 ? (
             <div className="empty-state">
               <span className="empty-icon">📋</span>
               <p>Sem atividade recente</p>
@@ -232,17 +425,17 @@ export default function ProviderHome() {
           ) : (
             <div className="activity-cards">
               {requests
-                .filter((r) => r.status !== 'PENDING')
+                .filter((offer) => !['PENDING', 'OFFERED'].includes(offer.service.status))
                 .map((offer) => (
                   <div key={offer.offerId} className="activity-card">
                     <div className="activity-header">
-                      <span className="activity-status badge blue">{offer.status}</span>
+                      <span className="activity-status badge blue">{offer.service.status}</span>
                       <span className="activity-date text-xs text-dim">
-                        {new Date(offer.serviceRequest?.createdAt || '').toLocaleDateString('pt-BR')}
+                        {new Date(offer.service.createdAt).toLocaleDateString('pt-BR')}
                       </span>
                     </div>
                     <div className="activity-route">
-                      {offer.serviceRequest?.originAddress} → {offer.serviceRequest?.destAddress}
+                      {offer.service.originAddress} → {offer.service.destAddress}
                     </div>
                     <div className="activity-price">
                       <span className="price-label">Valor:</span>

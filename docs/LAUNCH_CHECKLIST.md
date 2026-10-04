@@ -38,7 +38,7 @@ Atualizado em 10/09/2026 após o primeiro commit do repositório.
 
 Produção (infra):
 
-- [ ] Banco Supabase exclusivo de produção + `DATABASE_URL`/`DIRECT_URL` reais.
+- [ ] Banco PostgreSQL exclusivo de produção + `DATABASE_URL`/`DIRECT_URL` reais.
 - [ ] Domínio HTTPS + `wss://` para API e painel admin.
 - [ ] Bucket S3 privado de produção + Identity Pool + IAM role mínima na VPS
       (Rekognition/S3/STS, sem chaves estáticas).

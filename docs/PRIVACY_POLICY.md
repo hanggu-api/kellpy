@@ -1,6 +1,6 @@
 # Politica de Privacidade do VeloDireto
 
-Ultima atualizacao: 07/09/2026
+Ultima atualizacao: 29/09/2026
 
 O VeloDireto e uma plataforma de mobilidade em validacao local. Esta politica
 explica, de forma resumida, quais dados sao usados para operar o aplicativo.
@@ -32,15 +32,25 @@ nesta versao o padrao e OSM/OSRM, sem chave de mapas no aplicativo.
 
 ## Localizacao
 
-A localizacao e solicitada somente com permissao do sistema. Na versao atual,
-o uso e em primeiro plano durante a abertura do mapa e a corrida. O app nao
+A localizacao e solicitada somente com permissao do sistema. Durante uma corrida
+ativa, o app captura a posicao do passageiro e do prestador aproximadamente a
+cada 15 segundos enquanto a tela da corrida esta em primeiro plano. Cada um
+compartilha sua posicao somente com a outra parte da mesma corrida. O app nao
 solicita localizacao em segundo plano nesta versao.
+
+Se a conexao cair, as amostras ficam em uma fila local limitada a 500 pontos por
+corrida e participante. O app tenta sincroniza-las quando a conexao volta; pontos
+com mais de 30 dias sao descartados. O mapa identifica quando a ultima posicao
+recebida pelo servidor esta desatualizada.
 
 ## Compartilhamento e retencao
 
 Dados podem ser compartilhados entre passageiro e prestador somente quando
-necessario para a corrida. Mantemos registros pelo periodo necessario para
-seguranca, atendimento, obrigacoes legais e conciliacao, com acesso restrito.
+necessario para a corrida. A trilha de posicoes da corrida e aceita dentro de
+uma janela de 30 dias e os registros vencidos sao removidos durante a
+sincronizacao. O ultimo snapshot operacional do prestador e substituido por
+atualizacoes posteriores ou removido com o cadastro; somente posicoes recentes
+sao usadas para despacho. O acesso aos registros e restrito.
 
 ## Seguranca
 

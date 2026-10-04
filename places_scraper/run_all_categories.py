@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scraper_headless import GridGenerator, CityBounds, scrape_city
 from economy import (BoundsCache, BudgetConfig, BudgetExceeded, BudgetGuard,
                      ProgressStore, parse_bounds_arg)
+from storage import normalize_storage
 
 # Configurar logging
 logging.basicConfig(
@@ -65,7 +66,7 @@ STATE = "MA"
 CELL_KM = 2.0          # economico: 36 celulas em Imperatriz (vs 132 com 1.0)
 DELAY = 0.3
 MAX_PER_CELL = 10      # economico
-DELAY_BETWEEN_CATEGORIES = 5  # segundos
+DELAY_BETWEEN_CATEGORIES = 3  # segundos (pedido: 3s entre cada consulta)
 
 
 def main():
@@ -82,14 +83,25 @@ def main():
                     help="Ignora .scraper_progress.json e refaz tudo")
     ap.add_argument("--yes", action="store_true",
                     help="Pula confirmacao do modo full")
+    ap.add_argument("--storage", default=None,
+                    choices=["cloudflare", "postgres", "both"],
+                    help="Destino: cloudflare=D1 remoto, postgres=local, "
+                         "both=os dois (padrao: PLACES_STORAGE do .env)")
     args = ap.parse_args()
 
     api_key = os.getenv("GOOGLE_PLACES_API_KEY")
     db_url = os.getenv("DATABASE_URL")
 
-    if not api_key or (not db_url and not args.dry_run):
-        logger.error("GOOGLE_PLACES_API_KEY e DATABASE_URL devem estar no .env "
-                     "(ou use --dry-run)")
+    if not api_key:
+        logger.error("GOOGLE_PLACES_API_KEY deve estar no .env")
+        sys.exit(1)
+    try:
+        storage = normalize_storage(args.storage)
+    except ValueError as exc:
+        logger.error(str(exc))
+        sys.exit(1)
+    if storage in ("postgres", "both") and not db_url and not args.dry_run:
+        logger.error("DATABASE_URL deve estar no .env (ou use --dry-run)")
         sys.exit(1)
 
     base = os.path.dirname(os.path.abspath(__file__))
@@ -162,6 +174,7 @@ def main():
                 dry_run=args.dry_run,
                 budget=budget,
                 bounds_override=bounds_override,
+                storage=storage,
             )
             if success:
                 logger.info(f"Categoria {category} concluida com sucesso")

@@ -3,9 +3,10 @@ import { prisma } from './prisma';
 import { interpretSearch, intentKey } from './search_intent';
 import { searchCatalog } from './search_catalog';
 import { searchGoogle, SearchUpstreamError, placesConfigured } from './google_search';
-import { mapboxAutocomplete } from './mapbox';
+import { osmAutocomplete } from './osm';
+import { haversineKm } from './geo';
 import logger from './logger';
-import type { SearchPosition, SearchPrediction } from './search_types';
+import type { SearchAnalysis, SearchPosition, SearchPrediction } from './search_types';
 
 // ── Ações disponíveis por resultado ──────────────────────────────────────────
 // O Flutter usa esses dados para exibir botões contextuais em cada card:
@@ -79,6 +80,28 @@ async function persistGoogleResults(
   }
 }
 
+async function searchOpenStreetMap(analysis: SearchAnalysis, position: SearchPosition): Promise<SearchPrediction[]> {
+  const results = await osmAutocomplete(analysis.searchQuery, position.lat, position.lng);
+  return results.map((result) => {
+    const lat = Number(result.lat);
+    const lng = Number(result.lon);
+    return {
+      place_id: result.place_id,
+      description: result.description,
+      structured_formatting: result.structured_formatting,
+      distance_meters: result.distance_meters ?? Math.round(haversineKm(position, { lat, lng }) * 1000),
+      types: result.types,
+      source: 'osm' as const,
+      meta: {
+        lat,
+        lng,
+        kind: analysis.kind,
+        attributions: [{ provider: 'OpenStreetMap', providerUri: 'https://www.openstreetmap.org/copyright' }],
+      },
+    };
+  }).slice(0, 7);
+}
+
 // ── Busca principal ───────────────────────────────────────────────────────────
 export async function smartSearch(
   input: string,
@@ -92,26 +115,25 @@ export async function smartSearch(
   let predictions = await searchCatalog(analysis, position);
   let provider = predictions.length ? 'catalog' : 'google';
 
-  // 2. Google Places (ou Mapbox como fallback) quando catálogo não tem resultado
+  // 2. Use Google when configured; otherwise use the rate-limited OSM provider.
   if (!predictions.length) {
     if (placesConfigured()) {
-      predictions = await searchGoogle(analysis, position, session);
-      // Persiste resultados em background antes mesmo do clique
-      persistGoogleResults(predictions).catch(() =>
-        logger.warn('Persistência em background falhou'),
-      );
+      try {
+        predictions = await searchGoogle(analysis, position, session);
+        persistGoogleResults(predictions).catch(() =>
+          logger.warn('Persistência em background falhou'),
+        );
+        provider = 'google';
+      } catch (error) {
+        logger.warn('Google Places indisponível; usando OpenStreetMap', {
+          error: error instanceof Error ? error.message : 'unknown',
+        });
+        predictions = await searchOpenStreetMap(analysis, position);
+        provider = 'osm';
+      }
     } else {
-      provider = 'mapbox';
-      const mapboxResults = await mapboxAutocomplete(input, position.lat, position.lng);
-      predictions = mapboxResults.map(p => ({
-        place_id: p.placeId,
-        description: p.description,
-        structured_formatting: { main_text: p.mainText, secondary_text: p.secondaryText },
-        distance_meters: p.distanceMeters,
-        types: p.types,
-        source: 'mapbox' as const,
-        meta: { lat: p.lat, lng: p.lng, kind: 'place' as const },
-      }));
+      predictions = await searchOpenStreetMap(analysis, position);
+      provider = 'osm';
     }
   }
 

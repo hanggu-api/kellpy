@@ -18,7 +18,7 @@ class LearningService {
     final token = tokenProvider?.call();
     return {
       'Content-Type': 'application/json',
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+      if (token?.isNotEmpty ?? false) 'Authorization': 'Bearer $token',
     };
   }
 
@@ -29,14 +29,18 @@ class LearningService {
   }) async {
     try {
       final uri = Uri.parse('${ApiConfig.baseUrl}/learning/feedback');
+      final payload = <String, dynamic>{
+        'query': query,
+        'useful': useful,
+      };
+      if (selectedId != null && selectedId.isNotEmpty) {
+        payload['selectedId'] = selectedId;
+      }
+
       final response = await http.post(
         uri,
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'query': query,
-          if (selectedId != null) 'selectedId': selectedId,
-          'useful': useful,
-        }),
+        body: jsonEncode(payload),
       ).timeout(_timeout);
 
       if (response.statusCode != 204 && response.statusCode != 200) {

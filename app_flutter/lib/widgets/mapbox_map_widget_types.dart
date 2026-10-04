@@ -33,11 +33,13 @@ class MapboxRouteLine {
 class MapboxVehicleMarker extends MapboxMarker {
   final String assetPath;
   final double? heading;
+  final bool pulsing;
 
   const MapboxVehicleMarker({
     required super.position,
     required this.assetPath,
     this.heading,
+    this.pulsing = false,
     super.id,
     super.title,
   });

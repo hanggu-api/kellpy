@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loginSchema, parseBody, registerSchema, updateMeSchema } from './validation';
+import { loginSchema, parseBody, registerSchema, serviceRequestSchema, updateMeSchema } from './validation';
 
 describe('request validation', () => {
   it('applies the client role by default during registration', () => {
@@ -48,5 +48,43 @@ describe('request validation', () => {
     expect(parseBody(updateMeSchema, { fcmToken: '' }).data).toBeUndefined();
     expect(parseBody(updateMeSchema, { fcmToken: 'abc' }).data).toBeUndefined();
     expect(parseBody(updateMeSchema, { fcmToken: 'tok en com espaco ok 1234567890' }).data).toBeUndefined();
+  });
+
+  it('accepts only transport categories for ride requests', () => {
+    const base = {
+      title: 'Viagem',
+      originAddress: 'Origem', originLat: -7.1, originLng: -48.2,
+      destAddress: 'Destino', destLat: -7.2, destLng: -48.3,
+      paymentMethod: 'PIX',
+    };
+    expect(parseBody(serviceRequestSchema, { ...base, category: 'moto' }).error).toBeUndefined();
+    expect(parseBody(serviceRequestSchema, { ...base, category: 'bicicleta' }).data).toBeUndefined();
+  });
+
+  it('accepts legacy card requests without CPF but validates CPF when supplied', () => {
+    const cardRequest = {
+      title: 'Viagem',
+      category: 'carro',
+      originAddress: 'Origem',
+      originLat: -7.1,
+      originLng: -48.2,
+      destAddress: 'Destino',
+      destLat: -7.2,
+      destLng: -48.3,
+      paymentMethod: 'CARD',
+      cardToken: 'temporary-card-token',
+      paymentMethodId: 'visa',
+      paymentMethodType: 'credit_card',
+    };
+
+    expect(parseBody(serviceRequestSchema, cardRequest).error).toBeUndefined();
+    expect(parseBody(serviceRequestSchema, {
+      ...cardRequest,
+      identificationNumber: '12345678909',
+    }).error).toBeUndefined();
+    expect(parseBody(serviceRequestSchema, {
+      ...cardRequest,
+      identificationNumber: 'invalid',
+    }).data).toBeUndefined();
   });
 });

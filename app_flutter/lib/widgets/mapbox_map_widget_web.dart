@@ -84,7 +84,7 @@ class MapboxMapWidget extends StatefulWidget {
     this.initialZoom = 14,
     this.markers = const [],
     this.routePoints = const [],
-    this.routeColor = const Color(0xFF8F00FF),
+    this.routeColor = Colors.white,
     this.onTap,
     this.myLocationEnabled = false,
     this.myLocation,
@@ -142,7 +142,7 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
           )
         else
           const ColoredBox(
-            color: Color(0xFFEDE7F6),
+            color: Colors.white,
             child: Center(child: Text('Configure MAPBOX_PUBLIC_TOKEN')),
           ),
         if (widget.routePoints.length >= 2)
@@ -152,7 +152,7 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
                 points: widget.routePoints.map(_ll).toList(),
                 color: widget.routeColor,
                 strokeWidth: 5,
-                borderColor: Colors.white.withValues(alpha: 0.4),
+                borderColor: const Color(0xCC202124),
                 borderStrokeWidth: 2,
               ),
             ],
@@ -178,26 +178,28 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
               if (widget.myLocationEnabled && widget.myLocation != null)
                 _dot(
                   point: _ll(widget.myLocation!),
-                  color: const Color(0xFF8F00FF),
+                  color: Colors.white,
                   size: 28,
                   borderWidth: 3,
-                  borderColor: Colors.white,
+                  borderColor: const Color(0xFF202124),
                 ),
               for (final m in widget.markers)
                 _dot(
                   point: _ll(m.position),
                   color: m is MapboxVehicleMarker
                       ? Colors.white
-                      : (m.isDestination
-                            ? Colors.red
-                            : const Color(0xFF8F00FF)),
-                  backgroundOpacity: m is MapboxVehicleMarker ? 0.70 : 0.18,
+                      : (m.isDestination ? Colors.red : Colors.white),
+                  backgroundOpacity: m is MapboxVehicleMarker ? 0.70 : 0.95,
                   size: m is MapboxVehicleMarker ? 34 : 28,
                   borderWidth: 3,
-                  borderColor: Colors.white,
+                  borderColor: const Color(0xFF202124),
                   child: m is MapboxVehicleMarker
                       ? Image.asset(m.assetPath, width: 28, height: 28)
-                      : null,
+                      : const Icon(
+                          Icons.location_on,
+                          color: Color(0xFF202124),
+                          size: 16,
+                        ),
                 ),
             ],
           ),
@@ -216,8 +218,8 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
     required Color color,
     double size = 28,
     double borderWidth = 3,
-    Color borderColor = Colors.white,
-    double backgroundOpacity = 0.18,
+    Color borderColor = const Color(0xFF202124),
+    double backgroundOpacity = 0.95,
     Widget? child,
   }) => Marker(
     point: point,
@@ -232,7 +234,7 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
       child:
           child ??
           const Center(
-            child: Icon(Icons.location_on, color: Color(0xFF8F00FF), size: 16),
+            child: Icon(Icons.location_on, color: Color(0xFF202124), size: 16),
           ),
     ),
   );

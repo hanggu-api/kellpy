@@ -12,7 +12,6 @@ O projeto executável atual é:
 - `backend`: API Express/TypeScript, Prisma, PostgreSQL e WebSocket.
 - `frontend`: painel web administrativo.
 - `mobile_app`: esqueleto experimental, fora do fluxo principal.
-- `supabase`: infraestrutura local separada, não usada pelo backend principal.
 
 ## Divergências encontradas
 

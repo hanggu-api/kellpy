@@ -1,4 +1,4 @@
-# VeloDireto
+# Flowai
 
 Aplicativo Flutter de mobilidade local para passageiros e prestadores.
 

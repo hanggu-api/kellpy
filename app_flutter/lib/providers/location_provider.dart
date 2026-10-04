@@ -1,13 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
-import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'dart:convert';
 import '../constants/api_config.dart';
 
 class LocationProvider with ChangeNotifier {
-  final String? Function()? tokenProvider;
   Position? _position;
   bool _loading = false;
   bool _disposed = false;
@@ -23,13 +23,8 @@ class LocationProvider with ChangeNotifier {
   bool get loading => _loading;
   String? get error => _error;
 
+  final String? Function()? tokenProvider;
   LocationProvider({this.tokenProvider});
-
-  Map<String, String> get _headers => {
-    'Content-Type': 'application/json',
-    if (tokenProvider != null && tokenProvider!() != null)
-      'Authorization': 'Bearer ${tokenProvider!()}',
-  };
 
   Future<Position> getCurrentPosition() async {
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
@@ -49,8 +44,9 @@ class LocationProvider with ChangeNotifier {
       throw Exception('Permissão negada permanentemente');
     }
 
-    // Use the cached fix when GPS needs time to obtain a fresh reading.
-    final lastKnown = await Geolocator.getLastKnownPosition();
+    // Geolocator Web does not implement getLastKnownPosition; use cached fixes
+    // only on native platforms and request the browser's current GPS position.
+    final lastKnown = kIsWeb ? null : await Geolocator.getLastKnownPosition();
     try {
       _position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
@@ -60,10 +56,14 @@ class LocationProvider with ChangeNotifier {
         ),
       );
     } on TimeoutException {
-      if (lastKnown == null || DateTime.now().difference(lastKnown.timestamp) > const Duration(minutes: 2)) rethrow;
+      if (lastKnown == null || DateTime.now().difference(lastKnown.timestamp) > const Duration(minutes: 2)) {
+        rethrow;
+      }
       _position = lastKnown;
     } catch (_) {
-      if (lastKnown == null || DateTime.now().difference(lastKnown.timestamp) > const Duration(minutes: 2)) rethrow;
+      if (lastKnown == null || DateTime.now().difference(lastKnown.timestamp) > const Duration(minutes: 2)) {
+        rethrow;
+      }
       _position = lastKnown;
     }
     notifyListeners();
@@ -83,22 +83,14 @@ class LocationProvider with ChangeNotifier {
     notifyListeners();
 
     try {
-      final resp = await http.post(
+      final token = tokenProvider?.call();
+      if (token == null || token.isEmpty) throw Exception('Sessão expirada');
+      final response = await http.post(
         Uri.parse('${ApiConfig.baseUrl}/providers/location'),
-        headers: _headers,
-        body: jsonEncode({
-          'lat': lat,
-          'lng': lng,
-          if (heading != null) 'heading': heading,
-          if (speedKmh != null) 'speedKmh': speedKmh,
-        }),
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $token'},
+        body: jsonEncode({'lat': lat, 'lng': lng, 'heading': ?heading, 'speedKmh': ?speedKmh}),
       );
-
-      if (resp.statusCode != 201 && resp.statusCode != 200) {
-        throw Exception(
-          jsonDecode(resp.body)['error'] ?? 'Erro ao atualizar localização',
-        );
-      }
+      if (response.statusCode < 200 || response.statusCode >= 300) throw Exception('Falha ao atualizar localização');
     } finally {
       _loading = false;
       notifyListeners();

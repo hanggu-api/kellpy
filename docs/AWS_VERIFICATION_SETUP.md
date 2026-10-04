@@ -54,6 +54,7 @@ A role do backend precisa de:
 - `rekognition:CreateFaceLivenessSession`
 - `rekognition:GetFaceLivenessSessionResults`
 - `s3:PutObject` somente em `arn:aws:s3:::BUCKET/verification/*`
+- `s3:GetObject` somente em `arn:aws:s3:::BUCKET/verification/*` (HeadObject de validação e URLs de leitura temporárias para administradores)
 - `cognito-identity:GetOpenIdTokenForDeveloperIdentity`
 
 O acesso de leitura e exclusao deve ficar restrito ao processo autorizado de

@@ -1,16 +1,34 @@
 import 'package:flutter/material.dart';
+import 'app_theme_config.dart';
 
 abstract final class BrandColors {
-  static const background = Color(0xFFF4F5F9);
-  static const surfaceLow = Color(0xFFE9E9EE);
-  static const surface = Color(0xFFFFFFFF);
-  static const surfaceHigh = Color(0xFFD6D6DE);
-  static const ink = Color(0xFF111119);
-  static const muted = Color(0xFF65657B);
-  static const primary = Color(0xFF8F00FF); // Roxo elétrico VeloDireto
-  static const primaryContainer = Color(0xFF6C00C7);
-  static const secondary = Color(0xFF111119); // Preto / Ink elegante
-  static const accent = Color(0xFF00D1FF);
+  static const background = AppThemeConfig.background;
+  static const surfaceLow = AppThemeConfig.surfaceLow;
+  static const surface = AppThemeConfig.surface;
+  static const surfaceHigh = AppThemeConfig.surfaceHigh;
+  static const inputBackground = AppThemeConfig.inputBackground;
+  static const inputBorder = AppThemeConfig.inputBorder;
+  static const radiusInput = AppThemeConfig.radiusInput;
+  static const radiusButton = AppThemeConfig.radiusButton;
+  static const radiusCard = AppThemeConfig.radiusCard;
+  static const buttonHeight = AppThemeConfig.buttonHeight;
+  static const iconSmall = AppThemeConfig.iconSmall;
+  static const iconMedium = AppThemeConfig.iconMedium;
+  static const iconLarge = AppThemeConfig.iconLarge;
+  static const ink = AppThemeConfig.ink;
+  static const muted = AppThemeConfig.muted;
+  static const primary = AppThemeConfig.primary;
+  static const primaryContainer = AppThemeConfig.primaryContainer;
+  static const secondary = AppThemeConfig.secondary;
+  static const socialGoogle = AppThemeConfig.socialGoogle;
+  static const socialApple = AppThemeConfig.socialApple;
+  static const accent = AppThemeConfig.accent;
+  static const error = AppThemeConfig.error;
+  static const errorSurface = AppThemeConfig.errorSurface;
+  static const success = AppThemeConfig.success;
+  static const positive = AppThemeConfig.positive;
+  static const successContainer = AppThemeConfig.successContainer;
+  static const warning = AppThemeConfig.warning;
 }
 
 ThemeData buildBrandTheme() {
@@ -28,6 +46,46 @@ ThemeData buildBrandTheme() {
     fontFamily: 'Roboto',
     colorScheme: scheme,
     scaffoldBackgroundColor: BrandColors.background,
+    dialogTheme: DialogThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(BrandColors.radiusCard),
+      ),
+    ),
+    cardTheme: CardThemeData(
+      color: BrandColors.surface,
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(BrandColors.radiusCard),
+      ),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: BrandColors.surface,
+      indicatorColor: BrandColors.primary.withValues(alpha: 0.12),
+      elevation: 0,
+      height: 72,
+      labelTextStyle: WidgetStatePropertyAll(
+        TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: BrandColors.muted,
+        ),
+      ),
+      iconTheme: WidgetStateProperty.resolveWith((states) {
+        return IconThemeData(
+          color: states.contains(WidgetState.selected)
+              ? BrandColors.primary
+              : BrandColors.muted,
+          size: BrandColors.iconMedium,
+        );
+      }),
+    ),
+    iconTheme: const IconThemeData(
+      color: BrandColors.ink,
+      size: BrandColors.iconMedium,
+    ),
     appBarTheme: const AppBarTheme(
       backgroundColor: Colors.transparent,
       foregroundColor: BrandColors.ink,
@@ -36,7 +94,7 @@ ThemeData buildBrandTheme() {
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: BrandColors.surface,
+      fillColor: BrandColors.inputBackground,
       labelStyle: const TextStyle(
         color: BrandColors.muted,
         fontWeight: FontWeight.w600,
@@ -45,15 +103,15 @@ ThemeData buildBrandTheme() {
       prefixIconColor: BrandColors.primary,
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(BrandColors.radiusInput),
         borderSide: BorderSide.none,
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
-        borderSide: const BorderSide(color: BrandColors.surfaceHigh),
+        borderRadius: BorderRadius.circular(BrandColors.radiusInput),
+        borderSide: const BorderSide(color: BrandColors.inputBorder),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(BrandColors.radiusInput),
         borderSide: const BorderSide(color: BrandColors.primary, width: 2),
       ),
     ),
@@ -61,10 +119,12 @@ ThemeData buildBrandTheme() {
       style: FilledButton.styleFrom(
         backgroundColor: BrandColors.primary,
         foregroundColor: Colors.white,
-        minimumSize: const Size.fromHeight(56),
-        elevation: 3,
-        shadowColor: const Color(0x338F00FF),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        minimumSize: const Size.fromHeight(BrandColors.buttonHeight),
+        elevation: 1,
+        shadowColor: const Color(0x33000000),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(BrandColors.radiusButton),
+        ),
         textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
       ),
     ),
@@ -72,10 +132,12 @@ ThemeData buildBrandTheme() {
       style: ElevatedButton.styleFrom(
         backgroundColor: BrandColors.primary,
         foregroundColor: Colors.white,
-        minimumSize: const Size.fromHeight(56),
-        elevation: 3,
-        shadowColor: const Color(0x338F00FF),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        minimumSize: const Size.fromHeight(BrandColors.buttonHeight),
+        elevation: 1,
+        shadowColor: const Color(0x33000000),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(BrandColors.radiusButton),
+        ),
         textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
       ),
     ),
@@ -98,14 +160,10 @@ class BrandMark extends StatelessWidget {
           height: size,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(compact ? 14 : 20),
-            gradient: const LinearGradient(
-              colors: [BrandColors.primary, BrandColors.primaryContainer],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
+            color: BrandColors.primary,
             boxShadow: const [
               BoxShadow(
-                color: Color(0x338F00FF),
+                color: Color(0x33000000),
                 blurRadius: 16,
                 offset: Offset(0, 6),
               ),
@@ -177,5 +235,4 @@ class SoftCard extends StatelessWidget {
       ),
     );
   }
-
 }

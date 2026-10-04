@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/auth_provider.dart';
 import '../../services/face_liveness_native.dart';
 import '../../services/verification_service.dart';
 import '../../theme/brand_theme.dart';
+import '../../widgets/screen_layout_body.dart';
 
 /// Verificação facial do cliente via AWS Rekognition Face Liveness.
 ///
@@ -27,6 +29,7 @@ class _ClientVerificationScreenState extends State<ClientVerificationScreen> {
   bool _working = false;
   String? _error;
   String? _notice;
+  String _screenTitle = 'Verificação de identidade';
 
   @override
   void initState() {
@@ -105,90 +108,107 @@ class _ClientVerificationScreenState extends State<ClientVerificationScreen> {
     }
   }
 
-@override
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Verificação de identidade')),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const SizedBox(height: 16),
-              const Text(
-                'Confirmar que é você',
-                style: TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w900,
-                  color: BrandColors.ink,
-                  letterSpacing: -0.6,
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Usamos reconhecimento facial oficial de AWS para garantir que '
-                'a conta é realmente sua. Nenhuma imagem sua fica no app.',
-                style: TextStyle(fontSize: 14, color: BrandColors.muted),
-              ),
-              const SizedBox(height: 22),
-              if (_loading)
-                const Padding(
-                  padding: EdgeInsets.only(top: 40),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              else if (_error != null)
-                _MessageCard(
-                  icon: Icons.cloud_off_rounded,
-                  color: Colors.red.shade700,
-                  title: 'Não foi possível consultar',
-                  body: '$_error\nVerifique sua conexão e tente novamente.',
-                  action: TextButton(
-                    onPressed: _working ? null : _refresh,
-                    child: const Text('Tentar novamente'),
+      appBar: AppBar(title: Text(_screenTitle)),
+      body: ScreenLayoutBody(
+        screenKey: 'client_verification',
+        tokenProvider: () => context.read<AuthProvider>().token,
+        renderScreenTitle: false,
+        onLayoutLoaded: (layout) {
+          final title = layout.screenTitle;
+          if (mounted && title != null && title != _screenTitle) {
+            setState(() => _screenTitle = title);
+          }
+        },
+        actions: {
+          'verification.client.start_liveness': (_) async => _startLiveness(),
+          'navigation.client.home': (_) async => context.go('/client/home'),
+        },
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const SizedBox(height: 16),
+                const Text(
+                  'Confirmar que é você',
+                  style: TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w900,
+                    color: BrandColors.ink,
+                    letterSpacing: -0.6,
                   ),
-                )
-              else if (_status == null || _status!.status == null)
-                _ConsentCard(
-                  notice: _notice,
-                  working: _working,
-                  onStart: _startLiveness,
-                )
-              else if (_status!.isApproved)
-                _MessageCard(
-                  icon: Icons.verified_rounded,
-                  color: Colors.green.shade600,
-                  title: 'Identidade verificada ✓',
-                  body: 'Você pode usar o VeloDireto normalmente.',
-                )
-              else if (_status!.isPending)
-                _MessageCard(
-                  icon: Icons.manage_search_rounded,
-                  color: BrandColors.primary,
-                  title: 'Em análise',
-                  body: 'Sua verificação facial está sendo analisada. '
-                      'Você poderá refazer se não for confirmada.',
-                )
-              else
-                Column(
-                  children: [
-                    _MessageCard(
-                      icon: Icons.error_rounded,
-                      color: Colors.red.shade700,
-                      title: 'Verificação não aprovada',
-                      body: _status!.rejectionReason ??
-                          'Os dados de identidade não puderam ser confirmados.',
-                    ),
-                    const SizedBox(height: 14),
-                    _ConsentCard(
-                      notice: _notice,
-                      working: _working,
-                      onRetry: true,
-                      onStart: _startLiveness,
-                    ),
-                  ],
                 ),
-            ],
+                const SizedBox(height: 8),
+                const Text(
+                  'Usamos reconhecimento facial oficial de AWS para garantir que '
+                  'a conta é realmente sua. Nenhuma imagem sua fica no app.',
+                  style: TextStyle(fontSize: 14, color: BrandColors.muted),
+                ),
+                const SizedBox(height: 22),
+                if (_loading)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 40),
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (_error != null)
+                  _MessageCard(
+                    icon: Icons.cloud_off_rounded,
+                    color: Colors.red.shade700,
+                    title: 'Não foi possível consultar',
+                    body: '$_error\nVerifique sua conexão e tente novamente.',
+                    action: TextButton(
+                      onPressed: _working ? null : _refresh,
+                      child: const Text('Tentar novamente'),
+                    ),
+                  )
+                else if (_status == null || _status!.status == null)
+                  _ConsentCard(
+                    notice: _notice,
+                    working: _working,
+                    onStart: _startLiveness,
+                  )
+                else if (_status!.isApproved)
+                  _MessageCard(
+                    icon: Icons.verified_rounded,
+                    color: BrandColors.success,
+                    title: 'Identidade verificada ✓',
+                    body: 'Você pode usar o VeloDireto normalmente.',
+                  )
+                else if (_status!.isPending)
+                  _MessageCard(
+                    icon: Icons.manage_search_rounded,
+                    color: BrandColors.primary,
+                    title: 'Em análise',
+                    body:
+                        'Sua verificação facial está sendo analisada. '
+                        'Você poderá refazer se não for confirmada.',
+                  )
+                else
+                  Column(
+                    children: [
+                      _MessageCard(
+                        icon: Icons.error_rounded,
+                        color: Colors.red.shade700,
+                        title: 'Verificação não aprovada',
+                        body:
+                            _status!.rejectionReason ??
+                            'Os dados de identidade não puderam ser confirmados.',
+                      ),
+                      const SizedBox(height: 14),
+                      _ConsentCard(
+                        notice: _notice,
+                        working: _working,
+                        onRetry: true,
+                        onStart: _startLiveness,
+                      ),
+                    ],
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -215,8 +235,11 @@ class _ConsentCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Icon(Icons.face_retouching_natural_rounded,
-              size: 44, color: BrandColors.primary),
+          const Icon(
+            Icons.face_retouching_natural_rounded,
+            size: 44,
+            color: BrandColors.primary,
+          ),
           const SizedBox(height: 12),
           const Text(
             'Consentimento de verificação',
@@ -232,16 +255,17 @@ class _ConsentCard extends StatelessWidget {
             'desafio de liveness (movimento + luz) e a conferência de '
             'identidade. A imagem não é armazenada no banco e a sessão expira '
             'automaticamente.',
-            style: TextStyle(fontSize: 13.5, height: 1.4, color: BrandColors.muted),
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.4,
+              color: BrandColors.muted,
+            ),
           ),
           if (notice != null) ...[
             const SizedBox(height: 10),
             Text(
               notice!,
-              style: const TextStyle(
-                fontSize: 13,
-                color: Colors.orange,
-              ),
+              style: const TextStyle(fontSize: 13, color: Colors.orange),
             ),
           ],
           const SizedBox(height: 16),
@@ -255,7 +279,11 @@ class _ConsentCard extends StatelessWidget {
                 minimumSize: const Size.fromHeight(52),
               ),
               icon: const Icon(Icons.face_rounded),
-              label: Text(onRetry ? 'Tentar verificação novamente' : 'Iniciar verificação facial'),
+              label: Text(
+                onRetry
+                    ? 'Tentar verificação novamente'
+                    : 'Iniciar verificação facial',
+              ),
             ),
         ],
       ),
@@ -273,7 +301,8 @@ class _MessageCard extends StatelessWidget {
   });
 
   final IconData icon;
-  final Color color;final String title;
+  final Color color;
+  final String title;
   final String body;
   final Widget? action;
 
@@ -294,7 +323,14 @@ class _MessageCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 6),
-          Text(body, style: const TextStyle(fontSize: 13.5, height: 1.4, color: BrandColors.muted)),
+          Text(
+            body,
+            style: const TextStyle(
+              fontSize: 13.5,
+              height: 1.4,
+              color: BrandColors.muted,
+            ),
+          ),
           if (action != null) ...[const SizedBox(height: 8), action!],
         ],
       ),

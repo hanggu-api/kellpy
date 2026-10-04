@@ -26,6 +26,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from storage import (STORAGE_LABELS, create_store, describe_store,  # noqa: E402
+                     normalize_storage)
+
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
@@ -633,6 +637,17 @@ class ScraperWorker:
 
             time.sleep(self.delay)
 
+        # Fecha o destino: o Cloudflare D1 grava o lote pendente aqui
+        try:
+            self.db.disconnect()
+        except Exception as exc:
+            logger.warning(f"Falha ao fechar destino: {exc}")
+        exact = getattr(self.db, "totals", None)
+        if exact:
+            self.stats["places_saved"] = exact.get("saved", 0)
+            self.stats["duplicates"] = exact.get("duplicates", 0)
+            self.stats["errors"] = exact.get("errors", 0)
+
         if self.progress_queue:
             self.progress_queue.put(("done", self.stats.copy()))
         self.running = False
@@ -651,8 +666,8 @@ class ScraperApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("Google Places Grid Scraper")
-        self.geometry("1000x750")
-        self.minsize(900, 650)
+        self.geometry("1060x920")
+        self.minsize(950, 750)
 
         self.api_key = os.getenv("GOOGLE_PLACES_API_KEY", "")
         self.db_dsn = os.getenv("DATABASE_URL", "")
@@ -668,6 +683,7 @@ class ScraperApp(ctk.CTk):
     def _build_ui(self):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(3, weight=1)
 
         # Header
         header = ctk.CTkFrame(self, corner_radius=0)
@@ -675,11 +691,10 @@ class ScraperApp(ctk.CTk):
         header.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(header, text="🗺️ Google Places Grid Scraper", font=ctk.CTkFont(size=20, weight="bold")).grid(row=0, column=0, columnspan=3, pady=10)
 
-        # Config Frame
-        config_frame = ctk.CTkFrame(self)
+        # Config Frame (com rolagem: cabe em tela pequena sem esconder botoes)
+        config_frame = ctk.CTkScrollableFrame(self, height=520)
         config_frame.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
         config_frame.grid_columnconfigure(1, weight=1)
-        config_frame.grid_rowconfigure(6, weight=1)
 
         # API Key
         ctk.CTkLabel(config_frame, text="Google Places API Key:").grid(row=0, column=0, sticky="w", padx=10, pady=5)
@@ -736,9 +751,31 @@ class ScraperApp(ctk.CTk):
         ctk.CTkLabel(config_frame, text="essentials=barato / full=caro (tel+site+horario)",
                      text_color="orange").grid(row=8, column=2, sticky="w", padx=5)
 
+        # Destino da gravação (backend remoto Cloudflare D1 / PostgreSQL local)
+        ctk.CTkLabel(config_frame, text="Destino:").grid(row=9, column=0, sticky="w", padx=10, pady=5)
+        self._label_to_storage = {label: code for code, label in STORAGE_LABELS.items()}
+        self.storage_var = ctk.StringVar(value=STORAGE_LABELS[normalize_storage()])
+        self.storage_combo = ctk.CTkComboBox(
+            config_frame,
+            values=[STORAGE_LABELS["cloudflare"], STORAGE_LABELS["postgres"], STORAGE_LABELS["both"]],
+            variable=self.storage_var, width=300)
+        self.storage_combo.grid(row=9, column=1, sticky="w", padx=10, pady=5)
+        ctk.CTkLabel(config_frame, text="Cloudflare D1 = backend remoto",
+                     text_color="gray").grid(row=9, column=2, sticky="w", padx=5)
+
+        ctk.CTkLabel(config_frame, text="Cloudflare API token:").grid(row=10, column=0, sticky="w", padx=10, pady=5)
+        self.cf_token_entry = ctk.CTkEntry(config_frame, show="*",
+                                           placeholder_text="Token com permissão D1 Edit")
+        self.cf_token_entry.grid(row=10, column=1, sticky="ew", padx=10, pady=5)
+        _env_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+        if _env_token:
+            self.cf_token_entry.insert(0, _env_token)
+        ctk.CTkLabel(config_frame, text="Vazio = usa a credencial do wrangler (temporária)",
+                     text_color="gray").grid(row=10, column=2, sticky="w", padx=5)
+
         # Buttons
         btn_frame = ctk.CTkFrame(config_frame, fg_color="transparent")
-        btn_frame.grid(row=9, column=0, columnspan=3, pady=15)
+        btn_frame.grid(row=11, column=0, columnspan=3, pady=15)
         self.btn_resolve = ctk.CTkButton(btn_frame, text="🔍 Obter Limites da Cidade", command=self._resolve_bounds)
         self.btn_resolve.pack(side="left", padx=5)
         self.btn_start = ctk.CTkButton(btn_frame, text="▶️ Iniciar Scraping", command=self._start_scraping, fg_color="#2e7d32", hover_color="#1b5e20")
@@ -750,9 +787,9 @@ class ScraperApp(ctk.CTk):
 
         # Bounds info
         self.bounds_label = ctk.CTkLabel(config_frame, text="Limites: não definidos", text_color="gray")
-        self.bounds_label.grid(row=10, column=0, columnspan=3, sticky="w", padx=10, pady=5)
+        self.bounds_label.grid(row=12, column=0, columnspan=3, sticky="w", padx=10, pady=5)
         self.budget_label = ctk.CTkLabel(config_frame, text="Orçamento: —", text_color="green")
-        self.budget_label.grid(row=11, column=0, columnspan=3, sticky="w", padx=10, pady=5)
+        self.budget_label.grid(row=13, column=0, columnspan=3, sticky="w", padx=10, pady=5)
 
         # Progress
         progress_frame = ctk.CTkFrame(self)
@@ -779,6 +816,18 @@ class ScraperApp(ctk.CTk):
             self._log(f"API Key carregada do .env: {self.api_key[:10]}...")
         if self.db_dsn:
             self._log("DATABASE_URL carregada do .env")
+        try:
+            choice = normalize_storage()
+            self._log(f"Destino padrão: {STORAGE_LABELS[choice]}")
+            if os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip() and \
+                    os.getenv("CLOUDFLARE_D1_DATABASE_ID", "").strip():
+                self._log("Cloudflare D1 configurado no .env (conta e banco encontrados)")
+            if os.getenv("CLOUDFLARE_API_TOKEN", "").strip():
+                self._log("Cloudflare API token carregado do .env")
+            else:
+                self._log("Cloudflare API token ausente: usando credencial do wrangler (temporária)")
+        except ValueError as exc:
+            self._log(f"⚠️ {exc}")
         try:
             import sys as _sys
             _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -849,10 +898,18 @@ class ScraperApp(ctk.CTk):
         city = self.city_entry.get().strip()
         state = self.state_entry.get().strip().upper()
         category = self.category_var.get().strip()
+        cf_token = self.cf_token_entry.get().strip()
+        storage = self._label_to_storage.get(
+            self.storage_var.get().strip(), "cloudflare")
 
-        if not all([api_key, db_url, city, state, category]):
-            self._log("❌ Preencha todos os campos obrigatórios")
+        if not all([api_key, city, state, category]):
+            self._log("❌ Preencha API Key, Cidade, Estado e Categoria")
             return
+        if storage in ("postgres", "both") and not db_url:
+            self._log("❌ Destino PostgreSQL exige o campo DATABASE_URL")
+            return
+        if cf_token:
+            os.environ["CLOUDFLARE_API_TOKEN"] = cf_token
         if not self.bounds:
             self._log("❌ Obtenha os limites da cidade primeiro")
             return
@@ -895,9 +952,18 @@ class ScraperApp(ctk.CTk):
         self.progress_bar.set(0)
 
         client = GooglePlacesClient(api_key, budget=budget, detail_mode=detail_mode)
-        db = DatabaseManager(db_url)
+        try:
+            db = create_store(storage, db_url, DatabaseManager)
+        except Exception as exc:
+            self._log(f"❌ Falha ao preparar o destino "
+                      f"({STORAGE_LABELS.get(storage, storage)}): {exc}")
+            self.btn_start.configure(state="normal")
+            self.btn_pause.configure(state="disabled")
+            self.btn_stop.configure(state="disabled")
+            return
+        self._log(f"📦 Destino: {describe_store(db)}")
         if not db.connect():
-            self._log("❌ Falha ao conectar no banco")
+            self._log(f"❌ Falha ao conectar no destino: {describe_store(db)}")
             self.btn_start.configure(state="normal")
             self.btn_pause.configure(state="disabled")
             self.btn_stop.configure(state="disabled")

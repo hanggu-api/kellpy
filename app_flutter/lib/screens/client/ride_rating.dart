@@ -3,6 +3,8 @@ import 'package:provider/provider.dart';
 import '../../providers/service_provider.dart';
 import 'package:go_router/go_router.dart';
 import '../../theme/brand_theme.dart';
+import '../../providers/auth_provider.dart';
+import '../../widgets/screen_layout_body.dart';
 
 /// Formulário reutilizável de avaliação de viagem.
 ///
@@ -41,6 +43,7 @@ class _RideRatingFormState extends State<RideRatingForm> {
 
   Future<void> _submit() async {
     final service = context.read<ServiceProvider>();
+    final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       await service.submitReview(
         widget.serviceId,
@@ -48,19 +51,15 @@ class _RideRatingFormState extends State<RideRatingForm> {
         _commentCtrl.text,
         asProvider: widget.forPassenger,
       );
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      if (!mounted) return;
+      messenger?.showSnackBar(
         const SnackBar(content: Text('Avaliado com sucesso!')),
       );
       widget.onRatingSubmitted?.call();
     } catch (e) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            e.toString().replaceFirst('Exception: ', ''),
-          ),
-        ),
+      if (!mounted) return;
+      messenger?.showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
       );
     }
   }
@@ -100,19 +99,27 @@ class _RideRatingFormState extends State<RideRatingForm> {
           style: TextStyle(fontSize: 14, color: BrandColors.muted),
         ),
         const SizedBox(height: 22),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: List.generate(5, (i) {
-            final filled = i < _rating;
-            return IconButton(
-              icon: Icon(
-                filled ? Icons.star : Icons.star_border,
-                size: 40,
-                color: BrandColors.accent,
-              ),
-              onPressed: () => setState(() => _rating = i + 1),
-            );
-          }),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: List.generate(5, (i) {
+              final filled = i < _rating;
+              return IconButton(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                constraints: const BoxConstraints(),
+                icon: Icon(
+                  filled ? Icons.star : Icons.star_border,
+                  size: 38,
+                  // Amarelo Mercado Livre (#FFE600), igual ao tema.
+                  color: filled
+                      ? const Color(0xFFFFE600)
+                      : const Color(0xFF9AA0A6),
+                ),
+                onPressed: () => setState(() => _rating = i + 1),
+              );
+            }),
+          ),
         ),
         const SizedBox(height: 16),
         TextField(
@@ -120,8 +127,8 @@ class _RideRatingFormState extends State<RideRatingForm> {
           decoration: InputDecoration(
             labelText: 'Comentário (opcional)',
             hintText: widget.forPassenger
-              ? 'Como foi a experiência?'
-              : 'O que você achou?',
+                ? 'Como foi a experiência?'
+                : 'O que você achou?',
           ),
           maxLines: 3,
         ),
@@ -144,19 +151,60 @@ class _RideRatingFormState extends State<RideRatingForm> {
   }
 }
 
-class RideRatingScreen extends StatelessWidget {
+class RideRatingScreen extends StatefulWidget {
   final String serviceId;
   const RideRatingScreen({super.key, required this.serviceId});
 
   @override
+  State<RideRatingScreen> createState() => _RideRatingScreenState();
+}
+
+class _RideRatingScreenState extends State<RideRatingScreen> {
+  final _comment = TextEditingController();
+  String _screenTitle = 'Avaliar serviço';
+
+  @override
+  void dispose() {
+    _comment.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Avaliar serviço')),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-        child: RideRatingForm(
-          serviceId: serviceId,
-          onRatingSubmitted: () => context.go('/client/home'),
+      appBar: AppBar(title: Text(_screenTitle)),
+      body: ScreenLayoutBody(
+        screenKey: 'client_rating',
+        tokenProvider: () => context.read<AuthProvider>().token,
+        renderScreenTitle: false,
+        onLayoutLoaded: (layout) {
+          final title = layout.screenTitle;
+          if (mounted && title != null && title != _screenTitle) {
+            setState(() => _screenTitle = title);
+          }
+        },
+        controllers: {'comment': _comment},
+        actions: {
+          'ride.rating.submit': (values) async {
+            final rating = int.tryParse(values['rating']?.toString() ?? '');
+            if (rating == null || rating < 1 || rating > 5) {
+              throw Exception('Escolha uma nota de 1 a 5.');
+            }
+            await context.read<ServiceProvider>().submitReview(
+              widget.serviceId,
+              rating,
+              values['comment']?.toString() ?? '',
+            );
+            if (context.mounted) context.go('/client/home?ratingDone=1');
+          },
+          'navigation.client.home': (_) async => context.go('/client/home'),
+        },
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+          child: RideRatingForm(
+            serviceId: widget.serviceId,
+            onRatingSubmitted: () => context.go('/client/home?ratingDone=1'),
+          ),
         ),
       ),
     );

@@ -37,7 +37,7 @@ class CrossPlatformMap extends StatelessWidget {
     this.initialZoom = 14,
     this.markers = const [],
     this.routePoints = const [],
-    this.routeColor = const Color(0xFF8F00FF),
+    this.routeColor = Colors.white,
     this.onTap,
     this.myLocationEnabled = false,
     this.myLocation,
@@ -64,4 +64,3 @@ class CrossPlatformMap extends StatelessWidget {
 /// Indica se o mapa vetorial nativo está disponível nesta plataforma.
 /// Útil para logs/telemetria; API pública mantida para compatibilidade.
 bool get isNativeMapboxAvailable => !ApiConfig.hasMapboxToken ? false : false;
-

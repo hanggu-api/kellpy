@@ -1,4 +1,4 @@
-name: uber-irismar-backend
+name: flowai-backend
 
 services:
   api:
@@ -7,15 +7,22 @@ services:
       dockerfile: deploy/vps/Dockerfile
     env_file:
       - .env
-    volumes:
-      # Chave Firebase gerada na VPS, nunca versionada; montagem somente leitura.
-      - ./secrets/firebase-service-account.json:/run/secrets/firebase-service-account.json:ro
     restart: unless-stopped
+    cpus: "1.5"
+    mem_limit: 2g
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${API_PORT:-3011}:3001"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:3001/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
-      - uber-irismar-private
-      - supabase_default
+      - flowai-backend-private
 
   # Motoristas simulados para demonstração (Imperatriz). Reutiliza a MESMA
   # imagem da API, mas executa o simulador em vez do servidor HTTP.
@@ -23,7 +30,8 @@ services:
   # O código-fonte exige ALLOW_DRIVER_SIMULATOR=true para rodar em produção
   # (proteção contra dados falsos acidentais — ver src/simulation/driver_simulator.ts).
   simulator:
-    image: uber-irismar-backend-api
+    profiles: ["simulator"]
+    image: flowai-backend-api
     command: ["node", "backend/dist/simulation/driver_simulator.js"]
     env_file:
       - .env
@@ -33,12 +41,28 @@ services:
     depends_on:
       - api
     networks:
-      - uber-irismar-private
-      - supabase_default
+      - flowai-backend-private
+
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    cpus: "2.0"
+    mem_limit: 4g
+    env_file:
+      - .env
+    volumes:
+      - flowai_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - flowai-backend-private
 
 networks:
-  uber-irismar-private:
-    name: uber-irismar-private
+  flowai-backend-private:
+    name: flowai-backend-private
     driver: bridge
-  supabase_default:
-    external: true
+volumes:
+  flowai_pgdata:

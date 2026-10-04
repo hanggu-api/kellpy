@@ -1,5 +1,6 @@
 import logger from './logger';
 import { haversineKm } from './geo';
+import { normalizeAddressText, formatAddress } from './addressFormat';
 
 // Provedor de mapas gratuito (custo zero): OpenStreetMap via Nominatim
 // (geocoding + autocomplete) e OSRM demo (rotas por ruas).
@@ -142,7 +143,7 @@ export async function osmAutocomplete(input: string, lat?: number, lng?: number)
     const secondary = [city, state].filter(Boolean).join(' - ') || item.display_name || '';
     return {
       place_id: `osm:${item.lat ?? ''},${item.lon ?? ''}`,
-      description: item.display_name ?? main,
+      description: item.display_name ? normalizeAddressText(item.display_name) : main,
       structured_formatting: { main_text: main, secondary_text: secondary },
       types: [item.class ?? 'place', item.type ?? ''].filter(Boolean),
       lat: item.lat ?? '',
@@ -209,8 +210,9 @@ export async function osmReverse(lat: number, lng: number): Promise<string | nul
   try {
     const data = await fetchJson(url, true) as { display_name?: string };
     if (!data.display_name) return null;
-    cacheSet(cacheKey, data.display_name);
-    return data.display_name;
+    const address = normalizeAddressText(data.display_name);
+    cacheSet(cacheKey, address);
+    return address;
   } catch (error) {
     logger.warn('OSM reverse falhou', { error: (error as Error).message });
     return null;
@@ -393,9 +395,14 @@ export async function overpassPOISearch(
         const elLng = el.lon ?? el.center?.lon ?? lng;
         const tags = el.tags ?? {};
         const dist = Math.round(haversineKm({ lat, lng }, { lat: elLat, lng: elLng }) * 1000);
-        const city = tags['addr:city'] || tags['addr:suburb'] || '';
-        const street = tags['addr:street'] ? `${tags['addr:street']}${tags['addr:housenumber'] ? ', ' + tags['addr:housenumber'] : ''}` : '';
-        const address = [street, city].filter(Boolean).join(' - ') || 'Imperatriz, MA';
+        const city = tags['addr:city'] || '';
+        const neighborhood = tags['addr:suburb'] || '';
+        const address = formatAddress({
+          street: tags['addr:street'],
+          number: tags['addr:housenumber'],
+          neighborhood, city,
+          state: tags['addr:state'], postalCode: tags['addr:postcode'],
+        }) || 'Imperatriz, MA';
         return {
           id: `ovp:${el.id}`,
           name: tags.name,

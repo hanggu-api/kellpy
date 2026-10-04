@@ -1,4 +1,5 @@
 import { mapboxConfigured } from './mapbox';
+import { normalizeAddressText } from './addressFormat';
 
 const BASE = 'https://api.mapbox.com/search/searchbox/v1';
 export const validSearchSession = (value: string): boolean =>
@@ -40,7 +41,8 @@ export async function searchBoxSuggest(input: string, session: string, lat: numb
       .filter((p) => typeof p.mapbox_id === 'string' && typeof p.name === 'string')
       .map((p) => ({
         place_id: p.mapbox_id,
-        description: p.full_address || [p.name, p.place_formatted].filter(Boolean).join(', '),
+        description: normalizeAddressText(
+          p.full_address || [p.name, p.place_formatted].filter(Boolean).join(', ')),
         structured_formatting: {
           main_text: p.name_preferred || p.name,
           secondary_text: p.place_formatted || '',
@@ -67,7 +69,8 @@ export async function searchBoxRetrieve(id: string, session: string) {
   const p = feature?.properties;
   return {
     lat, lng,
-    address: p?.full_address || [p?.name, p?.place_formatted].filter(Boolean).join(', '),
+    address: normalizeAddressText(
+      p?.full_address || [p?.name, p?.place_formatted].filter(Boolean).join(', ')),
     provider: 'mapbox_searchbox',
   };
 }

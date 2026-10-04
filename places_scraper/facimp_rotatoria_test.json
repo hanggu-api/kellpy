@@ -1,0 +1,53 @@
+[
+  {
+    "title": "Ponto teste FACIMP - Rotatória",
+    "placeId": "facimp-rotatoria-padaria-test",
+    "address": "Rotatória da FACIMP, Imperatriz - MA",
+    "neighborhood": "Centro",
+    "city": "Imperatriz",
+    "state": "MA",
+    "postalCode": "65903-000",
+    "location": { "lat": -5.529410, "lng": -47.475120 },
+    "categoryName": "padaria",
+    "phone": "99999-0000",
+    "website": "",
+    "openingHours": [],
+    "wasOpenAtScrapeTime": true,
+    "permanentlyClosed": false,
+    "source": "manual_test"
+  },
+  {
+    "title": "Ponto teste FACIMP - Farmácia",
+    "placeId": "facimp-rotatoria-farmacia-test",
+    "address": "Próximo à rotatória da FACIMP, Imperatriz - MA",
+    "neighborhood": "Centro",
+    "city": "Imperatriz",
+    "state": "MA",
+    "postalCode": "65903-000",
+    "location": { "lat": -5.529700, "lng": -47.474500 },
+    "categoryName": "farmácia",
+    "phone": "98888-0000",
+    "website": "",
+    "openingHours": [],
+    "wasOpenAtScrapeTime": true,
+    "permanentlyClosed": false,
+    "source": "manual_test"
+  },
+  {
+    "title": "Ponto teste FACIMP - Lanchonete",
+    "placeId": "facimp-rotatoria-lanchonete-test",
+    "address": "Rua perto da rotatória da FACIMP, Imperatriz - MA",
+    "neighborhood": "Centro",
+    "city": "Imperatriz",
+    "state": "MA",
+    "postalCode": "65903-000",
+    "location": { "lat": -5.528980, "lng": -47.475930 },
+    "categoryName": "lanchonete",
+    "phone": "97777-0000",
+    "website": "",
+    "openingHours": [],
+    "wasOpenAtScrapeTime": true,
+    "permanentlyClosed": false,
+    "source": "manual_test"
+  }
+]

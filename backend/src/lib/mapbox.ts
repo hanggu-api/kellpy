@@ -1,5 +1,6 @@
 import logger from './logger';
 import { haversineKm } from './geo';
+import { normalizeAddressText } from './addressFormat';
 
 // Mapbox Geocoding API — busca de endereços/autocomplete.
 // Documentação: https://docs.mapbox.com/api/search/geocoding/
@@ -55,7 +56,8 @@ export async function mapboxReverse(lat: number, lng: number): Promise<string | 
   const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!response.ok) return null;
   const data = (await response.json()) as MapboxResult;
-  return data.features?.[0]?.place_name ?? null;
+  const placeName = data.features?.[0]?.place_name;
+  return placeName ? normalizeAddressText(placeName) : null;
 }
 
 export async function mapboxRoute(
@@ -156,9 +158,9 @@ export async function mapboxAutocomplete(
       const [lng, lat] = feature.center;
       const distanceM = Math.round(haversineKm({ lat: centerLat, lng: centerLng }, { lat, lng }) * 1000);
 
-      // Parse do place_name em mainText + secondaryText
-      // Exemplo: "Avenida Brasil, Imperatriz, Brasil" → main: "Avenida Brasil", secondary: "Imperatriz"
-      const parts = feature.place_name.split(',').map((s) => s.trim());
+      // Endereco no formato canonico do projeto antes de virar texto na UI.
+      const address = normalizeAddressText(feature.place_name) || feature.text;
+      const parts = address.split(',').map((s) => s.trim());
       const mainText = parts[0] ?? feature.text;
       const secondaryText = parts.slice(1).join(', ');
 
@@ -180,7 +182,7 @@ export async function mapboxAutocomplete(
 
       return {
         placeId: feature.id,
-        description: feature.place_name,
+        description: address,
         mainText,
         secondaryText,
         distanceMeters: distanceM,

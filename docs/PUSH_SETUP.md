@@ -39,12 +39,13 @@
 1. **VPS — deploy automático (recomendado):**
    ```bash
    cd /home/irismar/uber
+   EXPECTED_PROJECT_ID=flowai-c79ac \
    bash tools/setup_firebase_vps.sh 104.251.211.12 root \
-     ~/Downloads/agencia-8febf-firebase-adminsdk-fbsvc-223bb5d06c.json
+     ~/Downloads/flowai-c79ac-firebase-adminsdk.json /opt/flowai-backend
    ```
-   O script: valida o JSON (`type=service_account`, `project_id=agencia-8febf`,
+   O script: valida o JSON (`type=service_account`, `project_id=flowai-c79ac`,
    `private_key` presente — sem exibir o segredo) → `scp` para
-   `/opt/uber-irismar-backend/deploy/vps/secrets/firebase-service-account.json`
+   `/opt/flowai-backend/deploy/vps/secrets/firebase-service-account.json`
    (modo 600) → garante `FIREBASE_SERVICE_ACCOUNT_PATH=/run/secrets/...` no
    `.env` da VPS (com backup) → `git pull` + rebuild + migrations + `up -d` →
    verifica montagem, health e logs de push.
@@ -58,6 +59,13 @@
    - capability **Push Notifications** + **Background Modes → Remote notifications** no Xcode,
    - chave **APNs** (.p8) cadastrada no Firebase Console → Cloud Messaging.
    - Sem isso, iPhone não recebe push (Android OK).
+
+## Verificação de produção — 21/09/2026
+
+- Havia dois usuários ativos com token FCM: um `PROVIDER` (motorista) e um `CLIENT` (passageiro).
+- O Firebase estava configurado, mas a VPS apontava `FIREBASE_SERVICE_ACCOUNT_PATH` para `/app/secrets/...`, enquanto o volume Docker montava o arquivo em `/run/secrets/...`.
+- Depois de corrigir o caminho e ajustar o arquivo para o usuário não-root do container (`node`, modo `600`), o envio FCM real retornou sucesso para os dois dispositivos.
+- A API permaneceu saudável: health `200`, containers `api` e `simulator` em execução.
 
 ## Teste manual (2 aparelhos)
 1. Motorista online + cliente solicita → motorista recebe push "Nova corrida disponível" com app fechado.

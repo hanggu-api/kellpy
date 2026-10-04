@@ -12,6 +12,7 @@ import {
   getLivenessResult,
   getTemporaryLivenessCredentials,
   livenessCredentialsConfigured,
+  verifyVerificationAsset,
   verificationConfigured,
 } from '../lib/awsVerification';
 import { parseBody } from '../lib/validation';
@@ -55,7 +56,7 @@ router.get('/me', asyncHandler(async (req, res) => {
   });
   res.json({
     configured: verificationConfigured,
-    status: isClient ? 'APPROVED' : (verification?.status ?? null),
+    status: verification?.status ?? null,
     consentAt: verification?.consentAt ?? null,
     reviewedAt: verification?.reviewedAt ?? null,
     rejectionReason: verification?.rejectionReason ?? null,
@@ -145,6 +146,22 @@ router.post('/provider/submit', requireRole('PROVIDER'), asyncHandler(async (req
   if (!verification) { res.status(400).json({ error: 'Envie os arquivos obrigatorios antes de enviar' }); return; }
   if (requiredProviderAssets.some((type) => !verification.assets.some((asset) => asset.type === type))) {
     res.status(400).json({ error: 'Documento frente/verso, foto e video do veiculo sao obrigatorios' }); return;
+  }
+  let uploadedAssets: boolean[];
+  try {
+    uploadedAssets = await Promise.all(requiredProviderAssets.map(async (type) => {
+      const asset = verification.assets.find((candidate) => candidate.type === type)!;
+      const limit = limits[type];
+      if (!limit.types.includes(asset.contentType) || asset.sizeBytes > limit.max) return false;
+      return verifyVerificationAsset(asset);
+    }));
+  } catch {
+    res.status(503).json({ error: 'Nao foi possivel validar os arquivos no armazenamento' });
+    return;
+  }
+  if (uploadedAssets.some((isUploaded) => !isUploaded)) {
+    res.status(409).json({ error: 'Um ou mais arquivos estão ausentes ou não correspondem ao envio' });
+    return;
   }
   const updated = await prisma.verificationCase.update({ where: { id: verification.id }, data: { status: VerificationStatus.IN_REVIEW, rejectionReason: null } });
   await writeAuditLog({ actorId: req.auth!.userId, action: 'PROVIDER_VERIFICATION_SUBMITTED', entityType: 'VerificationCase', entityId: updated.id, ip: req.ip });

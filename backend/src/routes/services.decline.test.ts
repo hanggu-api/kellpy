@@ -7,11 +7,14 @@ const prismaMock = vi.hoisted(() => {
   const tx = {
     serviceOffer: {
       updateMany: vi.fn(),
+      update: vi.fn(),
       count: vi.fn(),
     },
     serviceRequest: {
       updateMany: vi.fn(),
+      count: vi.fn(),
     },
+    auditLog: { create: vi.fn() },
   };
   return {
     tx,
@@ -24,6 +27,7 @@ const prismaMock = vi.hoisted(() => {
       serviceRequest: {
         findUnique: vi.fn(),
       },
+      provider: { findUnique: vi.fn() },
       $transaction: vi.fn(async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx)),
     },
   };
@@ -111,6 +115,44 @@ describe('provider offer decline', () => {
       expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith({
         where: { id: 'service-1', status: 'OFFERED' },
         data: { status: 'PENDING' },
+      });
+        expect(prismaMock.tx.auditLog.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            action: 'RIDE_OFFER_DECLINED',
+            entityId: 'offer-1',
+            metadata: expect.objectContaining({ serviceRequestId: 'service-1' }),
+          }),
+        });
+    });
+  });
+});
+
+describe('provider offer acceptance', () => {
+  it('writes the acceptance audit in the same transaction as the claim', async () => {
+    prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce(offer as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      id: 'provider-record-1',
+      locations: { lat: -7.1, lng: -48.2 },
+    } as never);
+    prismaMock.tx.serviceRequest.count.mockResolvedValueOnce(0);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.tx.serviceOffer.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/offers/${offer.id}/accept-provider`, {
+        method: 'POST',
+      });
+
+      expect(response.status).toBe(200);
+      expect(prismaMock.tx.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action: 'RIDE_ACCEPTED_BY_PROVIDER',
+          entityId: 'service-1',
+          metadata: expect.objectContaining({
+            offerId: 'offer-1',
+            providerId: 'provider-record-1',
+          }),
+        }),
       });
     });
   });

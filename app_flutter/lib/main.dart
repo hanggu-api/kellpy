@@ -1,19 +1,26 @@
+import 'dart:async';
 import 'dart:ui';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
 import 'firebase_options.dart';
 import 'providers/auth_provider.dart';
 import 'providers/service_provider.dart';
 import 'services/push_service.dart';
+import 'services/route_recovery.dart';
 import 'constants/api_config.dart';
 import 'screens/shared/login_screen.dart';
 import 'screens/shared/register_screen.dart';
 import 'screens/client/client_home.dart';
 import 'screens/client/client_profile.dart';
-import 'screens/client/ride_status.dart';
 import 'screens/client/ride_rating.dart';
+import 'screens/client/wallet_screen.dart';
+import 'screens/client/card_registration_screen.dart';
+import 'screens/client/notifications_screen.dart';
 import 'screens/provider/provider_home.dart';
 import 'screens/provider/provider_profile.dart';
 import 'screens/client/food_screen.dart';
@@ -22,9 +29,34 @@ import 'screens/verification/client_verification_screen.dart';
 import 'screens/verification/provider_verification_screen.dart';
 import 'utils/app_logger.dart';
 import 'theme/brand_theme.dart';
+import 'widgets/app_splash_screen.dart';
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Mostra a marca (mesma do splash nativo) já no primeiro frame e só depois
+  // roda a inicialização pesada (dotenv/Firebase/auth) — o runApp do app real
+  // acontece no fim de `_bootstrap`.
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.white,
+      statusBarIconBrightness: Brightness.dark,
+      statusBarBrightness: Brightness.light,
+      systemNavigationBarIconBrightness: Brightness.dark,
+    ),
+  );
+
+  runApp(SplashGate(bootstrap: _bootstrap, app: const _AppRoot()));
+}
+
+/// Inicialização do app. Roda DEPOIS do primeiro frame (dentro do SplashGate),
+/// então tudo aqui acontece sobre o splash já visível.
+Future<void> _bootstrap() async {
+  debugPrint('WEB_TRACE main entered');
+
+  await dotenv.load(fileName: '.env');
+  debugPrint('WEB_TRACE dotenv loaded');
 
   // ── Firebase (FCM para notificações de despacho/status do backend) ──
   // google-services.json e firebase_options.dart já estão configurados.
@@ -32,22 +64,34 @@ void main() async {
   // APNs key no Firebase Console — sem isso, push no iPhone NAO chega
   // (Android funciona). Ver docs/PUSH_SETUP.md.
   // Em plataformas sem config (ex.: web sem projeto Firebase), falha suave.
-  bool firebaseOk = false;
-  try {
-    await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
-    );
-    firebaseOk = true;
-    AppLogger.info('Main', 'Firebase inicializado');
-  } catch (e) {
-    AppLogger.warn('Main', 'Firebase não inicializado (plataforma sem config?): $e');
+  _firebaseOk = false;
+  if (!kIsWeb) {
+    try {
+      await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
+      _firebaseOk = true;
+      AppLogger.info('Main', 'Firebase inicializado');
+    } catch (e) {
+      AppLogger.warn(
+        'Main',
+        'Firebase não inicializado (plataforma sem config?): $e',
+      );
+    }
   }
 
   // ── Captura global de erros do framework Flutter (build/layout/paint) ──
   FlutterError.onError = (details) {
+    final exceptionText = details.exceptionAsString();
+    // Flutter 3.44 can report this first-frame timing assertion when the
+    // debug engine is restarted or detached; it is not an app exception.
+    if (exceptionText.contains('debugFrameWasSentToEngine') ||
+        exceptionText.contains("semantics.parentDataDirty")) {
+      return;
+    }
     AppLogger.error(
       'FlutterError',
-      'Exceção no framework: ${details.exceptionAsString()}',
+      'Exceção no framework: $exceptionText',
       error: details.exception,
       stack: details.stack,
     );
@@ -68,47 +112,20 @@ void main() async {
 
   // ── Inicializa autenticação (restaura sessão do SharedPreferences) ──
   globalAuthProvider = AuthProvider();
+  debugPrint('WEB_TRACE auth init started');
   await globalAuthProvider.init();
+  debugPrint('WEB_TRACE auth init finished');
 
   AppLogger.info(
     'Main',
     'VeloDireto iniciando | baseUrl: ${ApiConfig.baseUrl}',
   );
 
-  runApp(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider.value(value: globalAuthProvider),
-        ChangeNotifierProvider<ServiceProvider>(
-          create: (context) {
-            final auth = context.read<AuthProvider>();
-            return ServiceProvider(() => auth.token);
-          },
-        ),
-      ],
-      child: const MyApp(),
-    ),
-  );
-
-  // ── Push (FCM): listeners de foreground/background/tap + envio do token.
-  // DEPOIS do runApp: o PushService usa o navigatorKey do router para
-  // snackbar/navegação por tap — antes do runApp não há contexto montado.
-  // Antes: ninguém chamava nada — token era obtido no AuthProvider mas
-  // nenhuma mensagem era escutada. PushService.init registra tudo de uma vez.
-  // Só inicializa se o Firebase subiu (evita crash no iOS sem plist / web).
-  if (firebaseOk) {
-    try {
-      await PushService.init(
-        router: _router,
-        syncToken: (fcmToken) => globalAuthProvider.syncTokenToBackend(fcmToken),
-      );
-    } catch (e) {
-      AppLogger.warn('Main', 'Push não inicializado: $e');
-    }
-  } else {
-    AppLogger.warn('Main', 'Push desativado (Firebase indisponível)');
-  }
+  debugPrint('WEB_TRACE bootstrap finished');
 }
+
+/// Se o Firebase subiu (para o push ser inicializado depois do 1º frame).
+bool _firebaseOk = false;
 
 /// Provider de autenticação global, inicializado no main antes do runApp
 /// (compartilhado entre o MultiProvider e o refreshListenable do GoRouter).
@@ -119,10 +136,21 @@ final _router = GoRouter(
   // Reavalia os redirects sempre que o estado de autenticação mudar.
   refreshListenable: globalAuthProvider,
   observers: [_RouteLogger()],
-  redirect: (context, state) {
+  redirect: (context, state) async {
     final auth = context.read<AuthProvider>();
     final loc = state.uri.toString();
     final loggingIn = loc == '/login' || loc == '/register';
+
+    final pendingRoute = await RouteRecoveryStorage.read();
+    if (pendingRoute != null &&
+        pendingRoute.isNotEmpty &&
+        auth.user != null &&
+        pendingRoute.startsWith(auth.isProvider ? '/provider' : '/client')) {
+      if (loc != pendingRoute) {
+        return pendingRoute;
+      }
+    }
+
     if (auth.user == null) return loggingIn ? null : '/login';
     if (auth.isProvider) {
       return loc.startsWith('/provider') ? null : '/provider/home';
@@ -153,8 +181,9 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/client/ride/:id',
-      builder: (context, state) =>
-          RideStatusScreen(serviceId: state.pathParameters['id']!),
+      // Compatibilidade com links/notificações antigas: o acompanhamento
+      // agora acontece dentro da Home do passageiro.
+      redirect: (_, _) => '/client/home',
     ),
     GoRoute(
       path: '/client/food',
@@ -170,12 +199,52 @@ final _router = GoRouter(
           RideRatingScreen(serviceId: state.pathParameters['id']!),
     ),
     GoRoute(
+      path: '/client/wallet',
+      builder: (context, state) => const WalletScreen(),
+    ),
+    GoRoute(
+      path: '/client/card-registration',
+      builder: (context, state) => const CardRegistrationScreen(),
+    ),
+    GoRoute(
+      path: '/client/card-preauthorization',
+      builder: (context, state) {
+        final extra = state.extra;
+        final amount = extra is Map ? extra['quotedAmount'] : null;
+        return CardRegistrationScreen(
+          forRidePreauthorization: true,
+          quotedAmount: amount is num ? amount.toDouble() : null,
+        );
+      },
+    ),
+    GoRoute(
+      path: '/client/card-payment/:id',
+      builder: (context, state) =>
+          CardRegistrationScreen(serviceId: state.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/client/notifications',
+      builder: (context, state) => const NotificationsScreen(),
+    ),
+    GoRoute(
       path: '/provider/home',
       builder: (context, state) => const ProviderHomeScreen(),
     ),
-    GoRoute(path: '/provider/wallet', builder: (context, state) => const ProviderHomeScreen(key: ValueKey('wallet'), tab: 1)),
-    GoRoute(path: '/provider/activity', builder: (context, state) => const ProviderHomeScreen(key: ValueKey('activity'), tab: 2)),
-    GoRoute(path: '/provider/settings', builder: (context, state) => const ProviderHomeScreen(key: ValueKey('settings'), tab: 3)),
+    GoRoute(
+      path: '/provider/wallet',
+      builder: (context, state) =>
+          const ProviderHomeScreen(key: ValueKey('wallet'), tab: 1),
+    ),
+    GoRoute(
+      path: '/provider/activity',
+      builder: (context, state) =>
+          const ProviderHomeScreen(key: ValueKey('activity'), tab: 2),
+    ),
+    GoRoute(
+      path: '/provider/settings',
+      builder: (context, state) =>
+          const ProviderHomeScreen(key: ValueKey('settings'), tab: 3),
+    ),
     GoRoute(
       path: '/provider/verification',
       builder: (context, state) => const ProviderVerificationScreen(),
@@ -214,8 +283,137 @@ class _RouteLogger extends NavigatorObserver {
   }
 }
 
-class MyApp extends StatelessWidget {
+/// Raiz do app real: providers + [MyApp]. Só entra no lugar do splash quando
+/// o bootstrap terminou.
+class _AppRoot extends StatelessWidget {
+  const _AppRoot();
+
+  @override
+  Widget build(BuildContext context) {
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider.value(value: globalAuthProvider),
+        ChangeNotifierProxyProvider<AuthProvider, ServiceProvider>(
+          create: (context) {
+            final auth = context.read<AuthProvider>();
+            return ServiceProvider(
+              () => auth.token,
+              userIdProvider: () => auth.user?.id,
+            );
+          },
+          update: (context, auth, service) {
+            final current =
+                service ??
+                ServiceProvider(
+                  () => auth.token,
+                  userIdProvider: () => auth.user?.id,
+                );
+            current.synchronizeSession(auth.user?.id);
+            return current;
+          },
+        ),
+      ],
+      child: const _PushInitializer(child: MyApp()),
+    );
+  }
+}
+
+/// Inicializa o push (FCM) depois do primeiro frame do app real: o PushService
+/// usa o navigatorKey do router para snackbar/navegação por tap, então precisa
+/// do app já montado.
+class _PushInitializer extends StatefulWidget {
+  const _PushInitializer({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_PushInitializer> createState() => _PushInitializerState();
+}
+
+class _PushInitializerState extends State<_PushInitializer> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initPush());
+  }
+
+  Future<void> _initPush() async {
+    if (_firebaseOk && !kIsWeb) {
+      try {
+        await PushService.init(
+          router: _router,
+          syncToken: (fcmToken) =>
+              globalAuthProvider.syncTokenToBackend(fcmToken),
+        );
+      } catch (e) {
+        AppLogger.warn('Main', 'Push não inicializado: $e');
+      }
+    } else if (kIsWeb) {
+      AppLogger.info('Main', 'Push Web desativado; corridas usam WebSocket');
+    } else {
+      AppLogger.warn('Main', 'Push desativado (Firebase indisponível)');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+class MyApp extends StatefulWidget {
   const MyApp({super.key});
+
+  @override
+  State<MyApp> createState() => _MyAppState();
+}
+
+class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    unawaited(_restorePendingRoute());
+  }
+
+  Future<void> _restorePendingRoute() async {
+    final route = await RouteRecoveryStorage.read();
+    if (!mounted || route == null || route.isEmpty) return;
+
+    final auth = context.read<AuthProvider>();
+    if (!auth.isAuthenticated) {
+      await RouteRecoveryStorage.clear();
+      return;
+    }
+
+    if (auth.isProvider && !route.startsWith('/provider')) {
+      await RouteRecoveryStorage.clear();
+      return;
+    }
+
+    if (!auth.isProvider && !route.startsWith('/client')) {
+      await RouteRecoveryStorage.clear();
+      return;
+    }
+
+    final currentLocation = _router.state.uri.toString();
+    if (currentLocation == route) {
+      await RouteRecoveryStorage.clear();
+      return;
+    }
+
+    _router.go(route);
+    await RouteRecoveryStorage.clear();
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -16,6 +16,19 @@ export const FARE_CONFIG = {
   } as Record<string, number>,
 };
 
+export const WAITING_FARE_POLICY = {
+  version: 'waiting-v1',
+  freeMinutes: 2,
+  ratePerMinute: 0.1,
+} as const;
+
+export function calculateWaitingCharge(startedAt: Date, now = new Date()) {
+  const waitingSeconds = Math.max(0, Math.floor((now.getTime() - startedAt.getTime()) / 1000));
+  const chargeableSeconds = Math.max(0, waitingSeconds - WAITING_FARE_POLICY.freeMinutes * 60);
+  const fee = Math.round((chargeableSeconds / 60) * WAITING_FARE_POLICY.ratePerMinute * 100) / 100;
+  return { waitingSeconds, chargeableSeconds, fee };
+}
+
 export function calculateFare(
   origin: LatLng,
   destination: LatLng,

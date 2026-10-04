@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/location_provider.dart';
 import '../../services/food_service.dart';
 import '../../theme/brand_theme.dart';
+import '../../widgets/screen_layout_body.dart';
 
 class FoodScreen extends StatefulWidget {
   const FoodScreen({super.key});
@@ -21,6 +23,7 @@ class _FoodScreenState extends State<FoodScreen> {
   List<FoodPlace> _places = [];
   String _category = '';
   String? _error;
+  String _screenTitle = 'Comer em Imperatriz';
   bool _loading = true, _fallback = false, _locating = true;
   int _request = 0;
   double _lat = -5.5266, _lng = -47.4777;
@@ -109,73 +112,110 @@ class _FoodScreenState extends State<FoodScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: BrandColors.background,
-    appBar: AppBar(title: const Text('Comer em Imperatriz')),
-    body: RefreshIndicator(
-      onRefresh: _load,
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(16),
-        children: [
-          TextField(
-            controller: _search,
-            maxLength: 100,
-            decoration: const InputDecoration(
-              labelText: 'Buscar nome, bairro ou culinária',
-              prefixIcon: Icon(Icons.search),
-              counterText: '',
+    appBar: AppBar(title: Text(_screenTitle)),
+    body: ScreenLayoutBody(
+      screenKey: 'client_food',
+      tokenProvider: () => context.read<AuthProvider>().token,
+      renderScreenTitle: false,
+      onLayoutLoaded: (layout) {
+        final title = layout.screenTitle;
+        if (mounted && title != null && title != _screenTitle) {
+          setState(() => _screenTitle = title);
+        }
+      },
+      controllers: {'query': _search},
+      actions: {
+        'food.search': (values) async {
+          _search.text = values['query']?.toString() ?? _search.text;
+          await _load();
+        },
+        'food.filter': (values) async {
+          final category = values['category']?.toString();
+          if (category != null) _category = category;
+          await _load();
+        },
+        'food.open_place': (values) async {
+          final id = values['placeId']?.toString();
+          final place = id == null
+              ? null
+              : _places.cast<FoodPlace?>().firstWhere(
+                  (candidate) => candidate?.text('id') == id,
+                  orElse: () => null,
+                );
+          if (place != null) _details(place);
+        },
+        'navigation.client.home': (_) async => context.go('/client/home'),
+      },
+      child: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: [
+            TextField(
+              controller: _search,
+              maxLength: 100,
+              decoration: const InputDecoration(
+                labelText: 'Buscar nome, bairro ou culinária',
+                prefixIcon: Icon(Icons.search),
+                counterText: '',
+              ),
+              onChanged: (_) {
+                _debounce?.cancel();
+                ++_request;
+                _debounce = Timer(const Duration(milliseconds: 350), _load);
+              },
             ),
-            onChanged: (_) {
-              _debounce?.cancel();
-              ++_request;
-              _debounce = Timer(const Duration(milliseconds: 350), _load);
-            },
-          ),
-          const SizedBox(height: 12),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final category in foodCategories.entries)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(category.value),
-                      selected: _category == category.key,
-                      onSelected: (_) {
-                        _debounce?.cancel();
-                        setState(() => _category = category.key);
-                        _load();
-                      },
+            const SizedBox(height: 12),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final category in foodCategories.entries)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(category.value),
+                        selected: _category == category.key,
+                        onSelected: (_) {
+                          _debounce?.cancel();
+                          setState(() => _category = category.key);
+                          _load();
+                        },
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            _fallback
-                ? 'Sem GPS: distâncias a partir do centro de Imperatriz.'
-                : 'Mais próximos primeiro • distância em linha reta • raio de 30 km',
-          ),
-          const SizedBox(height: 12),
-          if (_loading)
-            const Center(child: CircularProgressIndicator())
-          else if (_error != null) ...[
-            Text(_error!),
-            TextButton(onPressed: _load, child: const Text('Tentar novamente')),
-          ] else if (_places.isEmpty)
+            const SizedBox(height: 12),
+            Text(
+              _fallback
+                  ? 'Sem GPS: distâncias a partir do centro de Imperatriz.'
+                  : 'Mais próximos primeiro • distância em linha reta • raio de 30 km',
+            ),
+            const SizedBox(height: 12),
+            if (_loading)
+              const Center(child: CircularProgressIndicator())
+            else if (_error != null) ...[
+              Text(_error!),
+              TextButton(
+                onPressed: _load,
+                child: const Text('Tentar novamente'),
+              ),
+            ] else if (_places.isEmpty)
+              const Text(
+                'Nenhum estabelecimento cadastrado corresponde aos filtros nesta região.',
+              )
+            else
+              for (final place in _places) _card(place),
+            const SizedBox(height: 16),
             const Text(
-              'Nenhum estabelecimento cadastrado corresponde aos filtros nesta região.',
-            )
-          else
-            for (final place in _places) _card(place),
-          const SizedBox(height: 16),
-          const Text(
-            '© Colaboradores do OpenStreetMap • ODbL 1.0\n'
-            'Diretório parcial. Cadastro não confirma funcionamento atual nem disponibilidade de produtos.',
-            style: TextStyle(fontSize: 12),
-          ),
-        ],
+              '© Colaboradores do OpenStreetMap • ODbL 1.0\n'
+              'Diretório parcial. Cadastro não confirma funcionamento atual nem disponibilidade de produtos.',
+              style: TextStyle(fontSize: 12),
+            ),
+          ],
+        ),
       ),
     ),
   );

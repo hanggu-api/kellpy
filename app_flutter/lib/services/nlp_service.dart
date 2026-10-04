@@ -150,6 +150,10 @@ class NlpService {
           distanceM = _haversineMeters(lat, lng, addrLat, addrLng);
         }
 
+        final meta = <String, dynamic>{'category': category};
+        if (addrLat != null) meta['lat'] = addrLat;
+        if (addrLng != null) meta['lng'] = addrLng;
+
         return PlacePrediction(
           placeId: 'ai:${addrLat ?? 0}:${addrLng ?? 0}:$name',
           description: address.isNotEmpty ? address : name,
@@ -157,11 +161,7 @@ class NlpService {
           secondaryText: address,
           distanceMeters: distanceM,
           types: [category],
-          meta: {
-            'lat': ?addrLat,
-            'lng': ?addrLng,
-            'category': category,
-          },
+          meta: meta,
         );
       }).toList();
     } catch (e, s) {

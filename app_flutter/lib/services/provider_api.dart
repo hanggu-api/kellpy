@@ -4,6 +4,8 @@ import 'package:http/http.dart' as http;
 import '../constants/api_config.dart';
 
 class ProviderApi {
+  static const Duration _requestTimeout = Duration(seconds: 30);
+
   final http.Client _client;
   final String? Function() token;
   ProviderApi({required this.token, http.Client? client}) : _client = client ?? http.Client();
@@ -17,7 +19,7 @@ class ProviderApi {
     try {
       final response = await (() async {
         return http.Response.fromStream(await _client.send(req));
-      })().timeout(const Duration(seconds: 15));
+      })().timeout(_requestTimeout);
       dynamic data;
       try { data = response.body.isEmpty ? null : jsonDecode(response.body); }
       catch (_) { throw Exception('Resposta inválida do servidor (${response.statusCode}).'); }

@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "126419833545",
+    "project_id": "flowai-c79ac",
+    "storage_bucket": "flowai-c79ac.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:126419833545:android:6b8b7f921078df5e46f318",
+        "android_client_info": {
+          "package_name": "com.flowai.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCqgSM4gCehW75RoZdOQrtnVQs36uralYc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:126419833545:android:1616aef535354c2c46f318",
+        "android_client_info": {
+          "package_name": "com.velodireto.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCqgSM4gCehW75RoZdOQrtnVQs36uralYc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

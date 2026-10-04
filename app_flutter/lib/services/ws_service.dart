@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../constants/api_config.dart';
 import '../utils/app_logger.dart';
@@ -7,22 +8,28 @@ import '../utils/app_logger.dart';
 class WsService {
   static const String _tag = 'WsService';
   static const Duration _reconnectDelay = Duration(seconds: 3);
-  static const int _maxReconnectAttempts = 10;
+  static const Duration _maxReconnectDelay = Duration(minutes: 1);
 
   final String? Function()? _tokenProvider;
   final String? _serviceId;
+  final bool _dispatchChannel;
   WebSocketChannel? _channel;
   final StreamController<Map<String, dynamic>> _eventController =
       StreamController.broadcast();
   StreamSubscription? _subscription;
   Timer? _reconnectTimer;
   Timer? _stableTimer;
+  Timer? _heartbeatTimer;
   bool _connected = false;
   bool _connecting = false;
   bool _disposed = false;
   int _reconnectAttempts = 0;
 
-  WsService({this._tokenProvider, this._serviceId});
+  WsService({
+    this._tokenProvider,
+    this._serviceId,
+    this._dispatchChannel = false,
+  });
 
   bool get connected => _connected;
   Stream<Map<String, dynamic>> get events => _eventController.stream;
@@ -35,112 +42,98 @@ class WsService {
     if (_connected || _connecting) return;
 
     final token = _tokenProvider?.call();
-    if (token == null) {
+    if (token == null || token.isEmpty) {
       AppLogger.warn(_tag, 'Sem token disponível - não é possível conectar');
       return;
     }
 
-    final uri = Uri.parse(ApiConfig.wsUrl).replace(
-      queryParameters: {
-        'token': token,
-        if (_serviceId != null) 'serviceId': _serviceId,
-      },
-    );
-    AppLogger.info(
-      _tag,
-      'Conectando a ${ApiConfig.wsUrl} (tentativa ${_reconnectAttempts + 1})',
-    );
-
     _connecting = true;
     try {
-      _channel = WebSocketChannel.connect(uri);
-      _subscription?.cancel();
-
-      final channel = _channel!;
+      final baseUri = Uri.parse(ApiConfig.wsUrl);
+      final basePath = baseUri.path.replaceFirst(RegExp(r'/+$'), '');
+      final uri = baseUri.replace(
+        path: _dispatchChannel ? '$basePath/dispatch' : baseUri.path,
+        queryParameters: {
+          'token': token,
+          if (_serviceId != null) 'serviceId': _serviceId,
+          if (_dispatchChannel) 'channel': 'dispatch',
+        },
+      );
+      final channel = WebSocketChannel.connect(uri);
+      _channel = channel;
       _subscription = channel.stream.listen(
-        (data) {
-          AppLogger.debug(_tag, '← Mensagem recebida: $data');
+        (raw) {
+          if (_disposed) return;
           try {
-            final event = jsonDecode(data.toString());
-            if (event is Map<String, dynamic>) {
-              final type = event['type'] ?? event['event'] ?? 'unknown';
-              AppLogger.debug(_tag, '← Evento parseado: $type');
-              _eventController.add(event);
-            } else {
-              AppLogger.warn(
-                _tag,
-                '← Evento não é um Map: ${event.runtimeType}',
-              );
-            }
-          } catch (e, stack) {
-            AppLogger.error(
-              _tag,
-              'Erro ao parsear mensagem WS',
-              error: e,
-              stack: stack,
-            );
+            final event = jsonDecode(raw as String);
+            if (event is Map<String, dynamic>) _eventController.add(event);
+          } catch (_) {
+            AppLogger.warn(_tag, 'Evento inválido recebido');
           }
         },
-        onError: (e, stack) {
-          _connected = false;
-          _connecting = false;
-          AppLogger.error(_tag, 'Erro no stream WS', error: e, stack: stack);
-          _scheduleReconnect();
-        },
-        onDone: () {
-          _connected = false;
-          _connecting = false;
-          final closeCode = _channel?.closeCode;
-          AppLogger.warn(_tag, 'WebSocket desconectado (onDone) closeCode=$closeCode');
-          if (closeCode == 1008) {
-            // 1008 = sessão/token inválido no servidor. Reconectar nunca vai
-            // resolver — para o loop e avisa o app para forçar novo login.
-            AppLogger.error(
-              _tag,
-              'Sessão inválida (close 1008) - interrompendo reconexão e emitindo session:invalid',
-            );
-            _reconnectTimer?.cancel();
-            _stableTimer?.cancel();
-            _eventController.add({
-              'event': 'session:invalid',
-              'data': {'reason': 'Sessão expirada ou inválida'},
-            });
-            return;
-          }
-          _scheduleReconnect();
-        },
+        onError: (_) => _connectionClosed(channel),
+        onDone: () => _connectionClosed(channel),
       );
       await channel.ready;
       if (_disposed || _channel != channel || !_connecting) return;
       _connected = true;
       _connecting = false;
-      AppLogger.info(_tag, '✓ WebSocket conectado');
+      AppLogger.info(_tag, 'Canal de corridas conectado');
+      _heartbeatTimer?.cancel();
+      _heartbeatTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+        send('ping', {'timestamp': DateTime.now().millisecondsSinceEpoch});
+      });
       _stableTimer?.cancel();
       _stableTimer = Timer(const Duration(seconds: 10), resetReconnectAttempts);
-    } catch (e, stack) {
+    } catch (e) {
       _connected = false;
       _connecting = false;
-      AppLogger.error(_tag, 'Falha na conexão WS', error: e, stack: stack);
+      AppLogger.warn(
+        _tag,
+        'Falha temporária na conexão WS (${e.runtimeType}); nova tentativa agendada',
+      );
       _scheduleReconnect();
     }
   }
 
-  /// Reconexão automática com backoff simples e limite de tentativas.
+  void _connectionClosed(WebSocketChannel channel) {
+    if (_disposed || _channel != channel) return;
+    _channel = null;
+    _connected = false;
+    _connecting = false;
+    _heartbeatTimer?.cancel();
+    if (channel.closeCode == 1008) {
+      final reason = channel.closeReason?.toLowerCase() ?? '';
+      final sessionRejected = reason.contains('token') ||
+          reason.contains('sessão') ||
+          reason.contains('sessao') ||
+          reason.contains('session');
+      if (sessionRejected) {
+        _eventController.add({
+          'event': 'session:invalid',
+          'data': <String, dynamic>{},
+        });
+      } else if (reason.isNotEmpty) {
+        AppLogger.warn(_tag, 'WebSocket rejeitado por política: $reason');
+      }
+      return;
+    }
+    _scheduleReconnect();
+  }
+
+  /// Reconexão automática com backoff exponencial limitado, sem desistência permanente.
   void _scheduleReconnect() {
     _stableTimer?.cancel();
     if (_disposed || (_reconnectTimer?.isActive ?? false)) return;
-    if (_reconnectAttempts >= _maxReconnectAttempts) {
-      AppLogger.error(
-        _tag,
-        'Limite de $_maxReconnectAttempts tentativas de reconexão atingido - desistindo',
-      );
-      return;
-    }
     _reconnectAttempts++;
-    final delay = _reconnectDelay * (_reconnectAttempts > 3 ? 2 : 1);
+    final backoffSeconds = math.min(
+      _reconnectDelay.inSeconds * (1 << math.min(_reconnectAttempts - 1, 5)),
+      _maxReconnectDelay.inSeconds,
+    );
+    final delay = Duration(seconds: backoffSeconds);
     AppLogger.info(
       _tag,
-      'Reconectando em ${delay.inSeconds}s (tentativa $_reconnectAttempts/$_maxReconnectAttempts)',
+      'Reconectando em ${delay.inSeconds}s (tentativa $_reconnectAttempts)',
     );
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(delay, connect);
@@ -155,21 +148,15 @@ class WsService {
     _disposed = true;
     _reconnectTimer?.cancel();
     _stableTimer?.cancel();
+    _heartbeatTimer?.cancel();
     _subscription?.cancel();
     _channel?.sink.close();
     _eventController.close();
   }
 
   void send(String type, Map<String, dynamic> data) {
-    if (_channel != null && _connected) {
-      final payload = jsonEncode({'type': type, ...data});
-      AppLogger.debug(_tag, '→ Enviando: $payload');
-      _channel!.sink.add(payload);
-    } else {
-      AppLogger.warn(
-        _tag,
-        'Não é possível enviar "$type" - WebSocket não conectado',
-      );
+    if (_connected && !_disposed) {
+      _channel?.sink.add(jsonEncode({'event': type, 'data': data}));
     }
   }
 

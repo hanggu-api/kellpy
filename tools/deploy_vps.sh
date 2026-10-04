@@ -8,22 +8,65 @@ set -euo pipefail
 
 HOST="${1:-104.251.211.12}"
 USER_SSH="${2:-root}"
-DIR="/opt/uber-irismar-backend"
+DIR="/opt/flowai-backend"
 COMPOSE="docker compose -f deploy/vps/docker-compose.yml"
 
-echo "=== Deploy VeloDireto -> ${USER_SSH}@${HOST}:${DIR} ==="
+echo "=== Deploy Flowai -> ${USER_SSH}@${HOST}:${DIR} ==="
 
 ssh -o ConnectTimeout=15 "${USER_SSH}@${HOST}" "
   set -euo pipefail
-  cd ${DIR}
-  cp deploy/vps/.env /tmp/vps-env-backup-\$(date +%Y%m%d-%H%M%S) 2>/dev/null || true
-  git fetch origin
-  git pull --ff-only origin master
-  ${COMPOSE} build
-  ${COMPOSE} run --rm api npx prisma migrate deploy --schema=backend/prisma/schema.prisma
-  ${COMPOSE} up -d
-  sleep 5
-  curl -sf http://127.0.0.1:3011/ | head -c 200; echo
-  ${COMPOSE} logs --tail=20 api
+  mkdir -p ${DIR}
+  cp ${DIR}/deploy/vps/.env /tmp/vps-env-backup-\$(date +%Y%m%d-%H%M%S) 2>/dev/null || true
 "
-echo "=== Deploy concluido ==="
+
+if ssh -o ConnectTimeout=15 "${USER_SSH}@${HOST}" "test -d '${DIR}/.git'"; then
+  ssh -o ConnectTimeout=15 "${USER_SSH}@${HOST}" "
+    set -euo pipefail
+    cd ${DIR}
+    git fetch origin
+    git pull --ff-only origin master
+    ${COMPOSE} build
+    ${COMPOSE} run --rm api npx prisma migrate deploy --schema=backend/prisma/schema.prisma
+    ${COMPOSE} up -d
+    sleep 5
+    curl -sf http://127.0.0.1:3011/ | head -c 200; echo
+    ${COMPOSE} logs --tail=20 api
+  "
+else
+  rsync -a \
+    --rsync-path="mkdir -p ${DIR} && rsync" \
+    --exclude='**/.env' \
+    --exclude='**/.env.*' \
+    --exclude='**/secrets/***' \
+    --exclude='**/node_modules/***' \
+    --exclude='**/dist/***' \
+    --exclude='**/build/***' \
+    --exclude='**/logs/***' \
+    --exclude='**/.wrangler/***' \
+    --exclude='**/*.deb' \
+    --exclude='**/*.swp' \
+    --exclude='**/.DS_Store' \
+    --include='/package.json' \
+    --include='/package-lock.json' \
+    --include='/.dockerignore' \
+    --include='/backend/' \
+    --include='/backend/***' \
+    --include='/deploy/' \
+    --include='/deploy/vps/' \
+    --include='/deploy/vps/***' \
+    --exclude='*' \
+    "${PWD}/" "${USER_SSH}@${HOST}:${DIR}/"
+
+  ssh -o ConnectTimeout=15 "${USER_SSH}@${HOST}" "
+    set -euo pipefail
+    cd ${DIR}
+    ${COMPOSE} build
+    ${COMPOSE} run --rm api npx prisma migrate deploy --schema=backend/prisma/schema.prisma
+    ${COMPOSE} up -d
+    sleep 5
+    curl -sf http://127.0.0.1:3011/ | head -c 200; echo
+    ${COMPOSE} logs --tail=20 api
+  "
+fi
+
+echo "=== Deploy Flowai concluido ==="

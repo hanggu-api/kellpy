@@ -1,14 +1,16 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class PixPaymentDialog extends StatelessWidget {
-  final String qrCodeUrl;
+  final String? qrCodeBase64;
   final String qrCodeText;
   final double amount;
   final VoidCallback onPaymentConfirmed;
 
   const PixPaymentDialog({
     super.key,
-    required this.qrCodeUrl,
+    this.qrCodeBase64,
     required this.qrCodeText,
     required this.amount,
     required this.onPaymentConfirmed,
@@ -51,7 +53,7 @@ class PixPaymentDialog extends StatelessWidget {
               style: const TextStyle(
                 fontSize: 22,
                 fontWeight: FontWeight.w900,
-                color: Color(0xFF8F00FF),
+                color: Colors.black,
               ),
             ),
             const SizedBox(height: 16),
@@ -69,20 +71,35 @@ class PixPaymentDialog extends StatelessWidget {
                   ),
                 ],
               ),
-              child: Image.network(
-                qrCodeUrl,
-                width: 200,
-                height: 200,
-                fit: BoxFit.contain,
-                errorBuilder: (context, error, stackTrace) => Container(
-                  width: 200,
-                  height: 200,
-                  color: Colors.grey.shade100,
-                  child: const Center(
-                    child: Icon(Icons.qr_code_2_rounded, size: 80, color: Color(0xFF32BCAD)),
-                  ),
-                ),
-              ),
+              child: qrCodeBase64 == null || qrCodeBase64!.isEmpty
+                  ? Container(
+                      width: 200,
+                      height: 200,
+                      color: Colors.grey.shade100,
+                      child: const Center(
+                        child: Icon(
+                          Icons.qr_code_2_rounded,
+                          size: 80,
+                          color: Color(0xFF32BCAD),
+                        ),
+                      ),
+                    )
+                  : Image.memory(
+                      base64Decode(
+                        qrCodeBase64!.contains(',')
+                            ? qrCodeBase64!.split(',').last
+                            : qrCodeBase64!,
+                      ),
+                      width: 200,
+                      height: 200,
+                      fit: BoxFit.contain,
+                      errorBuilder: (context, error, stackTrace) =>
+                          const SizedBox(
+                            width: 200,
+                            height: 200,
+                            child: Icon(Icons.qr_code_2_rounded, size: 80),
+                          ),
+                    ),
             ),
             const SizedBox(height: 16),
             const Text(
@@ -93,7 +110,7 @@ class PixPaymentDialog extends StatelessWidget {
             const SizedBox(height: 12),
             ElevatedButton.icon(
               onPressed: () {
-                // Emulação de cópia
+                Clipboard.setData(ClipboardData(text: qrCodeText));
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
                     content: Text('✓ Código Pix Copia e Cola copiado!'),
@@ -107,7 +124,9 @@ class PixPaymentDialog extends StatelessWidget {
                 backgroundColor: const Color(0xFF32BCAD),
                 foregroundColor: Colors.white,
                 minimumSize: const Size.fromHeight(48),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
               ),
             ),
             const SizedBox(height: 10),
@@ -118,7 +137,9 @@ class PixPaymentDialog extends StatelessWidget {
               },
               style: OutlinedButton.styleFrom(
                 minimumSize: const Size.fromHeight(44),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
               ),
               child: const Text('Já fiz o pagamento'),
             ),

@@ -1,64 +1,65 @@
 ---
-name: VeloDireto
+version: alpha
+name: VeloDireto Calm Mobility
+description: Uma experiência de mobilidade simples, premium e orientada à ação.
 colors:
-  primary: "#8F00FF"
+  primary: "#070707"
+  primary-deep: "#7a797a"
+  ink: "#20243A"
+  muted: "#7D8499"
+  canvas: "#F7F8FC"
   surface: "#FFFFFF"
-  background: "#F4F5F9"
-  on-surface: "#111119"
-  muted: "#65657B"
+  soft: "#FFFFFF"
+  border: "#E6E8F0"
+  success: "#20C77A"
+  danger: "#D95368"
 typography:
-  body-md:
-    fontFamily: Roboto
-    fontSize: 14px
-    fontWeight: 400
-    lineHeight: 1.4
-  label-lg:
-    fontFamily: Roboto
-    fontSize: 16px
-    fontWeight: 600
-    lineHeight: 1.3
-spacing:
-  sm: 8px
-  md: 16px
-rounded:
-  md: 16px
+  display: {fontFamily: Roboto, fontSize: 30px, fontWeight: 800, lineHeight: 1.12}
+  title: {fontFamily: Roboto, fontSize: 22px, fontWeight: 800, lineHeight: 1.2}
+  body: {fontFamily: Roboto, fontSize: 15px, fontWeight: 400, lineHeight: 1.45}
+  label: {fontFamily: Roboto, fontSize: 12px, fontWeight: 700, lineHeight: 1.2}
+rounded: {sm: 12px, md: 16px, lg: 22px, pill: 999px}
+spacing: {xs: 8px, sm: 12px, md: 16px, lg: 24px, xl: 32px}
 components:
-  search-result:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.on-surface}"
-    rounded: "{rounded.md}"
-    padding: 16px
+  primary-button: {backgroundColor: "{colors.primary}", rounded: "{rounded.md}", height: 52px}
+  surface-card: {backgroundColor: "{colors.surface}", rounded: "{rounded.lg}", padding: 16px}
+  bottom-navigation: {backgroundColor: "{colors.surface}", rounded: "{rounded.lg}", height: 72px}
 ---
 
-# VeloDireto — busca contextual
+# VeloDireto
 
 ## Overview
-Preservar o tema existente em `app_flutter/lib/theme/brand_theme.dart`.
-O campo aceita destino, necessidade, produto ou serviço e apresenta locais reais.
+
+A interface mobile de mobilidade deve parecer calma, clara e confiável. O mapa é o contexto; a ação principal aparece em uma superfície limpa, com hierarquia forte e poucos elementos concorrentes.
 
 ## Colors
-Roxo identifica ações; texto escuro e superfícies claras mantêm o padrão do app.
+
+Superfícies e estados selecionados usam branco. Textos, ícones e contornos usam tons escuros para manter contraste. O canvas frio separa conteúdo sem transformar cada bloco em uma caixa pesada.
 
 ## Typography
-Usar a tipografia do tema Flutter e respeitar ampliação de texto do sistema.
+
+Títulos curtos e fortes; textos auxiliares discretos. Uma tela deve ter uma única hierarquia dominante e no máximo uma ação primária.
 
 ## Layout
-Lista curta, cartões com nome, endereço, distância, horário e ações em Wrap.
-Alvos de toque com altura mínima de 48 dp. Não criar rolagem horizontal para ações.
+
+Usar margens de 16px, áreas de toque mínimas de 48dp e espaçamento previsível em múltiplos de 4. Mapas ocupam a tela; cartões flutuam apenas quando carregam uma decisão ou resumo.
 
 ## Elevation & Depth
-Separação por borda discreta e espaçamento, sem adicionar sombras decorativas.
+
+Preferir contraste tonal e sombras suaves. Evitar bordas escuras, contornos em excesso e cartões aninhados.
 
 ## Shapes
-Cantos de 16 dp conforme tema existente.
+
+Superfícies principais usam 22px; controles usam 12–16px; estados e filtros usam formato pill.
 
 ## Components
-Busca com debounce, indicador de carregamento, erro com nova tentativa e estado vazio.
-Selecionar resultado define destino; ações explícitas permitem ir ao local, ligar,
-abrir WhatsApp confirmado e abrir pedido no link cadastrado.
-Atribuição Google Maps visível junto aos resultados Google.
+
+Botões primários são sólidos e reservados para a próxima ação. Inputs são claros, altos e sem rótulos competindo com o placeholder. Bottom sheets usam uma única superfície contínua.
 
 ## Do's and Don'ts
-Não inventar disponibilidade, preço, estoque, WhatsApp ou possibilidade de pedido.
-Não apresentar horário desconhecido como aberto. Não interpretar texto por regras
-no Flutter: usar a interpretação recebida do backend.
+
+- Fazer: mostrar contexto do mapa e decisão no mesmo fluxo.
+- Fazer: manter origem, destino, preço e ação visíveis em ofertas.
+- Não fazer: usar faixas coloridas grandes como cabeçalho.
+- Não fazer: empilhar cards com bordas e sombras diferentes.
+- Não fazer: misturar estilos de ícone, raio e tipografia entre telas.

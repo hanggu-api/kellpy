@@ -23,7 +23,7 @@ class User {
     email: json['email'] as String?,
     phone: json['phone'] as String?,
     role: json['role'] as String,
-    active: json['active'] as bool,
+    active: json['active'] == true || json['active'] == 1,
     createdAt: DateTime.parse(json['createdAt'] as String),
   );
 

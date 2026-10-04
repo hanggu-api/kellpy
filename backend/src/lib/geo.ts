@@ -90,7 +90,14 @@ export async function findNearbyProviders(
   const cells = h3CellsWithinRadius({ lat, lng }, radiusKm);
   const freshSince = new Date(Date.now() - 2 * 60 * 1000);
   const providers = await prisma.provider.findMany({
-    where: { available: true, active: true, user: { active: true } },
+    where: {
+      available: true,
+      active: true,
+      user: {
+        active: true,
+        verification: { is: { status: 'APPROVED' } },
+      },
+    },
     include: {
       user: { select: { id: true, name: true } },
       services: { where: { active: true }, select: { id: true, title: true, category: true } },

@@ -4,7 +4,7 @@
 
 - API: https://flowi.101service.com.br/api/v1
 - VPS: 104.251.211.12
-- Banco exclusivo do app: `uber_irismar`, PostgreSQL no container `supabase-db`.
+- Banco exclusivo do app: `uber_irismar`, PostgreSQL no container `db`.
 - Aplicação: `/opt/uber-irismar-backend` na VPS.
 
 ## Implantação

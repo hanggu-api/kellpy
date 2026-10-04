@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-port="${PORT:-3001}"
+# A porta real vem de backend/.env (carregado pelo dotenv/tsx); 3001 e' apenas
+# o fallback quando o .env nao define PORT.
+port="${PORT:-$(grep -E '^PORT=' "$(dirname "${BASH_SOURCE[0]}")/../backend/.env" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '[:space:]')}"
+port="${port:-3001}"
 backend_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../backend" && pwd)"
 cd "$backend_dir"
 
