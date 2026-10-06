@@ -4,7 +4,6 @@ import type { AddressInfo } from 'node:net';
 import type { AuthUser } from '../lib/auth';
 import { Prisma } from '@prisma/client';
 import { findNearbyProviders } from '../lib/geo';
-import { MercadoPagoRequestError } from '../lib/mercadoPago';
 
 const prismaMock = vi.hoisted(() => {
   const tx = {
@@ -40,7 +39,17 @@ const prismaMock = vi.hoisted(() => {
   };
 });
 const wsMock = vi.hoisted(() => ({ sendToService: vi.fn(), sendToUser: vi.fn() }));
-const mercadoPagoMock = vi.hoisted(() => ({ request: vi.fn() }));
+const stripeMock = vi.hoisted(() => ({
+  createRideAuthorizationIntent: vi.fn(),
+  createRideFareBalanceIntent: vi.fn(),
+  createRideTransfer: vi.fn(),
+  getDefaultStripeCard: vi.fn(),
+  getStripe: vi.fn(),
+  stripe: {
+    paymentIntents: { retrieve: vi.fn(), capture: vi.fn(), cancel: vi.fn() },
+    accounts: { retrieve: vi.fn() },
+  },
+}));
 
 vi.mock('../lib/prisma', () => ({ prisma: prismaMock.prisma }));
 vi.mock('../lib/auth', () => ({
@@ -71,12 +80,16 @@ vi.mock('../lib/config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/config')>();
   return {
     ...actual,
-    config: { ...actual.config, mercadoPagoAccessToken: 'test-token' },
+    config: { ...actual.config, stripeSecretKey: 'sk_test_example', stripePixEnabled: true },
   };
 });
-vi.mock('../lib/mercadoPago', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../lib/mercadoPago')>()),
-  mercadoPagoRequest: mercadoPagoMock.request,
+vi.mock('../lib/stripe', () => ({
+  createRideAuthorizationIntent: stripeMock.createRideAuthorizationIntent,
+  createRideFareBalanceIntent: stripeMock.createRideFareBalanceIntent,
+  createRideTransfer: stripeMock.createRideTransfer,
+  getDefaultStripeCard: stripeMock.getDefaultStripeCard,
+  getStripe: () => stripeMock.stripe,
+  toStripeCents: (amount: unknown) => Math.round(Number(amount) * 100),
 }));
 
 import router, { processDispatchOutbox, renewExpiredOffers } from './services';
@@ -117,6 +130,14 @@ async function withApi(run: (url: string) => Promise<void>) {
 
 afterEach(() => {
   vi.clearAllMocks();
+  prismaMock.prisma.serviceRequest.findUnique.mockReset();
+  prismaMock.prisma.user.findUnique.mockReset();
+  prismaMock.prisma.serviceRequest.updateMany.mockReset();
+  prismaMock.prisma.paymentTransaction.upsert.mockReset();
+  prismaMock.tx.serviceRequest.updateMany.mockReset();
+  stripeMock.getDefaultStripeCard.mockReset();
+  stripeMock.createRideAuthorizationIntent.mockReset();
+  stripeMock.stripe.paymentIntents.cancel.mockReset();
   prismaMock.auth.userId = 'client-1';
   prismaMock.auth.role = 'CLIENT';
 });
@@ -330,7 +351,7 @@ describe('service cancellation', () => {
 });
 
 describe('card authorization lifecycle', () => {
-  it('returns the same failed ride when Mercado Pago rejects preauthorization with HTTP 402', async () => {
+  it('returns the same failed ride when Stripe rejects its card authorization', async () => {
     const authorizingRide = {
       ...service,
       id: 'http-402-card-ride',
@@ -356,9 +377,14 @@ describe('card authorization lifecycle', () => {
     prismaMock.tx.serviceRequest.create.mockResolvedValueOnce(authorizingRide as never);
     prismaMock.prisma.paymentTransaction.upsert.mockResolvedValueOnce({ externalId: null });
     prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
-    mercadoPagoMock.request.mockRejectedValueOnce(
-      new MercadoPagoRequestError(402, 'cc_rejected_bad_filled_card_number'),
-    );
+    stripeMock.getDefaultStripeCard.mockResolvedValue({
+      customerId: 'cus_client_1', paymentMethodId: 'pm_client_1', last4: '4242',
+    });
+    stripeMock.createRideAuthorizationIntent.mockResolvedValueOnce({
+      id: 'pi_declined_card',
+      status: 'requires_payment_method',
+      client_secret: null,
+    });
 
     await withApi(async (url) => {
       const response = await fetch(url, {
@@ -374,10 +400,6 @@ describe('card authorization lifecycle', () => {
           destLat: -7.2,
           destLng: -48.3,
           paymentMethod: 'CARD',
-          cardToken: 'token-123',
-          paymentMethodId: 'visa',
-          paymentMethodType: 'credit_card',
-          identificationNumber: '12345678909',
         }),
       });
 
@@ -388,13 +410,13 @@ describe('card authorization lifecycle', () => {
       });
     });
 
-    expect(prismaMock.tx.paymentTransaction.update).toHaveBeenCalledWith(expect.objectContaining({
+    expect(prismaMock.prisma.paymentTransaction.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { idempotencyKey: 'ride:http-402-card-ride:authorization' },
       data: expect.objectContaining({ status: 'FAILED', amount: 10.5 }),
     }));
-    expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+    expect(prismaMock.prisma.serviceRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'http-402-card-ride', status: 'PAYMENT_AUTHORIZING' },
-      data: { paymentStatus: 'FAILED' },
+      data: expect.objectContaining({ paymentStatus: 'FAILED' }),
     }));
     expect(findNearbyProviders).not.toHaveBeenCalled();
   });
@@ -425,10 +447,14 @@ describe('card authorization lifecycle', () => {
     prismaMock.tx.serviceRequest.create.mockResolvedValueOnce(authorizingRide as never);
     prismaMock.prisma.paymentTransaction.upsert.mockResolvedValueOnce({ externalId: null });
     prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
-    mercadoPagoMock.request.mockResolvedValueOnce({
-      id: 'order-declined-card',
-      status: 'failed',
-      transactions: { payments: [{ status: 'failed', status_detail: 'cc_rejected_insufficient_amount' }] },
+    stripeMock.getDefaultStripeCard.mockResolvedValue({
+      customerId: 'cus_client_1', paymentMethodId: 'pm_client_1', last4: '4242',
+    });
+    stripeMock.createRideAuthorizationIntent.mockResolvedValueOnce({
+      id: 'pi_declined_card',
+      status: 'requires_payment_method',
+      client_secret: null,
+      last_payment_error: { code: 'card_declined' },
     });
 
     await withApi(async (url) => {
@@ -445,29 +471,28 @@ describe('card authorization lifecycle', () => {
           destLat: -7.2,
           destLng: -48.3,
           paymentMethod: 'CARD',
-          cardToken: 'token-123',
-          paymentMethodId: 'visa',
-          paymentMethodType: 'credit_card',
-          identificationNumber: '12345678909',
         }),
       });
 
-      expect(response.status).toBe(402);
-      expect(await response.json()).toMatchObject({
-        code: 'CARD_PREAUTHORIZATION_FAILED',
-        serviceId: 'failed-card-ride',
+      const body = await response.json();
+      expect({ status: response.status, body }).toMatchObject({
+        status: 402,
+        body: {
+          code: 'CARD_PREAUTHORIZATION_FAILED',
+          serviceId: 'failed-card-ride',
+        },
       });
     });
 
-    expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+    expect(prismaMock.prisma.serviceRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'failed-card-ride', status: 'PAYMENT_AUTHORIZING' },
-      data: expect.objectContaining({ paymentStatus: 'FAILED', paymentExternalId: 'order-declined-card' }),
+      data: expect.objectContaining({ paymentStatus: 'FAILED', paymentExternalId: 'pi_declined_card' }),
     }));
-    expect(prismaMock.tx.serviceRequest.updateMany.mock.calls[0][0].data).not.toHaveProperty('status', 'CANCELLED');
+    expect(prismaMock.prisma.serviceRequest.updateMany.mock.calls[0][0].data).not.toHaveProperty('status', 'CANCELLED');
     expect(findNearbyProviders).not.toHaveBeenCalled();
   });
 
-  it('releases an authorization if the ride was cancelled while Mercado Pago was responding', async () => {
+  it('releases a Stripe authorization if the ride was cancelled during authorization', async () => {
     const authorizingRide = {
       ...service,
       id: 'cancelled-during-authorization',
@@ -492,13 +517,15 @@ describe('card authorization lifecycle', () => {
     prismaMock.tx.serviceRequest.create.mockResolvedValueOnce(authorizingRide as never);
     prismaMock.prisma.paymentTransaction.upsert.mockResolvedValueOnce({ externalId: null });
     prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 0 });
-    mercadoPagoMock.request
-      .mockResolvedValueOnce({
-        id: 'order-authorization-1',
-        status: 'action_required',
-        transactions: { payments: [{ status: 'action_required', status_detail: 'waiting_capture' }] },
-      })
-      .mockResolvedValueOnce({ id: 'order-authorization-1', status: 'cancelled' });
+    stripeMock.getDefaultStripeCard.mockResolvedValue({
+      customerId: 'cus_client_1', paymentMethodId: 'pm_client_1', last4: '4242',
+    });
+    stripeMock.createRideAuthorizationIntent.mockResolvedValueOnce({
+      id: 'pi_authorization_1',
+      status: 'requires_capture',
+      client_secret: null,
+    });
+    stripeMock.stripe.paymentIntents.cancel.mockResolvedValueOnce({ id: 'pi_authorization_1', status: 'canceled' });
 
     await withApi(async (url) => {
       const response = await fetch(url, {
@@ -517,26 +544,14 @@ describe('card authorization lifecycle', () => {
           destLat: -7.2,
           destLng: -48.3,
           paymentMethod: 'CARD',
-          cardToken: 'token-123',
-          paymentMethodId: 'visa',
-          paymentMethodType: 'credit_card',
-          identificationNumber: '12345678909',
         }),
       });
 
-      expect(mercadoPagoMock.request).toHaveBeenCalledTimes(2);
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({ code: 'RIDE_CANCELLED' });
     });
 
-    expect(mercadoPagoMock.request).toHaveBeenNthCalledWith(
-      2,
-      'test-token',
-      '/v1/orders/order-authorization-1/cancel',
-      expect.objectContaining({
-        headers: { 'X-Idempotency-Key': 'ride:cancelled-during-authorization:authorization-cancel' },
-      }),
-    );
+    expect(stripeMock.stripe.paymentIntents.cancel).toHaveBeenCalled();
     expect(prismaMock.prisma.paymentTransaction.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ status: 'FAILED' }),
@@ -583,10 +598,9 @@ describe('card authorization lifecycle', () => {
 });
 
 describe('ride payment method change', () => {
-  it.each([
-    ['PIX', 10.25],
-    ['DIRECT', 9.75],
-  ] as const)('allows the owner to switch a declined card ride to %s and dispatches the same ride', async (method, adjustedFare) => {
+  it('allows the owner to switch a declined card ride to PIX and dispatches the same ride', async () => {
+    const method = 'PIX';
+    const adjustedFare = 10.25;
     const failedRide = {
       ...service,
       id: 'failed-card-ride',
@@ -662,7 +676,7 @@ describe('ride payment method change', () => {
       const response = await fetch(`${url}/service-1/payment-method`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ method: 'DIRECT' }),
+        body: JSON.stringify({ method: 'PIX' }),
       });
 
       expect(response.status).toBe(409);
@@ -1127,7 +1141,7 @@ describe('service creation idempotency', () => {
           destAddress: 'Destino',
           destLat: -7.2,
           destLng: -48.3,
-          paymentMethod: 'CASH',
+          paymentMethod: 'PIX',
         }),
       });
 
@@ -1209,6 +1223,7 @@ describe('service creation idempotency', () => {
       status: 'PENDING',
       expiresAt: new Date(Date.now() + 60_000),
       idempotencyKey: 'ride:retry-key',
+      paymentMethod: 'PIX',
       offers: [],
     };
     prismaMock.prisma.serviceRequest.findUnique
@@ -1231,7 +1246,7 @@ describe('service creation idempotency', () => {
           destAddress: 'Destino',
           destLat: -7.2,
           destLng: -48.3,
-          paymentMethod: 'CASH',
+          paymentMethod: 'PIX',
         }),
       });
 
@@ -1247,6 +1262,7 @@ describe('service creation idempotency', () => {
       status: 'PENDING',
       idempotencyKey: 'ride:retry-key',
       title: 'Viagem original',
+      paymentMethod: 'PIX',
     } as never);
 
     await withApi(async (url) => {
@@ -1265,7 +1281,7 @@ describe('service creation idempotency', () => {
           destAddress: 'Destino',
           destLat: -7.2,
           destLng: -48.3,
-          paymentMethod: 'CASH',
+          paymentMethod: 'PIX',
         }),
       });
 
@@ -1283,6 +1299,7 @@ describe('service creation idempotency', () => {
       expiresAt: new Date(Date.now() + 60_000),
       idempotencyKey: 'ride:collision-key',
       title: 'Viagem',
+      paymentMethod: 'PIX',
       offers: [],
       fareAdjustments: [],
     };
@@ -1314,7 +1331,7 @@ describe('service creation idempotency', () => {
           destAddress: 'Destino',
           destLat: -7.2,
           destLng: -48.3,
-          paymentMethod: 'CASH',
+          paymentMethod: 'PIX',
         }),
       });
 
@@ -1324,7 +1341,7 @@ describe('service creation idempotency', () => {
     });
   });
 
-  it('accepts direct cash payment confirmation without Mercado Pago', async () => {
+  it('accepts legacy direct payment confirmation for existing rides', async () => {
     const directRide = {
       ...service,
       id: 'service-direct-cash',

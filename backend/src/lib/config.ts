@@ -5,9 +5,11 @@ dotenv.config();
 const isProduction = process.env.NODE_ENV === 'production';
 const databaseUrl = process.env.DATABASE_URL?.trim();
 const jwtSecret = process.env.JWT_SECRET?.trim();
-const mercadoPagoAccessToken = process.env.MERCADO_PAGO_ACCESS_TOKEN?.trim();
-const mercadoPagoPublicKey = process.env.MERCADO_PAGO_PUBLIC_KEY?.trim();
-const mercadoPagoWebhookSecret = process.env.MERCADO_PAGO_WEBHOOK_SECRET?.trim();
+const stripeSecretKey = process.env.STRIPE_SECRET_KEY?.trim();
+const stripePublishableKey = process.env.STRIPE_PUBLISHABLE_KEY?.trim();
+const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+const stripePixEnabled = process.env.STRIPE_PIX_ENABLED?.trim().toLowerCase() === 'true';
+const configuredStripeFeeCents = Number(process.env.STRIPE_APPLICATION_FEE_CENTS ?? 50);
 
 if (isProduction) {
   if (!jwtSecret || jwtSecret.length < 32) {
@@ -35,8 +37,13 @@ export const config = {
   databaseUrl,
   jwtSecret: jwtSecret || 'uber_dev_secret_change_me',
   corsOrigins: isProduction ? configuredOrigins : '*',
-  mercadoPagoAccessToken,
-  mercadoPagoPublicKey,
-  mercadoPagoWebhookUrl: process.env.MERCADO_PAGO_WEBHOOK_URL?.trim(),
-  mercadoPagoWebhookSecret,
+  stripeSecretKey,
+  stripePublishableKey,
+  stripeWebhookSecret,
+  stripePixEnabled,
+  stripeApplicationFeeCents: Number.isSafeInteger(configuredStripeFeeCents) && configuredStripeFeeCents >= 0
+    ? configuredStripeFeeCents
+    : 50,
+  stripeConnectReturnUrl: process.env.STRIPE_CONNECT_RETURN_URL?.trim(),
+  stripeConnectRefreshUrl: process.env.STRIPE_CONNECT_REFRESH_URL?.trim(),
 };

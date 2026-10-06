@@ -82,7 +82,7 @@ Respostas incluem os headers `RateLimit-Limit`, `RateLimit-Remaining` e, ao exce
 
 | Método | Rota | Auth | Descrição |
 |--------|------|------|-----------|
-| POST | `/services` | CLIENT | Cria solicitação. Body: `{ title, category?, originAddress, originLat, originLng, destAddress, destLat, destLng, paymentMethod: PIX\|CARD\|CASH }`; para `CARD`, também envia token, bandeira, tipo e `identificationNumber` (CPF com 11 dígitos) → tarifa-base calculada no servidor e despacho automático por até 5 min |
+| POST | `/services` | CLIENT | Cria solicitação. Body: `{ title, category?, originAddress, originLat, originLng, destAddress, destLat, destLng, paymentMethod: PIX\|CARD }`; Pix só fica disponível quando `STRIPE_PIX_ENABLED=true`. Para `CARD`, exige cartão padrão salvo e tenta a pré-autorização Stripe sem sessão. Só retorna `paymentIntentClientSecret` quando o emissor exige autenticação no app. O despacho espera a autorização. |
 | GET | `/services` | ✅ | Lista por papel: CLIENT vê as próprias, PROVIDER vê PENDING/OFFERED, ADMIN tudo |
 | GET | `/services/:id` | ✅ | Detalhe (participantes e ADMIN) |
 | POST | `/services/:id/locations` | CLIENT dono ou PROVIDER atribuído | Sincroniza lote de 1–100 pontos `{ points: [{ id, lat, lng, capturedAt }] }`; IDs repetidos são ignorados e pontos fora da janela de 30 dias são rejeitados |
@@ -112,28 +112,32 @@ Os apps capturam posição a cada 15 segundos enquanto a tela da corrida está a
 
 | Método | Rota | Auth | Descrição |
 |---|---|---|---|
-| POST | `/payments/checkout/:serviceId` | CLIENT dono da corrida | Cria uma Order Mercado Pago para Pix/cartão após `COMPLETED`; usa somente o `finalAmount` persistido. Se criar uma Order de cartão, envia token e CPF do titular. |
-| GET | `/payments/cards` | CLIENT autenticado | Lista cartões salvos no Mercado Pago, retornando somente marca e últimos quatro dígitos. |
-| POST | `/payments/cards` | CLIENT autenticado | Salva um cartão previamente tokenizado pelos campos seguros do Mercado Pago. |
-| POST | `/payments/webhooks/mercadopago` | Mercado Pago + assinatura | Recebe atualizações do tópico `order`, consulta a Order na API Mercado Pago, valida `external_reference` e `total_amount`, e atualiza o estado de forma idempotente. |
+| GET | `/payments/public-config` | Público | Retorna `{ provider: "stripe", publishableKey, pixEnabled }`; nenhuma chave secreta é exposta. |
+| GET | `/payments/cards` | CLIENT | Lista cartões Stripe salvos e indica o padrão. Retorna somente bandeira, últimos quatro dígitos e validade. |
+| POST | `/payments/cards/setup-intent` | CLIENT | Exige `{ consent: true }` e cria um SetupIntent `off_session`; a chave secreta fica no backend. |
+| POST | `/payments/cards/:cardId/default` | CLIENT dono do cartão | Seleciona o cartão padrão para autorizações e cobranças futuras. |
+| DELETE | `/payments/cards/:cardId` | CLIENT dono do cartão | Desvincula o cartão da conta Stripe do passageiro. |
+| POST | `/payments/checkout/:serviceId` | CLIENT dono da corrida | Depois de `COMPLETED`, cria o pagamento Pix pelo valor persistido ou permite quitar saldo de cartão pendente. Retorna o QR Pix ou o `paymentIntentClientSecret` para confirmar no app. |
+| POST | `/payments/connect/onboarding-link` | PROVIDER | Cria/reutiliza a conta Stripe Connect do motorista e retorna link de cadastro. |
+| GET | `/payments/connect/status` | PROVIDER | Informa se a conta Stripe está conectada e habilitada para receber transferências. |
+| POST | `/payments/webhooks/stripe` | Stripe + assinatura | Valida a assinatura do evento com o corpo original. Confirma cartões salvos, pré-autorizações, cobranças e repasses; após pagamento, transfere ao motorista o valor devido menos R$ 0,50. |
 | POST | `/payments/pix/verify` | CLIENT dono da corrida | Consulta o estado persistido do pagamento. |
 
-O pagamento em dinheiro continua em `POST /services/:id/payment`, exclusivamente para corridas cuja forma escolhida foi `CASH`.
+Novas corridas aceitam somente cartão e, quando habilitado na conta Stripe, Pix. A rota de confirmação em dinheiro permanece para conciliar corridas antigas que já foram criadas com `CASH`; dinheiro e pagamento direto não podem ser escolhidos em novas corridas.
 
-### Integração recomendada
+### Stripe e Connect
 
-O projeto usa **Checkout API via Orders**. Cada Order inclui a corrida como item de serviço, com rota, valor e ID para conciliação; o pagador inclui nome e, em pagamentos com cartão, CPF. O CPF é transmitido ao Mercado Pago durante a autorização/checkout, mas não é salvo no banco nem nos logs da aplicação. Para Pix, o backend cria uma Order após a corrida ser concluída e retorna QR Code, Pix Copia e Cola e `ticketUrl`. Para cartão, o aplicativo deve tokenizar o cartão com a `MERCADO_PAGO_PUBLIC_KEY`; dados brutos do cartão nunca passam pelo backend. O Access Token fica somente no backend. O webhook deve ser uma URL HTTPS pública configurada para o tópico `order` e protegida por `MERCADO_PAGO_WEBHOOK_SECRET`; o backend rejeita chamadas sem assinatura válida, consulta a Order diretamente no Mercado Pago e nunca confia no valor enviado pelo cliente.
+O passageiro salva o cartão uma vez pelo Stripe PaymentSheet no app ou Payment Element na web. O SetupIntent usa `usage=off_session`; o Keep guarda apenas os IDs Stripe, a validade e os últimos quatro dígitos. Ao solicitar uma corrida, o backend tenta autorizar o valor cotado sem abrir o app. Se o emissor pedir autenticação, o cliente confirma a etapa adicional no Stripe UI e o webhook libera o despacho.
 
-Para configurar:
+Ao concluir a corrida, o backend captura a autorização pelo valor final. Se o final superar o valor reservado, tenta cobrar a diferença do cartão salvo sem sessão. Quando essa tentativa for recusada ou pedir autenticação, o valor vira saldo pendente e é incluído no próximo pagamento online. O Stripe pode exigir autenticação do passageiro; nesse caso o app permite concluir a etapa ou pagar o saldo com Pix/outro cartão.
 
-1. Crie uma aplicação no painel do Mercado Pago e gere `MERCADO_PAGO_ACCESS_TOKEN` e `MERCADO_PAGO_PUBLIC_KEY` de teste. Configure o access token como segredo do Worker e a chave pública como variável `MERCADO_PAGO_PUBLIC_KEY`; o endpoint `GET /api/v1/payments/public-config` entrega somente essa chave ao checkout web.
-2. No Mercado Pago, registre a URL de produção da API: `https://api-flowai.101service.com.br/api/v1/payments/webhooks/mercadopago`.
-3. Copie o segredo de assinatura do webhook para `MERCADO_PAGO_WEBHOOK_SECRET`.
-4. Aplique a migration Prisma antes de iniciar o backend: `cd backend && npx prisma migrate deploy`.
+Como o motorista só é conhecido depois do despacho, o backend cobra na conta da plataforma e usa Stripe Connect para transferir o valor ao motorista após a confirmação do pagamento. A plataforma retém R$ 0,50 por corrida; as tarifas de processamento Stripe são cobradas conforme a configuração da conta Stripe. Motoristas precisam concluir o onboarding Connect e ter `transfers` ativo para aceitar corridas online.
 
-O Flutter envia `POST /payments/checkout/:serviceId` com o JWT do cliente. Para Pix, exibe os dados Pix devolvidos pela API; para uma nova cobrança de cartão, envia o token e o CPF digitado no formulário. Não coloque Access Token, segredo ou valor final no aplicativo.
+Configure as variáveis Stripe no ambiente do backend: `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CONNECT_RETURN_URL`, `STRIPE_CONNECT_REFRESH_URL` e `STRIPE_PIX_ENABLED`. Pix fica desabilitado por padrão; habilite `STRIPE_PIX_ENABLED=true` somente depois de confirmar que Pix está disponível na conta Stripe. `STRIPE_APPLICATION_FEE_CENTS` usa 50 por padrão. Registre no Stripe os eventos `setup_intent.succeeded`, `payment_intent.amount_capturable_updated`, `payment_intent.payment_failed`, `payment_intent.canceled` e `payment_intent.succeeded` em `/api/v1/payments/webhooks/stripe` para os ambientes de staging e produção.
 
-No app Flutter, ao selecionar cartão, consulte `GET /payments/cards`; se a lista estiver vazia, abra o cadastro com campos iframe do SDK Mercado Pago. Envie apenas o token resultante a `POST /payments/cards`. O backend mantém somente o vínculo do usuário com o customer do Mercado Pago; PAN e CVV não são armazenados pela aplicação.
+Antes de iniciar o backend, aplique as migrations aditivas `20261004120000_stripe_connect_account`, `20261004143000_stripe_saved_cards` e `20261004150000_stripe_off_session_consent` com `cd backend && npx prisma migrate deploy`. A chave secreta e o segredo de webhook ficam somente no backend; os clientes recebem apenas a chave publicável e o segredo de uso imediato do SetupIntent/PaymentIntent.
+
+No Worker Cloudflare, aplique a migration D1 `0011_stripe_payments.sql` em cada banco antes de ativar as rotas Stripe. Os dados do cartão são informados nos componentes Stripe hospedados; o app não envia PAN nem CVV ao backend. As migrations antigas do Mercado Pago são mantidas como histórico e não devem ser reaplicadas nem removidas.
 
 ---
 

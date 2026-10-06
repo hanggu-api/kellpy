@@ -1,14 +1,5 @@
 import { RideRoom } from './rideRoom';
 import { publishRideEvent } from './lib/rideEvents';
-import {
-  CardCheckoutData,
-  checkoutResultFromOrder,
-  createOrderPayload,
-  MercadoPagoOrder,
-  mercadoPagoOrderForStorage,
-  paymentStatusFromOrder,
-} from './lib/mercadoPagoOrders';
-import { mercadoPagoSignatureManifest } from './lib/mercadoPagoSignature';
 import { defaultScreenLayout, isAllowedScreenAction, SCREEN_REGISTRY, screenDefinition } from './lib/screen_registry';
 import { normalizeAddressText } from './lib/addressFormat';
 
@@ -20,59 +11,164 @@ export interface Env {
   JWT_SECRET: string;
   GOOGLE_PLACES_API_KEY?: string;
   MAPBOX_ACCESS_TOKEN?: string;
-  MERCADO_PAGO_ACCESS_TOKEN?: string;
-  MERCADO_PAGO_PUBLIC_KEY?: string;
-  MERCADO_PAGO_WEBHOOK_SECRET?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_PUBLISHABLE_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_PIX_ENABLED?: string;
+  STRIPE_APPLICATION_FEE_CENTS?: string;
+  STRIPE_CONNECT_RETURN_URL?: string;
+  STRIPE_CONNECT_REFRESH_URL?: string;
   CORS_ORIGIN?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
 }
 
-type PaymentCustomerRecord = { userId: string; externalCustomerId: string };
-type MercadoPagoCardRecord = {
-  id?: string;
-  last_four_digits?: string;
-  payment_method?: { id?: string; name?: string };
-};
+type StripeObject = Record<string, any>;
+type StripeRequestOptions = { method?: 'GET' | 'POST'; params?: Record<string, unknown>; idempotencyKey?: string };
 
-async function getOrCreatePaymentCustomer(
-  env: Env,
-  userId: string,
-): Promise<{ externalCustomerId: string; email: string }> {
-  if (!env.MERCADO_PAGO_ACCESS_TOKEN) throw new Error('Mercado Pago não configurado');
-  const user = await env.DB.prepare('SELECT "email","name" FROM "User" WHERE "id"=?')
-    .bind(userId).first<{ email: string | null; name: string }>();
-  if (!user?.email) throw new Error('Informe um e-mail válido no perfil antes de cadastrar cartão');
-
-  let customer = await env.DB.prepare('SELECT "userId","externalCustomerId" FROM "MercadoPagoCustomer" WHERE "userId"=?')
-    .bind(userId).first<PaymentCustomerRecord>();
-  if (!customer) {
-    const response = await fetch('https://api.mercadopago.com/v1/customers', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}`,
-        'Content-Type': 'application/json',
-        'X-Idempotency-Key': `customer:${userId}`,
-      },
-      body: JSON.stringify({ email: user.email, first_name: user.name }),
-    });
-    if (!response.ok) throw new Error('Não foi possível preparar o cadastro seguro do cartão');
-    const created = await response.json() as { id?: string };
-    if (!created.id) throw new Error('Mercado Pago não retornou o cliente');
-    await env.DB.prepare('INSERT OR IGNORE INTO "MercadoPagoCustomer" ("userId","externalCustomerId") VALUES (?,?)')
-      .bind(userId, created.id).run();
-    customer = await env.DB.prepare('SELECT "userId","externalCustomerId" FROM "MercadoPagoCustomer" WHERE "userId"=?')
-      .bind(userId).first<PaymentCustomerRecord>();
+class StripeApiError extends Error {
+  constructor(readonly status: number, readonly code: string | undefined, message: string, readonly payload: StripeObject) {
+    super(message);
+    this.name = 'StripeApiError';
   }
-  if (!customer) throw new Error('Não foi possível vincular o cliente de pagamento');
-  return { externalCustomerId: customer.externalCustomerId, email: user.email };
 }
 
-function publicPaymentCard(card: MercadoPagoCardRecord) {
-  return {
-    id: card.id,
-    brand: card.payment_method?.name ?? card.payment_method?.id ?? 'Cartão',
-    last4: card.last_four_digits ?? '',
-  };
+function appendStripeParam(form: URLSearchParams, key: string, value: unknown): void {
+  if (value == null) return;
+  if (Array.isArray(value)) {
+    for (const item of value) form.append(key + '[]', String(item));
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [childKey, childValue] of Object.entries(value)) appendStripeParam(form, key + '[' + childKey + ']', childValue);
+    return;
+  }
+  form.append(key, String(value));
+}
+
+async function stripeRequest<T extends StripeObject>(env: Env, path: string, options: StripeRequestOptions = {}): Promise<T> {
+  if (!env.STRIPE_SECRET_KEY) throw new Error('Stripe não está configurado');
+  const method = options.method ?? 'POST';
+  const form = new URLSearchParams();
+  for (const [key, value] of Object.entries(options.params ?? {})) appendStripeParam(form, key, value);
+  const url = new URL('https://api.stripe.com/v1/' + path.replace(/^\/+/, ''));
+  const headers: Record<string, string> = { Authorization: 'Bearer ' + env.STRIPE_SECRET_KEY };
+  if (method === 'POST') headers['Content-Type'] = 'application/x-www-form-urlencoded';
+  if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
+  const target = method === 'GET' && form.size ? url.toString() + '?' + form.toString() : url.toString();
+  const response = await fetch(target, { method, headers, ...(method === 'POST' ? { body: form.toString() } : {}) });
+  const payload = await response.json().catch(() => ({})) as StripeObject;
+  if (!response.ok) {
+    const detail = payload.error && typeof payload.error === 'object' ? payload.error as StripeObject : {};
+    throw new StripeApiError(response.status, typeof detail.code === 'string' ? detail.code : undefined,
+      typeof detail.message === 'string' ? detail.message : 'A solicitação Stripe não foi concluída', payload);
+  }
+  return payload as T;
+}
+
+function stripePixEnabled(env: Env): boolean {
+  return env.STRIPE_PIX_ENABLED?.trim().toLowerCase() === 'true';
+}
+
+function stripeCents(amount: unknown): number {
+  const value = typeof amount === 'number' ? amount : Number(String(amount ?? 0));
+  return Number.isFinite(value) && value > 0 ? Math.round(value * 100) : 0;
+}
+
+async function ensureStripeCustomer(env: Env, userId: string): Promise<string> {
+  const user = await env.DB.prepare('SELECT "email","name","stripeCustomerId" FROM "User" WHERE "id"=?')
+    .bind(userId).first<{ email: string | null; name: string; stripeCustomerId: string | null }>();
+  if (!user) throw new Error('Passageiro não encontrado para configurar o cartão');
+  if (user.stripeCustomerId) return user.stripeCustomerId;
+  const customer = await stripeRequest<{ id: string }>(env, 'customers', {
+    params: { ...(user.email ? { email: user.email } : {}), name: user.name, metadata: { user_id: userId } },
+    idempotencyKey: 'user:' + userId + ':stripe-customer',
+  });
+  await env.DB.prepare('UPDATE "User" SET "stripeCustomerId"=? WHERE "id"=? AND "stripeCustomerId" IS NULL')
+    .bind(customer.id, userId).run();
+  const saved = await env.DB.prepare('SELECT "stripeCustomerId" FROM "User" WHERE "id"=?')
+    .bind(userId).first<{ stripeCustomerId: string | null }>();
+  if (!saved?.stripeCustomerId) throw new Error('Não foi possível vincular o cliente Stripe');
+  return saved.stripeCustomerId;
+}
+
+async function stripeCardsForCustomer(env: Env, customerId: string): Promise<StripeObject[]> {
+  const result = await stripeRequest<{ data?: StripeObject[] }>(env, 'payment_methods', {
+    method: 'GET', params: { customer: customerId, type: 'card', limit: 100 },
+  });
+  return result.data ?? [];
+}
+
+async function setDefaultStripeCard(env: Env, userId: string, paymentMethodId: string): Promise<void> {
+  const customerId = await ensureStripeCustomer(env, userId);
+  const method = await stripeRequest<StripeObject>(env, 'payment_methods/' + encodeURIComponent(paymentMethodId), { method: 'GET' });
+  const attachedCustomer = typeof method.customer === 'string' ? method.customer : method.customer?.id;
+  if (method.type !== 'card' || attachedCustomer !== customerId) throw new Error('O cartão não pertence a este passageiro');
+  await stripeRequest(env, 'customers/' + encodeURIComponent(customerId), {
+    params: { invoice_settings: { default_payment_method: paymentMethodId } },
+  });
+  await env.DB.prepare('UPDATE "User" SET "stripeDefaultPaymentMethodId"=? WHERE "id"=?')
+    .bind(paymentMethodId, userId).run();
+}
+
+async function getDefaultStripeCard(env: Env, userId: string): Promise<{ customerId: string; paymentMethodId: string } | null> {
+  const user = await env.DB.prepare('SELECT "stripeCustomerId","stripeDefaultPaymentMethodId","stripeOffSessionConsentAt" FROM "User" WHERE "id"=?')
+    .bind(userId).first<{ stripeCustomerId: string | null; stripeDefaultPaymentMethodId: string | null; stripeOffSessionConsentAt: string | null }>();
+  if (!user?.stripeCustomerId || !user.stripeOffSessionConsentAt) return null;
+  const cards = await stripeCardsForCustomer(env, user.stripeCustomerId);
+  const card = cards.find((item) => item.id === user.stripeDefaultPaymentMethodId) ?? cards[0];
+  if (!card || typeof card.id !== 'string') return null;
+  if (card.id !== user.stripeDefaultPaymentMethodId) await setDefaultStripeCard(env, userId, card.id);
+  return { customerId: user.stripeCustomerId, paymentMethodId: card.id };
+}
+
+async function validStripeSignature(rawBody: string, header: string, secret: string): Promise<boolean> {
+  const parts = header.split(',').map((part) => part.trim().split('=', 2));
+  const timestamp = parts.find(([key]) => key === 't')?.[1];
+  const signatures = parts.filter(([key]) => key === 'v1').map(([, value]) => value);
+  if (!timestamp || !/^\d+$/.test(timestamp) || signatures.length === 0 ||
+      Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return false;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['verify'],
+  );
+  const signedPayload = new TextEncoder().encode(`${timestamp}.${rawBody}`);
+  for (const signature of signatures) {
+    if (!/^[0-9a-f]{64}$/i.test(signature)) continue;
+    if (await crypto.subtle.verify({ name: 'HMAC' }, key, decodeHex(signature), signedPayload)) return true;
+  }
+  return false;
+}
+
+async function createStripeTransfer(
+  env: Env,
+  serviceId: string,
+  paymentIntentId: string,
+  chargeId: string,
+  grossAmountCents: number,
+): Promise<StripeObject | null> {
+  const service = await env.DB.prepare('SELECT p."stripeAccountId" FROM "ServiceRequest" s LEFT JOIN "Provider" p ON p."id"=s."providerId" WHERE s."id"=?')
+    .bind(serviceId).first<{ stripeAccountId: string | null }>();
+  if (!service?.stripeAccountId) {
+    throw new Error(`Motorista da corrida ${serviceId} não tem conta Stripe Connect vinculada`);
+  }
+  const fee = Number(env.STRIPE_APPLICATION_FEE_CENTS ?? 50);
+  const feeCents = Number.isSafeInteger(fee) && fee >= 0 ? fee : 50;
+  const transferAmount = grossAmountCents - Math.min(grossAmountCents, feeCents);
+  if (transferAmount <= 0) return null;
+  return stripeRequest(env, 'transfers', {
+    params: {
+      amount: transferAmount,
+      currency: 'brl',
+      destination: service.stripeAccountId,
+      source_transaction: chargeId,
+      transfer_group: `ride_${serviceId}`,
+      metadata: { service_id: serviceId, payment_intent_id: paymentIntentId, platform_fee_cents: String(feeCents) },
+    },
+    idempotencyKey: `ride:${serviceId}:stripe-transfer:${paymentIntentId}`,
+  });
 }
 
 function allowedOrigin(request: Request, env: Env): string {
@@ -131,23 +227,6 @@ function decodeHex(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-async function mercadoPagoOrderRequest(
-  env: Env,
-  path: string,
-  idempotencyKey: string,
-  body?: Record<string, unknown>,
-): Promise<Response> {
-  return fetch(`https://api.mercadopago.com/v1/orders${path}`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}`,
-      'Content-Type': 'application/json',
-      'X-Idempotency-Key': idempotencyKey,
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-}
-
 async function postDeferredCardFareBalance(
   env: Env,
   serviceId: string,
@@ -165,36 +244,20 @@ async function postDeferredCardFareBalance(
 }
 
 async function releaseRideCardAuthorization(env: Env, serviceId: string): Promise<boolean> {
-  if (!env.MERCADO_PAGO_ACCESS_TOKEN) {
-    throw new Error('Mercado Pago não configurado para liberar a pré-autorização');
-  }
+  if (!env.STRIPE_SECRET_KEY) throw new Error('Stripe não está configurado para liberar a pré-autorização');
   const authorization = await env.DB.prepare('SELECT "externalId","status" FROM "PaymentTransaction" WHERE "idempotencyKey"=?')
-    .bind(`ride:${serviceId}:authorization`)
-    .first<{ externalId: string | null; status: string }>();
+    .bind('ride:' + serviceId + ':authorization').first<{ externalId: string | null; status: string }>();
   if (!authorization?.externalId || ['FAILED', 'PAID', 'REFUNDED'].includes(authorization.status)) return true;
-
-  const response = await mercadoPagoOrderRequest(
-    env,
-    `/${encodeURIComponent(authorization.externalId)}/cancel`,
-    `ride:${serviceId}:authorization-cancel`,
-  );
-  if (!response.ok) {
-    console.error('Falha ao liberar pré-autorização da corrida', serviceId, response.status);
-    return false;
-  }
-  const order = await response.json() as MercadoPagoOrder;
-  if (!order.id) {
-    console.error('Order inválida ao liberar pré-autorização da corrida', serviceId);
-    return false;
-  }
+  const intent = await stripeRequest<StripeObject>(env, 'payment_intents/' + encodeURIComponent(authorization.externalId) + '/cancel', {
+    idempotencyKey: 'ride:' + serviceId + ':authorization-cancel',
+  });
   const service = await env.DB.prepare('SELECT "clientId","carriedCardFareBalance" FROM "ServiceRequest" WHERE "id"=?')
-    .bind(serviceId)
-    .first<{ clientId: string; carriedCardFareBalance: number }>();
+    .bind(serviceId).first<{ clientId: string; carriedCardFareBalance: number }>();
   const carriedBalance = Math.max(0, Number(service?.carriedCardFareBalance ?? 0));
   const now = new Date().toISOString();
   await env.DB.batch([
     env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "idempotencyKey"=?')
-      .bind('FAILED', JSON.stringify(mercadoPagoOrderForStorage(order)), now, `ride:${serviceId}:authorization`),
+      .bind('FAILED', JSON.stringify({ provider: 'stripe', paymentIntentId: intent.id, status: intent.status }), now, 'ride:' + serviceId + ':authorization'),
     env.DB.prepare('UPDATE "ServiceRequest" SET "paymentStatus"=?,"updatedAt"=? WHERE "id"=? AND "paymentStatus" IN (?,?) AND "carriedCardFareBalance"=?')
       .bind('FAILED', now, serviceId, 'AUTHORIZED', 'PENDING', carriedBalance),
     env.DB.prepare('UPDATE "User" SET "pendingCardFareBalance"="pendingCardFareBalance"+? WHERE "id"=? AND changes()=1')
@@ -305,6 +368,44 @@ async function saveNotification(env: Env, userId: string, input: { type: string;
   await env.DB.prepare('INSERT INTO "Notification" ("id","userId","type","title","body","serviceId","vehicleType","vehicleModel","vehicleColor","vehiclePlate","amount","createdAt") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
     .bind(id, userId, input.type, input.title, input.body, input.serviceId ?? null, input.vehicle?.vehicleType ?? null, input.vehicle?.vehicleModel ?? null, input.vehicle?.vehicleColor ?? null, input.vehicle?.vehiclePlate ?? null, input.amount ?? null, now).run();
   await sendFcm(env, userId, { title: input.title, body: input.body, data: { notificationId: id, serviceId: input.serviceId ?? '', type: input.type, amount: String(input.amount ?? '') } });
+}
+
+async function dispatchRideToProviders(env: Env, serviceId: string, clientId: string, amount: number): Promise<void> {
+  const providers = await env.DB.prepare('SELECT p."id",p."userId" FROM "Provider" p WHERE p."available"=1 AND p."active"=1 AND p."stripeAccountId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "ServiceRequest" active WHERE active."providerId"=p."id" AND active."status" IN (?,?,?,?))')
+    .bind('ACCEPTED', 'MISSED_PICKUP', 'ARRIVED', 'IN_PROGRESS').all<{ id: string; userId: string }>();
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+  const dispatches: Array<{ userId: string; offerId: string }> = [];
+  for (const provider of providers.results ?? []) {
+    const offerId = crypto.randomUUID();
+    await env.DB.prepare('INSERT OR IGNORE INTO "ServiceOffer" ("id","serviceRequestId","providerId","price","message","status","createdAt","expiresAt","attempts") VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(offerId, serviceId, provider.id, amount, 'Despacho automático', 'PENDING', now, expiresAt, 1).run();
+    dispatches.push({ userId: provider.userId, offerId });
+  }
+  if (dispatches.length > 0) {
+    await env.DB.prepare('UPDATE "ServiceRequest" SET "status"=?,"updatedAt"=? WHERE "id"=? AND "status"=?')
+      .bind('OFFERED', now, serviceId, 'PENDING').run();
+  }
+  await Promise.all(dispatches.map(({ userId, offerId }) => publishRideEvent(
+    env.RIDE_ROOMS,
+    'dispatch:' + userId,
+    'service:dispatch',
+    { serviceId, offerId },
+  )));
+  await Promise.all(dispatches.map(({ userId }) => saveNotification(env, userId, {
+    type: 'DISPATCH',
+    title: 'Nova corrida disponível',
+    body: 'Uma nova corrida está disponível para aceite.',
+    serviceId,
+    amount,
+  })));
+  await saveNotification(env, clientId, {
+    type: 'RIDE_REQUESTED',
+    title: 'Corrida solicitada',
+    body: 'Sua corrida foi autorizada e enviada aos motoristas.',
+    serviceId,
+    amount,
+  });
 }
 
 async function passwordHash(password: string, salt = randomBytes(16)) {
@@ -583,12 +684,10 @@ function defaultClientLayout() {
       id: 'default-payment-selector', type: 'payment_selector', order: 40, title: 'Forma de pagamento',
       props: {
         methods: [
-          { key: 'DIRECT', label: 'Direto', icon: 'cash', enabled: true },
           { key: 'PIX', label: 'Pix', icon: 'pix', enabled: true },
           { key: 'CARD', label: 'Cartão', icon: 'credit_card', enabled: true },
-          { key: 'CASH', label: 'Dinheiro', icon: 'cash', enabled: true },
         ],
-        defaultMethod: 'PIX',
+        defaultMethod: 'CARD',
       },
       visibleWhen: { requiresDestination: true },
     },
@@ -776,6 +875,31 @@ function emptyScreenLayout(key: string) {
   return { key, title: key, version: 0, source: 'none', updatedAt: null, blocks: [] };
 }
 
+function filterClientPaymentMethods<T extends {
+  blocks: Array<{ type: string; props: Record<string, unknown> }>;
+}>(layout: T, pixEnabled: boolean): T {
+  return {
+    ...layout,
+    blocks: layout.blocks.map((block) => {
+      if (block.type !== 'payment_selector' || !Array.isArray(block.props.methods)) return block;
+      const methods = block.props.methods.filter((method): method is Record<string, unknown> =>
+        typeof method === 'object' && method !== null &&
+        (method.key === 'CARD' || pixEnabled && method.key === 'PIX'),
+      );
+      return {
+        ...block,
+        props: {
+          ...block.props,
+          methods,
+          defaultMethod: methods.some((method) => method.key === block.props.defaultMethod)
+            ? block.props.defaultMethod
+            : 'CARD',
+        },
+      };
+    }),
+  };
+}
+
 /**
  * Lê o layout de qualquer tela pelo `key`. Serve tanto as Homes quanto perfil,
  * carteira, login... Tela sem layout volta com `blocks: []` e `source: 'none'`,
@@ -783,7 +907,8 @@ function emptyScreenLayout(key: string) {
  */
 async function readScreenLayout(env: Env, key: string, includeDisabled = false) {
   if (key === 'client_home' || key === 'provider_home') {
-    return readHomeLayout(env, key === 'client_home' ? 'CLIENT' : 'PROVIDER', includeDisabled);
+    const layout = await readHomeLayout(env, key === 'client_home' ? 'CLIENT' : 'PROVIDER', includeDisabled);
+    return key === 'client_home' ? filterClientPaymentMethods(layout, stripePixEnabled(env)) : layout;
   }
   try {
     const layout = await env.DB.prepare(
@@ -826,32 +951,127 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
   if (path === '/' || path === '/health') return json(request, env, { status: 'ok', service: 'velodireto-cloudflare-worker' });
 
-  if (path === '/payments/webhooks/mercadopago' && request.method === 'POST') {
-    const signature = request.headers.get('x-signature') ?? '';
-    const requestId = request.headers.get('x-request-id') ?? '';
-    const payload = await body(request);
-    const dataId = String((payload.data as Record<string, unknown> | undefined)?.id ?? url.searchParams.get('data.id') ?? '');
-    const match = Object.fromEntries(signature.split(',').map((part) => part.trim().split('=', 2))) as Record<string, string>;
-    const manifest = mercadoPagoSignatureManifest(dataId, requestId, match.ts);
-    let valid = false;
-    if (env.MERCADO_PAGO_WEBHOOK_SECRET && match.ts && match.v1 && Math.abs(Date.now() - Number(match.ts) * 1000) <= 5 * 60_000) {
-      const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.MERCADO_PAGO_WEBHOOK_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
-      valid = await crypto.subtle.verify({ name: 'HMAC', hash: 'SHA-256' }, key, decodeHex(match.v1), new TextEncoder().encode(manifest));
+  if (path === '/payments/webhooks/stripe' && request.method === 'POST') {
+    const rawBody = await request.text();
+    const signature = request.headers.get('stripe-signature') ?? '';
+    if (!env.STRIPE_WEBHOOK_SECRET || !await validStripeSignature(rawBody, signature, env.STRIPE_WEBHOOK_SECRET)) {
+      return json(request, env, { error: 'Assinatura inválida' }, 401);
     }
-    if (!valid) return json(request, env, { error: 'Assinatura inválida' }, 401);
-    if (!env.MERCADO_PAGO_ACCESS_TOKEN || !dataId) return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
-    const orderResponse = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(dataId)}`, { headers: { Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}` } });
-    if (!orderResponse.ok) return new Response(null, { status: 200, headers: jsonHeaders(request, env) });
-    const order = await orderResponse.json() as { id?: string; status?: string; external_reference?: string; transactions?: { payments?: Array<{ status?: string; status_detail?: string }> } };
-    const payment = order.transactions?.payments?.[0];
-    const paymentStatus = payment?.status === 'approved' || (payment?.status === 'processed' && payment.status_detail === 'accredited') ? 'PAID' : payment?.status === 'rejected' || payment?.status === 'cancelled' ? 'FAILED' : 'PENDING';
-    if (order.external_reference && paymentStatus !== 'PENDING') {
+    let event: StripeObject;
+    try {
+      event = JSON.parse(rawBody) as StripeObject;
+    } catch {
+      return json(request, env, { error: 'Evento Stripe inválido' }, 400);
+    }
+    if (event.type === 'setup_intent.succeeded') {
+      const setupIntent = event.data?.object as StripeObject | undefined;
+      const userId = setupIntent?.metadata?.user_id;
+      const customerId = typeof setupIntent?.customer === 'string' ? setupIntent.customer : setupIntent?.customer?.id;
+      const paymentMethodId = typeof setupIntent?.payment_method === 'string' ? setupIntent.payment_method : setupIntent?.payment_method?.id;
+      if (!userId || !customerId || !paymentMethodId) return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
+      const user = await env.DB.prepare('SELECT "stripeCustomerId","stripeDefaultPaymentMethodId" FROM "User" WHERE "id"=?')
+        .bind(userId).first<{ stripeCustomerId: string | null; stripeDefaultPaymentMethodId: string | null }>();
+      if (!user || user.stripeCustomerId !== customerId) return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
+      await env.DB.prepare('UPDATE "User" SET "stripeOffSessionConsentAt"=?,"stripeOffSessionConsentVersion"=? WHERE "id"=?')
+        .bind(new Date().toISOString(), setupIntent.metadata?.off_session_consent_version ?? 'ride-auto-charge-v1', userId).run();
+      if (!user.stripeDefaultPaymentMethodId) await setDefaultStripeCard(env, userId, paymentMethodId);
+      return new Response(null, { status: 200, headers: jsonHeaders(request, env) });
+    }
+    if (typeof event.type !== 'string' || !event.type.startsWith('payment_intent.')) {
+      return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
+    }
+    const intent = event.data?.object as StripeObject | undefined;
+    if (!intent?.id) return new Response(null, { status: 400, headers: jsonHeaders(request, env) });
+    const transaction = await env.DB.prepare('SELECT pt."id",pt."serviceRequestId",pt."method",pt."status",pt."amount",pt."idempotencyKey",pt."providerPayload",s."clientId",s."status" AS "serviceStatus",s."paymentStatus",s."finalAmount",s."suggestedPrice",s."deferredCardFareBalance",s."deferredCardFareBalancePostedAt" FROM "PaymentTransaction" pt JOIN "ServiceRequest" s ON s."id"=pt."serviceRequestId" WHERE pt."externalId"=?')
+      .bind(intent.id).first<StripeObject>();
+    if (!transaction) {
+      if (intent.metadata?.service_id) return json(request, env, { error: 'Transação Stripe ainda não foi registrada' }, 503);
+      return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
+    }
+    const purpose = intent.metadata?.purpose;
+    const now = new Date().toISOString();
+    if (event.type === 'payment_intent.amount_capturable_updated') {
+      if (intent.status !== 'requires_capture' || transaction.idempotencyKey !== 'ride:' + transaction.serviceRequestId + ':authorization') {
+        return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
+      }
+      const applied = await env.DB.batch([
+        env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=?')
+          .bind('AUTHORIZED', JSON.stringify({ provider: 'stripe', paymentIntentId: intent.id, status: intent.status, captureMethod: 'manual' }), now, transaction.id),
+        env.DB.prepare('UPDATE "ServiceRequest" SET "status"=?,"paymentStatus"=?,"paymentExternalId"=?,"updatedAt"=? WHERE "id"=? AND "status"=?')
+          .bind('PENDING', 'AUTHORIZED', intent.id, now, transaction.serviceRequestId, 'PAYMENT_AUTHORIZING'),
+      ]);
+      if (applied[1]?.meta.changes === 1) {
+        await dispatchRideToProviders(
+          env,
+          transaction.serviceRequestId,
+          transaction.clientId,
+          Number(transaction.suggestedPrice ?? transaction.amount),
+        );
+      }
+      await publishRideEvent(env.RIDE_ROOMS, transaction.serviceRequestId, 'service:payment', { serviceId: transaction.serviceRequestId, paymentStatus: 'AUTHORIZED' });
+      return new Response(null, { status: 200, headers: jsonHeaders(request, env) });
+    }
+    if (event.type === 'payment_intent.payment_failed' || event.type === 'payment_intent.canceled') {
       await env.DB.batch([
-        env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "externalId"=?').bind(paymentStatus, JSON.stringify(mercadoPagoOrderForStorage(order)), new Date().toISOString(), String(order.id ?? dataId)),
-        env.DB.prepare('UPDATE "ServiceRequest" SET "paymentStatus"=?,"paidAt"=?,"updatedAt"=? WHERE "id"=?').bind(paymentStatus, paymentStatus === 'PAID' ? new Date().toISOString() : null, new Date().toISOString(), order.external_reference),
+        env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=? AND "status"<>?')
+          .bind('FAILED', JSON.stringify({ provider: 'stripe', paymentIntentId: intent.id, status: intent.status, errorCode: intent.last_payment_error?.code ?? null }), now, transaction.id, 'PAID'),
+        env.DB.prepare('UPDATE "ServiceRequest" SET "status"=CASE WHEN "status"=? THEN ? ELSE "status" END,"paymentStatus"=?,"updatedAt"=? WHERE "id"=? AND (? IN (?,?) OR ("status"=? AND "paymentStatus"<>?))')
+          .bind('PAYMENT_AUTHORIZING', 'CANCELLED', 'FAILED', now, transaction.serviceRequestId, purpose, 'ride_fare_balance', 'ride_balance_settlement', 'PAYMENT_AUTHORIZING', 'PAID'),
+      ]);
+      if (purpose === 'ride_fare_balance') await postDeferredCardFareBalance(env, transaction.serviceRequestId, transaction.clientId, Number(transaction.amount));
+      await publishRideEvent(env.RIDE_ROOMS, transaction.serviceRequestId, 'service:payment', { serviceId: transaction.serviceRequestId, paymentStatus: 'FAILED' });
+      return new Response(null, { status: 200, headers: jsonHeaders(request, env) });
+    }
+    if (event.type !== 'payment_intent.succeeded') return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
+
+    const receivedCents = Number(intent.amount_received ?? 0);
+    if (!Number.isSafeInteger(receivedCents) || receivedCents < 1 || receivedCents > stripeCents(transaction.amount)) {
+      console.error('Stripe payment amount does not match stored transaction', transaction.serviceRequestId, intent.id);
+      return new Response(null, { status: 200, headers: jsonHeaders(request, env) });
+    }
+    const isBalanceSettlement = purpose === 'ride_balance_settlement';
+    const isAutomaticBalanceCharge = purpose === 'ride_fare_balance';
+    const settled = isBalanceSettlement ? Math.min(Number(transaction.deferredCardFareBalance ?? 0), receivedCents / 100) : 0;
+    const remainingDue = Math.max(0, Number(transaction.deferredCardFareBalance ?? 0) - settled);
+    const ridePaymentStatus = isBalanceSettlement ? (remainingDue > 0 ? 'FAILED' : 'PAID')
+      : purpose === 'ride_authorization' && Number(transaction.deferredCardFareBalance ?? 0) > 0
+        ? (transaction.deferredCardFareBalancePostedAt ? 'FAILED' : 'PENDING') : 'PAID';
+    let transferId: string | null = null;
+    if (transaction.serviceStatus === 'COMPLETED' && intent.latest_charge) {
+      const chargeId = typeof intent.latest_charge === 'string' ? intent.latest_charge : intent.latest_charge.id;
+      const transfer = await createStripeTransfer(env, transaction.serviceRequestId, intent.id, chargeId, receivedCents);
+      transferId = transfer?.id ?? null;
+    }
+    const existingPayload = typeof transaction.providerPayload === 'string'
+      ? JSON.parse(transaction.providerPayload) as StripeObject
+      : {};
+    await env.DB.batch([
+      env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=?')
+        .bind('PAID', JSON.stringify({ ...existingPayload, provider: 'stripe', paymentIntentId: intent.id, status: intent.status, transferId }), now, transaction.id),
+      env.DB.prepare('UPDATE "ServiceRequest" SET "paymentStatus"=?,"paidAt"=?,"paymentExternalId"=?,"updatedAt"=? WHERE "id"=?')
+        .bind(ridePaymentStatus, ridePaymentStatus === 'PAID' ? now : null, intent.id, now, transaction.serviceRequestId),
+    ]);
+    if (isAutomaticBalanceCharge && !transaction.deferredCardFareBalancePostedAt) {
+      await env.DB.prepare('UPDATE "ServiceRequest" SET "deferredCardFareBalance"=0,"deferredCardFareBalancePostedAt"=? WHERE "id"=? AND "deferredCardFareBalancePostedAt" IS NULL')
+        .bind(now, transaction.serviceRequestId).run();
+    }
+    if (isBalanceSettlement && settled > 0) {
+      await env.DB.batch([
+        env.DB.prepare('UPDATE "ServiceRequest" SET "deferredCardFareBalance"="deferredCardFareBalance"-? WHERE "id"=? AND "deferredCardFareBalance">=?')
+          .bind(settled, transaction.serviceRequestId, settled),
+        env.DB.prepare('UPDATE "User" SET "pendingCardFareBalance"="pendingCardFareBalance"-? WHERE "id"=? AND "pendingCardFareBalance">=?')
+          .bind(settled, transaction.clientId, settled),
       ]);
     }
-    return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
+    if (transaction.idempotencyKey === 'ride:' + transaction.serviceRequestId + ':authorization') {
+      await postDeferredCardFareBalance(env, transaction.serviceRequestId, transaction.clientId,
+        Number(transaction.finalAmount ?? 0) - receivedCents / 100);
+    }
+    await Promise.all([
+      publishRideEvent(env.RIDE_ROOMS, transaction.serviceRequestId, 'service:payment', { serviceId: transaction.serviceRequestId, paymentStatus: ridePaymentStatus }),
+      publishRideEvent(env.RIDE_ROOMS, transaction.clientId, 'service:payment', { serviceId: transaction.serviceRequestId, paymentStatus: ridePaymentStatus }),
+    ]);
+    return new Response(null, { status: 200, headers: jsonHeaders(request, env) });
   }
 
   if (path === '/auth/register' && request.method === 'POST') {
@@ -906,7 +1126,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === '/payments/public-config' && request.method === 'GET') {
-    return json(request, env, { publicKey: env.MERCADO_PAGO_PUBLIC_KEY ?? null });
+    return json(request, env, { provider: 'stripe', publishableKey: env.STRIPE_PUBLISHABLE_KEY ?? null, pixEnabled: stripePixEnabled(env) });
   }
 
   if (path === '/ws') {
@@ -1165,41 +1385,125 @@ async function route(request: Request, env: Env): Promise<Response> {
 
     return json(request, env, await readHomeLayout(env, audience === 'BOTH' ? 'CLIENT' : audience, true));
   }
-  if (path === '/payments/cards' && request.method === 'GET') {
-    if (!env.MERCADO_PAGO_ACCESS_TOKEN) return json(request, env, { error: 'Mercado Pago não configurado' }, 503);
-    const customer = await env.DB.prepare('SELECT "externalCustomerId" FROM "MercadoPagoCustomer" WHERE "userId"=?')
-      .bind(user.id).first<{ externalCustomerId: string }>();
-    if (!customer) return json(request, env, { cards: [] });
-    const response = await fetch(`https://api.mercadopago.com/v1/customers/${encodeURIComponent(customer.externalCustomerId)}/cards`, {
-      headers: { Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}` },
+  if (path === '/payments/connect/status' && request.method === 'GET') {
+    if (user.role !== 'PROVIDER') return json(request, env, { error: 'Acesso negado' }, 403);
+    if (!env.STRIPE_SECRET_KEY) return json(request, env, { error: 'Stripe não está configurado' }, 503);
+    const provider = await env.DB.prepare('SELECT "stripeAccountId" FROM "Provider" WHERE "userId"=?')
+      .bind(user.id).first<{ stripeAccountId: string | null }>();
+    if (!provider?.stripeAccountId) return json(request, env, { connected: false, detailsSubmitted: false, transfersEnabled: false });
+    const account = await stripeRequest<StripeObject>(env, 'accounts/' + encodeURIComponent(provider.stripeAccountId), { method: 'GET' });
+    return json(request, env, {
+      connected: true,
+      detailsSubmitted: account.details_submitted === true,
+      transfersEnabled: account.capabilities?.transfers === 'active',
+      payoutsEnabled: account.payouts_enabled === true,
+      requirementsDue: account.requirements?.currently_due ?? [],
     });
-    if (!response.ok) return json(request, env, { error: 'Não foi possível consultar os cartões salvos' }, 502);
-    const cards = await response.json() as MercadoPagoCardRecord[];
-    return json(request, env, { cards: cards.map(publicPaymentCard).filter((card) => card.id) });
   }
-  if (path === '/payments/cards' && request.method === 'POST') {
-    if (!env.MERCADO_PAGO_ACCESS_TOKEN) return json(request, env, { error: 'Mercado Pago não configurado' }, 503);
-    const input = await body(request);
-    if (typeof input.token !== 'string' || input.token.length < 8 || input.token.length > 500) {
-      return json(request, env, { error: 'Token de cartão inválido' }, 400);
+  if (path === '/payments/connect/onboarding-link' && request.method === 'POST') {
+    if (user.role !== 'PROVIDER') return json(request, env, { error: 'Acesso negado' }, 403);
+    if (!env.STRIPE_SECRET_KEY) return json(request, env, { error: 'Stripe não está configurado' }, 503);
+    if (!env.STRIPE_CONNECT_RETURN_URL || !env.STRIPE_CONNECT_REFRESH_URL) {
+      return json(request, env, { error: 'URLs de retorno do Stripe Connect não estão configuradas' }, 503);
     }
-    try {
-      const customer = await getOrCreatePaymentCustomer(env, user.id);
-      const response = await fetch(`https://api.mercadopago.com/v1/customers/${encodeURIComponent(customer.externalCustomerId)}/cards`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}`,
-          'Content-Type': 'application/json',
+    const provider = await env.DB.prepare('SELECT p."id",p."stripeAccountId",u."email" FROM "Provider" p JOIN "User" u ON u."id"=p."userId" WHERE p."userId"=?')
+      .bind(user.id).first<{ id: string; stripeAccountId: string | null; email: string | null }>();
+    if (!provider) return json(request, env, { error: 'Perfil de motorista não encontrado' }, 404);
+    let accountId = provider.stripeAccountId;
+    if (!accountId) {
+      const account = await stripeRequest<{ id: string }>(env, 'accounts', {
+        params: {
+          type: 'express', country: 'BR', ...(provider.email ? { email: provider.email } : {}),
+          capabilities: { transfers: { requested: true } }, business_type: 'individual',
+          metadata: { provider_id: provider.id, user_id: user.id },
         },
-        body: JSON.stringify({ token: input.token }),
+        idempotencyKey: 'provider:' + provider.id + ':stripe-connect-account',
       });
-      if (!response.ok) return json(request, env, { error: 'Mercado Pago não aceitou o cartão tokenizado' }, 422);
-      const card = await response.json() as MercadoPagoCardRecord;
-      if (!card.id) return json(request, env, { error: 'Mercado Pago não retornou o cartão salvo' }, 502);
-      return json(request, env, { card: publicPaymentCard(card) }, 201);
-    } catch (error) {
-      return json(request, env, { error: error instanceof Error ? error.message : 'Não foi possível salvar o cartão' }, 502);
+      accountId = account.id;
+      await env.DB.prepare('UPDATE "Provider" SET "stripeAccountId"=? WHERE "id"=? AND "stripeAccountId" IS NULL')
+        .bind(accountId, provider.id).run();
+      const saved = await env.DB.prepare('SELECT "stripeAccountId" FROM "Provider" WHERE "id"=?')
+        .bind(provider.id).first<{ stripeAccountId: string | null }>();
+      accountId = saved?.stripeAccountId ?? accountId;
     }
+    const link = await stripeRequest<StripeObject>(env, 'account_links', {
+      params: {
+        account: accountId,
+        refresh_url: env.STRIPE_CONNECT_REFRESH_URL,
+        return_url: env.STRIPE_CONNECT_RETURN_URL,
+        type: 'account_onboarding',
+      },
+    });
+    return json(request, env, { url: link.url, expiresAt: link.expires_at });
+  }
+  if (path === '/payments/cards' && request.method === 'GET') {
+    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
+    if (!env.STRIPE_SECRET_KEY) return json(request, env, { error: 'Stripe não está configurado' }, 503);
+    const customer = await env.DB.prepare('SELECT "stripeCustomerId","stripeDefaultPaymentMethodId","stripeOffSessionConsentAt" FROM "User" WHERE "id"=?')
+      .bind(user.id).first<{ stripeCustomerId: string | null; stripeDefaultPaymentMethodId: string | null; stripeOffSessionConsentAt: string | null }>();
+    if (!customer?.stripeCustomerId || !customer.stripeOffSessionConsentAt) return json(request, env, { cards: [], defaultPaymentMethodId: null });
+    const cards = await stripeCardsForCustomer(env, customer.stripeCustomerId);
+    let defaultId = customer.stripeDefaultPaymentMethodId;
+    if (!cards.some((card) => card.id === defaultId)) {
+      defaultId = typeof cards[0]?.id === 'string' ? cards[0].id : null;
+      if (defaultId) await setDefaultStripeCard(env, user.id, defaultId);
+    }
+    return json(request, env, {
+      cards: cards.filter((card) => card.type === 'card' && card.card).map((card) => ({
+        id: card.id,
+        brand: card.card.display_brand ?? card.card.brand ?? 'Cartão',
+        last4: card.card.last4 ?? '',
+        expMonth: card.card.exp_month ?? null,
+        expYear: card.card.exp_year ?? null,
+        isDefault: card.id === defaultId,
+      })),
+      defaultPaymentMethodId: defaultId,
+    });
+  }
+  if (path === '/payments/cards/setup-intent' && request.method === 'POST') {
+    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
+    if (!env.STRIPE_SECRET_KEY) return json(request, env, { error: 'Stripe não está configurado' }, 503);
+    const input = await body(request);
+    if (input.consent !== true) return json(request, env, { error: 'Confirme a autorização para armazenar o cartão e realizar cobranças de corridas.' }, 400);
+    const requestKey = (request.headers.get('Idempotency-Key') ?? crypto.randomUUID()).trim();
+    if (requestKey.length < 8 || requestKey.length > 100) return json(request, env, { error: 'Idempotency-Key inválida' }, 400);
+    const customerId = await ensureStripeCustomer(env, user.id);
+    const setupIntent = await stripeRequest<StripeObject>(env, 'setup_intents', {
+      params: {
+        customer: customerId, usage: 'off_session', payment_method_types: ['card'],
+        metadata: { user_id: user.id, purpose: 'saved_ride_card', off_session_consent_version: 'ride-auto-charge-v1' },
+      },
+      idempotencyKey: 'card-setup:' + user.id + ':' + requestKey,
+    });
+    if (typeof setupIntent.client_secret !== 'string') throw new Error('Stripe não retornou a sessão segura para cadastrar o cartão');
+    await env.DB.prepare('UPDATE "User" SET "stripeOffSessionConsentAt"=?,"stripeOffSessionConsentVersion"=? WHERE "id"=?')
+      .bind(new Date().toISOString(), 'ride-auto-charge-v1', user.id).run();
+    return json(request, env, { setupIntentClientSecret: setupIntent.client_secret });
+  }
+  const defaultCardMatch = path.match(/^\/payments\/cards\/([^/]+)\/default$/);
+  if (defaultCardMatch && request.method === 'POST') {
+    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
+    if (!env.STRIPE_SECRET_KEY) return json(request, env, { error: 'Stripe não está configurado' }, 503);
+    await setDefaultStripeCard(env, user.id, decodeURIComponent(defaultCardMatch[1]));
+    return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
+  }
+  const deleteCardMatch = path.match(/^\/payments\/cards\/([^/]+)$/);
+  if (deleteCardMatch && request.method === 'DELETE') {
+    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
+    if (!env.STRIPE_SECRET_KEY) return json(request, env, { error: 'Stripe não está configurado' }, 503);
+    const customer = await env.DB.prepare('SELECT "stripeCustomerId","stripeDefaultPaymentMethodId" FROM "User" WHERE "id"=?')
+      .bind(user.id).first<{ stripeCustomerId: string | null; stripeDefaultPaymentMethodId: string | null }>();
+    if (!customer?.stripeCustomerId) return json(request, env, { error: 'Cartão não encontrado' }, 404);
+    const cardId = decodeURIComponent(deleteCardMatch[1]);
+    const card = await stripeRequest<StripeObject>(env, 'payment_methods/' + encodeURIComponent(cardId), { method: 'GET' });
+    const attachedCustomer = typeof card.customer === 'string' ? card.customer : card.customer?.id;
+    if (card.type !== 'card' || attachedCustomer !== customer.stripeCustomerId) return json(request, env, { error: 'Cartão não encontrado' }, 404);
+    await stripeRequest(env, 'payment_methods/' + encodeURIComponent(cardId) + '/detach');
+    if (customer.stripeDefaultPaymentMethodId === cardId) {
+      await stripeRequest(env, 'customers/' + encodeURIComponent(customer.stripeCustomerId), { params: { invoice_settings: { default_payment_method: '' } } });
+      await env.DB.prepare('UPDATE "User" SET "stripeDefaultPaymentMethodId"=NULL WHERE "id"=?').bind(user.id).run();
+    }
+    return new Response(null, { status: 204, headers: jsonHeaders(request, env) });
   }
   if (path === '/geo/providers/nearby' && request.method === 'GET') {
     const lat = Number(url.searchParams.get('lat'));
@@ -1426,137 +1730,147 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
   const checkoutMatch = path.match(/^\/payments\/checkout\/([^/]+)$/);
   if (checkoutMatch && request.method === 'POST') {
-    if (!env.MERCADO_PAGO_ACCESS_TOKEN) return json(request, env, { error: 'Mercado Pago não configurado' }, 503);
-    const service = await env.DB.prepare('SELECT s."id",s."clientId",s."providerId",s."title",s."category",s."originAddress",s."destAddress",s."status",s."paymentMethod",s."paymentStatus",s."finalAmount",s."destLat",s."destLng",l."lat" AS "driverLat",l."lng" AS "driverLng",u."email" AS "clientEmail",u."name" AS "clientName" FROM "ServiceRequest" s JOIN "User" u ON u."id"=s."clientId" LEFT JOIN "ProviderLocation" l ON l."providerId"=(SELECT "id" FROM "Provider" WHERE "id"=s."providerId") WHERE s."id"=?').bind(checkoutMatch[1]).first<{ id: string; clientId: string; providerId: string | null; title: string; category: string; originAddress: string; destAddress: string | null; status: string; paymentMethod: string; paymentStatus: string; finalAmount: number | null; destLat: number | null; destLng: number | null; driverLat: number | null; driverLng: number | null; clientEmail: string | null; clientName: string }>();
+    if (!env.STRIPE_SECRET_KEY) return json(request, env, { error: 'Stripe não está configurado' }, 503);
+    const service = await env.DB.prepare('SELECT s."id",s."clientId",s."providerId",s."status",s."paymentMethod",s."paymentStatus",s."finalAmount",s."deferredCardFareBalance",s."deferredCardFareBalancePostedAt",u."stripeCustomerId",u."stripeDefaultPaymentMethodId",u."stripeOffSessionConsentAt",u."name" AS "clientName",u."email" AS "clientEmail" FROM "ServiceRequest" s JOIN "User" u ON u."id"=s."clientId" WHERE s."id"=?')
+      .bind(checkoutMatch[1]).first<StripeObject>();
     if (!service || service.clientId !== user.id) return json(request, env, { error: 'Corrida não encontrada' }, 404);
-    const nearDestination = service.destLat != null && service.destLng != null && service.driverLat != null && service.driverLng != null
-      && distanceMeters(service.destLat, service.destLng, service.driverLat, service.driverLng) <= 500;
-    const pixAllowed = service.paymentMethod === 'PIX' && (service.status === 'COMPLETED' || nearDestination);
-    const cardAllowed = service.paymentMethod === 'CARD' && service.status === 'COMPLETED';
-    if ((!pixAllowed && !cardAllowed) || !['PIX', 'CARD'].includes(service.paymentMethod)) return json(request, env, { error: 'Corrida não liberada para pagamento' }, 409);
-    if (service.paymentStatus === 'PAID' || !service.finalAmount || service.finalAmount <= 0) return json(request, env, { error: 'Pagamento indisponível' }, 409);
-    const input = await body(request);
-    const idempotencyKey = (request.headers.get('Idempotency-Key') ?? `ride:${service.id}:checkout`).trim();
-    if (idempotencyKey.length < 8 || idempotencyKey.length > 100) return json(request, env, { error: 'Idempotency-Key inválida' }, 400);
-    const isCardPayment = service.paymentMethod === 'CARD';
-    if (isCardPayment) {
-      const authorization = await env.DB.prepare('SELECT "amount","externalId","status" FROM "PaymentTransaction" WHERE "idempotencyKey"=?')
-        .bind(`ride:${service.id}:authorization`)
-        .first<{ amount: number; externalId: string | null; status: string }>();
-      const authorizationNeedsCapture = authorization?.externalId != null &&
-        ['AUTHORIZED', 'PENDING'].includes(authorization.status);
-      if (service.paymentStatus === 'AUTHORIZED' && !authorizationNeedsCapture) {
-        return json(request, env, { error: 'Pré-autorização do cartão não encontrada para captura' }, 409);
-      }
-      if (authorizationNeedsCapture) {
-        const captureResponse = await mercadoPagoOrderRequest(
-          env,
-          `/${encodeURIComponent(authorization.externalId!)}/capture`,
-          `ride:${service.id}:capture`,
-        );
-        if (!captureResponse.ok) {
-          console.error('Falha ao capturar pré-autorização da corrida', service.id, captureResponse.status);
-          return json(request, env, { error: 'Não foi possível finalizar a cobrança do cartão. Tente novamente.' }, 502);
-        }
-        const order = await captureResponse.json() as MercadoPagoOrder;
-        if (!order.id) return json(request, env, { error: 'Order inválida na captura do cartão' }, 502);
-        const result = checkoutResultFromOrder(order);
-        const paymentStatus = paymentStatusFromOrder(order);
-        const now = new Date().toISOString();
-        await env.DB.batch([
-          env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "idempotencyKey"=?')
-            .bind(paymentStatus, JSON.stringify(mercadoPagoOrderForStorage(order)), now, `ride:${service.id}:authorization`),
-          env.DB.prepare('UPDATE "ServiceRequest" SET "paymentStatus"=?,"paidAt"=?,"updatedAt"=? WHERE "id"=? AND "paymentStatus"<>?')
-            .bind(paymentStatus, paymentStatus === 'PAID' ? now : null, now, service.id, 'PAID'),
-        ]);
-        if (paymentStatus === 'PAID') {
-          await postDeferredCardFareBalance(
-            env,
-            service.id,
-            service.clientId,
-            Number(service.finalAmount) - Number(authorization.amount),
-          );
-          await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', {
-            serviceId: service.id,
-            paymentStatus,
-          });
-        }
-        return json(request, env, {
-          serviceId: service.id,
-          amount: service.finalAmount,
-          ...result,
-          paymentStatus,
-        });
-      }
+    if (service.status !== 'COMPLETED' || !['PIX', 'CARD'].includes(String(service.paymentMethod))) {
+      return json(request, env, { error: 'Esta corrida não está disponível para pagamento' }, 409);
     }
-    if (isCardPayment && (
-      typeof input.cardToken !== 'string' || input.cardToken.length < 8 || input.cardToken.length > 500
-      || typeof input.paymentMethodId !== 'string' || input.paymentMethodId.length < 2
-      || !['credit_card', 'debit_card'].includes(String(input.paymentMethodType))
-      || !Number.isInteger(input.installments ?? 1) || Number(input.installments ?? 1) < 1 || Number(input.installments ?? 1) > 12
-      || (input.identificationNumber != null &&
-        (typeof input.identificationNumber !== 'string' || !/^\d{11}$/.test(input.identificationNumber)))
-    )) return json(request, env, { error: 'Dados de cartão tokenizados inválidos' }, 400);
-    if (!service.clientEmail) return json(request, env, { error: 'Informe um e-mail válido no perfil antes de pagar' }, 409);
-    const existing = await env.DB.prepare('SELECT "serviceRequestId","method","status","amount","providerPayload" FROM "PaymentTransaction" WHERE "idempotencyKey"=?').bind(idempotencyKey).first<{ serviceRequestId: string; method: string; status: string; amount: number; providerPayload: string }>();
-    if (existing) {
-      if (existing.serviceRequestId !== service.id || existing.method !== service.paymentMethod || Number(existing.amount) !== Number(service.finalAmount)) {
-        return json(request, env, { error: 'Idempotency-Key já utilizada em outro pagamento' }, 409);
+    if (service.paymentMethod === 'PIX' && !stripePixEnabled(env)) return json(request, env, { error: 'Pix ainda não está habilitado na conta Stripe' }, 503);
+    if (service.paymentStatus === 'PAID') return json(request, env, { error: 'A corrida já foi paga' }, 409);
+
+    const authorization = service.paymentMethod === 'CARD'
+      ? await env.DB.prepare('SELECT "id","amount","externalId","status" FROM "PaymentTransaction" WHERE "idempotencyKey"=?')
+        .bind('ride:' + service.id + ':authorization').first<StripeObject>()
+      : null;
+    if (service.paymentMethod === 'CARD' && (authorization?.status === 'AUTHORIZED' || authorization?.status === 'PENDING') && authorization.externalId) {
+      let intent: StripeObject;
+      try {
+        intent = await stripeRequest(env, 'payment_intents/' + encodeURIComponent(String(authorization.externalId)) + '/capture', {
+          idempotencyKey: 'ride:' + service.id + ':capture',
+        });
+      } catch (error) {
+        console.error('Falha ao capturar pré-autorização Stripe', service.id, error instanceof StripeApiError ? error.code : 'stripe_error');
+        return json(request, env, { error: 'Não foi possível finalizar a cobrança do cartão. Tente novamente.' }, 502);
       }
-      const order = JSON.parse(existing.providerPayload) as MercadoPagoOrder;
-      const result = checkoutResultFromOrder(order);
+      const paid = intent.status === 'succeeded';
+      const now = new Date().toISOString();
+      await env.DB.batch([
+        env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=?')
+          .bind(paid ? 'PAID' : intent.status === 'requires_capture' ? 'AUTHORIZED' : 'PENDING', JSON.stringify({ provider: 'stripe', paymentIntentId: intent.id, paymentIntentStatus: intent.status }), now, authorization.id),
+        env.DB.prepare('UPDATE "ServiceRequest" SET "paymentStatus"=?,"paymentExternalId"=?,"paidAt"=?,"updatedAt"=? WHERE "id"=? AND "paymentStatus"<>?')
+          .bind(paid ? 'PAID' : 'PENDING', intent.id, paid ? now : null, now, service.id, 'PAID'),
+      ]);
+      if (paid) {
+        await postDeferredCardFareBalance(env, service.id, service.clientId, Number(service.finalAmount ?? 0) - Number(authorization.amount ?? 0));
+        await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', { serviceId: service.id, paymentStatus: 'PAID' });
+      }
       return json(request, env, {
         serviceId: service.id,
-        amount: existing.amount,
-        ...result,
-        paymentStatus: existing.status === 'PENDING' ? result.paymentStatus : existing.status,
+        amount: service.finalAmount,
+        paymentStatus: paid ? 'PAID' : 'PENDING',
+        ...(typeof intent.client_secret === 'string' && !paid ? { paymentIntentClientSecret: intent.client_secret } : {}),
       });
     }
-    const card: CardCheckoutData | undefined = isCardPayment
-      ? {
-          cardToken: String(input.cardToken),
-          paymentMethodId: String(input.paymentMethodId),
-          paymentMethodType: input.paymentMethodType === 'credit_card' ? 'credit_card' : 'debit_card',
-          installments: Number(input.installments ?? 1),
-          identificationNumber: typeof input.identificationNumber === 'string'
-            ? input.identificationNumber
-            : undefined,
-        }
-      : undefined;
-    const response = await fetch('https://api.mercadopago.com/v1/orders', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}`,
-        'Content-Type': 'application/json',
-        'X-Idempotency-Key': idempotencyKey,
-      },
-      body: JSON.stringify(createOrderPayload({
-        amount: service.finalAmount,
-        serviceId: service.id,
-        payerEmail: service.clientEmail,
-        card,
-        ride: {
-          title: service.title,
-          category: service.category,
-          originAddress: service.originAddress,
-          destinationAddress: service.destAddress ?? 'Destino não informado',
-          passengerName: service.clientName,
-          identificationNumber: card?.identificationNumber,
-        },
-      })),
-    });
-    if (!response.ok) return json(request, env, { error: 'Mercado Pago indisponível' }, 502);
-    const order = await response.json() as MercadoPagoOrder;
-    if (!order.id) return json(request, env, { error: 'Order inválida' }, 502);
-    const result = checkoutResultFromOrder(order);
-    const paymentStatus = paymentStatusFromOrder(order);
-    const transactionId = crypto.randomUUID();
-    const now = new Date().toISOString();
-    await env.DB.prepare('INSERT INTO "PaymentTransaction" ("id","serviceRequestId","method","status","amount","idempotencyKey","externalId","providerPayload","createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?,?,?)').bind(transactionId, service.id, service.paymentMethod, paymentStatus, service.finalAmount, idempotencyKey, order.id, JSON.stringify(mercadoPagoOrderForStorage(order)), now, now).run();
-    if (paymentStatus !== 'PENDING') {
-      await env.DB.prepare('UPDATE "ServiceRequest" SET "paymentStatus"=?,"paidAt"=? WHERE "id"=?').bind(paymentStatus, paymentStatus === 'PAID' ? now : null, service.id).run();
+
+    const outstandingBalance = service.paymentMethod === 'CARD' && authorization?.status === 'PAID'
+      ? Math.max(0, Number(service.deferredCardFareBalance ?? 0)) : 0;
+    const amount = outstandingBalance > 0 ? outstandingBalance : Number(service.finalAmount ?? 0);
+    const amountCents = stripeCents(amount);
+    if (amountCents < 50) return json(request, env, { error: 'Valor final indisponível para pagamento Stripe' }, 409);
+    const suppliedKey = (request.headers.get('Idempotency-Key') ?? 'ride:' + service.id + ':checkout').trim();
+    if (suppliedKey.length < 8 || suppliedKey.length > 100) return json(request, env, { error: 'Idempotency-Key inválida' }, 400);
+    const idempotencyKey = 'ride:' + service.id + ':payment:' + suppliedKey;
+    const transaction = await env.DB.prepare('SELECT "id","serviceRequestId","method","status","amount","externalId","providerPayload" FROM "PaymentTransaction" WHERE "idempotencyKey"=?')
+      .bind(idempotencyKey).first<StripeObject>();
+    if (transaction && (transaction.serviceRequestId !== service.id || transaction.method !== service.paymentMethod || Math.abs(Number(transaction.amount) - amount) > 0.01)) {
+      return json(request, env, { error: 'Idempotency-Key já utilizada em outro pagamento' }, 409);
     }
-    return json(request, env, { serviceId: service.id, amount: service.finalAmount, ...result, paymentStatus });
+    let intent: StripeObject;
+    if (transaction?.externalId) {
+      intent = await stripeRequest(env, 'payment_intents/' + encodeURIComponent(String(transaction.externalId)), { method: 'GET' });
+    } else {
+      let paymentMethodId: string | undefined;
+      let customerId: string | undefined;
+      if (service.paymentMethod === 'CARD') {
+        const savedCard = await getDefaultStripeCard(env, service.clientId);
+        if (!savedCard) return json(request, env, { error: 'Cadastre um cartão válido antes de pagar' }, 409);
+        customerId = savedCard.customerId;
+        paymentMethodId = savedCard.paymentMethodId;
+      }
+      const purpose = outstandingBalance > 0 ? 'ride_balance_settlement' : 'ride_checkout';
+      const params: Record<string, unknown> = {
+        amount: amountCents,
+        currency: 'brl',
+        metadata: { service_id: service.id, client_id: service.clientId, purpose },
+        transfer_group: 'ride_' + service.id,
+        description: 'Pagamento da corrida ' + service.id,
+        ...(service.paymentMethod === 'PIX'
+          ? {
+              payment_method_types: ['pix'],
+              payment_method_data: {
+                type: 'pix',
+                billing_details: {
+                  ...(service.clientName ? { name: service.clientName } : {}),
+                  ...(service.clientEmail ? { email: service.clientEmail } : {}),
+                },
+              },
+              confirm: true,
+            }
+          : {
+              customer: customerId,
+              payment_method: paymentMethodId,
+              confirm: true,
+              off_session: true,
+              payment_method_types: ['card'],
+            }),
+      };
+      await env.DB.prepare('INSERT INTO "PaymentTransaction" ("id","serviceRequestId","method","status","amount","idempotencyKey","createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?)')
+        .bind(crypto.randomUUID(), service.id, service.paymentMethod, 'PENDING', amount, idempotencyKey, new Date().toISOString(), new Date().toISOString()).run();
+      try {
+        intent = await stripeRequest(env, 'payment_intents', { params, idempotencyKey });
+      } catch (error) {
+        await env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "idempotencyKey"=? AND "externalId" IS NULL')
+          .bind('FAILED', JSON.stringify({ provider: 'stripe', errorCode: error instanceof StripeApiError ? error.code : 'stripe_error' }), new Date().toISOString(), idempotencyKey).run();
+        return json(request, env, { error: error instanceof StripeApiError && error.code === 'authentication_required'
+          ? 'Confirme o pagamento no aplicativo e tente novamente.'
+          : 'Não foi possível iniciar o pagamento Stripe. Tente novamente.' }, 402);
+      }
+    }
+    const pixDetails = intent.next_action?.pix_display_qr_code;
+    const paymentStatus = intent.status === 'succeeded' ? 'PAID'
+      : intent.status === 'requires_capture' ? 'AUTHORIZED'
+        : intent.status === 'requires_payment_method' ? 'FAILED' : 'PENDING';
+    const now = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare('UPDATE "PaymentTransaction" SET "externalId"=?,"status"=?,"checkoutUrl"=?,"providerPayload"=?,"updatedAt"=? WHERE "idempotencyKey"=?')
+        .bind(intent.id, paymentStatus, pixDetails?.hosted_instructions_url ?? null, JSON.stringify({ provider: 'stripe', paymentIntentId: intent.id, paymentIntentStatus: intent.status }), now, idempotencyKey),
+      env.DB.prepare('UPDATE "ServiceRequest" SET "paymentStatus"=?,"paymentExternalId"=?,"paidAt"=?,"updatedAt"=? WHERE "id"=? AND "paymentStatus"<>?')
+        .bind(paymentStatus, intent.id, paymentStatus === 'PAID' ? now : null, now, service.id, 'PAID'),
+    ]);
+    if (paymentStatus === 'PAID' && outstandingBalance > 0) {
+      await env.DB.batch([
+        env.DB.prepare('UPDATE "ServiceRequest" SET "deferredCardFareBalance"=0,"deferredCardFareBalancePostedAt"=? WHERE "id"=? AND "deferredCardFareBalancePostedAt" IS NULL')
+          .bind(now, service.id),
+        env.DB.prepare('UPDATE "User" SET "pendingCardFareBalance"=MAX(0,"pendingCardFareBalance"-?) WHERE "id"=?')
+          .bind(outstandingBalance, service.clientId),
+      ]);
+    }
+    if (paymentStatus === 'PAID') await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', { serviceId: service.id, paymentStatus });
+    return json(request, env, {
+      serviceId: service.id,
+      amount,
+      paymentStatus,
+      ...(service.paymentMethod === 'CARD' && typeof intent.client_secret === 'string' && paymentStatus !== 'PAID'
+        ? { paymentIntentClientSecret: intent.client_secret } : {}),
+      ...(pixDetails ? { pix: {
+        qrCode: pixDetails.data,
+        qrCodeImageUrl: pixDetails.image_url_png,
+        ticketUrl: pixDetails.hosted_instructions_url,
+        expiresAt: pixDetails.expires_at,
+      } } : {}),
+    });
   }
   if (path === '/support/tickets' && request.method === 'GET') {
     const result = await env.DB.prepare('SELECT * FROM "SupportTicket" WHERE "userId"=? ORDER BY "createdAt" DESC LIMIT 50').bind(user.id).all();
@@ -2002,8 +2316,14 @@ async function route(request: Request, env: Env): Promise<Response> {
     const paymentMethod = String(input.paymentMethod ?? '');
     if (title.length < 3 || title.length > 120 || !['carro', 'moto'].includes(category) ||
         originAddress.length < 3 || originAddress.length > 300 || destAddress.length < 3 || destAddress.length > 300 ||
-        !['DIRECT', 'PIX', 'CARD', 'CASH'].includes(paymentMethod)) {
+        !['PIX', 'CARD'].includes(paymentMethod)) {
       return json(request, env, { error: 'Dados da corrida inválidos' }, 400);
+    }
+    if (paymentMethod === 'PIX' && !stripePixEnabled(env)) {
+      return json(request, env, { error: 'Pix ainda não está habilitado na conta Stripe' }, 503);
+    }
+    if (!env.STRIPE_SECRET_KEY) {
+      return json(request, env, { error: 'Stripe não está configurado' }, 503);
     }
     const coordinates = [input.originLat, input.originLng, input.destLat, input.destLng];
     if (coordinates.some((value) => typeof value !== 'number' || !Number.isFinite(value)) ||
@@ -2015,38 +2335,13 @@ async function route(request: Request, env: Env): Promise<Response> {
         (typeof input.suggestedPrice !== 'number' || !Number.isFinite(input.suggestedPrice) || input.suggestedPrice <= 0)) {
       return json(request, env, { error: 'Preço sugerido inválido' }, 400);
     }
-    const card: CardCheckoutData | undefined = paymentMethod === 'CARD'
-      ? {
-          cardToken: String(input.cardToken ?? ''),
-          paymentMethodId: String(input.paymentMethodId ?? ''),
-          paymentMethodType: input.paymentMethodType === 'credit_card' ? 'credit_card' : 'debit_card',
-          installments: Number(input.installments ?? 1),
-          identificationNumber: typeof input.identificationNumber === 'string' ? input.identificationNumber : '',
-        }
-      : undefined;
-    if (paymentMethod === 'CARD' && (
-      card!.cardToken.length < 8 || card!.cardToken.length > 500 ||
-      card!.paymentMethodId.length < 2 || card!.paymentMethodId.length > 80 ||
-      input.paymentMethodType !== 'credit_card' ||
-      card!.installments !== 1 ||
-      (input.identificationNumber != null &&
-        (typeof input.identificationNumber !== 'string' || !/^\d{11}$/.test(input.identificationNumber)))
-    )) {
-      return json(request, env, {
-        error: 'Corridas exigem um cartão de crédito válido em uma parcela',
-      }, 400);
-    }
-    if (paymentMethod !== 'CARD' &&
-        ['cardToken', 'paymentMethodId', 'paymentMethodType', 'identificationNumber'].some((key) => input[key] != null)) {
-      return json(request, env, { error: 'Dados de cartão só são aceitos para corridas no crédito' }, 400);
-    }
     const idempotencyKey = request.headers.get('Idempotency-Key')?.trim() || null;
     if (idempotencyKey && (idempotencyKey.length < 8 || idempotencyKey.length > 100)) {
       return json(request, env, { error: 'Idempotency-Key inválida' }, 400);
     }
     const client = paymentMethod === 'CARD'
-      ? await env.DB.prepare('SELECT "email","name","pendingCardFareBalance" FROM "User" WHERE "id"=?')
-        .bind(user.id).first<{ email: string | null; name: string; pendingCardFareBalance: number }>()
+      ? await env.DB.prepare('SELECT "email","name","pendingCardFareBalance","stripeCustomerId","stripeDefaultPaymentMethodId","stripeOffSessionConsentAt" FROM "User" WHERE "id"=?')
+        .bind(user.id).first<{ email: string | null; name: string; pendingCardFareBalance: number; stripeCustomerId: string | null; stripeDefaultPaymentMethodId: string | null; stripeOffSessionConsentAt: string | null }>()
       : null;
     if (paymentMethod === 'CARD' && !client?.email) {
       return json(request, env, { error: 'Informe um e-mail válido no perfil antes de solicitar uma corrida no crédito' }, 409);
@@ -2099,8 +2394,9 @@ async function route(request: Request, env: Env): Promise<Response> {
         });
       }
     }
-    if (paymentMethod === 'CARD' && !env.MERCADO_PAGO_ACCESS_TOKEN) {
-      return json(request, env, { error: 'Mercado Pago não configurado para pré-autorizar o cartão' }, 503);
+    const savedCard = paymentMethod === 'CARD' ? await getDefaultStripeCard(env, user.id) : null;
+    if (paymentMethod === 'CARD' && !savedCard) {
+      return json(request, env, { error: 'Cadastre um cartão válido na carteira antes de solicitar uma corrida' }, 409);
     }
     const carriedCardBalance = paymentMethod === 'CARD'
       ? Math.max(0, Number(client?.pendingCardFareBalance ?? 0))
@@ -2109,103 +2405,124 @@ async function route(request: Request, env: Env): Promise<Response> {
     const startPin = generateStartPin();
     await env.DB.prepare('INSERT INTO "ServiceRequest" ("id","clientId","title","category","originAddress","originLat","originLng","destAddress","destLat","destLng","suggestedPrice","baseFare","finalAmount","routeDistanceM","paymentMethod","startPin","createdAt","updatedAt","status","paymentStatus","carriedCardFareBalance","idempotencyKey") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .bind(id, user.id, title, category, originAddress, originLat, originLng, destAddress, destLat, destLng, quotedFare, quotedFare, authorizationAmount, Math.round(distanceKm * 1000), paymentMethod, startPin, now, now, paymentMethod === 'CARD' ? 'PAYMENT_AUTHORIZING' : 'PENDING', 'PENDING', carriedCardBalance, idempotencyKey).run();
-    if (card && client?.email) {
-      const authorizationKey = `ride:${id}:authorization`;
-      const authorizationResponse = await mercadoPagoOrderRequest(
-        env,
-        '',
-        authorizationKey,
-        createOrderPayload({
-          amount: authorizationAmount,
-          serviceId: id,
-          payerEmail: client.email,
-          card,
-          captureMode: 'manual',
-          ride: {
-            title,
-            category,
-            originAddress,
-            destinationAddress: destAddress,
-            passengerName: client.name,
-            identificationNumber: card.identificationNumber,
-          },
-        }),
-      );
-      if (authorizationResponse.status === 402) {
+    let authorizationDispatchedByWebhook = false;
+    if (paymentMethod === 'CARD' && client && savedCard) {
+      const authorizationKey = 'ride:' + id + ':authorization';
+      const amountCents = stripeCents(authorizationAmount);
+      if (amountCents < 50) {
         await env.DB.prepare('UPDATE "ServiceRequest" SET "status"=?,"paymentStatus"=?,"updatedAt"=? WHERE "id"=?')
           .bind('CANCELLED', 'FAILED', new Date().toISOString(), id).run();
-        return json(request, env, {
-          code: 'CARD_PREAUTHORIZATION_FAILED',
-          error: 'O cartão não autorizou o valor estimado. A corrida não foi enviada aos motoristas.',
-        }, 402);
+        return json(request, env, { error: 'Valor mínimo para pré-autorizar no Stripe é R$ 0,50' }, 409);
       }
-      if (!authorizationResponse.ok) {
-        console.error('Mercado Pago indisponível durante a pré-autorização', authorizationResponse.status);
-        return json(request, env, { error: 'Não foi possível pré-autorizar o cartão. Tente novamente.' }, 502);
-      }
-      const order = await authorizationResponse.json() as MercadoPagoOrder;
-      if (!order.id) {
-        console.error('Mercado Pago retornou uma Order sem ID durante a pré-autorização', id);
-        return json(request, env, { error: 'Resposta inválida do Mercado Pago durante a pré-autorização' }, 502);
-      }
-      const authorizationStatus = paymentStatusFromOrder(order);
-      if (authorizationStatus !== 'AUTHORIZED') {
-        if (authorizationStatus === 'PENDING') {
-          const releaseResponse = await mercadoPagoOrderRequest(
-            env,
-            `/${encodeURIComponent(order.id)}/cancel`,
-            `ride:${id}:authorization-cancel`,
-          );
-          if (!releaseResponse.ok) {
-            console.error('Não foi possível liberar uma pré-autorização pendente', releaseResponse.status);
-            return json(request, env, { error: 'Não foi possível confirmar nem liberar a pré-autorização do cartão.' }, 502);
-          }
+      await env.DB.prepare('INSERT INTO "PaymentTransaction" ("id","serviceRequestId","method","status","amount","idempotencyKey","createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?)')
+        .bind(crypto.randomUUID(), id, 'CARD', 'PENDING', authorizationAmount, authorizationKey, now, now).run();
+      let intent: StripeObject;
+      try {
+        intent = await stripeRequest(env, 'payment_intents', {
+          params: {
+            amount: amountCents,
+            currency: 'brl',
+            customer: savedCard.customerId,
+            payment_method: savedCard.paymentMethodId,
+            capture_method: 'manual',
+            confirm: true,
+            off_session: true,
+            payment_method_types: ['card'],
+            transfer_group: 'ride_' + id,
+            metadata: { service_id: id, client_id: user.id, purpose: 'ride_authorization' },
+            description: 'Pré-autorização da corrida ' + id,
+          },
+          idempotencyKey: authorizationKey,
+        });
+      } catch (error) {
+        const stripeError = error instanceof StripeApiError ? error.payload.error : null;
+        const recoveredIntent = stripeError && typeof stripeError === 'object' ? stripeError.payment_intent : null;
+        if (recoveredIntent && typeof recoveredIntent === 'object' && recoveredIntent.id) {
+          intent = recoveredIntent as StripeObject;
+        } else {
+          const nowFailed = new Date().toISOString();
+          await env.DB.batch([
+            env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "idempotencyKey"=?')
+              .bind('FAILED', JSON.stringify({ provider: 'stripe', errorCode: error instanceof StripeApiError ? error.code : 'stripe_error' }), nowFailed, authorizationKey),
+            env.DB.prepare('UPDATE "ServiceRequest" SET "status"=?,"paymentStatus"=?,"updatedAt"=? WHERE "id"=?')
+              .bind('CANCELLED', 'FAILED', nowFailed, id),
+          ]);
+          console.error('Falha na pré-autorização Stripe', id, error instanceof StripeApiError ? error.code : 'stripe_error');
+          return json(request, env, {
+            code: 'CARD_PREAUTHORIZATION_FAILED',
+            error: 'O cartão não autorizou o valor estimado. A corrida não foi enviada aos motoristas.',
+            serviceId: id,
+          }, 402);
         }
-        await env.DB.prepare('INSERT INTO "PaymentTransaction" ("id","serviceRequestId","method","status","amount","idempotencyKey","externalId","providerPayload","createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?,?,?)')
-          .bind(crypto.randomUUID(), id, 'CARD', authorizationStatus, authorizationAmount, authorizationKey, order.id, JSON.stringify(mercadoPagoOrderForStorage(order)), now, now).run();
+      }
+      const authorized = intent.status === 'requires_capture';
+      const failed = intent.status === 'requires_payment_method' || intent.status === 'canceled';
+      const nowProcessed = new Date().toISOString();
+      await env.DB.prepare('UPDATE "PaymentTransaction" SET "externalId"=?,"status"=?,"providerPayload"=?,"updatedAt"=? WHERE "idempotencyKey"=?')
+        .bind(intent.id, authorized ? 'AUTHORIZED' : failed ? 'FAILED' : 'PENDING',
+          JSON.stringify({ provider: 'stripe', paymentIntentId: intent.id, status: intent.status, captureMethod: 'manual', paymentMethodId: savedCard.paymentMethodId }),
+          nowProcessed, authorizationKey).run();
+      if (failed) {
         await env.DB.prepare('UPDATE "ServiceRequest" SET "status"=?,"paymentStatus"=?,"paymentExternalId"=?,"updatedAt"=? WHERE "id"=?')
-          .bind('CANCELLED', authorizationStatus, order.id, new Date().toISOString(), id).run();
+          .bind('CANCELLED', 'FAILED', intent.id, nowProcessed, id).run();
         return json(request, env, {
           code: 'CARD_PREAUTHORIZATION_FAILED',
           error: 'O cartão não autorizou o valor estimado. A corrida não foi enviada aos motoristas.',
+          serviceId: id,
         }, 402);
       }
-      await env.DB.prepare('INSERT INTO "PaymentTransaction" ("id","serviceRequestId","method","status","amount","idempotencyKey","externalId","providerPayload","createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?,?,?)')
-        .bind(crypto.randomUUID(), id, 'CARD', 'AUTHORIZED', authorizationAmount, authorizationKey, order.id, JSON.stringify(mercadoPagoOrderForStorage(order)), now, now).run();
       if (carriedCardBalance > 0) {
         const claimedBalance = await env.DB.prepare('UPDATE "User" SET "pendingCardFareBalance"=0 WHERE "id"=? AND "pendingCardFareBalance"=?')
           .bind(user.id, carriedCardBalance).run();
         if (claimedBalance.meta.changes !== 1) {
-          const releaseResponse = await mercadoPagoOrderRequest(
-            env,
-            `/${encodeURIComponent(order.id)}/cancel`,
-            `ride:${id}:authorization-cancel`,
-          );
-          if (!releaseResponse.ok) {
-            console.error('Não foi possível liberar autorização após alteração do saldo pendente', releaseResponse.status);
-            return json(request, env, { error: 'Não foi possível liberar a autorização do cartão. Entre em contato com o suporte.' }, 502);
-          }
-          await env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"updatedAt"=? WHERE "idempotencyKey"=?')
-            .bind('FAILED', new Date().toISOString(), authorizationKey).run();
-          await env.DB.prepare('UPDATE "ServiceRequest" SET "status"=?,"paymentStatus"=?,"updatedAt"=? WHERE "id"=?')
-            .bind('CANCELLED', 'FAILED', new Date().toISOString(), id).run();
+          if (intent.id) await stripeRequest(env, 'payment_intents/' + encodeURIComponent(intent.id) + '/cancel', {
+            idempotencyKey: 'ride:' + id + ':authorization-cancel',
+          });
+          await env.DB.batch([
+            env.DB.prepare('UPDATE "PaymentTransaction" SET "status"=?,"updatedAt"=? WHERE "idempotencyKey"=?')
+              .bind('FAILED', new Date().toISOString(), authorizationKey),
+            env.DB.prepare('UPDATE "ServiceRequest" SET "status"=?,"paymentStatus"=?,"updatedAt"=? WHERE "id"=?')
+              .bind('CANCELLED', 'FAILED', new Date().toISOString(), id),
+          ]);
           return json(request, env, {
             code: 'PENDING_RIDE_BALANCE_CHANGED',
             error: 'O saldo pendente foi atualizado. Atualize o valor e tente novamente.',
           }, 409);
         }
       }
-      const authorizationApplied = await env.DB.prepare('UPDATE "ServiceRequest" SET "status"=?,"paymentStatus"=?,"paymentExternalId"=?,"updatedAt"=? WHERE "id"=? AND "status"=?')
-        .bind('PENDING', 'AUTHORIZED', order.id, new Date().toISOString(), id, 'PAYMENT_AUTHORIZING').run();
-      if (authorizationApplied.meta.changes !== 1) {
-        const released = await releaseRideCardAuthorization(env, id);
-        if (!released) {
-          return json(request, env, { error: 'A corrida foi cancelada, mas não foi possível liberar a pré-autorização. Tente novamente.' }, 502);
+      if (authorized) {
+        const applied = await env.DB.prepare('UPDATE "ServiceRequest" SET "status"=?,"paymentStatus"=?,"paymentExternalId"=?,"updatedAt"=? WHERE "id"=? AND "status"=?')
+          .bind('PENDING', 'AUTHORIZED', intent.id, new Date().toISOString(), id, 'PAYMENT_AUTHORIZING').run();
+        if (applied.meta.changes !== 1) {
+          const currentAuthorization = await env.DB.prepare('SELECT "status","paymentStatus","paymentExternalId" FROM "ServiceRequest" WHERE "id"=?')
+            .bind(id).first<{ status: string; paymentStatus: string; paymentExternalId: string | null }>();
+          if (currentAuthorization?.paymentStatus === 'AUTHORIZED' && currentAuthorization.paymentExternalId === intent.id) {
+            authorizationDispatchedByWebhook = true;
+          } else {
+            await releaseRideCardAuthorization(env, id);
+            return json(request, env, { error: 'A corrida foi cancelada durante a pré-autorização.' }, 409);
+          }
         }
-        return json(request, env, { error: 'A corrida foi cancelada durante a pré-autorização.' }, 409);
+      } else {
+        await env.DB.prepare('UPDATE "ServiceRequest" SET "paymentExternalId"=?,"updatedAt"=? WHERE "id"=?')
+          .bind(intent.id, new Date().toISOString(), id).run();
+        return json(request, env, {
+          id,
+          status: 'PAYMENT_AUTHORIZING',
+          paymentStatus: 'PENDING',
+          paymentIntentClientSecret: intent.client_secret,
+          paymentMethod: 'CARD',
+        }, 201);
       }
     }
-    const providers = await env.DB.prepare('SELECT p."id",p."userId" FROM "Provider" p WHERE p."available"=1 AND p."active"=1 AND NOT EXISTS (SELECT 1 FROM "ServiceRequest" active WHERE active."providerId"=p."id" AND active."status" IN (?,?,?,?))')
+    if (authorizationDispatchedByWebhook) {
+      const created = await serializeService(env, id, user);
+      return json(request, env, {
+        ...(created ?? {}),
+        notifiedDrivers: await notifiedDriversFor(env, id),
+      }, 201);
+    }
+    const providers = await env.DB.prepare('SELECT p."id",p."userId" FROM "Provider" p WHERE p."available"=1 AND p."active"=1 AND p."stripeAccountId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "ServiceRequest" active WHERE active."providerId"=p."id" AND active."status" IN (?,?,?,?))')
       .bind('ACCEPTED', 'MISSED_PICKUP', 'ARRIVED', 'IN_PROGRESS').all<{ id: string; userId: string }>();
     const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
     const dispatches: Array<{ userId: string; offerId: string }> = [];
@@ -2268,9 +2585,25 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
   const offerAcceptMatch = path.match(/^\/services\/offers\/([^/]+)\/accept-provider$/);
   if (offerAcceptMatch && request.method === 'POST') {
-    const provider = await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId"=? AND "active"=1').bind(user.id).first<{ id: string }>();
-    const offer = await env.DB.prepare('SELECT "id","serviceRequestId","providerId","status" FROM "ServiceOffer" WHERE "id"=?').bind(offerAcceptMatch[1]).first<{ id: string; serviceRequestId: string; providerId: string; status: string }>();
+    const provider = await env.DB.prepare('SELECT "id","stripeAccountId" FROM "Provider" WHERE "userId"=? AND "active"=1').bind(user.id).first<{ id: string; stripeAccountId: string | null }>();
+    const offer = await env.DB.prepare('SELECT so."id",so."serviceRequestId",so."providerId",so."status",sr."status" AS "serviceStatus",sr."paymentMethod" FROM "ServiceOffer" so JOIN "ServiceRequest" sr ON sr."id"=so."serviceRequestId" WHERE so."id"=?')
+      .bind(offerAcceptMatch[1]).first<{ id: string; serviceRequestId: string; providerId: string; status: string; serviceStatus: string; paymentMethod: string }>();
     if (!provider || !offer || offer.providerId !== provider.id || offer.status !== 'PENDING') return json(request, env, { error: 'Oferta não encontrada' }, 404);
+    if (['CARD', 'PIX'].includes(offer.paymentMethod)) {
+      if (!provider.stripeAccountId || !env.STRIPE_SECRET_KEY) {
+        return json(request, env, {
+          code: 'STRIPE_CONNECT_REQUIRED',
+          error: 'Conecte sua conta Stripe antes de aceitar corridas pagas pelo aplicativo.',
+        }, 409);
+      }
+      const account = await stripeRequest<StripeObject>(env, 'accounts/' + encodeURIComponent(provider.stripeAccountId), { method: 'GET' });
+      if (account.capabilities?.transfers !== 'active') {
+        return json(request, env, {
+          code: 'STRIPE_CONNECT_INCOMPLETE',
+          error: 'Conclua a verificação da sua conta Stripe para aceitar corridas pagas pelo aplicativo.',
+        }, 409);
+      }
+    }
     const now = new Date().toISOString();
     const location = await env.DB.prepare('SELECT "lat","lng","updatedAt" FROM "ProviderLocation" WHERE "providerId"=?')
       .bind(provider.id).first<{ lat: number; lng: number; updatedAt: string }>();

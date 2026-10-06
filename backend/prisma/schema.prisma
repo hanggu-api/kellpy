@@ -219,6 +219,7 @@ model Provider {
   vehicleModel        String?
   vehicleColor        String?
   vehiclePlate        String?
+  stripeAccountId     String?           @unique
   user                User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   locations           ProviderLocation?
   services            ProviderService[]
@@ -538,9 +539,12 @@ model User {
   fcmToken       String?
   pendingCancellationFee Decimal @default(0) @db.Decimal(10, 2)
   pendingCardFareBalance Decimal @default(0) @db.Decimal(10, 2)
+  stripeCustomerId String? @unique
+  stripeDefaultPaymentMethodId String?
+  stripeOffSessionConsentAt DateTime?
+  stripeOffSessionConsentVersion String?
   provider       Provider?
   rideLocations  RideLocation[]
-  paymentCustomer MercadoPagoCustomer?
   reviewsGiven   Review[]          @relation("Reviewer")
   reviewsReceived Review[]         @relation("ReviewTarget")
   notifications   Notification[]
@@ -551,14 +555,6 @@ model User {
 
   @@index([phone])
   @@index([role])
-}
-
-model MercadoPagoCustomer {
-  id                 String   @id @default(cuid())
-  userId             String   @unique
-  externalCustomerId String   @unique
-  createdAt          DateTime @default(now())
-  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model VerificationAsset {

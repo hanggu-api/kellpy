@@ -139,10 +139,9 @@ function defaultClientBlocks(): LayoutBlock[] {
       props: {
         methods: [
           { key: 'PIX', label: 'PIX', icon: 'pix', enabled: true },
-          { key: 'CASH', label: 'Dinheiro', icon: 'cash', enabled: true },
-          { key: 'CARD', label: 'Cartão', icon: 'credit_card', enabled: false },
+          { key: 'CARD', label: 'Cartão', icon: 'credit_card', enabled: true },
         ],
-        defaultMethod: 'PIX',
+        defaultMethod: 'CARD',
       },
       visibleWhen: { requiresDestination: true },
     },

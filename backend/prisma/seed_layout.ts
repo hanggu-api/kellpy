@@ -94,12 +94,10 @@ async function main(): Promise<void> {
         title: 'Forma de pagamento',
         props: {
           methods: [
-            { key: 'DIRECT', label: 'Direto', icon: 'cash', enabled: true },
             { key: 'PIX', label: 'Pix', icon: 'pix', enabled: true },
             { key: 'CARD', label: 'Cartão', icon: 'credit_card', enabled: true },
-            { key: 'CASH', label: 'Dinheiro', icon: 'cash', enabled: true },
           ],
-          defaultMethod: 'PIX',
+          defaultMethod: 'CARD',
         },
         visibleWhen: { requiresDestination: true },
       },

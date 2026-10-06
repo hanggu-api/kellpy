@@ -28,6 +28,12 @@ const places = [
   } = {}) {
   const statements: string[] = [];
   const role = options.role ?? 'CLIENT';
+  const client = options.client ? {
+    stripeCustomerId: 'cus_worker_test',
+    stripeDefaultPaymentMethodId: 'pm_worker_test',
+    stripeOffSessionConsentAt: '2026-10-01T00:00:00.000Z',
+    ...options.client,
+  } : null;
   let serviceState = options.service ? { ...options.service } : null;
   const database = {
     prepare(sql: string) {
@@ -37,7 +43,8 @@ const places = [
         bind(...values: unknown[]) { statement.boundValues = values; return statement; },
         async first() {
           if (sql.includes('SELECT "role","active" FROM "User"')) return { role, active: 1 };
-          if (sql.includes('SELECT "email"')) return options.client ?? null;
+          if (sql.includes('SELECT "stripeCustomerId"')) return client;
+          if (sql.includes('SELECT "email"')) return client;
           if (sql.includes('FROM "PaymentTransaction"')) return options.paymentTransaction ?? null;
           if (sql.includes('FROM "HomeLayout"')) {
             if (sql.includes('"key"=?')) {
@@ -158,6 +165,13 @@ function makeEnv(database = createDatabase(), roleAi?: Ai): Env {
     AI: roleAi as Ai,
     RIDE_ROOMS: {} as DurableObjectNamespace,
     JWT_SECRET: jwtSecret,
+    STRIPE_SECRET_KEY: 'sk_test_worker',
+    STRIPE_PUBLISHABLE_KEY: 'pk_test_worker',
+    STRIPE_WEBHOOK_SECRET: 'whsec_test_worker',
+    STRIPE_PIX_ENABLED: 'false',
+    STRIPE_APPLICATION_FEE_CENTS: '50',
+    STRIPE_CONNECT_RETURN_URL: 'https://app.example.test/connect/return',
+    STRIPE_CONNECT_REFRESH_URL: 'https://app.example.test/connect/refresh',
   };
 }
 
@@ -256,49 +270,24 @@ describe('Cloudflare Worker routes', () => {
     expect(database.statements.some((sql) => sql.includes('INSERT INTO "ServiceRequest"'))).toBe(false);
   });
 
-  it('authorizes a card before querying providers for dispatch', async () => {
+  it('authorizes a card with Stripe before querying providers for dispatch', async () => {
     const database = createDatabase({
       client: { email: 'passenger@example.test', name: 'Passageiro' },
     });
-    const mercadoPagoFetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-      const payload = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      expect(payload).toMatchObject({
-        capture_mode: 'manual',
-        description: 'Corrida carro: Origem → Destino',
-        items: [{
-          title: 'Corrida carro: Origem → Destino',
-          external_code: expect.any(String),
-        }],
-        payer: {
-          email: 'passenger@example.test',
-          first_name: 'Passageiro',
-          identification: { type: 'CPF', number: '12345678909' },
-        },
-        transactions: {
-          payments: [{
-            payment_method: {
-              id: 'visa',
-              type: 'credit_card',
-              token: 'tokenized-card',
-              installments: 1,
-            },
-          }],
-        },
-      });
-      return Response.json({
-        id: 'order-auth-1',
-        status: 'action_required',
-        status_detail: 'waiting_capture',
-        transactions: {
-          payments: [{ status: 'action_required', status_detail: 'waiting_capture' }],
-        },
-      });
+    const stripeFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/payment_methods?')) {
+        return Response.json({ data: [{ id: 'pm_worker_test', type: 'card', customer: 'cus_worker_test', card: { last4: '4242' } }] });
+      }
+      expect(url).toBe('https://api.stripe.com/v1/payment_intents');
+      const params = new URLSearchParams(String(init?.body));
+      expect(Number(params.get('amount'))).toBeGreaterThan(0);
+      expect(params.get('capture_method')).toBe('manual');
+      expect(params.get('payment_method')).toBe('pm_worker_test');
+      return Response.json({ id: 'pi_auth_1', status: 'requires_capture', amount: 1000, client_secret: 'pi_secret' });
     });
-    vi.stubGlobal('fetch', mercadoPagoFetch);
-    const env = {
-      ...makeEnv(database),
-      MERCADO_PAGO_ACCESS_TOKEN: 'test-access-token',
-    };
+    vi.stubGlobal('fetch', stripeFetch);
+    const env = makeEnv(database);
 
     const response = await request('/services', env, {
       method: 'POST',
@@ -312,11 +301,6 @@ describe('Cloudflare Worker routes', () => {
         destLat: -5.54,
         destLng: -47.48,
         paymentMethod: 'CARD',
-        cardToken: 'tokenized-card',
-        paymentMethodId: 'visa',
-        paymentMethodType: 'credit_card',
-        installments: 1,
-        identificationNumber: '12345678909',
       }),
     });
     const result = await response.json() as Record<string, unknown>;
@@ -329,7 +313,7 @@ describe('Cloudflare Worker routes', () => {
 
     expect(response.status).toBe(201);
     expect(result).toMatchObject({ status: 'PENDING', paymentStatus: 'AUTHORIZED' });
-    expect(mercadoPagoFetch).toHaveBeenCalledOnce();
+    expect(stripeFetch).toHaveBeenCalledTimes(2);
     expect(authorizationIndex).toBeGreaterThan(-1);
     expect(dispatchQueryIndex).toBeGreaterThan(authorizationIndex);
   });
@@ -368,11 +352,6 @@ describe('Cloudflare Worker routes', () => {
         destLat: -5.54,
         destLng: -47.48,
         paymentMethod: 'CARD',
-        cardToken: 'tokenized-card',
-        paymentMethodId: 'visa',
-        paymentMethodType: 'credit_card',
-        installments: 1,
-        identificationNumber: '12345678909',
       }),
     });
 
@@ -381,19 +360,15 @@ describe('Cloudflare Worker routes', () => {
     expect(database.statements.some((sql) => sql.startsWith('INSERT INTO "ServiceRequest"'))).toBe(false);
   });
 
-  it('does not dispatch a card ride when Mercado Pago declines authorization', async () => {
+  it('does not dispatch a card ride when Stripe declines authorization', async () => {
     const database = createDatabase({
       client: { email: 'passenger@example.test', name: 'Passageiro' },
     });
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
-      id: 'order-declined-1',
-      status: 'failed',
-      transactions: { payments: [{ status: 'rejected', status_detail: 'cc_rejected_other_reason' }] },
-    })));
-    const env = {
-      ...makeEnv(database),
-      MERCADO_PAGO_ACCESS_TOKEN: 'test-access-token',
-    };
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) =>
+      String(input).includes('/payment_methods?')
+        ? Response.json({ data: [{ id: 'pm_worker_test', type: 'card', customer: 'cus_worker_test', card: { last4: '4242' } }] })
+        : Response.json({ id: 'pi_declined_1', status: 'requires_payment_method', last_payment_error: { code: 'card_declined' } })));
+    const env = makeEnv(database);
 
     const response = await request('/services', env, {
       method: 'POST',
@@ -407,11 +382,6 @@ describe('Cloudflare Worker routes', () => {
         destLat: -5.54,
         destLng: -47.48,
         paymentMethod: 'CARD',
-        cardToken: 'tokenized-card',
-        paymentMethodId: 'visa',
-        paymentMethodType: 'credit_card',
-        installments: 1,
-        identificationNumber: '12345678909',
       }),
     });
 
@@ -436,25 +406,18 @@ describe('Cloudflare Worker routes', () => {
         destLng: -47.48,
       },
       paymentTransaction: {
+        id: 'txn_auth_1',
         amount: 10,
-        externalId: 'order-auth-1',
+        externalId: 'pi_auth_1',
         status: 'AUTHORIZED',
       },
     });
-    const mercadoPagoFetch = vi.fn(async (input: string | URL | Request) => {
-      expect(String(input)).toBe('https://api.mercadopago.com/v1/orders/order-auth-1/capture');
-      return Response.json({
-        id: 'order-auth-1',
-        status: 'processed',
-        status_detail: 'accredited',
-        transactions: { payments: [{ status: 'processed', status_detail: 'accredited' }] },
-      });
+    const stripeFetch = vi.fn(async (input: string | URL | Request) => {
+      expect(String(input)).toBe('https://api.stripe.com/v1/payment_intents/pi_auth_1/capture');
+      return Response.json({ id: 'pi_auth_1', status: 'succeeded', amount_received: 1000 });
     });
-    vi.stubGlobal('fetch', mercadoPagoFetch);
-    const env = {
-      ...makeEnv(database),
-      MERCADO_PAGO_ACCESS_TOKEN: 'test-access-token',
-    };
+    vi.stubGlobal('fetch', stripeFetch);
+    const env = makeEnv(database);
 
     const response = await request('/payments/checkout/ride-card-1', env, {
       method: 'POST',
@@ -467,7 +430,7 @@ describe('Cloudflare Worker routes', () => {
       amount: 12,
       paymentStatus: 'PAID',
     });
-    expect(mercadoPagoFetch).toHaveBeenCalledOnce();
+    expect(stripeFetch).toHaveBeenCalledOnce();
     expect(database.statements.some((sql) =>
       sql.includes('deferredCardFareBalancePostedAt') &&
       sql.startsWith('UPDATE "ServiceRequest"'),
@@ -490,16 +453,14 @@ describe('Cloudflare Worker routes', () => {
         finalAmount: 12.5,
       },
       paymentTransaction: {
-        externalId: 'order-auth-cancelled',
+        id: 'txn_auth_cancelled',
+        externalId: 'pi_auth_cancelled',
         status: 'AUTHORIZED',
       },
     });
-    const mercadoPagoFetch = vi.fn(async () => Response.json({ id: 'order-auth-cancelled', status: 'cancelled' }));
-    vi.stubGlobal('fetch', mercadoPagoFetch);
-    const env = {
-      ...makeEnv(database),
-      MERCADO_PAGO_ACCESS_TOKEN: 'test-access-token',
-    };
+    const stripeFetch = vi.fn(async () => Response.json({ id: 'pi_auth_cancelled', status: 'canceled' }));
+    vi.stubGlobal('fetch', stripeFetch);
+    const env = makeEnv(database);
 
     const response = await request('/services/ride-card-cancelled/status', env, {
       method: 'POST',
@@ -507,7 +468,7 @@ describe('Cloudflare Worker routes', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(mercadoPagoFetch).toHaveBeenCalledOnce();
+    expect(stripeFetch).toHaveBeenCalledOnce();
     expect(database.statements.some((sql) =>
       sql.startsWith('UPDATE "ServiceRequest"') &&
       sql.includes('"paymentStatus" IN (?,?)') &&

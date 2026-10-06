@@ -54,21 +54,7 @@ export const serviceRequestSchema = z.object({
   destAddress: z.string().min(3).max(300),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum(['DIRECT', 'PIX', 'CARD', 'CASH']),
-  cardToken: z.string().min(8).max(500).optional(),
-  paymentMethodId: z.string().min(2).max(80).optional(),
-  paymentMethodType: z.literal('credit_card').optional(),
-  installments: z.literal(1).optional(),
-  identificationNumber: z.string().regex(/^\d{11}$/).optional(),
-}).superRefine((value, context) => {
-  const cardFields = [value.cardToken, value.paymentMethodId, value.paymentMethodType]
-    .filter((item) => item !== undefined);
-  if (value.paymentMethod === 'CARD' && cardFields.length !== 3) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Pré-autorização exige um cartão de crédito válido' });
-  }
-  if (value.paymentMethod !== 'CARD' && (cardFields.length > 0 || value.identificationNumber !== undefined)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Dados de cartão só são aceitos para corridas no crédito' });
-  }
+  paymentMethod: z.enum(['PIX', 'CARD']),
 });
 
 export const rideQuoteSchema = z.object({
@@ -77,7 +63,7 @@ export const rideQuoteSchema = z.object({
   originLng: z.number().min(-180).max(180),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum(['DIRECT', 'PIX', 'CARD', 'CASH']),
+  paymentMethod: z.enum(['PIX', 'CARD']),
 });
 
 export const offerSchema = z.object({
@@ -110,22 +96,10 @@ export const paymentSchema = z.object({
 });
 
 export const paymentMethodChangeSchema = z.object({
-  method: z.enum(['PIX', 'DIRECT']),
+  method: z.literal('PIX'),
 });
 
-export const checkoutSchema = z.object({
-  cardToken: z.string().min(8).max(500).optional(),
-  paymentMethodId: z.string().min(2).max(80).optional(),
-  paymentMethodType: z.literal('credit_card').optional(),
-  installments: z.number().int().min(1).max(12).optional(),
-  identificationNumber: z.string().regex(/^\d{11}$/).optional(),
-}).superRefine((value, context) => {
-  const supplied = [value.cardToken, value.paymentMethodId, value.paymentMethodType]
-    .filter((item) => item !== undefined);
-  if (supplied.length > 0 && supplied.length < 3) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Dados do cartão incompletos' });
-  }
-});
+export const checkoutSchema = z.object({}).strict();
 
 export const savedCardSchema = z.object({
   token: z.string().min(8).max(500),

@@ -61,7 +61,7 @@ describe('request validation', () => {
     expect(parseBody(serviceRequestSchema, { ...base, category: 'bicicleta' }).data).toBeUndefined();
   });
 
-  it('accepts legacy card requests without CPF but validates CPF when supplied', () => {
+  it('accepts Stripe card rides without accepting legacy card data', () => {
     const cardRequest = {
       title: 'Viagem',
       category: 'carro',
@@ -72,19 +72,34 @@ describe('request validation', () => {
       destLat: -7.2,
       destLng: -48.3,
       paymentMethod: 'CARD',
-      cardToken: 'temporary-card-token',
-      paymentMethodId: 'visa',
-      paymentMethodType: 'credit_card',
     };
 
-    expect(parseBody(serviceRequestSchema, cardRequest).error).toBeUndefined();
-    expect(parseBody(serviceRequestSchema, {
+    const result = parseBody(serviceRequestSchema, {
       ...cardRequest,
-      identificationNumber: '12345678909',
-    }).error).toBeUndefined();
-    expect(parseBody(serviceRequestSchema, {
-      ...cardRequest,
-      identificationNumber: 'invalid',
-    }).data).toBeUndefined();
+      cardToken: 'legacy-token',
+      paymentMethodId: 'legacy-method',
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.data).toMatchObject({ paymentMethod: 'CARD' });
+    expect(result.data).not.toHaveProperty('cardToken');
+    expect(result.data).not.toHaveProperty('paymentMethodId');
+  });
+
+  it('rejects legacy direct payments for new rides', () => {
+    const result = parseBody(serviceRequestSchema, {
+      title: 'Viagem',
+      category: 'carro',
+      originAddress: 'Origem',
+      originLat: -7.1,
+      originLng: -48.2,
+      destAddress: 'Destino',
+      destLat: -7.2,
+      destLng: -48.3,
+      paymentMethod: 'DIRECT',
+    });
+
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBeTruthy();
   });
 });
