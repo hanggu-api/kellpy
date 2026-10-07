@@ -24,6 +24,7 @@ import paymentRoutes from './routes/payment';
 import publicTrackingRoutes from './routes/public_tracking';
 import layoutRoutes from './routes/layout';
 import notificationRoutes from './routes/notifications';
+import mercadoPagoMarketplaceRoutes from './routes/mercadoPagoMarketplace';
 
 const app = express();
 
@@ -80,6 +81,7 @@ app.use('/api/v1/pharmacies', pharmacyRoutes);
 app.use('/api/v1/import', importRoutes);
 app.use('/api/v1/places', placesRoutes);
 app.use('/api/v1/payments', paymentRoutes);
+app.use('/api/v1/payments/mercadopago', mercadoPagoMarketplaceRoutes);
 app.use('/api/v1/public', publicTrackingRoutes);
 app.use('/api/v1/layout', layoutRoutes);
 app.use('/api/v1/notifications', notificationRoutes);

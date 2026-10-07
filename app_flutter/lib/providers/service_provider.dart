@@ -619,6 +619,103 @@ class ServiceProvider with ChangeNotifier {
     }
   }
 
+  Future<bool> getMercadoPagoSandboxAvailability() async {
+    final response = await _client.get(
+      Uri.parse(
+        '${ApiConfig.baseUrl}/payments/mercadopago/sandbox/availability',
+      ),
+      headers: _headers,
+    );
+    final decoded = jsonDecode(response.body);
+    if (response.statusCode != 200 || decoded is! Map<String, dynamic>) {
+      throw Exception(
+        decoded is Map<String, dynamic>
+            ? decoded['error'] ??
+                  'Não foi possível verificar o pagamento de teste'
+            : 'Não foi possível verificar o pagamento de teste',
+      );
+    }
+    return decoded['available'] == true;
+  }
+
+  Future<Map<String, dynamic>> getMercadoPagoSandboxRideCards(
+    String serviceId,
+  ) async {
+    final response = await _client.get(
+      Uri.parse(
+        '${ApiConfig.baseUrl}/payments/mercadopago/sandbox/ride/$serviceId/cards',
+      ),
+      headers: _headers,
+    );
+    final decoded = jsonDecode(response.body);
+    final body = decoded is Map<String, dynamic>
+        ? decoded
+        : <String, dynamic>{};
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(
+        body['error'] ?? 'Não foi possível carregar os cartões de teste',
+      );
+    }
+    return body;
+  }
+
+  Future<Map<String, dynamic>> saveMercadoPagoSandboxRideCard(
+    String serviceId, {
+    required String token,
+    required String paymentMethodId,
+    required String idempotencyKey,
+  }) async {
+    final response = await _client.post(
+      Uri.parse(
+        '${ApiConfig.baseUrl}/payments/mercadopago/sandbox/ride/$serviceId/cards',
+      ),
+      headers: {..._headers, 'Idempotency-Key': idempotencyKey},
+      body: jsonEncode({'token': token, 'paymentMethodId': paymentMethodId}),
+    );
+    final decoded = jsonDecode(response.body);
+    final body = decoded is Map<String, dynamic>
+        ? decoded
+        : <String, dynamic>{};
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(
+        body['error'] ?? 'Não foi possível salvar o cartão de teste',
+      );
+    }
+    return body;
+  }
+
+  Future<Map<String, dynamic>> createMercadoPagoSandboxRidePayment(
+    String serviceId, {
+    required String method,
+    required String idempotencyKey,
+    String? cardId,
+    String? cardToken,
+    String? paymentMethodId,
+    String? identificationNumber,
+  }) async {
+    final response = await _client.post(
+      Uri.parse(
+        '${ApiConfig.baseUrl}/payments/mercadopago/sandbox/ride/$serviceId/payment',
+      ),
+      headers: {..._headers, 'Idempotency-Key': idempotencyKey},
+      body: jsonEncode({
+        'method': method,
+        'cardId': ?cardId,
+        'cardToken': ?cardToken,
+        'paymentMethodId': ?paymentMethodId,
+        'identificationNumber': ?identificationNumber,
+      }),
+    );
+    final decoded = jsonDecode(response.body);
+    final body = decoded is Map<String, dynamic>
+        ? decoded
+        : <String, dynamic>{};
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(body['error'] ?? 'Não foi possível pagar a corrida');
+    }
+    return body;
+  }
+
   Future<String> getMercadoPagoPublicKey() async {
     final response = await _client.get(
       Uri.parse('${ApiConfig.baseUrl}/payments/public-config'),

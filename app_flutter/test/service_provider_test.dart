@@ -401,6 +401,81 @@ void main() {
     expect(card['id'], 'card-1');
   });
 
+  test('consulta disponibilidade do Mercado Pago sandbox', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((req) async {
+        expect(req.method, 'GET');
+        expect(
+          req.url.path,
+          endsWith('/payments/mercadopago/sandbox/availability'),
+        );
+        return http.Response(jsonEncode({'available': true}), 200);
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    expect(await provider.getMercadoPagoSandboxAvailability(), isTrue);
+  });
+
+  test('salva cartão Mercado Pago na carteira do motorista da corrida', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((req) async {
+        expect(req.method, 'POST');
+        expect(
+          req.url.path,
+          endsWith('/payments/mercadopago/sandbox/ride/ride-1/cards'),
+        );
+        expect(req.headers['idempotency-key'], 'save:ride-1:attempt-1');
+        expect(jsonDecode(req.body), {
+          'token': 'temporary-card-token',
+          'paymentMethodId': 'visa',
+        });
+        return http.Response(jsonEncode({'card': {'id': 'seller-card-1'}}), 201);
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final result = await provider.saveMercadoPagoSandboxRideCard(
+      'ride-1',
+      token: 'temporary-card-token',
+      paymentMethodId: 'visa',
+      idempotencyKey: 'save:ride-1:attempt-1',
+    );
+
+    expect(result['card']['id'], 'seller-card-1');
+  });
+
+  test('cria pagamento Pix Mercado Pago para corrida concluída', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((req) async {
+        expect(req.method, 'POST');
+        expect(
+          req.url.path,
+          endsWith('/payments/mercadopago/sandbox/ride/ride-1/payment'),
+        );
+        expect(req.headers['idempotency-key'], 'ride:ride-1:mp:pix');
+        expect(jsonDecode(req.body), {'method': 'pix'});
+        return http.Response(
+          jsonEncode({'paymentStatus': 'PENDING', 'pix': {'qr_code': 'copy-me'}}),
+          201,
+        );
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final result = await provider.createMercadoPagoSandboxRidePayment(
+      'ride-1',
+      method: 'pix',
+      idempotencyKey: 'ride:ride-1:mp:pix',
+    );
+
+    expect(result['paymentStatus'], 'PENDING');
+    expect(result['pix']['qr_code'], 'copy-me');
+  });
+
   test(
     'compartilha uma única requisição entre refreshes concorrentes',
     () async {

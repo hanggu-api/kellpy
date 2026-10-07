@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../widgets/osm_map.dart';
@@ -15,6 +17,8 @@ import '../../services/maps_service.dart';
 import 'ride_rating.dart';
 import '../../constants/api_config.dart';
 import '../../widgets/pix_payment_dialog.dart';
+import '../../widgets/mercado_pago_card_fields.dart';
+import '../../widgets/mercado_pago_card_fields_html.dart';
 import '../../widgets/notifying_driver_card.dart';
 import '../../utils/address_format.dart';
 
@@ -159,7 +163,210 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     _paymentPromptShown = true;
     if (request.paymentMethod == 'PIX') return _startPixPayment(request);
     if (request.paymentMethod == 'CARD') return _startCardPayment(request);
+    if (request.paymentMethod == 'MERCADOPAGO_SANDBOX') {
+      return _startMercadoPagoSandboxPayment(request);
+    }
     return true;
+  }
+
+  Future<bool> _startMercadoPagoSandboxPayment(ServiceRequest request) async {
+    try {
+      final services = context.read<ServiceProvider>();
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final cardContext = await services.getMercadoPagoSandboxRideCards(
+          request.id,
+        );
+        if (!mounted) return false;
+        final rawCards = cardContext['cards'];
+        final cards = rawCards is List
+            ? rawCards
+                  .whereType<Map>()
+                  .map((card) => Map<String, dynamic>.from(card))
+                  .toList(growable: false)
+            : <Map<String, dynamic>>[];
+        final publicKey = cardContext['publicKey'];
+        if (publicKey is! String || publicKey.isEmpty) {
+          throw Exception(
+            'O Mercado Pago não retornou a chave segura do motorista',
+          );
+        }
+        final bridgeId = DateTime.now().microsecondsSinceEpoch.toString();
+        final tokenResult = await showDialog<Map<String, dynamic>>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) {
+            return AlertDialog(
+              title: const Text('Pagamento seguro · sandbox'),
+              content: SizedBox(
+                width: 420,
+                height: 540,
+                child: MercadoPagoCardFields(
+                  key: ValueKey(bridgeId),
+                  html: mercadoPagoSandboxCardFieldsHtml(
+                    publicKey: publicKey,
+                    cards: cards,
+                    bridgeId: kIsWeb ? bridgeId : null,
+                    parentOrigin: kIsWeb ? Uri.base.origin : null,
+                  ),
+                  onMessage: (rawMessage) async {
+                    final decoded = jsonDecode(rawMessage);
+                    if (decoded is! Map<String, dynamic>) return;
+                    final type = decoded['type'];
+                    try {
+                      if (type == 'save_card') {
+                        final token = decoded['token'];
+                        final paymentMethodId = decoded['paymentMethodId'];
+                        if (token is! String || paymentMethodId is! String) {
+                          throw Exception(
+                            'O Mercado Pago não retornou o token do cartão',
+                          );
+                        }
+                        await services.saveMercadoPagoSandboxRideCard(
+                          request.id,
+                          token: token,
+                          paymentMethodId: paymentMethodId,
+                          idempotencyKey: 'save:${request.id}:$bridgeId',
+                        );
+                        if (dialogContext.mounted) {
+                          Navigator.of(dialogContext).pop({'saved': true});
+                        }
+                      } else if (type == 'payment_token') {
+                        if (dialogContext.mounted) {
+                          Navigator.of(dialogContext).pop(decoded);
+                        }
+                      }
+                    } catch (error) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              error.toString().replaceFirst('Exception: ', ''),
+                            ),
+                          ),
+                        );
+                      }
+                    }
+                  },
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Cancelar'),
+                ),
+              ],
+            );
+          },
+        );
+        if (!mounted || tokenResult == null) return false;
+        if (tokenResult['saved'] == true) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Cartão salvo para este motorista. Informe o CVV para concluir o pagamento.',
+              ),
+            ),
+          );
+          continue;
+        }
+        final token = tokenResult['token'];
+        final cardId = tokenResult['cardId'];
+        final paymentMethodId = tokenResult['paymentMethodId'];
+        final identificationNumber = tokenResult['identificationNumber'];
+        if (token is! String ||
+            cardId is! String ||
+            paymentMethodId is! String ||
+            identificationNumber is! String) {
+          throw Exception('Não foi possível preparar o pagamento do cartão');
+        }
+        final payment = await services.createMercadoPagoSandboxRidePayment(
+          request.id,
+          method: 'card',
+          idempotencyKey: 'ride:${request.id}:mercadopago:card:$bridgeId',
+          cardId: cardId,
+          cardToken: token,
+          paymentMethodId: paymentMethodId,
+          identificationNumber: identificationNumber,
+        );
+        await _refreshRide();
+        if (payment['paymentStatus'] != 'PAID' && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'O Mercado Pago está confirmando o cartão. O status será atualizado automaticamente.',
+              ),
+            ),
+          );
+        }
+        return payment['paymentStatus'] == 'PAID';
+      }
+      throw Exception(
+        'Não foi possível concluir o pagamento. Tente novamente.',
+      );
+    } catch (error) {
+      if (!mounted) return false;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+          action: SnackBarAction(
+            label: 'Tentar novamente',
+            onPressed: () {
+              _paymentPromptShown = false;
+              unawaited(_startMercadoPagoSandboxPayment(request));
+            },
+          ),
+        ),
+      );
+      return false;
+    }
+  }
+
+  Future<bool> _startMercadoPagoSandboxPixPayment(
+    ServiceRequest request,
+  ) async {
+    try {
+      final payment = await context
+          .read<ServiceProvider>()
+          .createMercadoPagoSandboxRidePayment(
+            request.id,
+            method: 'pix',
+            idempotencyKey:
+                'ride:${request.id}:mercadopago:pix:${DateTime.now().microsecondsSinceEpoch}',
+          );
+      if (!mounted) return false;
+      final pix = payment['pix'] as Map<String, dynamic>?;
+      final qrCode = pix?['qr_code'] as String?;
+      if (qrCode == null || qrCode.isEmpty) {
+        throw Exception('O Mercado Pago não retornou o QR Code Pix');
+      }
+      await showDialog<void>(
+        context: context,
+        builder: (_) => PixPaymentDialog(
+          qrCodeBase64: pix?['qr_code_base64'] as String?,
+          qrCodeText: qrCode,
+          amount:
+              (payment['amount'] as num?)?.toDouble() ?? request.finalAmount,
+          onPaymentConfirmed: () => _refreshRide(),
+        ),
+      );
+      await _refreshRide();
+      return true;
+    } catch (error) {
+      if (!mounted) return false;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+          action: SnackBarAction(
+            label: 'Tentar novamente',
+            onPressed: () {
+              _paymentPromptShown = false;
+              unawaited(_startMercadoPagoSandboxPixPayment(request));
+            },
+          ),
+        ),
+      );
+      return false;
+    }
   }
 
   Future<bool> _startPixPayment(ServiceRequest request) async {
@@ -914,6 +1121,35 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                       const Text(
                         'O pagamento com cartão será aberto após a tokenização segura do cartão.',
                         style: TextStyle(color: BrandColors.muted),
+                      ),
+                    ],
+                    if (request.paymentStatus != 'PAID' &&
+                        request.paymentMethod == 'MERCADOPAGO_SANDBOX') ...[
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        onPressed: () =>
+                            _startMercadoPagoSandboxPayment(request),
+                        icon: const Icon(Icons.credit_card_rounded),
+                        label: Text(
+                          request.paymentStatus == 'FAILED'
+                              ? 'Tentar pagar com cartão de teste'
+                              : 'Pagar com cartão Mercado Pago (sandbox)',
+                        ),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(52),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            _startMercadoPagoSandboxPixPayment(request),
+                        icon: const Icon(Icons.pix_rounded),
+                        label: const Text(
+                          'Pagar com Pix Mercado Pago (sandbox)',
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(52),
+                        ),
                       ),
                     ],
                   ],

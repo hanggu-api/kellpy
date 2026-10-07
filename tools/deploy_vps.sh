@@ -2,8 +2,8 @@
 # Deploy do backend VeloDireto para a VPS via git pull + docker compose.
 # Uso: bash tools/deploy_vps.sh [host] [usuario]
 # Ex:  bash tools/deploy_vps.sh 104.251.211.12 root
-# Seguro: faz backup do .env da VPS, usa --ff-only (nunca sobrescreve),
-# roda migrations e valida healthcheck no final.
+# Seguro: faz backup do .env e do PostgreSQL antes das migrations, usa
+# --ff-only (nunca sobrescreve), e valida healthcheck no final.
 set -euo pipefail
 
 HOST="${1:-104.251.211.12}"
@@ -26,6 +26,14 @@ if ssh -o ConnectTimeout=15 "${USER_SSH}@${HOST}" "test -d '${DIR}/.git'"; then
     git fetch origin
     git pull --ff-only origin master
     ${COMPOSE} build
+    mkdir -p backups
+    chmod 700 backups
+    backup_file=\"backups/flowai-prod-\$(date +%Y%m%d-%H%M%S).sql.gz\"
+    ${COMPOSE} exec -T db sh -c 'pg_dump -U "\$POSTGRES_USER" -d "\$POSTGRES_DB"' | gzip >\"\$backup_file\"
+    chmod 600 \"\$backup_file\"
+    test -s \"\$backup_file\"
+    gzip -t \"\$backup_file\"
+    echo \"Backup do banco de produção validado: \$backup_file\"
     ${COMPOSE} run --rm api npx prisma migrate deploy --schema=backend/prisma/schema.prisma
     ${COMPOSE} up -d
     sleep 5
@@ -61,6 +69,14 @@ else
     set -euo pipefail
     cd ${DIR}
     ${COMPOSE} build
+    mkdir -p backups
+    chmod 700 backups
+    backup_file=\"backups/flowai-prod-\$(date +%Y%m%d-%H%M%S).sql.gz\"
+    ${COMPOSE} exec -T db sh -c 'pg_dump -U "\$POSTGRES_USER" -d "\$POSTGRES_DB"' | gzip >\"\$backup_file\"
+    chmod 600 \"\$backup_file\"
+    test -s \"\$backup_file\"
+    gzip -t \"\$backup_file\"
+    echo \"Backup do banco de produção validado: \$backup_file\"
     ${COMPOSE} run --rm api npx prisma migrate deploy --schema=backend/prisma/schema.prisma
     ${COMPOSE} up -d
     sleep 5

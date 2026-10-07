@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/provider_api.dart';
 import '../../models/home_layout.dart';
@@ -14,7 +15,8 @@ class ProviderProfileScreen extends StatefulWidget {
   State<ProviderProfileScreen> createState() => _ProviderProfileScreenState();
 }
 
-class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
+class _ProviderProfileScreenState extends State<ProviderProfileScreen>
+    with WidgetsBindingObserver {
   final _form = GlobalKey<FormState>();
   final _bio = TextEditingController();
   final _radius = TextEditingController();
@@ -24,14 +26,152 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
   late final ProviderApi _api;
   String? _vehicle, _error;
   String _serverTitle = 'Perfil e veículo';
+  Map<String, dynamic> _mercadoPagoStatus = const {};
+  String? _mercadoPagoError;
   bool _loading = true, _saving = false;
+  bool _mercadoPagoLoading = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final auth = context.read<AuthProvider>();
     _api = widget.api ?? ProviderApi(token: () => auth.token);
     _load();
+    _loadMercadoPagoStatus();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _loadMercadoPagoStatus();
+  }
+
+  Future<void> _loadMercadoPagoStatus() async {
+    try {
+      final status = await _api.request('GET', '/payments/mercadopago/status');
+      if (mounted && status is Map<String, dynamic>) {
+        setState(() {
+          _mercadoPagoStatus = status;
+          _mercadoPagoError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _mercadoPagoError = error.toString().replaceFirst(
+            'Exception: ',
+            '',
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _connectMercadoPago() async {
+    if (_mercadoPagoLoading) return;
+    setState(() {
+      _mercadoPagoLoading = true;
+      _mercadoPagoError = null;
+    });
+    try {
+      final response = await _api.request(
+        'POST',
+        '/payments/mercadopago/connect',
+      );
+      final authorizationUrl = response is Map
+          ? response['authorizationUrl'] as String?
+          : null;
+      final uri = authorizationUrl == null
+          ? null
+          : Uri.tryParse(authorizationUrl);
+      if (uri == null ||
+          uri.scheme != 'https' ||
+          uri.host != 'auth.mercadopago.com.br') {
+        throw Exception('O servidor não retornou um endereço OAuth válido.');
+      }
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        throw Exception(
+          'Não foi possível abrir a autorização do Mercado Pago.',
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _mercadoPagoError = error.toString().replaceFirst(
+            'Exception: ',
+            '',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _mercadoPagoLoading = false);
+    }
+  }
+
+  Future<void> _disconnectMercadoPago() async {
+    if (_mercadoPagoLoading) return;
+    final shouldDisconnect = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Desconectar conta Mercado Pago?'),
+        content: const Text(
+          'O FlowAI removerá o vínculo salvo com este vendedor de teste. '
+          'Você poderá conectar outra conta depois. O cadastro da conta e '
+          'o histórico de pagamentos não serão apagados.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(
+              'Desconectar',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (shouldDisconnect != true || !mounted) return;
+
+    setState(() {
+      _mercadoPagoLoading = true;
+      _mercadoPagoError = null;
+    });
+    try {
+      final response = await _api.request(
+        'POST',
+        '/payments/mercadopago/disconnect',
+      );
+      if (response is! Map || response['connected'] != false) {
+        throw Exception('O servidor não confirmou a desconexão da conta.');
+      }
+      if (mounted) {
+        setState(() {
+          _mercadoPagoStatus = {..._mercadoPagoStatus, 'connected': false};
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Conta desconectada. Agora conecte o vendedor de teste desejado.',
+            ),
+          ),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _mercadoPagoError = error.toString().replaceFirst(
+            'Exception: ',
+            '',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _mercadoPagoLoading = false);
+    }
   }
 
   /// Montadores dos blocos genéricos. Os valores (controladores, validação) são
@@ -182,6 +322,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     for (final controller in [_bio, _radius, _model, _color, _plate]) {
       controller.dispose();
     }
@@ -237,10 +378,99 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
                     ),
                   ),
                 ),
+                _mercadoPagoConnectCard(),
                 const SizedBox(height: 12),
                 const AccountDeletionButton(),
               ],
             ),
+    );
+  }
+
+  Widget _mercadoPagoConnectCard() {
+    final configured = _mercadoPagoStatus['configured'] == true;
+    final connected = _mercadoPagoStatus['connected'] == true;
+    final sandbox = _mercadoPagoStatus['sandboxMode'] == true;
+    final webhookConfigured = _mercadoPagoStatus['webhookConfigured'] == true;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Mercado Pago (sandbox)',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                !configured || !sandbox
+                    ? 'A conexão de teste ainda não está configurada no servidor.'
+                    : connected
+                    ? 'Conta vendedora de teste conectada para receber pagamentos de corridas.'
+                    : 'Conecte uma conta vendedora de teste para habilitar pagamentos de corridas.',
+              ),
+              if (configured && sandbox && !webhookConfigured) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Configure o webhook de pagamentos no servidor antes de testar uma corrida.',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+              if (_mercadoPagoError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _mercadoPagoError!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed:
+                        _mercadoPagoLoading ||
+                            !configured ||
+                            !sandbox ||
+                            connected
+                        ? null
+                        : _connectMercadoPago,
+                    icon: _mercadoPagoLoading
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.link_rounded),
+                    label: Text(
+                      connected
+                          ? 'Conta conectada'
+                          : 'Conectar vendedor de teste',
+                    ),
+                  ),
+                  if (connected)
+                    OutlinedButton.icon(
+                      onPressed: _mercadoPagoLoading
+                          ? null
+                          : _disconnectMercadoPago,
+                      icon: const Icon(Icons.link_off_rounded),
+                      label: const Text('Desconectar conta'),
+                    ),
+                  IconButton(
+                    tooltip: 'Atualizar status Mercado Pago',
+                    onPressed: _mercadoPagoLoading
+                        ? null
+                        : _loadMercadoPagoStatus,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

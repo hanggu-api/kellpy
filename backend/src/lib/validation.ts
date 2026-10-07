@@ -54,7 +54,13 @@ export const serviceRequestSchema = z.object({
   destAddress: z.string().min(3).max(300),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum(['DIRECT', 'PIX', 'CARD', 'CASH']),
+  paymentMethod: z.enum([
+    'DIRECT',
+    'PIX',
+    'CARD',
+    'CASH',
+    'MERCADOPAGO_SANDBOX',
+  ]),
   cardToken: z.string().min(8).max(500).optional(),
   paymentMethodId: z.string().min(2).max(80).optional(),
   paymentMethodType: z.literal('credit_card').optional(),
@@ -77,7 +83,13 @@ export const rideQuoteSchema = z.object({
   originLng: z.number().min(-180).max(180),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum(['DIRECT', 'PIX', 'CARD', 'CASH']),
+  paymentMethod: z.enum([
+    'DIRECT',
+    'PIX',
+    'CARD',
+    'CASH',
+    'MERCADOPAGO_SANDBOX',
+  ]),
 });
 
 export const offerSchema = z.object({

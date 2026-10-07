@@ -8,6 +8,18 @@ const jwtSecret = process.env.JWT_SECRET?.trim();
 const mercadoPagoAccessToken = process.env.MERCADO_PAGO_ACCESS_TOKEN?.trim();
 const mercadoPagoPublicKey = process.env.MERCADO_PAGO_PUBLIC_KEY?.trim();
 const mercadoPagoWebhookSecret = process.env.MERCADO_PAGO_WEBHOOK_SECRET?.trim();
+const rawMarketplaceFeeCents =
+  process.env.MERCADOPAGO_MARKETPLACE_FEE_CENTS ?? '50';
+const mercadoPagoMarketplaceFeeCents = Number(rawMarketplaceFeeCents);
+
+if (
+  !Number.isSafeInteger(mercadoPagoMarketplaceFeeCents) ||
+  mercadoPagoMarketplaceFeeCents < 0
+) {
+  throw new Error(
+    'MERCADOPAGO_MARKETPLACE_FEE_CENTS deve ser um inteiro não negativo',
+  );
+}
 
 if (isProduction) {
   if (!jwtSecret || jwtSecret.length < 32) {
@@ -39,4 +51,15 @@ export const config = {
   mercadoPagoPublicKey,
   mercadoPagoWebhookUrl: process.env.MERCADO_PAGO_WEBHOOK_URL?.trim(),
   mercadoPagoWebhookSecret,
+  mercadoPagoClientId: process.env.MERCADOPAGO_CLIENT_ID?.trim(),
+  mercadoPagoClientSecret: process.env.MERCADOPAGO_CLIENT_SECRET?.trim(),
+  mercadoPagoRedirectUri: process.env.MERCADOPAGO_REDIRECT_URI?.trim(),
+  mercadoPagoEncryptionKey: process.env.MERCADOPAGO_ENCRYPTION_KEY?.trim(),
+  mercadoPagoSandboxMode:
+    process.env.MERCADOPAGO_ENVIRONMENT?.trim().toLowerCase() === 'sandbox',
+  mercadoPagoMarketplaceFeeCents,
+  mercadoPagoMarketplaceWebhookSecret:
+    process.env.MERCADOPAGO_WEBHOOK_SECRET?.trim(),
+  mercadoPagoMarketplaceWebhookUrl:
+    process.env.MERCADOPAGO_WEBHOOK_URL?.trim(),
 };

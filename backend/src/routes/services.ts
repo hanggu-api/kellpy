@@ -29,6 +29,7 @@ import { cancellationFee, driverCompensation } from '../lib/cancellationPolicy';
 import { writeAuditLog } from '../lib/audit';
 import { sendPushToUser } from '../lib/fcm';
 import { createRideNotification } from '../lib/notifications';
+import { decryptMercadoPagoSecret } from '../lib/mercadoPagoCredentials';
 import { MercadoPagoRequestError, mercadoPagoRequest } from '../lib/mercadoPago';
 import {
   createOrderPayload,
@@ -53,7 +54,7 @@ const ROUTE_SAMPLE_GAP_MS = 60_000;
 function ridePaymentMultiplier(paymentMethod: string): number {
   if (paymentMethod === 'DIRECT') return 0.975;
   if (paymentMethod === 'PIX') return 1.025;
-  if (paymentMethod === 'CARD') return 1.05;
+  if (paymentMethod === 'CARD' || paymentMethod === 'MERCADOPAGO_SANDBOX') return 1.05;
   return 1;
 }
 
@@ -638,7 +639,23 @@ function serializeRequest(s: any, includeSensitive = false, offerProviderId?: st
 }
 
 async function dispatch(req: any): Promise<string[]> {
-  const nearby = await findNearbyProviders(req.originLat, req.originLng, 50, req.category);
+  let nearby = await findNearbyProviders(req.originLat, req.originLng, 50, req.category);
+  if (req.paymentMethod === 'MERCADOPAGO_SANDBOX') {
+    const connectedSellers = await prisma.provider.findMany({
+      where: {
+        userId: { in: nearby.map((provider) => provider.userId) },
+        mercadoPagoAccountId: { not: null },
+        mercadoPagoCredentialsEncrypted: { not: null },
+      },
+      select: { userId: true },
+    });
+    const connectedSellerIds = new Set(
+      connectedSellers.map((provider) => provider.userId),
+    );
+    nearby = nearby.filter((provider) =>
+      connectedSellerIds.has(provider.userId),
+    );
+  }
   logger.info('Dispatch candidates resolved', {
     category: req.category,
     candidateCount: nearby.length,
@@ -982,12 +999,36 @@ router.post('/quote', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     res.status(400).json({ error: parsed.error ?? 'Dados inválidos' });
     return;
   }
+  if (
+    parsed.data.paymentMethod === 'MERCADOPAGO_SANDBOX' &&
+    (!config.mercadoPagoSandboxMode ||
+      !config.mercadoPagoClientId ||
+      !config.mercadoPagoClientSecret ||
+      !config.mercadoPagoEncryptionKey ||
+      !config.mercadoPagoMarketplaceWebhookSecret ||
+      !config.mercadoPagoMarketplaceWebhookUrl)
+  ) {
+    res.status(503).json({
+      error: 'O pagamento Mercado Pago de teste não está habilitado',
+    });
+    return;
+  }
   const client = await prisma.user.findUnique({
     where: { id: req.auth!.userId },
     select: { pendingCancellationFee: true, pendingCardFareBalance: true },
   });
   const pendingCancellationFee = dec(client?.pendingCancellationFee) ?? 0;
   const pendingCardFareBalance = dec(client?.pendingCardFareBalance) ?? 0;
+  if (
+    parsed.data.paymentMethod === 'MERCADOPAGO_SANDBOX' &&
+    (pendingCancellationFee > 0 || pendingCardFareBalance > 0)
+  ) {
+    res.status(409).json({
+      error:
+        'Quite os saldos pendentes por outra forma de pagamento antes de usar o teste Mercado Pago.',
+    });
+    return;
+  }
   if (pendingCancellationFee > 0 && ['CASH', 'DIRECT'].includes(parsed.data.paymentMethod)) {
     res.status(409).json({
       error: `Existe uma dívida de R$ ${pendingCancellationFee.toFixed(2)}. Para solicitar outra viagem, pague pela plataforma usando Pix ou cartão.`,
@@ -1013,6 +1054,20 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   const parsed = parseBody(serviceRequestSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
   const { data } = parsed;
+  if (
+    data.paymentMethod === 'MERCADOPAGO_SANDBOX' &&
+    (!config.mercadoPagoSandboxMode ||
+      !config.mercadoPagoClientId ||
+      !config.mercadoPagoClientSecret ||
+      !config.mercadoPagoEncryptionKey ||
+      !config.mercadoPagoMarketplaceWebhookSecret ||
+      !config.mercadoPagoMarketplaceWebhookUrl)
+  ) {
+    res.status(503).json({
+      error: 'O pagamento Mercado Pago de teste não está habilitado',
+    });
+    return;
+  }
   const idempotencyKey = req.header('Idempotency-Key')?.trim() || null;
   if (idempotencyKey && (idempotencyKey.length < 8 || idempotencyKey.length > 100)) {
     res.status(400).json({ error: 'Idempotency-Key inválida' });
@@ -1117,6 +1172,16 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   });
   const pendingCancellationFee = dec(client?.pendingCancellationFee) ?? 0;
   const pendingCardFareBalance = dec(client?.pendingCardFareBalance) ?? 0;
+  if (
+    data.paymentMethod === 'MERCADOPAGO_SANDBOX' &&
+    (pendingCancellationFee > 0 || pendingCardFareBalance > 0)
+  ) {
+    res.status(409).json({
+      error:
+        'Quite os saldos pendentes por outra forma de pagamento antes de usar o teste Mercado Pago.',
+    });
+    return;
+  }
   if (pendingCancellationFee > 0 && ['CASH', 'DIRECT'].includes(data.paymentMethod)) {
     res.status(409).json({
       error: `Existe uma dívida de R$ ${pendingCancellationFee.toFixed(2)}. Para solicitar outra viagem, pague pela plataforma usando Pix ou cartão.`,
@@ -1723,6 +1788,31 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
     include: { locations: true },
   });
   if (!provider) { res.status(404).json({ error: 'Perfil de prestador não encontrado' }); return; }
+  if (offer.serviceRequest.paymentMethod === 'MERCADOPAGO_SANDBOX') {
+    if (
+      !config.mercadoPagoSandboxMode ||
+      !provider.mercadoPagoAccountId ||
+      !provider.mercadoPagoCredentialsEncrypted
+    ) {
+      res.status(409).json({
+        code: 'MERCADOPAGO_TEST_SELLER_REQUIRED',
+        error:
+          'Conecte uma conta vendedora Mercado Pago de teste antes de aceitar esta corrida.',
+      });
+      return;
+    }
+    const credentials = decryptMercadoPagoSecret<{ expiresAt: string }>(
+      provider.mercadoPagoCredentialsEncrypted,
+    );
+    if (new Date(credentials.expiresAt).getTime() <= Date.now()) {
+      res.status(409).json({
+        code: 'MERCADOPAGO_TEST_SELLER_EXPIRED',
+        error:
+          'A autorização Mercado Pago de teste expirou. Reconecte a conta para aceitar esta corrida.',
+      });
+      return;
+    }
+  }
 
   const accepted = await prisma.$transaction(async (tx) => {
     const activeRide = await tx.serviceRequest.count({

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'dart:developer';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
@@ -155,6 +156,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   String _paymentMethod = 'PIX';
 
   bool _checkingCardSetup = false;
+  bool _mercadoPagoSandboxAvailable = false;
   final _originLatCtrl = TextEditingController();
   final _originLngCtrl = TextEditingController();
   final _destLatCtrl = TextEditingController();
@@ -246,6 +248,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _useCurrentLocation();
       _loadLayout();
+      _loadMercadoPagoSandboxAvailability();
       _startCompassTracking();
       context
           .read<ServiceProvider>()
@@ -283,7 +286,27 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             ? configuredDefault as String
             : methods.first.key;
       }
+      _syncPaymentMethodSelection();
     });
+  }
+
+  Future<void> _loadMercadoPagoSandboxAvailability() async {
+    try {
+      final available = await context
+          .read<ServiceProvider>()
+          .getMercadoPagoSandboxAvailability();
+      if (!mounted) return;
+      setState(() {
+        _mercadoPagoSandboxAvailable = available;
+        _syncPaymentMethodSelection();
+      });
+    } catch (error) {
+      log(
+        'Mercado Pago sandbox availability check failed',
+        name: 'ClientHome',
+        error: error,
+      );
+    }
   }
 
   LayoutBlock? _blockOfType(String type) {
@@ -301,8 +324,41 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
 
   List<RideOption> _paymentMethods() {
     final block = _blockOfType('payment_selector');
-    if (block == null) return const [];
-    return RideOption.listFrom(block.props, 'methods');
+    final methods = block == null
+        ? const <RideOption>[
+            RideOption(
+              key: 'PIX',
+              label: 'Pix',
+              icon: 'pix',
+              color: Color(0xFF1565C0),
+            ),
+            RideOption(
+              key: 'CARD',
+              label: 'Cartão',
+              icon: 'credit_card',
+              color: Color(0xFF1565C0),
+            ),
+          ]
+        : RideOption.listFrom(block.props, 'methods');
+    if (!_mercadoPagoSandboxAvailable ||
+        methods.any((method) => method.key == 'MERCADOPAGO_SANDBOX')) {
+      return methods;
+    }
+    return [
+      ...methods,
+      const RideOption(
+        key: 'MERCADOPAGO_SANDBOX',
+        label: 'Mercado Pago (sandbox)',
+        icon: 'credit_card',
+        color: Color(0xFF1565C0),
+      ),
+    ];
+  }
+
+  void _syncPaymentMethodSelection() {
+    final methods = _paymentMethods();
+    if (methods.any((method) => method.key == _paymentMethod)) return;
+    if (methods.isNotEmpty) _paymentMethod = methods.first.key;
   }
 
   Map<String, BlockBuilder> get _homeBlockBuilders => {
@@ -2311,12 +2367,14 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
               'DIRECT': .975,
               'PIX': 1.025,
               'CARD': 1.05,
+              'MERCADOPAGO_SANDBOX': 1.05,
               'CASH': 1.0,
             };
             const labels = {
               'DIRECT': 'Direto',
               'PIX': 'Pix',
               'CARD': 'Cartão',
+              'MERCADOPAGO_SANDBOX': 'Mercado Pago (teste)',
               'CASH': 'Dinheiro',
             };
             final methodsBlock = _blockOfType('payment_selector');
@@ -3248,7 +3306,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         cardToken: cardAuthorization?['cardToken'] as String?,
         paymentMethodId: cardAuthorization?['paymentMethodId'] as String?,
         paymentMethodType: cardAuthorization?['paymentMethodType'] as String?,
-        identificationNumber: cardAuthorization?['identificationNumber'] as String?,
+        identificationNumber:
+            cardAuthorization?['identificationNumber'] as String?,
         idempotencyKey: _requestIdempotencyKey,
       );
       _requestIdempotencyKey = null;
