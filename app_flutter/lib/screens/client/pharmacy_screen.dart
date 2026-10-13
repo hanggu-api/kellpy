@@ -178,8 +178,10 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
                 ),
               ),
               const SizedBox(height: 8),
-              for (final offer in _offers)
-                _pharmacyCard(offer.pharmacy, trailing: offer.priceLabel),
+              _pharmacyGrid([
+                for (final offer in _offers)
+                  _pharmacyCard(offer.pharmacy, trailing: offer.priceLabel),
+              ]),
             ],
             if (!_loading && _selected == null) ...[
               const Text(
@@ -191,7 +193,7 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
                 ),
               ),
               const SizedBox(height: 8),
-              for (final p in _nearby) _pharmacyCard(p),
+              _pharmacyGrid([for (final p in _nearby) _pharmacyCard(p)]),
             ],
           ],
         ),
@@ -254,88 +256,160 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
     );
   }
 
-  Widget _pharmacyCard(Pharmacy p, {String? trailing}) => Card(
-    margin: const EdgeInsets.only(bottom: 10),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (p.imageUrl != null && p.imageUrl!.isNotEmpty)
-          ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-            child: Image.network(
-              p.imageUrl!,
-              height: 140,
-              width: double.infinity,
-              fit: BoxFit.cover,
-              semanticLabel: 'Foto de ${p.name}',
-              errorBuilder: (_, _, _) => const SizedBox.shrink(),
-            ),
-          ),
-        ListTile(
-          leading: ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: _pharmacyLogo(p),
-          ),
-          title: Text(
-            p.name,
-            style: const TextStyle(fontWeight: FontWeight.w800),
-          ),
-          subtitle: Text(
-            '${p.address}${p.neighborhood != null ? ' — ${p.neighborhood}' : ''}\n'
-            '${p.distanceLabel}${trailing != null ? '  •  $trailing' : ''}'
-            '${p.phone != null ? '\n📞 ${p.phone}' : ''}',
-          ),
-          isThreeLine: true,
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+  /// Grade com 2 colunas: cada linha da tela contém 2 cards lado a lado.
+  Widget _pharmacyGrid(List<Widget> cards) => LayoutBuilder(
+        builder: (context, constraints) {
+          const gap = 10.0;
+          final width = (constraints.maxWidth - gap) / 2;
+          return Wrap(
+            spacing: gap,
+            runSpacing: gap,
             children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              for (final card in cards) SizedBox(width: width, child: card),
+            ],
+          );
+        },
+      );
+
+  /// Card compacto (meia largura): foto/logo, nome, endereço,
+  /// distância + preço e as ações (carro, moto, WhatsApp).
+  Widget _pharmacyCard(Pharmacy p, {String? trailing}) => Card(
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (p.imageUrl != null && p.imageUrl!.isNotEmpty)
+              Image.network(
+                p.imageUrl!,
+                height: 92,
+                width: double.infinity,
+                fit: BoxFit.cover,
+                semanticLabel: 'Foto de ${p.name}',
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              )
+            else if (p.logoUrl != null && p.logoUrl!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+                child: Center(child: _pharmacyLogo(p)),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: () =>
-                        context.pop((pharmacy: p, category: 'carro')),
-                    icon: const Icon(Icons.directions_car_rounded),
-                    label: const Text('Ir de carro'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () =>
-                        context.pop((pharmacy: p, category: 'moto')),
-                    icon: const Icon(Icons.two_wheeler_rounded),
-                    label: const Text('Ir de moto'),
-                  ),
-                  IconButton(
-                    tooltip: _whatsappPhone(p) == null
-                        ? 'WhatsApp: contato não cadastrado'
-                        : 'Pedir pelo WhatsApp',
-                    onPressed: _whatsappPhone(p) == null
-                        ? null
-                        : () => _orderOnWhatsApp(p),
-                    style: IconButton.styleFrom(
-                      foregroundColor: BrandColors.ink,
-                      disabledForegroundColor: BrandColors.muted,
-                      minimumSize: const Size(48, 48),
+                  Text(
+                    p.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                      color: BrandColors.ink,
                     ),
-                    icon: const FaIcon(FontAwesomeIcons.whatsapp, size: 26),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${p.address}${p.neighborhood != null ? ' — ${p.neighborhood}' : ''}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: BrandColors.muted,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      if (p.distanceLabel.isNotEmpty)
+                        Text(
+                          p.distanceLabel,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: BrandColors.muted,
+                          ),
+                        ),
+                      if (trailing != null) ...[
+                        const Spacer(),
+                        Flexible(
+                          child: Text(
+                            trailing,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.end,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w900,
+                              color: BrandColors.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      _cardAction(
+                        icon: const Icon(
+                          Icons.directions_car_rounded,
+                          size: 15,
+                        ),
+                        label: 'Carro',
+                        onTap: () =>
+                            context.pop((pharmacy: p, category: 'carro')),
+                      ),
+                      _cardAction(
+                        icon: const Icon(
+                          Icons.two_wheeler_rounded,
+                          size: 15,
+                        ),
+                        label: 'Moto',
+                        onTap: () =>
+                            context.pop((pharmacy: p, category: 'moto')),
+                      ),
+                      _cardAction(
+                        icon: const FaIcon(
+                          FontAwesomeIcons.whatsapp,
+                          size: 14,
+                        ),
+                        label: _whatsappPhone(p) == null
+                            ? 'Sem WhatsApp'
+                            : 'WhatsApp',
+                        onTap: () => _orderOnWhatsApp(p),
+                        enabled: _whatsappPhone(p) != null,
+                      ),
+                    ],
                   ),
                 ],
               ),
-              if (_whatsappPhone(p) == null)
-                const Text(
-                  'Contato não cadastrado',
-                  textAlign: TextAlign.center,
-                ),
-            ],
-          ),
+            ),
+          ],
         ),
-      ],
-    ),
-  );
+      );
+
+  /// Botão de ação reduzido para caber no card de meia largura.
+  Widget _cardAction({
+    required Widget icon,
+    required String label,
+    required VoidCallback onTap,
+    bool enabled = true,
+  }) =>
+      OutlinedButton.icon(
+        onPressed: enabled ? onTap : null,
+        icon: icon,
+        label: Text(label, style: const TextStyle(fontSize: 11.5)),
+        style: OutlinedButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          foregroundColor: BrandColors.ink,
+        ),
+      );
 
   Widget _fallbackIcon() => Container(
     width: 72,

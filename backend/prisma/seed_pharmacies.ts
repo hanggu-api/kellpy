@@ -108,6 +108,20 @@ const PHARMACIES: SeedPharmacy[] = [
     lng: -47.6399009,
     source: 'osm:node/9545274948',
   },
+  {
+    name: 'Vitta Farma Popular 24hs — Vila Redenção I (Av. Caiçara)',
+    address: 'Avenida Caiçara, 14, Vila Redenção I',
+    neighborhood: 'Vila Redenção I',
+    zipCode: '65910-440',
+    phone: '991140967',
+    website:
+      'https://www.ifood.com.br/delivery/imperatriz-ma/vitta-farma-popular-24hs-vila-redencao-i/6cef6108-8c0b-47f1-8bb5-a8aabeb7345f',
+    logoUrl:
+      'https://static.ifood-static.com.br/image/upload/t_thumbnail/logosgde/6cef6108-8c0b-47f1-8bb5-a8aabeb7345f/202607031500_Rbfz_.jpeg',
+    lat: -5.50941,
+    lng: -47.456287,
+    source: 'ifood:6cef6108-8c0b-47f1-8bb5-a8aabeb7345f + pagina salva Vitta Farma Popular 24hs',
+  },
 ];
 const MEDICINES = [
   { name: 'Dipirona 500mg/ml gotas 20ml', dosage: '500mg/ml', category: 'analgésico' },
