@@ -124,11 +124,14 @@ it("returns to the mobile app after saving a successful OAuth connection", async
       `${url}/api/v1/payments/mercadopago/callback?code=oauth-code&state=${state}`,
     );
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
     const html = await response.text();
     expect(html).toContain(
       "flowai:///provider/connect-onboarding?mercadopago=connected",
     );
-    expect(html).toContain("location.href=");
+    expect(html).toContain("window.location.replace(");
+    expect(html).toContain('class="button"');
+    expect(html).toContain("Conta Mercado Pago conectada");
     expect(prismaMock.mercadoPagoConnection.upsert).toHaveBeenCalledOnce();
   });
 });
@@ -277,7 +280,7 @@ it("rejects a live seller login while Mercado Pago sandbox mode is enabled", asy
     );
     expect(response.status).toBe(409);
     expect(await response.text()).toContain(
-      "Conecte uma conta de vendedor de teste",
+      "Autorize uma conta de vendedor de teste do Mercado Pago",
     );
   });
 

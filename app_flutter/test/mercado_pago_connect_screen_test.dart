@@ -108,9 +108,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.textContaining(
-          'O app consegue enviar uma cobrança à maquininha.',
-        ),
+        find.textContaining('O app consegue enviar uma cobrança à maquininha.'),
         findsOneWidget,
       );
       expect(
@@ -170,6 +168,49 @@ void main() {
         find.text('Cobrança integrada configurada; modo quiosque pendente'),
         findsNothing,
       );
+      api.dispose();
+    },
+  );
+
+  testWidgets(
+    'keeps the Mercado Pago account connected when terminal loading fails',
+    (tester) async {
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('/payments/mercadopago/status')) {
+          return http.Response(
+            jsonEncode({'connected': true, 'terminalConfigured': false}),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/payments/mercadopago/terminals')) {
+          return http.Response(
+            jsonEncode({
+              'error':
+                  'O Mercado Pago recusou credenciais ou permissão desta operação.',
+            }),
+            403,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+      final api = ProviderApi(token: () => 'test-token', client: client);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider(
+          create: (_) => AuthProvider(),
+          child: MaterialApp(home: MercadoPagoConnectScreen(api: api)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Integração de cobrança pendente'), findsOneWidget);
+      expect(find.text('Trocar conta Mercado Pago'), findsOneWidget);
+      expect(find.text('Conecte sua conta Mercado Pago'), findsNothing);
+      expect(
+        find.text('Conta conectada; não foi possível carregar a Point.'),
+        findsOneWidget,
+      );
+      expect(find.text('Tentar novamente'), findsOneWidget);
       api.dispose();
     },
   );

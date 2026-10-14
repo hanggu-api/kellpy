@@ -228,6 +228,78 @@ type MercadoPagoTerminal = {
   operating_mode?: string;
 };
 
+function oauthResultPage(input: {
+  title: string;
+  message: string;
+  returnUrl?: string;
+}): string {
+  const succeeded = input.returnUrl != null;
+  const returnAction = input.returnUrl
+    ? `<a class="button" href="${input.returnUrl}">Abrir o app Flowai</a>
+       <p class="hint">Se o app não abrir automaticamente, toque no botão acima.</p>
+       <script>
+         window.addEventListener("load", function () {
+           window.setTimeout(function () {
+             window.location.replace(${JSON.stringify(input.returnUrl)});
+           }, 700);
+         });
+       </script>`
+    : "";
+
+  return `<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#f5f7fb">
+    <title>${input.title} | Flowai</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        min-height: 100vh; margin: 0; padding: 24px;
+        display: grid; place-items: center;
+        background: #f5f7fb; color: #172033;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      main {
+        width: min(100%, 440px); padding: 32px 24px;
+        border: 1px solid #e4e8f0; border-radius: 24px;
+        background: #fff; text-align: center;
+        box-shadow: 0 16px 48px rgba(23, 32, 51, .08);
+      }
+      .mark {
+        width: 64px; height: 64px; margin: 0 auto 20px;
+        display: grid; place-items: center; border-radius: 50%;
+        background: #e8f7ef; color: #16834a; font-size: 32px; font-weight: 700;
+      }
+      .mark.error { background: #fff3d6; color: #8b5d00; }
+      h1 { margin: 0; font-size: 24px; line-height: 1.25; }
+      p { margin: 12px 0 0; color: #536078; line-height: 1.5; }
+      .button {
+        min-height: 52px; margin-top: 24px; padding: 14px 20px;
+        display: flex; align-items: center; justify-content: center;
+        border-radius: 14px; background: #111827; color: #fff;
+        font-weight: 650; text-decoration: none;
+      }
+      .hint { margin-top: 12px; font-size: 14px; }
+      @media (prefers-reduced-motion: no-preference) {
+        .mark { animation: arrive .35s ease-out both; }
+        @keyframes arrive { from { transform: scale(.8); opacity: .4; } }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="mark${succeeded ? "" : " error"}" aria-hidden="true">${succeeded ? "✓" : "!"}</div>
+      <h1>${input.title}</h1>
+      <p>${input.message}</p>
+      ${returnAction}
+    </main>
+  </body>
+</html>`;
+}
+
 function stateDigest(state: string): string {
   return createHash("sha256").update(state).digest("hex");
 }
@@ -1195,9 +1267,12 @@ oauthRouter.get(
         .status(409)
         .type("html")
         .send(
-          config.mercadoPagoSandboxMode
-            ? "<h1>Conecte uma conta de vendedor de teste do Mercado Pago</h1>"
-            : "<h1>Conecte uma conta Mercado Pago de produção</h1>",
+          oauthResultPage({
+            title: "Conta não conectada",
+            message: config.mercadoPagoSandboxMode
+              ? "Esta integração está em modo de testes. Autorize uma conta de vendedor de teste do Mercado Pago."
+              : "Esta integração espera uma conta Mercado Pago de produção. Confira a conta e tente novamente.",
+          }),
         );
       return;
     }
@@ -1224,17 +1299,16 @@ oauthRouter.get(
     const appReturnUrl =
       "flowai:///provider/connect-onboarding?mercadopago=connected";
     res
+      .set("Cache-Control", "no-store")
       .status(200)
       .type("html")
       .send(
-        '<!doctype html><html lang="pt-BR"><meta charset="utf-8">' +
-          '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-          "<title>Conta conectada</title><main>" +
-          "<h1>Conta Mercado Pago conectada</h1>" +
-          "<p>Voltando ao Flowai para configurar a Point Smart 2…</p>" +
-          `<p><a href="${appReturnUrl}">Voltar ao app Flowai</a></p>` +
-          `<script>setTimeout(function(){location.href=${JSON.stringify(appReturnUrl)}},500)</script>` +
-          "</main></html>",
+        oauthResultPage({
+          title: "Conta Mercado Pago conectada",
+          message:
+            "A autorização foi concluída. Estamos voltando ao Flowai para você continuar a configuração da Point Smart 2.",
+          returnUrl: appReturnUrl,
+        }),
       );
   }),
 );

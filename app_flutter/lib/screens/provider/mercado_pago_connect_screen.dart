@@ -22,6 +22,7 @@ class _MercadoPagoConnectScreenState extends State<MercadoPagoConnectScreen>
   List<Map<String, dynamic>> _terminals = const [];
   String? _selectedTerminal;
   String? _error;
+  String? _terminalError;
   bool _loading = true;
   bool _saving = false;
 
@@ -44,9 +45,7 @@ class _MercadoPagoConnectScreenState extends State<MercadoPagoConnectScreen>
       setState(() {
         _loading = true;
         _error = null;
-        _status = const {};
-        _terminals = const [];
-        _selectedTerminal = null;
+        _terminalError = null;
       });
     }
     try {
@@ -56,23 +55,40 @@ class _MercadoPagoConnectScreenState extends State<MercadoPagoConnectScreen>
       );
       if (rawStatus is! Map) throw Exception('Resposta inválida da conexão');
       final status = Map<String, dynamic>.from(rawStatus);
+      if (!mounted) return;
+      setState(() {
+        _status = status;
+        if (status['connected'] != true) {
+          _terminals = const [];
+          _selectedTerminal = null;
+        }
+      });
+
       var terminals = <Map<String, dynamic>>[];
+      String? terminalError;
       if (status['connected'] == true) {
-        final rawTerminals = await _api.request(
-          'GET',
-          '/payments/mercadopago/terminals',
-        );
-        if (rawTerminals is Map && rawTerminals['terminals'] is List) {
-          terminals = (rawTerminals['terminals'] as List)
-              .whereType<Map>()
-              .map((item) => Map<String, dynamic>.from(item))
-              .toList();
+        try {
+          final rawTerminals = await _api.request(
+            'GET',
+            '/payments/mercadopago/terminals',
+          );
+          if (rawTerminals is Map && rawTerminals['terminals'] is List) {
+            terminals = (rawTerminals['terminals'] as List)
+                .whereType<Map>()
+                .map((item) => Map<String, dynamic>.from(item))
+                .toList();
+          } else {
+            terminalError =
+                'O servidor retornou uma lista de maquininhas inválida.';
+          }
+        } catch (error) {
+          terminalError = error.toString().replaceFirst('Exception: ', '');
         }
       }
       if (!mounted) return;
       setState(() {
-        _status = status;
         _terminals = terminals;
+        _terminalError = terminalError;
         _selectedTerminal =
             terminals.any((terminal) => terminal['id'] == _statusTerminalId)
             ? _statusTerminalId
@@ -299,7 +315,31 @@ class _MercadoPagoConnectScreenState extends State<MercadoPagoConnectScreen>
                     'Vincule a maquininha à mesma conta Mercado Pago. Selecione o terminal que corresponde ao número de série da etiqueta do aparelho.',
                   ),
                   const SizedBox(height: 12),
-                  if (_terminals.isEmpty)
+                  if (_terminalError != null)
+                    Card(
+                      color: Theme.of(context).colorScheme.errorContainer,
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Conta conectada; não foi possível carregar a Point.',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(_terminalError!),
+                            const SizedBox(height: 12),
+                            OutlinedButton.icon(
+                              onPressed: _loading || _saving ? null : _load,
+                              icon: const Icon(Icons.refresh_rounded),
+                              label: const Text('Tentar novamente'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else if (_terminals.isEmpty)
                     const Card(
                       child: Padding(
                         padding: EdgeInsets.all(16),
@@ -352,7 +392,9 @@ class _MercadoPagoConnectScreenState extends State<MercadoPagoConnectScreen>
                     const ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(Icons.point_of_sale, color: Colors.green),
-                      title: Text('Cobrança do app configurada na Point Smart 2'),
+                      title: Text(
+                        'Cobrança do app configurada na Point Smart 2',
+                      ),
                       subtitle: Text(
                         'Modo PDV confirmado. O bloqueio em modo quiosque '
                         'ainda não foi confirmado.',
