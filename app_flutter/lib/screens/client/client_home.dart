@@ -25,7 +25,7 @@ import '../../widgets/osm_map.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/payment_method_info.dart';
 import '../../widgets/ride_payment_method_selector.dart';
-import '../../widgets/stripe_intent_element_web.dart';
+import '../../widgets/stripe_intent_element.dart';
 import '../../utils/address_format.dart';
 import '../../utils/geo_distance.dart';
 import '../../utils/service_status.dart';

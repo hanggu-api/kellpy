@@ -8,7 +8,7 @@ import { findNearbyProviders } from '../lib/geo';
 const prismaMock = vi.hoisted(() => {
   const tx = {
     serviceRequest: { updateMany: vi.fn(), create: vi.fn() },
-    serviceOffer: { updateMany: vi.fn() },
+    serviceOffer: { updateMany: vi.fn(), create: vi.fn() },
     rideStop: { create: vi.fn() },
     fareAdjustment: { create: vi.fn() },
     user: { update: vi.fn(), updateMany: vi.fn() },
@@ -148,6 +148,8 @@ afterEach(() => {
   prismaMock.prisma.paymentTransaction.findMany.mockReset().mockResolvedValue([]);
   prismaMock.tx.serviceRequest.create.mockReset();
   prismaMock.tx.serviceRequest.updateMany.mockReset();
+  prismaMock.tx.serviceOffer.create.mockReset();
+  vi.mocked(findNearbyProviders).mockReset().mockResolvedValue([]);
   prismaMock.tx.paymentTransaction.create.mockReset();
   prismaMock.tx.paymentTransaction.update.mockReset();
   prismaMock.tx.paymentTransaction.updateMany.mockReset();
@@ -753,6 +755,78 @@ describe('service cancellation', () => {
       },
       update: {},
     });
+  });
+
+  it('dispatches an authorized card ride to an available nearby driver', async () => {
+    const authorizedRide = {
+      ...service,
+      id: 'authorized-card-ride',
+      status: 'PENDING',
+      paymentMethod: 'CARD',
+      paymentStatus: 'AUTHORIZED',
+      baseFare: 10,
+      suggestedPrice: 10,
+      finalAmount: 10,
+      offers: [],
+      negotiations: [],
+      fareAdjustments: [],
+    };
+    prismaMock.prisma.serviceOutboxEvent.findMany.mockResolvedValueOnce([
+      {
+        id: 'dispatch-event-1',
+        eventKey: 'RIDE_DISPATCH:authorized-card-ride:CREATED',
+        serviceRequestId: authorizedRide.id,
+        type: 'RIDE_DISPATCH',
+        payload: null,
+      },
+    ] as never);
+    prismaMock.prisma.serviceOutboxEvent.updateMany.mockResolvedValueOnce({
+      count: 1,
+    } as never);
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(
+      authorizedRide as never,
+    );
+    prismaMock.prisma.serviceRequest.updateMany.mockResolvedValueOnce({
+      count: 1,
+    } as never);
+    prismaMock.prisma.serviceOffer.findMany.mockResolvedValueOnce([] as never);
+    prismaMock.tx.serviceOffer.create.mockResolvedValueOnce({
+      id: 'driver-offer-1',
+    } as never);
+    vi.mocked(findNearbyProviders).mockResolvedValueOnce([
+      {
+        providerId: 'provider-1',
+        userId: 'driver-user-1',
+        name: 'Motorista de teste',
+        distanceKm: 1,
+        ratingAvg: 5,
+        serviceAreaRadiusKm: 50,
+      },
+    ]);
+
+    await processDispatchOutbox();
+
+    expect(findNearbyProviders).toHaveBeenCalledWith(
+      authorizedRide.originLat,
+      authorizedRide.originLng,
+      50,
+      authorizedRide.category,
+    );
+    expect(prismaMock.tx.serviceOffer.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          serviceRequestId: authorizedRide.id,
+          providerId: 'driver-user-1',
+          message: 'Despacho automático',
+        }),
+      }),
+    );
+    expect(prismaMock.prisma.serviceRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: authorizedRide.id, status: 'PENDING' },
+        data: { status: 'OFFERED' },
+      }),
+    );
   });
 
   it('captures an authorized card payment from the ride outbox after completion', async () => {

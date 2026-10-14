@@ -700,10 +700,12 @@ function serializeRequest(s: any, includeSensitive = false, offerProviderId?: st
 }
 
 async function dispatch(req: any): Promise<string[]> {
-  if (req.paymentMethod !== 'CASH') {
+  const authorizedCard = req.paymentMethod === 'CARD' && req.paymentStatus === 'AUTHORIZED';
+  if (req.paymentMethod !== 'CASH' && !authorizedCard) {
     logger.info('Ride dispatch skipped for unsupported payment method', {
       serviceId: req.id,
       paymentMethod: req.paymentMethod,
+      paymentStatus: req.paymentStatus,
     });
     return [];
   }

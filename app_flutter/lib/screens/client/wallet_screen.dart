@@ -7,7 +7,7 @@ import '../../providers/auth_provider.dart';
 import '../../providers/service_provider.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/screen_layout_body.dart';
-import '../../widgets/stripe_intent_element_web.dart';
+import '../../widgets/stripe_intent_element.dart';
 
 class WalletScreen extends StatefulWidget {
   const WalletScreen({super.key});
