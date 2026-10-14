@@ -2038,7 +2038,11 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
     res.status(403).json({ error: 'Esta oferta não pertence ao prestador' });
     return;
   }
-  if (offer.serviceRequest.paymentMethod !== 'CASH') {
+  const hasAvailablePaymentMethod =
+    offer.serviceRequest.paymentMethod === 'CASH' ||
+    (offer.serviceRequest.paymentMethod === 'CARD' &&
+      offer.serviceRequest.paymentStatus === 'AUTHORIZED');
+  if (!hasAvailablePaymentMethod) {
     res.status(410).json({
       code: 'PAYMENT_METHOD_UNAVAILABLE',
       error: 'Esta solicitação usa uma forma de pagamento que não está mais disponível.',

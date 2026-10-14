@@ -159,6 +159,58 @@ describe('provider offer acceptance', () => {
     });
   });
 
+  it('allows a provider to accept a card ride after payment authorization', async () => {
+    prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce({
+      ...offer,
+      serviceRequest: {
+        ...offer.serviceRequest,
+        paymentMethod: 'CARD',
+        paymentStatus: 'AUTHORIZED',
+      },
+    } as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      id: 'provider-record-1',
+      locations: { lat: -7.1, lng: -48.2 },
+    } as never);
+    prismaMock.tx.serviceRequest.count.mockResolvedValueOnce(0);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.tx.serviceOffer.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.tx.serviceOffer.update.mockResolvedValueOnce({} as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/offers/${offer.id}/accept-provider`, {
+        method: 'POST',
+      });
+
+      expect(response.status).toBe(200);
+      expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'ACCEPTED' }),
+        }),
+      );
+    });
+  });
+
+  it('does not allow accepting a card ride before payment authorization', async () => {
+    prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce({
+      ...offer,
+      serviceRequest: {
+        ...offer.serviceRequest,
+        paymentMethod: 'CARD',
+        paymentStatus: 'PENDING',
+      },
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/offers/${offer.id}/accept-provider`, {
+        method: 'POST',
+      });
+
+      expect(response.status).toBe(410);
+      expect(prismaMock.prisma.provider.findUnique).not.toHaveBeenCalled();
+    });
+  });
+
   it('writes the acceptance audit in the same transaction as the claim', async () => {
     prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce(offer as never);
     prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
