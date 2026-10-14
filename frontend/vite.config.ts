@@ -12,7 +12,7 @@ export default defineConfig({
     },
     proxy: {
       '/api': {
-        target: 'http://localhost:3002',
+        target: process.env.API_PROXY_TARGET ?? 'https://api-flowai.101service.com.br',
         changeOrigin: true,
       },
     },

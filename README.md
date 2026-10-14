@@ -25,23 +25,29 @@ cd backend && npm install && npm run dev
 # Frontend
 cd frontend && npm install && npm run dev
 
-# Flutter Web usando o Worker remoto padrão
+# Flutter Web usando a API pública por padrão
 cd app_flutter && flutter run -d chrome
+
+# Android físico via USB ou emulador, usando a API pública por padrão.
+# Login, cadastros e viagens gravam no banco associado à API pública;
+# pagamentos disponíveis dependem da configuração do backend.
+cd app_flutter && flutter run -d android
 
 # Android físico via USB ou emulador, usando backend local
 # O helper configura o host/adb reverse; backend/.env precisa estar configurado.
 ./tools/run_flutter_local.sh -d android
 
-# Flutter Android/Web usando o Worker remoto explicitamente
+# Sandbox isolado é opt-in e exige os dois endpoints:
 cd app_flutter && flutter run -d android \
-  --dart-define=API_BASE_URL=https://api-flowai.101service.com.br/api/v1 \
-  --dart-define=WS_BASE_URL=wss://api-flowai.101service.com.br/ws
+  --dart-define=SANDBOX_MODE=true \
+  --dart-define=API_BASE_URL=https://sandbox-api-flowai.101service.com.br/api/v1 \
+  --dart-define=WS_BASE_URL=wss://sandbox-api-flowai.101service.com.br/ws
 
 # Para desenvolvimento com backend local, use o helper dedicado:
 # ./tools/run_flutter_local.sh -d chrome
 # ./tools/run_flutter_local.sh -d android
 
-# Build web de release (sempre usa o Worker de produção)
+# Build web de release (sempre usa a API da VPS)
 ./tools/build_flutter_web.sh
 ```
 

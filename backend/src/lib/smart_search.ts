@@ -5,6 +5,7 @@ import { searchCatalog } from './search_catalog';
 import { searchGoogle, SearchUpstreamError, placesConfigured } from './google_search';
 import { osmAutocomplete } from './osm';
 import { haversineKm } from './geo';
+import { resolvePlaceGroup } from './place_groups';
 import logger from './logger';
 import type { SearchAnalysis, SearchPosition, SearchPrediction } from './search_types';
 
@@ -96,6 +97,7 @@ async function searchOpenStreetMap(analysis: SearchAnalysis, position: SearchPos
         lat,
         lng,
         kind: analysis.kind,
+        group: resolvePlaceGroup(result.types, analysis.category, result.description),
         attributions: [{ provider: 'OpenStreetMap', providerUri: 'https://www.openstreetmap.org/copyright' }],
       },
     };

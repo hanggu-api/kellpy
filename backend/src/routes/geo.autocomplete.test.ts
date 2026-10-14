@@ -12,6 +12,16 @@ vi.mock('../lib/nlp', () => ({ analyzeQuery: vi.fn(), learnFromQuery: vi.fn(), l
 vi.mock('../lib/cloudflare_ai', () => ({ CloudflareAiService: class { isEnabled = false; } }));
 vi.mock('../lib/mapbox', () => ({
   mapboxConfigured: vi.fn(() => true),
+  mapboxReverseDetails: vi.fn(async () => ({
+    address: 'Avenida Bernardo Sayão, 245 - Centro, 65900-000',
+    components: {
+      street: 'Avenida Bernardo Sayão',
+      number: '245',
+      city: 'Imperatriz',
+      state: 'MA',
+      postalCode: '65900000',
+    },
+  })),
   mapboxAutocomplete: vi.fn(async () => [{
     placeId: 'mapbox:real-id',
     description: 'Avenida Bernardo Sayão, 245, Centro, Imperatriz',
@@ -34,7 +44,7 @@ vi.mock('../lib/smart_search', () => ({
         description: 'Avenida Bernardo Sayão, 245, Centro, Imperatriz',
         structured_formatting: { main_text: 'Avenida Bernardo Sayão, 245', secondary_text: 'Centro, Imperatriz, MA' },
         distance_meters: 0, types: ['address'], source: 'mapbox' as const,
-        meta: { lat: -5.53, lng: -47.47, kind: 'address' as const, openNow: null },
+        meta: { lat: -5.53, lng: -47.47, kind: 'address' as const, group: 'generic' as const, openNow: null },
       }],
       provider: 'catalog' as const,
       searchId: 'test-search-id',
@@ -67,5 +77,35 @@ it('HTTP autocomplete preserva endereço numerado, coordenadas e consulta origin
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+it('HTTP reverse geocoding returns editable address components', async () => {
+  const app = express();
+  app.use('/geo', router);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const response = await fetch(
+      `http://127.0.0.1:${port}/geo/reverse?lat=-5.53&lng=-47.47`,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      address: 'Avenida Bernardo Sayão, 245 - Centro, 65900-000',
+      components: {
+        street: 'Avenida Bernardo Sayão',
+        number: '245',
+        city: 'Imperatriz',
+        state: 'MA',
+        postalCode: '65900000',
+      },
+      provider: 'mapbox',
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    );
   }
 });

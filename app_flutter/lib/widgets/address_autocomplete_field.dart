@@ -1,12 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
+import '../constants/api_config.dart';
 import '../services/maps_service.dart';
 import '../services/learning_service.dart';
 import '../theme/brand_theme.dart';
 import '../utils/address_format.dart';
+import 'place_router.dart';
 
 /// Campo de busca inteligente — usa a IA do backend (Cloudflare AI) para
 /// entender intenções em linguagem natural e exibe seções dinâmicas por tipo.
@@ -298,30 +299,26 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
     }
   }
 
-  /// Ao selecionar estabelecimento/produto: mostra bottom sheet se houver
-  /// ações disponíveis; senão preenche o destino direto.
+  /// Ao selecionar estabelecimento/produto: abre a página do grupo
+  /// (Parte 2: comida → Cardápio, farmácia → Farmácia, posto → Posto,
+  /// hotel → Hotel, resto → PlacePage). Mesmo layout por grupo,
+  /// mudando só o banco. Se não houver coordenadas, ignora o toque.
   void _onPlaceOrProductSelected(PlacePrediction place) {
     final lat = (place.meta?['lat'] as num?)?.toDouble();
     final lng = (place.meta?['lng'] as num?)?.toDouble();
     if (lat == null || lng == null) return;
 
-    if (place.actions.hasAnyAction) {
-      _focusNode.unfocus();
-      showModalBottomSheet(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        builder: (_) => _PlaceActionsSheet(
-          place: place,
-          onRideHere: () {
-            Navigator.pop(context);
-            _selectAsDestination(place, lat, lng);
-          },
-        ),
-      );
-    } else {
-      _selectAsDestination(place, lat, lng);
-    }
+    _focusNode.unfocus();
+    Navigator.of(context).push(
+      placeGroupRoute(
+        prediction: place,
+        tokenProvider: widget.tokenProvider,
+        onRideHere: (selected, rideLat, rideLng) {
+          Navigator.pop(context); // fecha a página do grupo
+          _selectAsDestination(selected, rideLat, rideLng);
+        },
+      ),
+    );
   }
 
   void _selectAsDestination(PlacePrediction place, double lat, double lng) {
@@ -780,6 +777,31 @@ class _PlaceCard extends StatelessWidget {
 
   const _PlaceCard({required this.place, required this.onTap});
 
+  String? get _profileImageUrl {
+    const smilleFoodsId = '3bbfe186-65f1-4a6a-bd2a-a0498825171a';
+    final name = place.mainText?.trim().toLowerCase();
+    if (place.placeId != 'catalog:place:$smilleFoodsId' &&
+        name != 'restaurante smille foods' &&
+        name != 'smille foods') {
+      return null;
+    }
+    return '${ApiConfig.baseUrl}/geo/places/menu/photo/smille_foods_profile.png';
+  }
+
+  Widget _buildAvatar() {
+    final imageUrl = _profileImageUrl;
+    if (imageUrl == null) return _PlaceIcon(types: place.types);
+    return ClipOval(
+      child: Image.network(
+        imageUrl,
+        width: 40,
+        height: 40,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => _PlaceIcon(types: place.types),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => InkWell(
     onTap: onTap,
@@ -791,7 +813,7 @@ class _PlaceCard extends StatelessWidget {
           CircleAvatar(
             radius: 20,
             backgroundColor: BrandColors.surfaceLow,
-            child: _PlaceIcon(types: place.types),
+            child: _buildAvatar(),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -816,11 +838,33 @@ class _PlaceCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
                 if (place.distanceLabel.isNotEmpty ||
-                    place.openStatusLabel != null)
+                    place.openStatusLabel != null ||
+                    place.group != PlaceGroup.generic)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
+                        if (place.group != PlaceGroup.generic)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: BrandColors.primary.withValues(alpha: 0.10),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              switch (place.group) {
+                                PlaceGroup.food => 'Cardápio',
+                                PlaceGroup.pharmacy => 'Farmácia',
+                                PlaceGroup.fuel => 'Posto',
+                                PlaceGroup.hotel => 'Hotel',
+                                PlaceGroup.generic => '',
+                              },
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: BrandColors.primary),
+                            ),
+                          ),
                         if (place.distanceLabel.isNotEmpty) ...[
                           Icon(
                             Icons.near_me,
@@ -866,188 +910,10 @@ class _PlaceCard extends StatelessWidget {
               ],
             ),
           ),
-          // Ícone de ação disponível
-          if (place.actions.hasAnyAction)
-            const Padding(
-              padding: EdgeInsets.only(left: 8),
-              child: Icon(
-                Icons.chevron_right,
-                color: Colors.blueGrey,
-                size: 20,
-              ),
-            ),
-        ],
-      ),
-    ),
-  );
-}
-
-/// Bottom sheet com ações contextuais ao selecionar estabelecimento/produto.
-class _PlaceActionsSheet extends StatelessWidget {
-  final PlacePrediction place;
-  final VoidCallback onRideHere;
-
-  const _PlaceActionsSheet({required this.place, required this.onRideHere});
-
-  @override
-  Widget build(BuildContext context) {
-    final name = place.mainText ?? place.description;
-    final address = place.secondaryText ?? '';
-    final actions = place.actions;
-
-    return Transform.translate(
-      offset: const Offset(0, -50),
-      child: Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Handle
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 20),
-            Text(
-              name,
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-                color: Color(0xFF1A1A2E),
-              ),
-            ),
-            if (address.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                address,
-                style: const TextStyle(fontSize: 13, color: Colors.blueGrey),
-              ),
-            ],
-            if (place.openStatusLabel != null) ...[
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: place.openNow == true
-                      ? const Color(0xFFE8F5E9)
-                      : const Color(0xFFFFEBEE),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  place.openStatusLabel!,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: place.openNow == true
-                        ? const Color(0xFF2E7D32)
-                        : const Color(0xFFC62828),
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(height: 24),
-            const Divider(height: 1),
-            const SizedBox(height: 16),
-
-            // Ação: Pedir corrida
-            if (actions.rideHere)
-              _ActionButton(
-                icon: Icons.directions_car_rounded,
-                label: 'Pedir corrida até aqui',
-                color: BrandColors.primary,
-                onTap: onRideHere,
-              ),
-
-            // Ação: WhatsApp
-            if (actions.whatsapp != null)
-              _ActionButton(
-                icon: Icons.message_rounded,
-                label: 'Abrir WhatsApp',
-                color: const Color(0xFF25D366),
-                onTap: () => launchUrl(Uri.parse(actions.whatsapp!)),
-              ),
-
-            // Ação: Ligar
-            if (actions.phone != null)
-              _ActionButton(
-                icon: Icons.phone_rounded,
-                label: 'Ligar: ${actions.phone}',
-                color: const Color(0xFF1565C0),
-                onTap: () => launchUrl(Uri.parse('tel:${actions.phone}')),
-              ),
-
-            // Ação: Pedido online
-            if (actions.orderUrl != null)
-              _ActionButton(
-                icon: Icons.shopping_cart_rounded,
-                label: 'Fazer pedido online',
-                color: const Color(0xFFE65100),
-                onTap: () => launchUrl(Uri.parse(actions.orderUrl!)),
-              ),
-
-            // Ação: Site
-            if (actions.websiteUrl != null)
-              _ActionButton(
-                icon: Icons.language_rounded,
-                label: 'Ver site',
-                color: Colors.blueGrey,
-                onTap: () => launchUrl(Uri.parse(actions.websiteUrl!)),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ActionButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback onTap;
-
-  const _ActionButton({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) => InkWell(
-    onTap: onTap,
-    borderRadius: BorderRadius.circular(14),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Row(
-        children: [
-          CircleAvatar(
-            radius: 20,
-            backgroundColor: color.withValues(alpha: 0.12),
-            child: Icon(icon, color: color, size: 22),
-          ),
-          const SizedBox(width: 16),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              color: color,
-            ),
+          // Indica que o toque abre a mini página do negócio
+          const Padding(
+            padding: EdgeInsets.only(left: 8),
+            child: Icon(Icons.chevron_right, color: Colors.blueGrey, size: 20),
           ),
         ],
       ),

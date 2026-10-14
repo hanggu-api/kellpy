@@ -241,6 +241,24 @@ class AuthProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Atualiza a foto do usuário em memória após upload no perfil
+  /// (PUT /providers/me/avatar). Evita recarregar a sessão inteira.
+  void updateUserAvatar(String? avatarUrl) {
+    final current = _user;
+    if (current == null) return;
+    _user = User(
+      id: current.id,
+      name: current.name,
+      email: current.email,
+      phone: current.phone,
+      avatarUrl: avatarUrl,
+      role: current.role,
+      active: current.active,
+      createdAt: current.createdAt,
+    );
+    notifyListeners();
+  }
+
   Future<void> changePassword({
     required String currentPassword,
     required String newPassword,

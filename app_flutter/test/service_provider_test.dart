@@ -41,6 +41,122 @@ void main() {
     },
   );
 
+  test('carrega os cartões salvos da conta Stripe do passageiro', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((req) async {
+        expect(req.method, 'GET');
+        expect(req.url.path, endsWith('/payments/cards'));
+        expect(req.headers['authorization'], 'Bearer token');
+        return http.Response(
+          jsonEncode({
+            'cards': [
+              {
+                'id': 'pm_card_1',
+                'brand': 'visa',
+                'last4': '4242',
+                'isDefault': true,
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final cards = await provider.getSavedCards();
+
+    expect(cards.single['id'], 'pm_card_1');
+    expect(cards.single['isDefault'], isTrue);
+  });
+
+  test('gerencia cartões tokenizados Mercado Pago na carteira', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((req) async {
+        expect(req.headers['authorization'], 'Bearer token');
+        if (req.url.path.endsWith('/cards/config')) {
+          expect(req.method, 'GET');
+          expect(req.headers['x-request-id'], isNotEmpty);
+          return http.Response(
+            jsonEncode({
+              'enabled': true,
+              'publicKey': 'TEST-public-key',
+              'sandboxMode': true,
+            }),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/cards')) {
+          if (req.method == 'GET') {
+            expect(req.headers['x-request-id'], isNotEmpty);
+            return http.Response(
+              jsonEncode({
+                'cards': [
+                  {'id': 'mp-card-1', 'brand': 'Visa', 'last4': '4242'},
+                ],
+              }),
+              200,
+            );
+          }
+          expect(req.headers['x-request-id'], 'wallet-save-reference');
+          expect(jsonDecode(req.body), {'token': 'mp-token', 'consent': true});
+          return http.Response(
+            jsonEncode({
+              'card': {'id': 'mp-card-1', 'brand': 'Visa', 'last4': '4242'},
+            }),
+            201,
+          );
+        }
+        expect(req.method, 'DELETE');
+        expect(req.url.path, endsWith('/cards/mp-card-1'));
+        expect(req.headers['x-request-id'], isNotEmpty);
+        return http.Response('', 204);
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final config = await provider.getMercadoPagoSavedCardConfig();
+    final cards = await provider.getMercadoPagoSavedCards();
+    final saved = await provider.saveMercadoPagoCard(
+      tokenizedCard: 'mp-token',
+      consent: true,
+      diagnosticRequestId: 'wallet-save-reference',
+    );
+    await provider.removeMercadoPagoCard('mp-card-1');
+
+    expect(config['publicKey'], 'TEST-public-key');
+    expect(cards.single['last4'], '4242');
+    expect(saved['id'], 'mp-card-1');
+  });
+
+  test(
+    'cria SetupIntent Stripe somente após consentimento explícito',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((req) async {
+          expect(req.method, 'POST');
+          expect(req.url.path, endsWith('/payments/cards/setup-intent'));
+          expect(req.headers['authorization'], 'Bearer token');
+          expect(req.headers['idempotency-key'], startsWith('card-setup:'));
+          expect(jsonDecode(req.body), {'consent': true});
+          return http.Response(
+            jsonEncode({'setupIntentClientSecret': 'seti_secret'}),
+            200,
+          );
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      expect(
+        await provider.createStripeSetupIntent(consent: true),
+        'seti_secret',
+      );
+    },
+  );
+
   test(
     'envia a forma de pagamento e aceita resposta idempotente 200',
     () async {
@@ -70,19 +186,105 @@ void main() {
     },
   );
 
-  test('envia o token de crédito antes de criar a corrida', () async {
+  test('paga e confirma Pix antes de solicitar a corrida', () async {
+    var rideCreated = false;
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/pix-prepayments')) {
+          expect(req.method, 'POST');
+          expect(req.headers['idempotency-key'], 'ride:pix-prepayment');
+          expect(jsonDecode(req.body), {
+            'category': 'carro',
+            'originAddress': 'Origem',
+            'originLat': -7.1,
+            'originLng': -48.2,
+            'destAddress': 'Destino',
+            'destLat': -7.2,
+            'destLng': -48.3,
+          });
+          return http.Response(
+            jsonEncode({
+              'prepaymentId': 'pix-prepayment-1',
+              'status': 'PENDING',
+              'amount': 0.5,
+              'qrCode': 'pix-copia-cola',
+            }),
+            201,
+          );
+        }
+        if (req.url.path.endsWith('/pix-prepayments/pix-prepayment-1/status')) {
+          expect(req.method, 'GET');
+          return http.Response(
+            jsonEncode({'status': 'PAID', 'serviceRequestId': null}),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/services')) {
+          rideCreated = true;
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          expect(body['paymentMethod'], 'PIX');
+          expect(body['pixPrepaymentId'], 'pix-prepayment-1');
+          expect(req.headers['idempotency-key'], 'ride:pix-create');
+          return http.Response(jsonEncode(ride('PENDING')), 201);
+        }
+        throw StateError('Rota inesperada: ${req.url}');
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final prepayment = await provider.createMercadoPagoPixPrepayment(
+      category: 'carro',
+      originAddress: 'Origem',
+      originLat: -7.1,
+      originLng: -48.2,
+      destAddress: 'Destino',
+      destLat: -7.2,
+      destLng: -48.3,
+      idempotencyKey: 'ride:pix-prepayment',
+    );
+    expect(prepayment['status'], 'PENDING');
+    expect(rideCreated, isFalse);
+
+    final status = await provider.refreshMercadoPagoPixPrepaymentStatus(
+      'pix-prepayment-1',
+    );
+    expect(status['status'], 'PAID');
+    expect(rideCreated, isFalse);
+
+    await provider.createService(
+      title: 'Viagem',
+      category: 'carro',
+      originAddress: 'Origem',
+      originLat: -7.1,
+      originLng: -48.2,
+      destAddress: 'Destino',
+      destLat: -7.2,
+      destLng: -48.3,
+      paymentMethod: 'PIX',
+      pixPrepaymentId: prepayment['prepaymentId'] as String,
+      idempotencyKey: 'ride:pix-create',
+    );
+    expect(rideCreated, isTrue);
+  });
+
+  test('cria corrida com Stripe sem enviar dados do cartão', () async {
     final provider = ServiceProvider(
       () => 'token',
       client: MockClient((req) async {
         final body = jsonDecode(req.body) as Map<String, dynamic>;
         expect(req.url.path, endsWith('/services'));
         expect(body['paymentMethod'], 'CARD');
-        expect(body['cardToken'], 'temporary-card-token');
-        expect(body['paymentMethodId'], 'visa');
-        expect(body['paymentMethodType'], 'credit_card');
-        expect(body['identificationNumber'], '12345678909');
-        expect(body['installments'], 1);
-        return http.Response(jsonEncode(ride('PENDING')), 201);
+        expect(body.keys, containsAll(['paymentMethod']));
+        expect(body.keys, isNot(contains('cardToken')));
+        expect(body.keys, isNot(contains('identificationNumber')));
+        return http.Response(
+          jsonEncode({
+            ...ride('PAYMENT_AUTHORIZING'),
+            'paymentIntentClientSecret': 'pi_secret_test',
+          }),
+          201,
+        );
       }),
     );
     addTearDown(provider.dispose);
@@ -97,11 +299,11 @@ void main() {
       destLat: -7.2,
       destLng: -48.3,
       paymentMethod: 'CARD',
-      cardToken: 'temporary-card-token',
-      paymentMethodId: 'visa',
-      paymentMethodType: 'credit_card',
-      identificationNumber: '12345678909',
       idempotencyKey: 'ride:card-test',
+    );
+    expect(
+      provider.currentRequest?.paymentIntentClientSecret,
+      'pi_secret_test',
     );
   });
 
@@ -134,9 +336,6 @@ void main() {
           destLat: -7.2,
           destLng: -48.3,
           paymentMethod: 'CARD',
-          cardToken: 'temporary-token',
-          paymentMethodId: 'visa',
-          paymentMethodType: 'credit_card',
         ),
         throwsA(
           isA<CardPreauthorizationFailure>()
@@ -185,6 +384,122 @@ void main() {
       expect(provider.requests.single.paymentStatus, 'PENDING');
     },
   );
+
+  test(
+    'permite alternar entre os métodos online do PagBank na corrida',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((req) async {
+          expect(req.method, 'POST');
+          expect(req.url.path, endsWith('/services/ride-1/payment-method'));
+          expect(jsonDecode(req.body), {'method': 'PAGBANK_CARD'});
+          return http.Response(
+            jsonEncode({
+              ...ride('COMPLETED'),
+              'paymentMethod': 'PAGBANK_CARD',
+              'paymentStatus': 'PENDING',
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      final updated = await provider.changeRidePaymentMethod(
+        'ride-1',
+        'PAGBANK_CARD',
+      );
+
+      expect(updated.paymentMethod, 'PAGBANK_CARD');
+    },
+  );
+
+  test(
+    'inicia pagamento PagBank com idempotência e token do cartão salvo',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((req) async {
+          expect(req.method, 'POST');
+          expect(
+            req.url.path,
+            endsWith('/payments/pagbank/rides/ride-1/payments'),
+          );
+          expect(req.headers['idempotency-key'], isNotEmpty);
+          expect(jsonDecode(req.body), {
+            'method': 'CARD',
+            'savedCardId': 'saved-card-1',
+            'securityCode': '123',
+          });
+          return http.Response(
+            jsonEncode({
+              'paymentStatus': 'PENDING',
+              'orderId': 'ORDE_12345678',
+            }),
+            201,
+          );
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      final payment = await provider.payRideWithPagBank(
+        serviceId: 'ride-1',
+        method: 'CARD',
+        savedCardId: 'saved-card-1',
+        securityCode: '123',
+      );
+
+      expect(payment['paymentStatus'], 'PENDING');
+    },
+  );
+
+  test('aceita dinheiro como alternativa após recusa do cartão', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((req) async {
+        expect(req.method, 'POST');
+        expect(req.url.path, endsWith('/services/ride-1/payment-method'));
+        expect(jsonDecode(req.body), {'method': 'CASH'});
+        return http.Response(
+          jsonEncode({
+            ...ride('PENDING'),
+            'paymentMethod': 'CASH',
+            'paymentStatus': 'PENDING',
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final updated = await provider.changeRidePaymentMethod('ride-1', 'CASH');
+
+    expect(updated.paymentMethod, 'CASH');
+    expect(provider.currentRequest?.paymentMethod, 'CASH');
+  });
+
+  test('aceita cartão na maquininha como forma de pagamento', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((req) async {
+        expect(jsonDecode(req.body), {'method': 'CARD'});
+        return http.Response(
+          jsonEncode({
+            ...ride('ARRIVED'),
+            'paymentMethod': 'CARD',
+            'paymentStatus': 'PENDING',
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final updated = await provider.changeRidePaymentMethod('ride-1', 'CARD');
+
+    expect(updated.paymentMethod, 'CARD');
+  });
 
   test('consulta o orçamento de corrida no backend', () async {
     final provider = ServiceProvider(
@@ -254,7 +569,7 @@ void main() {
     expect(result['pix']['qrCode'], 'abc');
   });
 
-  test('checkout expõe a resposta HTTP 402 do Mercado Pago', () async {
+  test('checkout expõe a resposta HTTP 402 do Stripe', () async {
     final provider = ServiceProvider(
       () => 'token',
       client: MockClient((_) async {
@@ -281,25 +596,16 @@ void main() {
     );
   });
 
-  test('carrega cartão salvo para o checkout de uma corrida', () async {
+  test('carrega apenas a chave publicável Stripe para o cliente', () async {
     final provider = ServiceProvider(
       () => 'token',
       client: MockClient((req) async {
-        expect(req.url.path, endsWith('/payments/checkout/ride-1/config'));
+        expect(req.url.path, endsWith('/payments/public-config'));
         expect(req.headers['authorization'], 'Bearer token');
         return http.Response(
           jsonEncode({
-            'amount': 8.4,
-            'cards': [
-              {
-                'id': 'mp-card-1',
-                'brand': 'Mastercard',
-                'last4': '3180',
-                'paymentMethodId': 'master',
-                'paymentMethodType': 'credit_card',
-                'securityCodeLength': 3,
-              },
-            ],
+            'provider': 'stripe',
+            'publishableKey': 'pk_test_public',
           }),
           200,
         );
@@ -307,99 +613,70 @@ void main() {
     );
     addTearDown(provider.dispose);
 
-    final config = await provider.getPaymentCheckoutConfig('ride-1');
-
-    expect(config['cards'], [
-      {
-        'id': 'mp-card-1',
-        'brand': 'Mastercard',
-        'last4': '3180',
-        'paymentMethodId': 'master',
-        'paymentMethodType': 'credit_card',
-        'securityCodeLength': 3,
-      },
-    ]);
+    expect(await provider.getStripePublishableKey(), 'pk_test_public');
   });
 
-  test('checkout envia apenas o token e os metadados do cartão', () async {
-    final provider = ServiceProvider(
-      () => 'token',
-      client: MockClient((req) async {
-        expect(jsonDecode(req.body), {
-          'cardToken': 'temporary-token',
-          'paymentMethodId': 'visa',
-          'paymentMethodType': 'credit_card',
-          'installments': 1,
-          'identificationNumber': '12345678909',
-        });
-        expect(
-          req.headers['idempotency-key'],
-          'ride:ride-1:checkout:attempt-1',
-        );
-        expect(
-          req.headers['x-request-id'],
-          '123e4567-e89b-42d3-a456-426614174000',
-        );
-        return http.Response(jsonEncode({'paymentStatus': 'PAID'}), 200);
-      }),
-    );
-    addTearDown(provider.dispose);
+  test(
+    'checkout envia apenas a chave de idempotência, sem dados de cartão',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((req) async {
+          expect(jsonDecode(req.body), {});
+          expect(
+            req.headers['idempotency-key'],
+            'ride:ride-1:checkout:attempt-1',
+          );
+          expect(
+            req.headers['x-request-id'],
+            '123e4567-e89b-42d3-a456-426614174000',
+          );
+          return http.Response(jsonEncode({'paymentStatus': 'PAID'}), 200);
+        }),
+      );
+      addTearDown(provider.dispose);
 
-    final result = await provider.createPaymentCheckout(
-      'ride-1',
-      cardToken: 'temporary-token',
-      paymentMethodId: 'visa',
-      paymentMethodType: 'credit_card',
-      identificationNumber: '12345678909',
-      installments: 1,
-      idempotencyKey: 'ride:ride-1:checkout:attempt-1',
-      requestId: '123e4567-e89b-42d3-a456-426614174000',
-    );
+      final result = await provider.createPaymentCheckout(
+        'ride-1',
+        idempotencyKey: 'ride:ride-1:checkout:attempt-1',
+        requestId: '123e4567-e89b-42d3-a456-426614174000',
+      );
 
-    expect(result['paymentStatus'], 'PAID');
-  });
+      expect(result['paymentStatus'], 'PAID');
+    },
+  );
 
-  test('remove cartão salvo pela API autenticada', () async {
-    final provider = ServiceProvider(
-      () => 'token',
-      client: MockClient((req) async {
-        expect(req.method, 'DELETE');
-        expect(req.url.path, endsWith('/payments/cards/card%2F1'));
-        expect(req.headers['authorization'], 'Bearer token');
-        return http.Response('', 204);
-      }),
-    );
-    addTearDown(provider.dispose);
+  test(
+    '404 da corrida limpa dados antigos e retorna erro definitivo',
+    () async {
+      var refreshCount = 0;
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((_) async {
+          refreshCount++;
+          if (refreshCount == 1) {
+            return http.Response(jsonEncode(ride('IN_PROGRESS')), 200);
+          }
+          return http.Response(
+            jsonEncode({'error': 'Solicitação não encontrada'}),
+            404,
+          );
+        }),
+      );
+      addTearDown(provider.dispose);
 
-    await provider.deleteSavedPaymentCard('card/1');
-  });
+      await provider.refreshService('ride-1');
+      expect(provider.requests, hasLength(1));
+      expect(provider.currentRequest?.id, 'ride-1');
 
-  test('envia o request ID ao salvar cartão tokenizado', () async {
-    const requestId = '123e4567-e89b-42d3-a456-426614174000';
-    final provider = ServiceProvider(
-      () => 'token',
-      client: MockClient((req) async {
-        expect(req.method, 'POST');
-        expect(req.url.path, endsWith('/payments/cards'));
-        expect(req.headers['x-request-id'], requestId);
-        expect(jsonDecode(req.body), {'token': 'temporary-token'});
-        return http.Response(
-          jsonEncode({
-            'card': {'id': 'card-1', 'brand': 'Visa', 'last4': '4242'},
-          }),
-          201,
-        );
-      }),
-    );
-    addTearDown(provider.dispose);
-
-    final card = await provider.saveTokenizedPaymentCard(
-      'temporary-token',
-      requestId: requestId,
-    );
-
-    expect(card['id'], 'card-1');
-  });
+      await expectLater(
+        provider.refreshService('ride-1'),
+        throwsA(isA<ServiceNotFoundException>()),
+      );
+      expect(provider.requests, isEmpty);
+      expect(provider.currentRequest, isNull);
+    },
+  );
 
   test(
     'compartilha uma única requisição entre refreshes concorrentes',

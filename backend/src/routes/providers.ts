@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { requireAuth, requireRole, signToken } from '../lib/auth';
 import { userRateLimit } from '../lib/rateLimit';
@@ -14,13 +15,26 @@ import logger from '../lib/logger';
 const router = Router();
 router.use(requireAuth, userRateLimit);
 
+function omitConnectSecrets<T extends {
+  stripeConnectProfileEncrypted: string | null;
+  stripeConnectTermsAcceptedAt: Date | null;
+}>(provider: T): Omit<T, 'stripeConnectProfileEncrypted' | 'stripeConnectTermsAcceptedAt'> {
+  const { stripeConnectProfileEncrypted: _encryptedProfile, stripeConnectTermsAcceptedAt: _termsAcceptedAt, ...safeProvider } = provider;
+  void _encryptedProfile;
+  void _termsAcceptedAt;
+  return safeProvider;
+}
+
 router.get('/me', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
   const provider = await prisma.provider.findUnique({
     where: { userId: req.auth!.userId },
-    include: { services: { where: { active: true } }, locations: true },
+    include: { services: { where: { active: true } }, locations: true, user: { select: { avatarUrl: true } } },
   });
   if (!provider) { res.status(404).json({ error: 'Prestador não encontrado' }); return; }
-  res.json(provider);
+  const { user, stripeConnectProfileEncrypted: _encrypted, stripeConnectTermsAcceptedAt: _terms, ...rest } = provider;
+  void _encrypted;
+  void _terms;
+  res.json({ ...rest, avatarUrl: user.avatarUrl ?? null });
 }));
 
 // Histórico próprio: inclui ofertas aceitas para usar o preço combinado.
@@ -92,7 +106,52 @@ router.put('/me', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
     return updatedProvider;
   });
   await writeAuditLog({ actorId: req.auth!.userId, action: 'PROVIDER_PROFILE_UPDATED', entityType: 'Provider', entityId: provider.id, ip: req.ip });
-  res.json(updated);
+  res.json(omitConnectSecrets(updated));
+}));
+
+// Foto do motorista (avatar). Guardada em User.avatarUrl como data URL
+// (data:image/...;base64,...) para dispensar bucket público/serving de S3.
+const avatarDataUrlSchema = z.object({ avatarUrl: z.string().max(800_000) });
+const AVATAR_DATA_URL = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/;
+const AVATAR_MAX_BYTES = 512 * 1024;
+
+function isRealImageBytes(mime: string, bytes: Buffer): boolean {
+  if (mime === 'image/jpeg') {
+    return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (mime === 'image/png') {
+    return bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  }
+  return bytes.length > 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+}
+
+router.put('/me/avatar', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
+  const parsed = parseBody(avatarDataUrlSchema, req.body);
+  if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados invalidos' }); return; }
+  const raw = parsed.data.avatarUrl.trim();
+
+  let avatarUrl: string | null = null;
+  if (raw !== '') {
+    const match = AVATAR_DATA_URL.exec(raw);
+    if (!match) { res.status(400).json({ error: 'Envie uma imagem JPEG, PNG ou WebP em base64' }); return; }
+    const bytes = Buffer.from(match[2], 'base64');
+    if (bytes.length === 0 || bytes.length > AVATAR_MAX_BYTES) {
+      res.status(400).json({ error: 'A imagem deve ter no maximo 512KB' });
+      return;
+    }
+    if (!isRealImageBytes(match[1], bytes)) { res.status(400).json({ error: 'Arquivo de imagem invalido' }); return; }
+    avatarUrl = raw;
+  }
+
+  await prisma.user.update({ where: { id: req.auth!.userId }, data: { avatarUrl } });
+  await writeAuditLog({
+    actorId: req.auth!.userId,
+    action: avatarUrl ? 'PROVIDER_AVATAR_UPDATED' : 'PROVIDER_AVATAR_REMOVED',
+    entityType: 'User',
+    entityId: req.auth!.userId,
+    ip: req.ip,
+  });
+  res.json({ avatarUrl });
 }));
 
 // Tornar-se prestador

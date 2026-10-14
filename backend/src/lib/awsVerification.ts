@@ -128,6 +128,31 @@ export async function verifyVerificationAsset(input: {
   }
 }
 
+export async function getVerificationAssetBytes(input: {
+  s3Key: string;
+  contentType: string;
+  sizeBytes: number;
+  maxBytes: number;
+}): Promise<Buffer | null> {
+  if (!s3 || !bucket) throw new Error('S3 de verificacao nao configurado');
+  if (input.sizeBytes > input.maxBytes) return null;
+
+  try {
+    const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: input.s3Key }));
+    if (object.ContentLength !== input.sizeBytes || object.ContentType !== input.contentType || !object.Body) {
+      return null;
+    }
+    const bytes = await object.Body.transformToByteArray();
+    if (bytes.byteLength !== input.sizeBytes || bytes.byteLength > input.maxBytes) return null;
+    return Buffer.from(bytes);
+  } catch (error) {
+    if (error instanceof S3ServiceException && error.$metadata.httpStatusCode === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 export async function createVerificationAssetDownloadUrl(input: {
   s3Key: string;
   contentType: string;

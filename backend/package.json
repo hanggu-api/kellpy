@@ -6,13 +6,14 @@
     "dev": "bash ../tools/run_backend_local.sh",
     "build": "tsc",
     "start": "node dist/server.js",
+    "pagbank:create-sandbox-account": "tsx src/scripts/create-pagbank-sandbox-account.ts",
+    "seed:place-menus": "tsx prisma/seed_place_menus.ts",
     "simulate": "ALLOW_DRIVER_SIMULATOR=true tsx src/simulation/driver_simulator.ts",
     "simulate:passengers": "ALLOW_PASSENGER_SIMULATOR=true tsx src/simulation/passenger_simulator.ts",
     "test": "vitest run src",
     "lint": "eslint src --ext .ts",
     "typecheck": "tsc --noEmit",
-    "typecheck:worker": "tsc --noEmit -p tsconfig.worker.json",
-    "test:ws:staging": "python3 scripts/ws_security_check.py"
+    "test:ws": "python3 scripts/ws_security_check.py"
   },
   "dependencies": {
     "@aws-sdk/client-cognito-identity": "^3.1127.0",

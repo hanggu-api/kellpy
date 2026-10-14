@@ -38,6 +38,19 @@ export interface MapboxResult {
   attribution: string;
 }
 
+export interface MapboxAddressComponents {
+  street: string | null;
+  number: string | null;
+  city: string | null;
+  state: string | null;
+  postalCode: string | null;
+}
+
+export interface MapboxReverseResult {
+  address: string;
+  components: MapboxAddressComponents;
+}
+
 /**
  * Se o Mapbox está configurado (token presente).
  */
@@ -46,7 +59,10 @@ export const mapboxConfigured = (): boolean => {
   return token != null && token.startsWith('pk.');
 };
 
-export async function mapboxReverse(lat: number, lng: number): Promise<string | null> {
+export async function mapboxReverseDetails(
+  lat: number,
+  lng: number,
+): Promise<MapboxReverseResult | null> {
   const token = process.env.MAPBOX_ACCESS_TOKEN?.trim();
   if (!token || !token.startsWith('pk.')) return null;
   const url = new URL(`${MAPBOX_BASE}/${lng},${lat}.json`);
@@ -55,9 +71,50 @@ export async function mapboxReverse(lat: number, lng: number): Promise<string | 
   url.searchParams.set('types', 'address,place,locality,postcode');
   const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!response.ok) return null;
-  const data = (await response.json()) as MapboxResult;
-  const placeName = data.features?.[0]?.place_name;
-  return placeName ? normalizeAddressText(placeName) : null;
+  const data = (await response.json()) as {
+    features?: Array<{
+      place_name?: string;
+      text?: string;
+      address?: string;
+      place_type?: string[];
+      context?: Array<{
+        id?: string;
+        text?: string;
+        short_code?: string;
+      }>;
+    }>;
+  };
+  const feature = data.features?.[0];
+  const address = feature?.place_name
+    ? normalizeAddressText(feature.place_name)
+    : null;
+  if (!feature || !address) return null;
+
+  const context = feature.context ?? [];
+  const component = (...types: string[]) =>
+    context.find((entry) =>
+      types.some((type) => entry.id?.startsWith(`${type}.`)),
+    );
+  const region = component('region');
+  const regionCode = region?.short_code?.split('-').at(-1)?.toUpperCase();
+  const city = component('place', 'locality');
+  const postcode = component('postcode');
+  const isStreetAddress = feature.place_type?.includes('address') ?? false;
+
+  return {
+    address,
+    components: {
+      street: isStreetAddress ? feature.text?.trim() || null : null,
+      number: isStreetAddress ? feature.address?.trim() || null : null,
+      city: city?.text?.trim() || null,
+      state: regionCode || region?.text?.trim() || null,
+      postalCode: postcode?.text?.replace(/\D/g, '') || null,
+    },
+  };
+}
+
+export async function mapboxReverse(lat: number, lng: number): Promise<string | null> {
+  return (await mapboxReverseDetails(lat, lng))?.address ?? null;
 }
 
 export async function mapboxRoute(

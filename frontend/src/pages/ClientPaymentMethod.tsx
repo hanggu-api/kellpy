@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
 import type { ServiceRequestPage } from '../api';
 
-type PaymentMethodChoice = 'PIX' | 'DIRECT';
+type PaymentMethodChoice = 'PIX';
 
 export default function ClientPaymentMethod() {
   const { id } = useParams<{ id: string }>();
@@ -12,15 +12,22 @@ export default function ClientPaymentMethod() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [method, setMethod] = useState<PaymentMethodChoice>('PIX');
+  const [pixEnabled, setPixEnabled] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     if (!id) return;
 
-    api.get<ServiceRequestPage>(`/services/${id}`)
-      .then((data) => {
-        if (active) setRide(data);
+    Promise.all([
+      api.get<ServiceRequestPage>(`/services/${id}`),
+      api.get<{ pixEnabled?: boolean }>('/payments/public-config'),
+    ])
+      .then(([data, paymentConfig]) => {
+        if (active) {
+          setRide(data);
+          setPixEnabled(paymentConfig.pixEnabled === true);
+        }
       })
       .catch((loadError) => {
         if (active) setError(loadError instanceof Error ? loadError.message : 'Não foi possível carregar a corrida.');
@@ -33,6 +40,7 @@ export default function ClientPaymentMethod() {
   }, [id]);
 
   const canChangeMethod = ride?.status === 'PAYMENT_AUTHORIZING' &&
+    ride.paymentGateway === 'STRIPE' &&
     ride.paymentMethod === 'CARD' &&
     ride.paymentStatus === 'FAILED';
 
@@ -69,8 +77,8 @@ export default function ClientPaymentMethod() {
         )}
         {ride && canChangeMethod && (
           <>
-            <p>O cartão não foi aprovado. Escolha outra forma para continuar com esta mesma corrida.</p>
-            <div className="form-group">
+            <p>O cartão não foi aprovado. Você pode continuar com Pix pela Stripe ou atualizar o cartão salvo.</p>
+            {pixEnabled ? <div className="form-group">
               <label className="radio-option">
                 <input
                   type="radio"
@@ -81,26 +89,15 @@ export default function ClientPaymentMethod() {
                 />
                 <span className="radio-content">
                   <span className="radio-label">Pix</span>
-                  <span className="text-xs text-dim">O QR Code e o código Pix serão gerados no app do passageiro após a corrida.</span>
+                  <span className="text-xs text-dim">O QR Code Pix da Stripe será gerado após a corrida.</span>
                 </span>
               </label>
-              <label className="radio-option">
-                <input
-                  type="radio"
-                  name="ride-payment-method"
-                  value="DIRECT"
-                  checked={method === 'DIRECT'}
-                  onChange={() => setMethod('DIRECT')}
-                />
-                <span className="radio-content">
-                  <span className="radio-label">Direto com o motorista</span>
-                  <span className="text-xs text-dim">Pague ao motorista ao final; ele confirmará o recebimento no app.</span>
-                </span>
-              </label>
-            </div>
+            </div> : <p>Pix não está habilitado na conta Stripe. Atualize o cartão salvo e tente novamente.</p>}
+            {pixEnabled && (
             <button className="btn btn-primary btn-full" onClick={() => void handleSubmit()} disabled={saving}>
               {saving ? 'Atualizando...' : 'Continuar com esta forma'}
             </button>
+            )}
           </>
         )}
         {id && (

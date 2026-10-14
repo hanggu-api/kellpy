@@ -99,7 +99,7 @@ CATEGORY_SLUGS = {
     "bar e restaurante de ostras": "restaurant", "churrascaria": "restaurant",
     "lanchonete": "fast_food", "delivery": "fast_food", "sanduicheria": "fast_food",
     "restaurante fast-food": "fast_food", "hamburgueria": "burger",
-    "delivery de pizza": "pizza", "pizzaria": "pizza",
+    "delivery de pizza": "pizza", "pizzaria": "pizza", "pizzeria": "pizza",
     "bar de cervejas": "pub", "lounge bar": "pub",
     "espresso bar": "cafe", "cafeteria": "cafe", "café": "cafe",
     "padaria": "bakery", "padaria atacadista": "bakery", "confeitaria": "bakery",

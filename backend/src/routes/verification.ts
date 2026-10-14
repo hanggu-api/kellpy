@@ -1,11 +1,17 @@
 import { Router } from 'express';
 import { randomUUID } from 'crypto';
 import { VerificationAssetType, VerificationStatus } from '@prisma/client';
+import Stripe from 'stripe';
 import { requireAuth, requireRole } from '../lib/auth';
 import { userRateLimit } from '../lib/rateLimit';
 import { asyncHandler } from '../lib/asyncHandler';
 import { prisma } from '../lib/prisma';
 import { writeAuditLog } from '../lib/audit';
+import {
+  ConnectDocumentStorageError,
+  ConnectIdentityDocumentSyncResult,
+  syncConnectIdentityDocuments,
+} from '../lib/stripeConnectIdentityDocuments';
 import {
   createLivenessSession,
   createUploadUrl,
@@ -17,6 +23,7 @@ import {
 } from '../lib/awsVerification';
 import { parseBody } from '../lib/validation';
 import { z } from 'zod';
+import logger from '../lib/logger';
 
 const router = Router();
 router.use(requireAuth, userRateLimit);
@@ -42,6 +49,85 @@ const limits: Record<VerificationAssetType, { max: number; types: string[] }> = 
   VEHICLE_VIDEO: { max: 100 * 1024 * 1024, types: ['video/mp4', 'video/quicktime'] },
 };
 
+async function syncProviderIdentityDocuments(userId: string, ip: string | undefined, assets: {
+  id: string;
+  type: VerificationAssetType;
+  s3Key: string;
+  contentType: string;
+  sizeBytes: number;
+}[]): Promise<ConnectIdentityDocumentSyncResult> {
+  const provider = await prisma.provider.findUnique({
+    where: { userId },
+    select: { id: true, stripeAccountId: true, stripeConnectProfileEncrypted: true },
+  });
+  if (!provider?.stripeAccountId) return { status: 'not_required', requirementsDue: [] };
+
+  try {
+    const result = await syncConnectIdentityDocuments({
+      providerId: provider.id,
+      accountId: provider.stripeAccountId,
+      encryptedProfile: provider.stripeConnectProfileEncrypted,
+      assets,
+    });
+    if (result.status === 'submitted') {
+      await writeAuditLog({
+        actorId: userId,
+        action: 'STRIPE_CONNECT_IDENTITY_DOCUMENTS_SUBMITTED',
+        entityType: 'Provider',
+        entityId: provider.id,
+        ip,
+      });
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof Stripe.errors.StripeError) {
+      logger.error('Stripe identity document submission failed', {
+        providerId: provider.id,
+        stripeCode: error.code,
+        stripeType: error.type,
+        requestId: error.requestId,
+      });
+      return { status: 'stripe_error' };
+    }
+    if (error instanceof ConnectDocumentStorageError) {
+      logger.error('Private identity documents could not be read for Stripe submission', {
+        providerId: provider.id,
+        errorName: error.cause instanceof Error ? error.cause.name : 'UnknownError',
+      });
+      return { status: 'storage_error' };
+    }
+    throw error;
+  }
+}
+
+function respondToIdentityDocumentSync(
+  result: ConnectIdentityDocumentSyncResult,
+  res: import('express').Response,
+): void {
+  if (result.status === 'consent_required') {
+    res.status(428).json({
+      error: 'A Stripe exige seu documento. Reabra o cadastro de recebimentos e aceite o envio condicional de documentos.',
+    });
+    return;
+  }
+  if (result.status === 'assets_missing') {
+    res.status(409).json({ error: 'Envie novamente as fotos frente e verso do documento de identidade.' });
+    return;
+  }
+  if (result.status === 'stripe_error') {
+    res.status(502).json({ error: 'A Stripe não conseguiu receber os documentos. Tente novamente mais tarde.' });
+    return;
+  }
+  if (result.status === 'storage_error') {
+    res.status(503).json({ error: 'Não foi possível acessar os documentos privados. Tente novamente mais tarde.' });
+    return;
+  }
+  res.json({
+    submitted: result.status === 'submitted',
+    requirementsDue: result.requirementsDue,
+  });
+}
+
 // Estado atual da verificação do usuário autenticado, sem expor referências
 // privadas (s3Key nunca sai do backend aqui).
 router.get('/me', asyncHandler(async (req, res) => {
@@ -52,7 +138,7 @@ router.get('/me', asyncHandler(async (req, res) => {
   });
   const provider = await prisma.provider.findUnique({
     where: { userId: req.auth!.userId },
-    select: { vehicleType: true, vehicleModel: true, vehicleColor: true, vehiclePlate: true },
+    select: { vehicleType: true, vehicleBrand: true, vehicleModel: true, vehicleColor: true, vehicleYear: true, vehiclePlate: true },
   });
   res.json({
     configured: verificationConfigured,
@@ -163,9 +249,27 @@ router.post('/provider/submit', requireRole('PROVIDER'), asyncHandler(async (req
     res.status(409).json({ error: 'Um ou mais arquivos estão ausentes ou não correspondem ao envio' });
     return;
   }
+  const identityDocuments = await syncProviderIdentityDocuments(req.auth!.userId, req.ip, verification.assets);
+  if (identityDocuments.status === 'consent_required' || identityDocuments.status === 'assets_missing') {
+    respondToIdentityDocumentSync(identityDocuments, res);
+    return;
+  }
   const updated = await prisma.verificationCase.update({ where: { id: verification.id }, data: { status: VerificationStatus.IN_REVIEW, rejectionReason: null } });
   await writeAuditLog({ actorId: req.auth!.userId, action: 'PROVIDER_VERIFICATION_SUBMITTED', entityType: 'VerificationCase', entityId: updated.id, ip: req.ip });
-  res.json({ verificationId: updated.id, status: updated.status });
+  res.json({
+    verificationId: updated.id,
+    status: updated.status,
+    stripeDocumentsSubmitted: identityDocuments.status === 'submitted',
+  });
+}));
+
+router.post('/provider/sync-stripe-documents', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
+  const verification = await prisma.verificationCase.findUnique({
+    where: { userId: req.auth!.userId },
+    select: { assets: { where: { type: { in: [VerificationAssetType.ID_FRONT, VerificationAssetType.ID_BACK] } } } },
+  });
+  const result = await syncProviderIdentityDocuments(req.auth!.userId, req.ip, verification?.assets ?? []);
+  respondToIdentityDocumentSync(result, res);
 }));
 
 export default router;

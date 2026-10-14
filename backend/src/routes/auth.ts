@@ -14,7 +14,7 @@ import { ServiceStatus } from '@prisma/client';
 
 const router = Router();
 
-type PublicUser = { id: string; name: string; email: string | null; phone: string | null; role: string; active: boolean; createdAt: Date };
+type PublicUser = { id: string; name: string; email: string | null; phone: string | null; avatarUrl: string | null; role: string; active: boolean; createdAt: Date };
 
 function sanitize(user: PublicUser): any {
   return {
@@ -22,6 +22,7 @@ function sanitize(user: PublicUser): any {
     name: user.name,
     email: user.email,
     phone: user.phone,
+    avatarUrl: user.avatarUrl ?? null,
     role: user.role,
     active: user.active,
     createdAt: user.createdAt,

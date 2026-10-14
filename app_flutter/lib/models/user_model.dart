@@ -3,6 +3,7 @@ class User {
   final String name;
   final String? email;
   final String? phone;
+  final String? avatarUrl;
   final String role;
   final bool active;
   final DateTime createdAt;
@@ -12,6 +13,7 @@ class User {
     required this.name,
     this.email,
     this.phone,
+    this.avatarUrl,
     required this.role,
     required this.active,
     required this.createdAt,
@@ -22,6 +24,7 @@ class User {
     name: json['name'] as String,
     email: json['email'] as String?,
     phone: json['phone'] as String?,
+    avatarUrl: json['avatarUrl'] as String?,
     role: json['role'] as String,
     active: json['active'] == true || json['active'] == 1,
     createdAt: DateTime.parse(json['createdAt'] as String),
@@ -32,6 +35,7 @@ class User {
     'name': name,
     'email': email,
     'phone': phone,
+    'avatarUrl': avatarUrl,
     'role': role,
     'active': active,
     'createdAt': createdAt.toIso8601String(),

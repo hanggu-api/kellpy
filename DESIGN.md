@@ -15,6 +15,9 @@ colors:
   danger: "#D95368"
 typography:
   display: {fontFamily: Roboto, fontSize: 30px, fontWeight: 800, lineHeight: 1.12}
+  web-display: {fontFamily: Roboto, fontSize: 58px, fontWeight: 900, lineHeight: 1.02, letterSpacing: -2.2px}
+  web-title: {fontFamily: Roboto, fontSize: 34px, fontWeight: 800, lineHeight: 1.15, letterSpacing: -0.8px}
+  web-body: {fontFamily: Roboto, fontSize: 17px, fontWeight: 400, lineHeight: 1.5}
   title: {fontFamily: Roboto, fontSize: 22px, fontWeight: 800, lineHeight: 1.2}
   body: {fontFamily: Roboto, fontSize: 15px, fontWeight: 400, lineHeight: 1.45}
   label: {fontFamily: Roboto, fontSize: 12px, fontWeight: 700, lineHeight: 1.2}
@@ -30,7 +33,7 @@ components:
 
 ## Overview
 
-A interface mobile de mobilidade deve parecer calma, clara e confiável. O mapa é o contexto; a ação principal aparece em uma superfície limpa, com hierarquia forte e poucos elementos concorrentes.
+A experiência de mobilidade deve parecer calma, clara e confiável. No app, o mapa é o contexto; na página pública, a proposta e os próximos passos aparecem com hierarquia forte e poucos elementos concorrentes.
 
 ## Colors
 
@@ -42,7 +45,7 @@ Títulos curtos e fortes; textos auxiliares discretos. Uma tela deve ter uma ún
 
 ## Layout
 
-Usar margens de 16px, áreas de toque mínimas de 48dp e espaçamento previsível em múltiplos de 4. Mapas ocupam a tela; cartões flutuam apenas quando carregam uma decisão ou resumo.
+No app, usar margens de 16px, áreas de toque mínimas de 48dp e espaçamento previsível em múltiplos de 4. Mapas ocupam a tela; cartões flutuam apenas quando carregam uma decisão ou resumo. Na página pública, limitar o conteúdo a 1200px, usar hero dividido no desktop e coluna única abaixo de 760px.
 
 ## Elevation & Depth
 
@@ -54,7 +57,7 @@ Superfícies principais usam 22px; controles usam 12–16px; estados e filtros u
 
 ## Components
 
-Botões primários são sólidos e reservados para a próxima ação. Inputs são claros, altos e sem rótulos competindo com o placeholder. Bottom sheets usam uma única superfície contínua.
+Botões primários são sólidos e reservados para a próxima ação. Inputs são claros, altos e sem rótulos competindo com o placeholder. Bottom sheets usam uma única superfície contínua. A página pública usa uma navegação curta, uma chamada principal e a ilustração de mobilidade existente no app.
 
 ## Do's and Don'ts
 

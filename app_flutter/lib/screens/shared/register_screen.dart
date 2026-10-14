@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../../providers/auth_provider.dart';
 import '../../services/verification_service.dart';
+import '../../data/vehicle_catalog.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/screen_layout_body.dart';
 
@@ -26,50 +27,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
   String? _vehicleYear;
   int _step = 0;
 
-  static const _brands = [
-    'Honda',
-    'Yamaha',
-    'Suzuki',
-    'Bajaj',
-    'Toyota',
-    'Chevrolet',
-    'Fiat',
-    'Volkswagen',
-  ];
-  static const _motos = [
-    'CG 160',
-    'Biz 125',
-    'NMax 160',
-    'Factor 150',
-    'PCX 160',
-    'Fazer 250',
-  ];
-  static const _carros = [
-    'Onix',
-    'Argo',
-    'Mobi',
-    'Gol',
-    'Polo',
-    'HB20',
-    'Cronos',
-  ];
-  static const _colors = [
-    'Preto',
-    'Branco',
-    'Prata',
-    'Cinza',
-    'Vermelho',
-    'Azul',
-  ];
-  static const _years = [
-    '2026',
-    '2025',
-    '2024',
-    '2023',
-    '2022',
-    '2021',
-    '2020',
-  ];
+  // Catálogo centralizado (marca → modelo, cores com amostra, anos).
+  // Listas locais derivadas do tipo/marca selecionados.
+  List<String> get _brands => VehicleCatalog.brandsForType(_vehicleType);
+  List<String> get _models =>
+      VehicleCatalog.modelsForBrand(_vehicleBrand, type: _vehicleType);
+  List<String> get _years => VehicleCatalog.years();
 
   // Controla a visibilidade da senha no campo de cadastro.
   // Inicia como `true` (obscurecido) para privacidade por padrão.
@@ -452,38 +415,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 }),
               ),
               const SizedBox(height: 14),
-              Autocomplete<String>(
-                optionsBuilder: (value) {
-                  final list = _vehicleType == 'moto' ? _motos : _carros;
-                  if (value.text.isEmpty) return list;
-                  return list.where(
-                    (m) => m.toLowerCase().contains(value.text.toLowerCase()),
-                  );
-                },
-                onSelected: (v) => setState(() => _vehicleModel = v),
-                fieldViewBuilder:
-                    (context, controller, focusNode, onSubmitted) {
-                      if (_vehicleModel != null && controller.text.isEmpty) {
-                        controller.text = _vehicleModel!;
-                      }
-                      return TextField(
-                        controller: controller,
-                        focusNode: focusNode,
-                        onChanged: (v) => _vehicleModel = v,
-                        decoration: const InputDecoration(
-                          labelText: 'Modelo',
-                          prefixIcon: Icon(Icons.directions_car_outlined),
-                        ),
-                      );
-                    },
+              _selectField(
+                'Modelo',
+                _vehicleModel,
+                _models,
+                (v) => setState(() => _vehicleModel = v),
+                enabled: _vehicleBrand != null,
+                hint: _vehicleBrand == null
+                    ? 'Escolha a marca primeiro'
+                    : _models.isEmpty
+                    ? 'Sem modelos para esta marca'
+                    : null,
               ),
               const SizedBox(height: 14),
-              _selectField(
-                'Cor',
-                _vehicleColor,
-                _colors,
-                (v) => setState(() => _vehicleColor = v),
-              ),
+              _colorField(),
               const SizedBox(height: 14),
               _selectField(
                 'Ano',
@@ -538,6 +483,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
   ) => InkWell(
     onTap: () => setState(() {
       _vehicleType = value;
+      // Marca/modelo dependem do tipo — limpa para não misturar carro/moto.
+      _vehicleBrand = null;
+      _vehicleModel = null;
       _step = 2;
     }),
     borderRadius: BorderRadius.circular(22),
@@ -584,14 +532,47 @@ class _RegisterScreenState extends State<RegisterScreen> {
     String label,
     String? value,
     List<String> values,
-    ValueChanged<String?> onChanged,
-  ) => DropdownButtonFormField<String>(
-    initialValue: value,
-    decoration: InputDecoration(labelText: label),
+    ValueChanged<String?> onChanged, {
+    bool enabled = true,
+    String? hint,
+  }) => DropdownButtonFormField<String>(
+    initialValue: values.contains(value) ? value : null,
+    decoration: InputDecoration(labelText: label, helperText: hint),
     items: values
         .map((v) => DropdownMenuItem(value: v, child: Text(v)))
         .toList(),
-    onChanged: onChanged,
+    onChanged: enabled ? onChanged : null,
+  );
+
+  /// Cor com nome + bolinha de amostra (inclui verde, amarelo, marrom...).
+  Widget _colorField() => DropdownButtonFormField<String>(
+    initialValue: VehicleCatalog.colorNames.contains(_vehicleColor)
+        ? _vehicleColor
+        : null,
+    decoration: const InputDecoration(labelText: 'Cor'),
+    items: VehicleCatalog.colors
+        .map(
+          (c) => DropdownMenuItem(
+            value: c.name,
+            child: Row(
+              children: [
+                Container(
+                  width: 16,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    color: c.sample,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: const Color(0x33000000)),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Text(c.name),
+              ],
+            ),
+          ),
+        )
+        .toList(),
+    onChanged: (v) => setState(() => _vehicleColor = v),
   );
 
   Future<void> _registerFromLayout(Map<String, dynamic> values) async {
@@ -629,12 +610,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
         );
         await verification.updateProviderVehicle(
           vehicleType: _vehicleType,
-          vehicleModel: [
-            _vehicleBrand,
-            _vehicleModel,
-            _vehicleYear,
-          ].whereType<String>().join(' '),
+          vehicleBrand: _vehicleBrand,
+          vehicleModel: _vehicleModel,
           vehicleColor: _vehicleColor,
+          vehicleYear: _vehicleYear,
         );
         verification.dispose();
       } catch (_) {
@@ -642,7 +621,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         // na tela de verificação com status pendente.
       }
       if (!mounted) return;
-      context.go('/provider/verification');
+      context.go('/provider/home');
     } else {
       context.go('/client/home');
     }

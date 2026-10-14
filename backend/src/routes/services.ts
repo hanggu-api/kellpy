@@ -23,16 +23,19 @@ import {
 import { findNearbyProviders, haversineKm, h3CellFor, normalizeVehicleCategory } from '../lib/geo';
 import { liveHub } from '../lib/ws';
 import { quoteRide } from '../lib/rideQuote';
+import { rideRequestHash } from '../lib/rideRequestHash';
 import { calculateFareForDistance, calculateWaitingCharge, WAITING_FARE_POLICY } from '../lib/fare';
 import { canTransitionServiceStatus, serviceStatusError } from '../lib/serviceStatus';
 import { canChangeServiceStatus } from '../lib/servicePolicy';
 import { cancellationFee, driverCompensation } from '../lib/cancellationPolicy';
 import { writeAuditLog } from '../lib/audit';
 import { sendPushToUser } from '../lib/fcm';
+import { getOnlinePaymentGateway } from '../lib/paymentGateway';
 import { createRideNotification } from '../lib/notifications';
-import { createRideAuthorizationIntent, createRideFareBalanceIntent, createRideTransfer, getDefaultStripeCard, getStripe, toStripeCents } from '../lib/stripe';
+import { createRideFareBalanceIntent, createRideTransfer, getStripe, toStripeCents } from '../lib/stripe';
 import { distanceToPolylineMeters } from '../lib/rideTelemetry';
 import logger from '../lib/logger';
+import { cancelRidePaymentAttempt } from './mercadoPago';
 
 const router = Router();
 router.use(requireAuth, userRateLimit);
@@ -45,9 +48,10 @@ const ROUTE_DEVIATION_THRESHOLD_M = 150;
 const ROUTE_DEVIATION_DURATION_MS = 2 * 60_000;
 const ROUTE_SAMPLE_GAP_MS = 60_000;
 
+class PixPrepaymentClaimError extends Error {}
+
 function ridePaymentMultiplier(paymentMethod: string): number {
-  if (paymentMethod === 'PIX') return 1.025;
-  if (paymentMethod === 'CARD') return 1.05;
+  void paymentMethod;
   return 1;
 }
 
@@ -65,6 +69,11 @@ function dec(v: unknown): number | null {
     }
   }
   return null;
+}
+
+function isRideFarePoc(baseFare: unknown): boolean {
+  return config.rideFarePocCents > 0 &&
+    dec(baseFare) === config.rideFarePocCents / 100;
 }
 
 async function restoreCarriedRideBalances(tx: any, service: {
@@ -87,6 +96,20 @@ async function restoreCarriedRideBalances(tx: any, service: {
       ...(cardBalance > 0 ? { pendingCardFareBalance: { increment: cardBalance } } : {}),
       ...(cancellationFee > 0 ? { pendingCancellationFee: { increment: cancellationFee } } : {}),
     },
+  });
+}
+
+async function enqueueRideCardEvent(
+  tx: Prisma.TransactionClient,
+  serviceRequestId: string,
+  type: 'RIDE_CARD_CAPTURE' | 'RIDE_CARD_RELEASE',
+  availableAt: Date,
+): Promise<void> {
+  const eventKey = `${type}:${serviceRequestId}`;
+  await tx.serviceOutboxEvent.upsert({
+    where: { eventKey },
+    create: { serviceRequestId, type, eventKey, availableAt },
+    update: {},
   });
 }
 
@@ -220,141 +243,6 @@ async function recordRouteDeviationPoints(
       });
     }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-}
-
-async function authorizeRideCardPayment(service: {
-  id: string;
-  clientId: string;
-  finalAmount: unknown;
-}): Promise<{ clientSecret: string | null; failed: boolean; cancelled?: boolean }> {
-  if (!config.stripeSecretKey) {
-    throw new Error('Stripe não está configurado para pré-autorizar o cartão');
-  }
-  const amount = dec(service.finalAmount);
-  if (amount == null || !Number.isFinite(amount) || amount <= 0) {
-    throw new Error('Valor da pré-autorização inválido');
-  }
-
-  const savedCard = await getDefaultStripeCard(service.clientId);
-  if (!savedCard) {
-    const error = new Error('Cadastre um cartão na carteira antes de solicitar uma corrida com cartão');
-    (error as Error & { code?: string }).code = 'SAVED_CARD_REQUIRED';
-    throw error;
-  }
-
-  const idempotencyKey = `ride:${service.id}:authorization`;
-  const transaction = await (prisma as any).paymentTransaction.upsert({
-    where: { idempotencyKey },
-    update: { amount, method: 'CARD' },
-    create: {
-      serviceRequestId: service.id,
-      method: 'CARD',
-      amount,
-      idempotencyKey,
-      status: 'PENDING',
-    },
-  });
-  let intent: Stripe.PaymentIntent;
-  try {
-    intent = transaction.externalId
-      ? await getStripe().paymentIntents.retrieve(transaction.externalId)
-      : await createRideAuthorizationIntent({
-        serviceId: service.id,
-        clientId: service.clientId,
-        customerId: savedCard.customerId,
-        paymentMethodId: savedCard.paymentMethodId,
-        amount,
-        idempotencyKey,
-      });
-  } catch (error) {
-    if (!(error instanceof Stripe.errors.StripeError) || !error.payment_intent) throw error;
-    intent = error.payment_intent;
-  }
-
-  if (!intent.client_secret && intent.status === 'requires_action') {
-    throw new Error('Stripe não retornou o segredo necessário para autenticar o cartão');
-  }
-  const failed = ['requires_payment_method', 'canceled'].includes(intent.status);
-  await (prisma as any).paymentTransaction.update({
-    where: { idempotencyKey },
-    data: {
-      externalId: intent.id,
-      amount,
-      status: intent.status === 'requires_capture' ? 'AUTHORIZED' : failed ? 'FAILED' : 'PENDING',
-      providerPayload: {
-        provider: 'stripe',
-        status: intent.status,
-        captureMethod: 'manual',
-        paymentMethodId: savedCard.paymentMethodId,
-        ...(intent.last_payment_error?.code ? { errorCode: intent.last_payment_error.code } : {}),
-      },
-    },
-  });
-  if (intent.status === 'requires_capture') {
-    const authorized = await prisma.$transaction(async (tx) => {
-      const updated = await tx.serviceRequest.updateMany({
-        where: { id: service.id, status: 'PAYMENT_AUTHORIZING' },
-        data: {
-          status: 'PENDING',
-          paymentStatus: 'AUTHORIZED',
-          paymentExternalId: intent.id,
-        } as any,
-      });
-      if (updated.count === 1) {
-        await tx.serviceOutboxEvent.createMany({
-          data: [
-            {
-              serviceRequestId: service.id,
-              type: 'RIDE_DISPATCH',
-              eventKey: `RIDE_DISPATCH:${service.id}:CREATED`,
-              availableAt: new Date(),
-            },
-            {
-              serviceRequestId: service.id,
-              type: 'RIDE_CREATED_NOTIFICATION',
-              eventKey: `RIDE_CREATED_NOTIFICATION:${service.id}`,
-              availableAt: new Date(),
-            },
-          ],
-          skipDuplicates: true,
-        });
-      }
-      return updated.count === 1;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-    if (authorized) return { clientSecret: null, failed: false };
-
-    const currentRide = await prisma.serviceRequest.findUnique({
-      where: { id: service.id },
-      select: { status: true, paymentStatus: true, paymentExternalId: true },
-    });
-    if (
-      currentRide?.status === 'PENDING' &&
-      currentRide.paymentStatus === 'AUTHORIZED' &&
-      currentRide.paymentExternalId === intent.id
-    ) {
-      return { clientSecret: null, failed: false };
-    }
-    if (currentRide?.status !== 'CANCELLED') {
-      throw new Error('O estado da corrida mudou durante a autorização do cartão');
-    }
-
-    await getStripe().paymentIntents.cancel(intent.id, {
-      cancellation_reason: 'requested_by_customer',
-    }, { idempotencyKey: `ride:${service.id}:authorization-cancel` });
-    await (prisma as any).paymentTransaction.update({
-      where: { idempotencyKey },
-      data: { status: 'FAILED' },
-    });
-    return { clientSecret: null, failed: false, cancelled: true };
-  }
-  await prisma.serviceRequest.updateMany({
-    where: { id: service.id, status: 'PAYMENT_AUTHORIZING' },
-    data: {
-      paymentExternalId: intent.id,
-      ...(failed ? { paymentStatus: 'FAILED' } : {}),
-    } as any,
-  });
-  return { clientSecret: failed ? null : intent.client_secret, failed };
 }
 
 async function postDeferredCardFareBalance(
@@ -595,8 +483,10 @@ async function notifiedDriversFor(s: any): Promise<any[]> {
       vehicleType: normalizeVehicleCategory(p.vehicleType)
         ?? normalizeVehicleCategory(vehicleService?.category)
         ?? 'carro',
+      vehicleBrand: p.vehicleBrand,
       vehicleModel: p.vehicleModel,
       vehicleColor: p.vehicleColor,
+      vehicleYear: p.vehicleYear,
       vehiclePlate: p.vehiclePlate,
       lat: p.locations?.lat ?? null,
       lng: p.locations?.lng ?? null,
@@ -619,6 +509,14 @@ function serializeRequest(s: any, includeSensitive = false, offerProviderId?: st
   const canViewParticipantLocations = includeSensitive || (
     offerProviderId != null && provider?.user?.id === offerProviderId
   );
+  const canViewStartPin = includeSensitive && Boolean(s.startPin) &&
+    s.status === 'ARRIVED' && (
+      s.paymentStatus === 'PAID' ||
+      (
+        ['CASH', 'MP_CHECKOUT', 'PAGBANK_PIX', 'PAGBANK_CARD'].includes(s.paymentMethod) &&
+        s.providerId != null
+      )
+    );
   const driverLocation = rideLocations.find((location: any) => location.role === 'PROVIDER');
   const passengerLocation = rideLocations.find((location: any) => location.role === 'CLIENT');
   const vehicleService = provider?.services?.find((service: any) =>
@@ -626,9 +524,8 @@ function serializeRequest(s: any, includeSensitive = false, offerProviderId?: st
   );
   return {
     ...requestFields,
-    // O PIN é entregue somente ao passageiro dono da corrida (e ao próprio
-    // fluxo interno do motorista), nunca em listagens públicas.
-    startPin: includeSensitive ? String(s.startPin ?? '') : undefined,
+    // O passageiro só recebe o PIN quando o motorista confirma a chegada.
+    startPin: canViewStartPin ? String(s.startPin) : undefined,
     waitingFee: dec(s.waitingFee),
     baseFare: dec(s.baseFare) ?? dec(s.suggestedPrice),
     finalAmount: dec(s.finalAmount) ?? (dec(s.baseFare) ?? dec(s.suggestedPrice) ?? 0) + (dec(s.waitingFee) ?? 0),
@@ -646,8 +543,10 @@ function serializeRequest(s: any, includeSensitive = false, offerProviderId?: st
           vehicleType: normalizeVehicleCategory(provider.vehicleType) ??
             normalizeVehicleCategory(vehicleService?.category) ??
             normalizeVehicleCategory(s.category) ?? 'carro',
+          vehicleBrand: provider.vehicleBrand,
           vehicleModel: provider.vehicleModel,
           vehicleColor: provider.vehicleColor,
+          vehicleYear: provider.vehicleYear,
           vehiclePlate: provider.vehiclePlate,
           // Enquanto a primeira atualização GPS ainda não chegou, use a
           // posição registrada no aceite para que o passageiro não perca o
@@ -679,12 +578,50 @@ function serializeRequest(s: any, includeSensitive = false, offerProviderId?: st
         .map((o: any) => serializeOffer(o))
       : [],
     negotiations: (s.negotiations ?? []).map((n: any) => serializeNegotiation(n)),
-    ...(includeSensitive && s.startPin ? { startPin: s.startPin } : {}),
   };
 }
 
 async function dispatch(req: any): Promise<string[]> {
-  const nearby = await findNearbyProviders(req.originLat, req.originLng, 50, req.category);
+  if (!['CARD', 'PIX', 'MP_CHECKOUT', 'PAGBANK_PIX', 'PAGBANK_CARD', 'CASH'].includes(req.paymentMethod)) {
+    logger.info('Ride dispatch skipped for unsupported payment method', {
+      serviceId: req.id,
+      paymentMethod: req.paymentMethod,
+    });
+    return [];
+  }
+  let nearby = await findNearbyProviders(req.originLat, req.originLng, 50, req.category);
+  if (req.paymentMethod === 'CARD' && nearby.length > 0) {
+    const terminalProviders = await prisma.provider.findMany({
+      where: { userId: { in: nearby.map((provider) => provider.userId) } },
+      select: {
+        userId: true,
+        mercadoPagoConnection: { select: { terminalId: true } },
+      },
+    });
+    const configuredTerminalUsers = new Set(
+      terminalProviders
+        .filter((provider) => provider.mercadoPagoConnection?.terminalId)
+        .map((provider) => provider.userId),
+    );
+    nearby = nearby.filter((provider) =>
+      configuredTerminalUsers.has(provider.userId),
+    );
+  }
+  if (
+    ['PAGBANK_PIX', 'PAGBANK_CARD'].includes(req.paymentMethod) &&
+    nearby.length > 0
+  ) {
+    const pagBankProviders = await prisma.provider.findMany({
+      where: { userId: { in: nearby.map((provider) => provider.userId) } },
+      select: { userId: true, pagbankConnection: { select: { id: true } } },
+    });
+    const connectedUsers = new Set(
+      pagBankProviders
+        .filter((provider) => provider.pagbankConnection)
+        .map((provider) => provider.userId),
+    );
+    nearby = nearby.filter((provider) => connectedUsers.has(provider.userId));
+  }
   logger.info('Dispatch candidates resolved', {
     category: req.category,
     candidateCount: nearby.length,
@@ -782,14 +719,7 @@ export async function renewExpiredOffers(): Promise<void> {
       if (result.count === 1) {
         await restoreCarriedRideBalances(tx, request);
         if (request.paymentMethod === 'CARD') {
-          await tx.serviceOutboxEvent.create({
-            data: {
-              serviceRequestId: request.id,
-              type: 'RIDE_CARD_RELEASE',
-              eventKey: `RIDE_CARD_RELEASE:${request.id}`,
-              availableAt: now,
-            },
-          });
+          await enqueueRideCardEvent(tx, request.id, 'RIDE_CARD_RELEASE', now);
         }
         await tx.serviceOffer.updateMany({
           where: { serviceRequestId: request.id, status: 'PENDING' },
@@ -1028,10 +958,6 @@ router.post('/quote', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     res.status(400).json({ error: parsed.error ?? 'Dados inválidos' });
     return;
   }
-  if (parsed.data.paymentMethod === 'PIX' && !config.stripePixEnabled) {
-    res.status(503).json({ error: 'Pix ainda não está habilitado na conta Stripe' });
-    return;
-  }
   const client = await prisma.user.findUnique({
     where: { id: req.auth!.userId },
     select: { pendingCancellationFee: true, pendingCardFareBalance: true },
@@ -1039,12 +965,16 @@ router.post('/quote', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   const pendingCancellationFee = dec(client?.pendingCancellationFee) ?? 0;
   const pendingCardFareBalance = dec(client?.pendingCardFareBalance) ?? 0;
   const quote = await quoteRide(parsed.data);
-  const baseFare = Math.round(quote.baseFare * ridePaymentMultiplier(parsed.data.paymentMethod) * 100) / 100;
+  const baseFare = config.rideFarePocCents > 0
+    ? config.rideFarePocCents / 100
+    : Math.round(quote.baseFare * ridePaymentMultiplier(parsed.data.paymentMethod) * 100) / 100;
   res.json({
     baseFare,
     pendingCancellationFee,
     pendingCardFareBalance,
-    amount: baseFare + pendingCancellationFee + pendingCardFareBalance,
+    amount: config.rideFarePocCents > 0
+      ? baseFare
+      : baseFare + pendingCancellationFee + pendingCardFareBalance,
     distanceM: quote.distanceM,
     durationS: quote.durationS,
   });
@@ -1055,10 +985,6 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   const parsed = parseBody(serviceRequestSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
   const { data } = parsed;
-  if (data.paymentMethod === 'PIX' && !config.stripePixEnabled) {
-    res.status(503).json({ error: 'Pix ainda não está habilitado na conta Stripe' });
-    return;
-  }
   const idempotencyKey = req.header('Idempotency-Key')?.trim() || null;
   if (idempotencyKey && (idempotencyKey.length < 8 || idempotencyKey.length > 100)) {
     res.status(400).json({ error: 'Idempotency-Key inválida' });
@@ -1067,7 +993,6 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
 
   const respondToExistingRequest = async (existingRequest: any) => {
     let previous = existingRequest;
-    let paymentIntentClientSecret: string | null = null;
     const payloadMatches = previous.title === data.title &&
       (previous.description ?? null) === (data.description ?? null) &&
       previous.category === data.category &&
@@ -1087,36 +1012,12 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     }
 
     if (previous.status === 'PAYMENT_AUTHORIZING' && data.paymentMethod === 'CARD') {
-      if (previous.paymentStatus === 'FAILED') {
-        res.status(402).json({
-          code: 'CARD_PREAUTHORIZATION_FAILED',
-          error: 'O cartão não autorizou o valor estimado. Escolha outra forma de pagamento para continuar.',
-          serviceId: previous.id,
-        });
-        return;
-      }
-      const authorization = await authorizeRideCardPayment(previous);
-      if (authorization.failed) {
-        res.status(402).json({
-          code: 'CARD_PREAUTHORIZATION_FAILED',
-          error: 'O cartão salvo não autorizou o valor estimado. Atualize ou troque o cartão na carteira.',
-          serviceId: previous.id,
-        });
-        return;
-      }
-      if (authorization.cancelled) {
-        res.status(409).json({
-          code: 'RIDE_CANCELLED',
-          error: 'A corrida foi cancelada enquanto o cartão era autorizado.',
-          serviceId: previous.id,
-        });
-        return;
-      }
-      paymentIntentClientSecret = authorization.clientSecret;
-      previous = await prisma.serviceRequest.findUnique({
-        where: { id: previous.id },
-        include: { offers: true, negotiations: true, fareAdjustments: true } as any,
-      }) ?? previous;
+      res.status(409).json({
+        code: 'LEGACY_CARD_PAYMENT_REMOVED',
+        error: 'Esta corrida usa o antigo fluxo Stripe. Crie uma nova solicitação para pagar pela Point.',
+        serviceId: previous.id,
+      });
+      return;
     }
 
     const stillDispatchable = ['PENDING', 'OFFERED'].includes(previous.status) &&
@@ -1132,7 +1033,6 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     res.status(200).json({
       ...serializeRequest(request, true),
       notifiedDrivers: await notifiedDriversFor(request),
-      ...(paymentIntentClientSecret ? { paymentIntentClientSecret } : {}),
     });
   };
 
@@ -1160,25 +1060,82 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   });
   const pendingCancellationFee = dec(client?.pendingCancellationFee) ?? 0;
   const pendingCardFareBalance = dec(client?.pendingCardFareBalance) ?? 0;
-  if (data.paymentMethod === 'CARD' && !config.stripeSecretKey) {
-    res.status(503).json({ error: 'Stripe não está configurado para pré-autorizar o cartão' });
-    return;
-  }
-  if (data.paymentMethod === 'CARD' && !(await getDefaultStripeCard(req.auth!.userId))) {
+  const quote = await quoteRide({ ...data, category: data.category ?? 'transporte' });
+  const usesMercadoPago = ['PIX', 'MP_CHECKOUT'].includes(data.paymentMethod);
+  if (usesMercadoPago && await getOnlinePaymentGateway() !== 'MERCADOPAGO') {
     res.status(409).json({
-      code: 'SAVED_CARD_REQUIRED',
-      error: 'Cadastre e selecione um cartão na carteira antes de solicitar uma corrida com cartão.',
+      code: 'PAYMENT_GATEWAY_NOT_SELECTED',
+      error: 'Mercado Pago não está selecionado para novas cobranças.',
     });
     return;
   }
-  const quote = await quoteRide({ ...data, category: data.category ?? 'transporte' });
-  const adjustedFare = Math.round(quote.baseFare * ridePaymentMultiplier(data.paymentMethod) * 100) / 100;
-  const totalSuggestedPrice = adjustedFare + pendingCancellationFee;
-  const totalFinalAmount = totalSuggestedPrice + pendingCardFareBalance;
+  const usesPagBank = ['PAGBANK_PIX', 'PAGBANK_CARD'].includes(data.paymentMethod);
+  if (usesPagBank && await getOnlinePaymentGateway() !== 'PAGBANK') {
+    res.status(409).json({
+      code: 'PAYMENT_GATEWAY_NOT_SELECTED',
+      error: 'PagBank não está selecionado para novas cobranças.',
+    });
+    return;
+  }
+  if (
+    usesPagBank &&
+    (!config.pagbankPaymentsEnabled ||
+      !config.pagbankPlatformAccessToken ||
+      !config.pagbankEncryptionKey)
+  ) {
+    res.status(409).json({
+      code: 'PAGBANK_NOT_READY',
+      error: 'PagBank ainda não está habilitado para novas corridas.',
+    });
+    return;
+  }
+  const pixPrepayment = data.paymentMethod === 'PIX'
+    ? data.pixPrepaymentId
+      ? await prisma.mercadoPagoPixPrepayment.findUnique({
+          where: { id: data.pixPrepaymentId },
+        })
+      : null
+    : null;
+  if (
+    data.paymentMethod === 'PIX' &&
+    data.pixPrepaymentId != null &&
+    (!pixPrepayment ||
+      pixPrepayment.clientId !== req.auth!.userId ||
+      pixPrepayment.status !== 'PAID' ||
+      pixPrepayment.serviceRequestId != null ||
+      pixPrepayment.requestHash !== rideRequestHash(data))
+  ) {
+    res.status(409).json({
+      code: 'PIX_PREPAYMENT_INVALID',
+      error: 'O pagamento Pix informado não está disponível para esta corrida.',
+    });
+    return;
+  }
+  const farePocEnabled = config.rideFarePocCents > 0;
+  const adjustedFare = farePocEnabled
+    ? config.rideFarePocCents / 100
+    : Math.round(quote.baseFare * ridePaymentMultiplier(data.paymentMethod) * 100) / 100;
+  const totalSuggestedPrice = farePocEnabled
+    ? adjustedFare
+    : adjustedFare + pendingCancellationFee;
+  const totalFinalAmount = farePocEnabled
+    ? adjustedFare
+    : totalSuggestedPrice + pendingCardFareBalance;
+  if (
+    pixPrepayment &&
+    Math.round(Number(pixPrepayment.amount) * 100) !==
+      Math.round(totalFinalAmount * 100)
+  ) {
+    res.status(409).json({
+      code: 'PIX_PREPAYMENT_AMOUNT_CHANGED',
+      error: 'O valor da corrida mudou. Gere um novo Pix para continuar.',
+    });
+    return;
+  }
   let service;
   try {
     service = await prisma.$transaction(async (tx) => {
-      if (pendingCancellationFee > 0 || pendingCardFareBalance > 0) {
+      if (!farePocEnabled && (pendingCancellationFee > 0 || pendingCardFareBalance > 0)) {
         const claimed = await tx.user.updateMany({
           where: {
             id: req.auth!.userId,
@@ -1209,17 +1166,41 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
           baseFare: adjustedFare,
           finalAmount: totalFinalAmount,
           plannedRoutePolyline: quote.routePolyline,
-          carriedCardFareBalance: pendingCardFareBalance,
-          carriedCancellationFee: pendingCancellationFee,
+          carriedCardFareBalance: farePocEnabled ? 0 : pendingCardFareBalance,
+          carriedCancellationFee: farePocEnabled ? 0 : pendingCancellationFee,
           routeDistanceM: quote.distanceM,
           routeDurationS: quote.durationS,
           expiresAt: new Date(Date.now() + REQUEST_TTL_MS),
           paymentMethod: data.paymentMethod,
+          paymentGateway: usesPagBank
+            ? 'PAGBANK'
+            : ['PIX', 'CARD', 'MP_CHECKOUT'].includes(data.paymentMethod)
+              ? 'MERCADOPAGO'
+              : null,
+          paymentStatus: pixPrepayment ? 'PAID' : 'PENDING',
+          ...(pixPrepayment
+            ? {
+                paidAt: pixPrepayment.paidAt ?? new Date(),
+                paymentExternalId: pixPrepayment.externalPaymentId,
+              }
+            : {}),
           startPin: String(randomInt(1000, 10000)),
-          status: data.paymentMethod === 'CARD' ? 'PAYMENT_AUTHORIZING' : 'PENDING',
+          status: 'PENDING',
         } as any,
       });
-      if (pendingCancellationFee > 0) {
+      if (pixPrepayment) {
+        const claimed = await tx.mercadoPagoPixPrepayment.updateMany({
+          where: {
+            id: pixPrepayment.id,
+            clientId: req.auth!.userId,
+            status: 'PAID',
+            serviceRequestId: null,
+          },
+          data: { serviceRequestId: created.id },
+        });
+        if (claimed.count !== 1) throw new PixPrepaymentClaimError();
+      }
+      if (!farePocEnabled && pendingCancellationFee > 0) {
         await tx.auditLog.create({
           data: {
             id: randomUUID(),
@@ -1243,27 +1224,32 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
           ip: req.ip,
         },
       });
-      if (data.paymentMethod !== 'CARD') {
-        await tx.serviceOutboxEvent.create({
-          data: {
-            serviceRequestId: created.id,
-            type: 'RIDE_DISPATCH',
-            eventKey: `RIDE_DISPATCH:${created.id}:CREATED`,
-            availableAt: new Date(),
-          },
-        });
-        await tx.serviceOutboxEvent.create({
-          data: {
-            serviceRequestId: created.id,
-            type: 'RIDE_CREATED_NOTIFICATION',
-            eventKey: `RIDE_CREATED_NOTIFICATION:${created.id}`,
-            availableAt: new Date(),
-          },
-        });
-      }
+      await tx.serviceOutboxEvent.create({
+        data: {
+          serviceRequestId: created.id,
+          type: 'RIDE_DISPATCH',
+          eventKey: `RIDE_DISPATCH:${created.id}:CREATED`,
+          availableAt: new Date(),
+        },
+      });
+      await tx.serviceOutboxEvent.create({
+        data: {
+          serviceRequestId: created.id,
+          type: 'RIDE_CREATED_NOTIFICATION',
+          eventKey: `RIDE_CREATED_NOTIFICATION:${created.id}`,
+          availableAt: new Date(),
+        },
+      });
       return created;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   } catch (error) {
+    if (error instanceof PixPrepaymentClaimError) {
+      res.status(409).json({
+        code: 'PIX_PREPAYMENT_ALREADY_USED',
+        error: 'Este Pix já foi vinculado a outra corrida.',
+      });
+      return;
+    }
     if (idempotencyKey && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       const previous = await prisma.serviceRequest.findUnique({
         where: { clientId_idempotencyKey: { clientId: req.auth!.userId, idempotencyKey } },
@@ -1283,28 +1269,7 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     });
     return;
   }
-  const authorization = data.paymentMethod === 'CARD'
-    ? await authorizeRideCardPayment(service)
-    : null;
-  if (authorization?.failed) {
-    res.status(402).json({
-      code: 'CARD_PREAUTHORIZATION_FAILED',
-      error: 'O cartão salvo não autorizou o valor estimado. Atualize ou troque o cartão na carteira.',
-      serviceId: service.id,
-    });
-    return;
-  }
-  if (authorization?.cancelled) {
-    res.status(409).json({
-      code: 'RIDE_CANCELLED',
-      error: 'A corrida foi cancelada enquanto o cartão era autorizado.',
-      serviceId: service.id,
-    });
-    return;
-  }
-  if (data.paymentMethod !== 'CARD' || service.status !== 'PAYMENT_AUTHORIZING') {
-    await dispatch(service as any);
-  }
+  await dispatch(service as any);
   processDispatchOutbox().catch((error) => logger.warn('Dispatch outbox failed:', error));
   liveHub.sendToService(service.id, 'service:created', { id: service.id, status: service.status });
   const full = await prisma.serviceRequest.findUnique({
@@ -1314,7 +1279,6 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   res.status(201).json({
     ...serializeRequest(full as any, true),
     notifiedDrivers: await notifiedDriversFor(full),
-    ...(authorization?.clientSecret ? { paymentIntentClientSecret: authorization.clientSecret } : {}),
   });
 }));
 
@@ -1547,10 +1511,6 @@ router.post('/:id/payment-method', requireRole('CLIENT'), asyncHandler(async (re
     return;
   }
   const selectedMethod = parsed.data.method;
-  if (selectedMethod === 'PIX' && !config.stripePixEnabled) {
-    res.status(503).json({ error: 'Pix ainda não está habilitado na conta Stripe' });
-    return;
-  }
 
   const service = await prisma.serviceRequest.findUnique({
     where: { id: req.params.id },
@@ -1559,30 +1519,187 @@ router.post('/:id/payment-method', requireRole('CLIENT'), asyncHandler(async (re
     res.status(404).json({ error: 'Corrida não encontrada' });
     return;
   }
-  if (
-    service.paymentMethod !== 'CARD' ||
-    service.paymentStatus !== 'FAILED' ||
-    service.status !== 'PAYMENT_AUTHORIZING'
-  ) {
+  if (service.paymentStatus === 'PAID') {
     res.status(409).json({
       code: 'PAYMENT_METHOD_CHANGE_UNAVAILABLE',
-      error: 'A forma de pagamento só pode ser alterada nesta corrida após a recusa do cartão.',
+      error: 'A forma de pagamento não pode ser alterada após a confirmação do pagamento.',
     });
     return;
+  }
+  if (service.status === 'CANCELLED') {
+    res.status(409).json({
+      code: 'PAYMENT_METHOD_CHANGE_UNAVAILABLE',
+      error: 'Não é possível alterar o pagamento de uma corrida cancelada.',
+    });
+    return;
+  }
+  if (service.paymentMethod === selectedMethod) {
+    res.json(serializeRequest(service, true));
+    return;
+  }
+  const requeueBeforeAssignment =
+    service.providerId == null &&
+    ['PAYMENT_AUTHORIZING', 'PENDING', 'OFFERED'].includes(service.status);
+
+  const selectedPagBankMethod = ['PAGBANK_PIX', 'PAGBANK_CARD'].includes(
+    selectedMethod,
+  );
+  const selectedMercadoPagoMethod = ['PIX', 'MP_CHECKOUT'].includes(
+    selectedMethod,
+  );
+  if (
+    selectedMercadoPagoMethod &&
+    await getOnlinePaymentGateway() !== 'MERCADOPAGO'
+  ) {
+    res.status(409).json({
+      code: 'PAYMENT_GATEWAY_NOT_SELECTED',
+      error: 'Mercado Pago não está selecionado para novas cobranças.',
+    });
+    return;
+  }
+  if (selectedPagBankMethod && await getOnlinePaymentGateway() !== 'PAGBANK') {
+    res.status(409).json({
+      code: 'PAYMENT_GATEWAY_NOT_SELECTED',
+      error: 'PagBank não está selecionado para novas cobranças.',
+    });
+    return;
+  }
+  if (
+    selectedPagBankMethod &&
+    (!config.pagbankPaymentsEnabled ||
+      !config.pagbankPlatformAccessToken ||
+      !config.pagbankEncryptionKey)
+  ) {
+    res.status(409).json({
+      code: 'PAGBANK_NOT_READY',
+      error: 'PagBank ainda não está habilitado para novas corridas.',
+    });
+    return;
+  }
+  if (selectedPagBankMethod && service.providerId) {
+    const connection = await prisma.pagBankConnection.findUnique({
+      where: { providerId: service.providerId },
+      select: { id: true },
+    });
+    if (!connection) {
+      res.status(409).json({
+        code: 'PAGBANK_ACCOUNT_REQUIRED',
+        error: 'O motorista desta corrida não conectou uma conta PagBank.',
+      });
+      return;
+    }
   }
 
-  const cardAdjustedFare = dec(service.baseFare);
-  if (cardAdjustedFare == null || !Number.isFinite(cardAdjustedFare) || cardAdjustedFare <= 0) {
+  if (selectedMethod === 'CARD' && service.providerId != null) {
+    const provider = await prisma.provider.findUnique({
+      where: { id: service.providerId },
+      include: {
+        mercadoPagoConnection: { select: { terminalId: true } },
+      },
+    });
+    if (!provider?.mercadoPagoConnection?.terminalId) {
+      res.status(409).json({
+        code: 'CARD_TERMINAL_UNAVAILABLE',
+        error: 'O motorista desta corrida não tem uma maquininha configurada.',
+      });
+      return;
+    }
+  }
+
+  let adjustedFare: number | undefined;
+  let suggestedPrice: number | undefined;
+  let finalAmount: number | undefined;
+  if (requeueBeforeAssignment) {
+    const adjustedFareBeforeChange = dec(service.baseFare);
+    if (adjustedFareBeforeChange == null ||
+        !Number.isFinite(adjustedFareBeforeChange) ||
+        adjustedFareBeforeChange <= 0) {
+      res.status(409).json({
+        code: 'RIDE_FARE_UNAVAILABLE',
+        error: 'Não foi possível recalcular o valor da corrida para a nova forma de pagamento.',
+      });
+      return;
+    }
+    const farePocEnabled = isRideFarePoc(service.baseFare);
+    const originalFare =
+      adjustedFareBeforeChange / ridePaymentMultiplier(service.paymentMethod);
+    adjustedFare = farePocEnabled
+      ? config.rideFarePocCents / 100
+      : Math.round(
+          originalFare * ridePaymentMultiplier(selectedMethod) * 100,
+        ) / 100;
+    suggestedPrice = farePocEnabled
+      ? adjustedFare
+      : adjustedFare + (dec(service.carriedCancellationFee) ?? 0);
+    finalAmount = farePocEnabled
+      ? adjustedFare
+      : suggestedPrice + (dec(service.carriedCardFareBalance) ?? 0);
+  }
+
+  const pendingPaymentAttempts = await prisma.paymentTransaction.findMany({
+    where: {
+      serviceRequestId: service.id,
+      status: { in: ['PENDING', 'AUTHORIZED'] },
+      externalId: { not: null },
+    },
+    select: {
+      id: true,
+      method: true,
+      status: true,
+      externalId: true,
+      providerPayload: true,
+    },
+  });
+  try {
+    for (const attempt of pendingPaymentAttempts) {
+      if (!attempt.externalId) continue;
+      const payload =
+        attempt.providerPayload && typeof attempt.providerPayload === 'object'
+          ? attempt.providerPayload as Record<string, unknown>
+          : {};
+      if (payload.provider === 'stripe' || attempt.method === 'CARD') {
+        const stripe = getStripe();
+        const intent = await stripe.paymentIntents.retrieve(attempt.externalId);
+        if (intent.status === 'succeeded') {
+          res.status(409).json({
+            code: 'PAYMENT_METHOD_CHANGE_UNAVAILABLE',
+            error: 'O pagamento já foi concluído. Atualize a corrida.',
+          });
+          return;
+        }
+        if (intent.status !== 'canceled') {
+          await stripe.paymentIntents.cancel(
+            attempt.externalId,
+            { cancellation_reason: 'requested_by_customer' },
+            { idempotencyKey: `ride:${service.id}:method-change:${attempt.id}` },
+          );
+        }
+      } else if (attempt.method.startsWith('MERCADOPAGO_')) {
+        if (!service.providerId) {
+          throw new Error('Corrida sem motorista para cancelar o pagamento');
+        }
+        await cancelRidePaymentAttempt({
+          providerId: service.providerId,
+          method: attempt.method,
+          externalId: attempt.externalId,
+        });
+      } else {
+        throw new Error(
+          `Tipo de tentativa pendente não suportado: ${attempt.method}`,
+        );
+      }
+    }
+  } catch (error) {
+    logger.warn('Falha ao cancelar tentativa antes de trocar pagamento:', {
+      serviceId: service.id,
+      error,
+    });
     res.status(409).json({
-      code: 'RIDE_FARE_UNAVAILABLE',
-      error: 'Não foi possível recalcular o valor da corrida para a nova forma de pagamento.',
+      code: 'PAYMENT_ATTEMPT_CANCELLATION_FAILED',
+      error: 'Não foi possível cancelar a tentativa anterior. O pagamento não foi alterado.',
     });
     return;
   }
-  const originalFare = cardAdjustedFare / ridePaymentMultiplier('CARD');
-  const adjustedFare = Math.round(originalFare * ridePaymentMultiplier(selectedMethod) * 100) / 100;
-  const suggestedPrice = adjustedFare + (dec(service.carriedCancellationFee) ?? 0);
-  const finalAmount = suggestedPrice + (dec(service.carriedCardFareBalance) ?? 0);
 
   const now = new Date();
   const changed = await prisma.$transaction(async (tx) => {
@@ -1590,40 +1707,68 @@ router.post('/:id/payment-method', requireRole('CLIENT'), asyncHandler(async (re
       where: {
         id: service.id,
         clientId: req.auth!.userId,
-        status: 'PAYMENT_AUTHORIZING',
-        paymentMethod: 'CARD',
-        paymentStatus: 'FAILED',
+        status: service.status,
+        providerId: service.providerId,
+        paymentMethod: service.paymentMethod,
+        paymentStatus: { not: 'PAID' },
       },
       data: {
-        status: 'PENDING',
+        ...(requeueBeforeAssignment ? { status: 'PENDING' } : {}),
         paymentMethod: selectedMethod,
+        paymentGateway: selectedPagBankMethod
+          ? 'PAGBANK'
+          : ['PIX', 'CARD', 'MP_CHECKOUT'].includes(selectedMethod)
+            ? 'MERCADOPAGO'
+            : null,
         paymentStatus: 'PENDING',
         paymentExternalId: null,
-        baseFare: adjustedFare,
-        suggestedPrice,
-        finalAmount,
-        expiresAt: new Date(now.getTime() + REQUEST_TTL_MS),
+        ...(requeueBeforeAssignment
+          ? {
+              baseFare: adjustedFare,
+              suggestedPrice,
+              finalAmount,
+              expiresAt: new Date(now.getTime() + REQUEST_TTL_MS),
+            }
+          : {}),
       },
     });
     if (updated.count !== 1) return false;
 
-    await tx.serviceOutboxEvent.createMany({
-      data: [
-        {
+    if (requeueBeforeAssignment) {
+      await tx.serviceOffer.updateMany({
+        where: {
           serviceRequestId: service.id,
-          type: 'RIDE_DISPATCH',
-          eventKey: `RIDE_DISPATCH:${service.id}:PAYMENT_METHOD_CHANGED`,
-          availableAt: now,
+          status: 'PENDING',
         },
-        {
-          serviceRequestId: service.id,
-          type: 'RIDE_CREATED_NOTIFICATION',
-          eventKey: `RIDE_CREATED_NOTIFICATION:${service.id}:PAYMENT_METHOD_CHANGED`,
-          availableAt: now,
+        data: { status: 'DECLINED', respondedAt: now },
+      });
+      await tx.serviceOutboxEvent.createMany({
+        data: [
+          {
+            serviceRequestId: service.id,
+            type: 'RIDE_DISPATCH',
+            eventKey: `RIDE_DISPATCH:${service.id}:PAYMENT_METHOD_CHANGED:${now.getTime()}`,
+            availableAt: now,
+          },
+          {
+            serviceRequestId: service.id,
+            type: 'RIDE_CREATED_NOTIFICATION',
+            eventKey: `RIDE_CREATED_NOTIFICATION:${service.id}:PAYMENT_METHOD_CHANGED:${now.getTime()}`,
+            availableAt: now,
+          },
+        ],
+        skipDuplicates: true,
+      });
+    }
+    if (pendingPaymentAttempts.length > 0) {
+      await tx.paymentTransaction.updateMany({
+        where: {
+          id: { in: pendingPaymentAttempts.map((attempt) => attempt.id) },
+          status: { in: ['PENDING', 'AUTHORIZED'] },
         },
-      ],
-      skipDuplicates: true,
-    });
+        data: { status: 'FAILED' },
+      });
+    }
     await tx.auditLog.create({
       data: {
         id: randomUUID(),
@@ -1631,7 +1776,10 @@ router.post('/:id/payment-method', requireRole('CLIENT'), asyncHandler(async (re
         action: 'RIDE_PAYMENT_METHOD_CHANGED',
         entityType: 'ServiceRequest',
         entityId: service.id,
-        metadata: { method: selectedMethod },
+        metadata: {
+          method: selectedMethod,
+          rideStatus: requeueBeforeAssignment ? 'PENDING' : service.status,
+        },
         ip: req.ip,
       },
     });
@@ -1652,17 +1800,21 @@ router.post('/:id/payment-method', requireRole('CLIENT'), asyncHandler(async (re
   });
   if (!updatedService) throw new Error('Corrida atualizada não foi encontrada');
 
-  await dispatch(updatedService as any);
-  processDispatchOutbox().catch((error) => logger.warn('Dispatch outbox failed:', error));
+  if (requeueBeforeAssignment) {
+    await dispatch(updatedService as any);
+    processDispatchOutbox().catch((error) => logger.warn('Dispatch outbox failed:', error));
+  }
   liveHub.sendToService(service.id, 'service:payment-method', {
     serviceId: service.id,
     paymentMethod: selectedMethod,
     paymentStatus: 'PENDING',
+    rideStatus: requeueBeforeAssignment ? 'PENDING' : service.status,
   });
   liveHub.sendToUser(service.clientId, 'service:payment-method', {
     serviceId: service.id,
     paymentMethod: selectedMethod,
     paymentStatus: 'PENDING',
+    rideStatus: requeueBeforeAssignment ? 'PENDING' : service.status,
   });
 
   const current = await prisma.serviceRequest.findUnique({
@@ -1735,6 +1887,13 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
     res.status(403).json({ error: 'Esta oferta não pertence ao prestador' });
     return;
   }
+  if (!['CARD', 'PIX', 'MP_CHECKOUT', 'PAGBANK_PIX', 'PAGBANK_CARD', 'CASH'].includes(offer.serviceRequest.paymentMethod)) {
+    res.status(410).json({
+      code: 'PAYMENT_METHOD_UNAVAILABLE',
+      error: 'Esta solicitação usa uma forma de pagamento que não está mais disponível.',
+    });
+    return;
+  }
   if (offer.status !== 'PENDING' || (offer.expiresAt && offer.expiresAt <= new Date()) || !['PENDING', 'OFFERED'].includes(offer.serviceRequest.status)) {
     if (offer.status === 'PENDING' && offer.expiresAt && offer.expiresAt <= new Date()) {
       await prisma.serviceOffer.updateMany({ where: { id: offer.id, status: 'PENDING' }, data: { status: 'DECLINED', respondedAt: new Date() } });
@@ -1745,25 +1904,31 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
 
   const provider = await prisma.provider.findUnique({
     where: { userId: req.auth!.userId },
-    include: { locations: true },
+    include: {
+      locations: true,
+      mercadoPagoConnection: { select: { terminalId: true } },
+      pagbankConnection: { select: { accountId: true } },
+    },
   });
   if (!provider) { res.status(404).json({ error: 'Perfil de prestador não encontrado' }); return; }
-  if (['CARD', 'PIX'].includes(offer.serviceRequest.paymentMethod)) {
-    if (!provider.stripeAccountId || !config.stripeSecretKey) {
-      res.status(409).json({
-        code: 'STRIPE_CONNECT_REQUIRED',
-        error: 'Conecte sua conta Stripe antes de aceitar corridas pagas pelo aplicativo.',
-      });
-      return;
-    }
-    const stripeAccount = await getStripe().accounts.retrieve(provider.stripeAccountId);
-    if (stripeAccount.capabilities?.transfers !== 'active') {
-      res.status(409).json({
-        code: 'STRIPE_CONNECT_INCOMPLETE',
-        error: 'Conclua a verificação da sua conta Stripe para aceitar corridas pagas pelo aplicativo.',
-      });
-      return;
-    }
+  if (
+    (['PIX', 'MP_CHECKOUT'].includes(offer.serviceRequest.paymentMethod) && !provider.mercadoPagoConnection) ||
+    (offer.serviceRequest.paymentMethod === 'CARD' && !provider.mercadoPagoConnection?.terminalId) ||
+    (['PAGBANK_PIX', 'PAGBANK_CARD'].includes(offer.serviceRequest.paymentMethod) && !provider.pagbankConnection)
+  ) {
+    res.status(409).json({
+      code: ['PAGBANK_PIX', 'PAGBANK_CARD'].includes(offer.serviceRequest.paymentMethod)
+        ? 'PAGBANK_ACCOUNT_REQUIRED'
+        : 'MERCADOPAGO_ACCOUNT_REQUIRED',
+      error: ['PAGBANK_PIX', 'PAGBANK_CARD'].includes(offer.serviceRequest.paymentMethod)
+        ? 'Conecte sua conta PagBank antes de aceitar corridas PagBank.'
+        : offer.serviceRequest.paymentMethod === 'CARD'
+        ? 'Conecte sua conta Mercado Pago e configure a Point Smart 2 antes de aceitar corridas no cartão.'
+        : offer.serviceRequest.paymentMethod === 'MP_CHECKOUT'
+          ? 'Conecte sua conta Mercado Pago antes de aceitar corridas com cartão online.'
+          : 'Conecte sua conta Mercado Pago antes de aceitar corridas no Pix.',
+    });
+    return;
   }
 
   const accepted = await prisma.$transaction(async (tx) => {
@@ -1977,7 +2142,9 @@ router.post('/:id/stops', requireRole('CLIENT'), asyncHandler(async (req, res) =
   ]);
   const viaStopFare = calculateFareForDistance((toStop.distanceM + toDestination.distanceM) / 1000, service.category).fare;
   const directFare = calculateFareForDistance(direct.distanceM / 1000, service.category).fare;
-  const routeFee = Math.max(0, Math.round((viaStopFare - directFare) * 100) / 100);
+  const routeFee = isRideFarePoc(service.baseFare)
+    ? 0
+    : Math.max(0, Math.round((viaStopFare - directFare) * 100) / 100);
   const now = new Date();
   const updatedCount = await prisma.$transaction(async (tx) => {
     const result = await tx.serviceRequest.updateMany({
@@ -2047,7 +2214,9 @@ router.post('/:id/route-change', requireRole('CLIENT'), asyncHandler(async (req,
     quoteRide({ ...current, destLat: service.destLat, destLng: service.destLng }),
     quoteRide({ ...current, ...routeChange }),
   ]);
-  const additional = Math.max(0, Math.round((nextQuote.baseFare - previousQuote.baseFare) * 100) / 100);
+  const additional = isRideFarePoc(service.baseFare)
+    ? 0
+    : Math.max(0, Math.round((nextQuote.baseFare - previousQuote.baseFare) * 100) / 100);
   const now = new Date();
   const updatedCount = await prisma.$transaction(async (tx) => {
     const result = await tx.serviceRequest.updateMany({
@@ -2117,7 +2286,7 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
   });
   if (!svc) { res.status(404).json({ error: 'Solicitação não encontrada' }); return; }
   const assignedProvider = svc.providerId
-    ? await prisma.provider.findUnique({ where: { id: svc.providerId }, select: { userId: true, vehicleType: true, vehicleModel: true, vehicleColor: true, vehiclePlate: true } })
+    ? await prisma.provider.findUnique({ where: { id: svc.providerId }, select: { userId: true, vehicleType: true, vehicleBrand: true, vehicleModel: true, vehicleColor: true, vehicleYear: true, vehiclePlate: true } })
     : null;
   const providerRequeue = data.status === 'CANCELLED' &&
     req.auth!.role === 'PROVIDER' &&
@@ -2142,6 +2311,18 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
   if (data.status === 'IN_PROGRESS') {
     if (req.auth!.role !== 'PROVIDER' || !data.pin) {
       res.status(400).json({ error: 'Informe o PIN de embarque de 4 dígitos' });
+      return;
+    }
+    const paidAtDropoff = ['PIX', 'MP_CHECKOUT', 'CASH'].includes(svc.paymentMethod);
+    if (
+      svc.paymentStatus !== 'PAID' &&
+      !paidAtDropoff &&
+      !['PAGBANK_PIX', 'PAGBANK_CARD'].includes(svc.paymentMethod)
+    ) {
+      res.status(409).json({
+        code: 'PAYMENT_REQUIRED_BEFORE_START',
+        error: 'Confirme o pagamento da corrida antes de iniciar a viagem.',
+      });
       return;
     }
     if (svc.startPin !== data.pin) {
@@ -2223,7 +2404,11 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     ? calculateWaitingCharge(svc.waitingStartedAt, now)
     : null;
   const waitingSeconds = waitingCharge?.waitingSeconds ?? null;
-  const waitingFee = waitingCharge?.fee ?? null;
+  const waitingFee = waitingCharge == null
+    ? null
+    : isRideFarePoc(svc.baseFare)
+      ? 0
+      : waitingCharge.fee;
   // Compensation is only due when the passenger cancels after five minutes
   // waiting at pickup. A provider cancellation never creates compensation.
   const compensation = data.status === 'CANCELLED' && req.auth!.role === 'CLIENT' && svc.providerId != null
@@ -2317,22 +2502,20 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
       if (data.status === 'CANCELLED') {
         await restoreCarriedRideBalances(tx, svc);
         if (svc.paymentMethod === 'CARD') {
-          await tx.serviceOutboxEvent.create({
-            data: {
-              serviceRequestId: svc.id,
-              type: 'RIDE_CARD_RELEASE',
-              eventKey: `RIDE_CARD_RELEASE:${svc.id}`,
-              availableAt: now,
-            },
-          });
+          await enqueueRideCardEvent(tx, svc.id, 'RIDE_CARD_RELEASE', now);
         }
       } else if (data.status === 'COMPLETED' && svc.paymentMethod === 'CARD') {
-        await tx.serviceOutboxEvent.create({
-          data: {
+        await enqueueRideCardEvent(tx, svc.id, 'RIDE_CARD_CAPTURE', now);
+      }
+      if (data.status === 'COMPLETED' && svc.paymentMethod === 'PIX') {
+        await tx.mercadoPagoPixPrepayment.updateMany({
+          where: {
             serviceRequestId: svc.id,
-            type: 'RIDE_CARD_CAPTURE',
-            eventKey: `RIDE_CARD_CAPTURE:${svc.id}`,
-            availableAt: now,
+            status: 'PAID',
+          },
+          data: {
+            status: 'SETTLEMENT_DUE',
+            providerId: svc.providerId,
           },
         });
       }
@@ -2461,8 +2644,10 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
       amount: dec(svc.finalAmount) ?? dec(svc.baseFare) ?? dec(svc.suggestedPrice),
       vehicle: assignedProvider ? {
         vehicleType: assignedProvider.vehicleType,
+        vehicleBrand: assignedProvider.vehicleBrand,
         vehicleModel: assignedProvider.vehicleModel,
         vehicleColor: assignedProvider.vehicleColor,
+        vehicleYear: assignedProvider.vehicleYear,
         vehiclePlate: assignedProvider.vehiclePlate,
       } : null,
       metadata: { status: data.status, reason: data.reason },
@@ -2566,14 +2751,7 @@ router.post('/:id/cancel', asyncHandler(async (req, res) => {
     });
     await restoreCarriedRideBalances(tx, svc);
     if (svc.paymentMethod === 'CARD') {
-      await tx.serviceOutboxEvent.create({
-        data: {
-          serviceRequestId: svc.id,
-          type: 'RIDE_CARD_RELEASE',
-          eventKey: `RIDE_CARD_RELEASE:${svc.id}`,
-          availableAt: now,
-        },
-      });
+      await enqueueRideCardEvent(tx, svc.id, 'RIDE_CARD_RELEASE', now);
     }
     if (fee > 0 && req.auth!.role === 'CLIENT') {
       await tx.user.update({
@@ -2649,7 +2827,7 @@ router.post('/:id/cancel', asyncHandler(async (req, res) => {
   ));
 }));
 
-// Confirmacao de recebimento em dinheiro pelo motorista vinculado.
+// O motorista confirma o dinheiro recebido somente após a conclusão da corrida.
 router.post('/:id/payment', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
   const parsed = parseBody(paymentSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
@@ -2665,26 +2843,114 @@ router.post('/:id/payment', requireRole('PROVIDER'), asyncHandler(async (req, re
   }
   if (
     (parsed.data.method === 'DIRECT' && svc.paymentMethod !== 'DIRECT') ||
-    (parsed.data.method === 'CASH' && !['CASH', 'PIX'].includes(svc.paymentMethod))
+    (parsed.data.method === 'CASH' && svc.paymentMethod !== 'CASH')
   ) {
     res.status(409).json({ error: 'A forma informada não corresponde ao pagamento selecionado para a corrida' });
     return;
   }
-  if (svc.status !== 'COMPLETED') {
-    res.status(409).json({ error: 'O pagamento só pode ser confirmado após a conclusão' });
+  if (
+    parsed.data.method === 'CASH' &&
+    svc.paymentMethod === 'CASH' &&
+    svc.status !== 'COMPLETED'
+  ) {
+    res.status(409).json({ error: 'O dinheiro só pode ser confirmado após a conclusão da corrida' });
     return;
   }
-  const updated = await prisma.serviceRequest.updateMany({
-    where: { id: svc.id, paymentStatus: 'PENDING' },
-    data: { paymentMethod: parsed.data.method, paymentStatus: 'PAID', paidAt: new Date() },
+  if (
+    parsed.data.method === 'DIRECT' &&
+    (svc.paymentMethod !== 'DIRECT' || svc.status !== 'COMPLETED')
+  ) {
+    res.status(409).json({ error: 'A confirmação direta legada só é permitida após a conclusão' });
+    return;
+  }
+
+  if (parsed.data.method === 'DIRECT') {
+    await prisma.serviceRequest.updateMany({
+      where: { id: svc.id, paymentStatus: 'PENDING' },
+      data: { paymentMethod: 'DIRECT', paymentStatus: 'PAID', paidAt: new Date() },
+    });
+    const current = await prisma.serviceRequest.findUnique({
+      where: { id: svc.id },
+      include: { offers: true, negotiations: true },
+    });
+    liveHub.sendToService(svc.id, 'service:payment', {
+      serviceId: svc.id,
+      paymentStatus: 'PAID',
+    });
+    liveHub.sendToUser(svc.clientId, 'service:payment', {
+      serviceId: svc.id,
+      paymentStatus: 'PAID',
+    });
+    res.json(serializeRequest(current as any));
+    return;
+  }
+
+  const cashTendered = parsed.data.cashTendered;
+  const fare = dec(svc.finalAmount) ?? dec(svc.baseFare) ?? dec(svc.suggestedPrice);
+  if (
+    parsed.data.method === 'CASH' &&
+    cashTendered == null
+  ) {
+    res.status(400).json({ error: 'Informe o valor da nota recebida' });
+    return;
+  }
+  if (parsed.data.method === 'CASH' && (fare == null || !Number.isFinite(fare) || fare <= 0)) {
+    res.status(409).json({ error: 'O valor final da corrida ainda não está disponível' });
+    return;
+  }
+  if (parsed.data.method === 'CASH' && cashTendered! < fare!) {
+    res.status(400).json({ error: 'O valor recebido não cobre o preço da corrida' });
+    return;
+  }
+  const changeDue = parsed.data.method === 'CASH' && cashTendered != null
+    ? Math.round((cashTendered! - fare!) * 100) / 100
+    : 0;
+  const now = new Date();
+  const updatedCount = await prisma.$transaction(async (tx) => {
+    const updated = await tx.serviceRequest.updateMany({
+      where: {
+        id: svc.id,
+        status: 'COMPLETED',
+        paymentStatus: 'PENDING',
+      },
+      data: {
+        paymentMethod: parsed.data!.method,
+        paymentStatus: 'PAID',
+        paidAt: now,
+      },
+    });
+    if (updated.count !== 1) return 0;
+    if (parsed.data!.method === 'CASH') {
+      await tx.paymentTransaction.upsert({
+        where: { idempotencyKey: `cash:${svc.id}` },
+        create: {
+          serviceRequestId: svc.id,
+          method: 'CASH',
+          status: 'PAID',
+          amount: fare!,
+          idempotencyKey: `cash:${svc.id}`,
+          providerPayload: { cashTendered: cashTendered!, changeDue } as Prisma.InputJsonValue,
+        },
+        update: {
+          status: 'PAID',
+          amount: fare!,
+          providerPayload: { cashTendered: cashTendered!, changeDue } as Prisma.InputJsonValue,
+        },
+      });
+    }
+    return 1;
   });
-  if (updated.count === 1) {
+  if (updatedCount !== 1) {
+    res.status(409).json({ error: 'O pagamento já foi confirmado ou a corrida mudou de estado' });
+    return;
+  }
+  if (parsed.data.method === 'CASH') {
     await writeAuditLog({
       actorId: req.auth!.userId,
       action: 'PAYMENT_CONFIRMED_BY_DRIVER',
       entityType: 'ServiceRequest',
       entityId: svc.id,
-      metadata: { method: parsed.data.method },
+      metadata: { method: 'CASH', cashTendered, changeDue },
       ip: req.ip,
     });
   }
@@ -2693,14 +2959,25 @@ router.post('/:id/payment', requireRole('PROVIDER'), asyncHandler(async (req, re
     where: { id: svc.id },
     include: { offers: true, negotiations: true },
   });
-  liveHub.sendToService(svc.id, 'service:payment', { serviceId: svc.id, paymentStatus: 'PAID' });
-  liveHub.sendToUser(svc.clientId, 'service:payment', { serviceId: svc.id, paymentStatus: 'PAID' });
+  liveHub.sendToService(svc.id, 'service:payment', {
+    serviceId: svc.id,
+    paymentStatus: 'PAID',
+    ...(parsed.data.method === 'CASH' ? { cashTendered, changeDue } : {}),
+  });
+  liveHub.sendToUser(svc.clientId, 'service:payment', {
+    serviceId: svc.id,
+    paymentStatus: 'PAID',
+    ...(parsed.data.method === 'CASH' ? { cashTendered, changeDue } : {}),
+  });
   sendPushToUser(svc.clientId, {
     title: 'Pagamento confirmado',
     body: 'O pagamento da sua corrida foi confirmado.',
     data: { serviceId: svc.id, type: 'PAYMENT' },
   }).catch((err) => logger.warn('Falha push pagamento:', err));
-  res.json(serializeRequest(current as any));
+  res.json({
+    ...serializeRequest(current as any),
+    ...(parsed.data.method === 'CASH' ? { cashTendered, changeDue } : {}),
+  });
 }));
 
 // Avaliação

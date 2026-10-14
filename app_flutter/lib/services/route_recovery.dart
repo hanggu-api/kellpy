@@ -11,7 +11,26 @@ class RouteRecoveryStorage {
 
   static Future<String?> read() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_key);
+    final route = prefs.getString(_key);
+    if (route == null) return null;
+
+    final uri = Uri.tryParse(route);
+    final segments = uri?.pathSegments;
+    if (uri == null ||
+        segments == null ||
+        segments.length != 3 ||
+        segments[0] != 'client' ||
+        segments[1] != 'card-payment') {
+      return route;
+    }
+
+    final migratedRoute = uri
+        .replace(
+          path: '/client/ride-details/${Uri.encodeComponent(segments[2])}',
+        )
+        .toString();
+    await prefs.setString(_key, migratedRoute);
+    return migratedRoute;
   }
 
   static Future<void> clear() async {

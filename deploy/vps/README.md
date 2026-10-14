@@ -26,6 +26,26 @@ curl http://127.0.0.1:3011/
 
 O `.env` deve existir apenas na VPS e nunca ser commitado. O volume do PostgreSQL permanece após reiniciar ou recriar os containers; faça backup regular antes de operações de manutenção.
 
+## Sandbox Stripe isolado
+
+O ambiente sandbox usa uma instalação separada em `/opt/flowai-sandbox`, com o projeto Compose `flowai-sandbox`, banco e volume próprios e API em `127.0.0.1:3012`. Não compartilha banco, variáveis Stripe nem containers com a API ativa.
+
+Na raiz do repositório, execute `bash tools/deploy_vps_sandbox.sh`. O script valida a chave `sk_test_` com a Stripe, solicita a chave pública `pk_test_`, obtém o segredo de webhook pela Stripe CLI e grava as credenciais somente em `/opt/flowai-sandbox/deploy/vps/.env.sandbox`, com permissão restrita. Payouts bancários ficam desativados e o modo de demonstração Connect fica desativado por padrão. Para publicar a apresentação facial e de repasses simulados, execute `STRIPE_CONNECT_DEMO_MODE=true bash tools/deploy_vps_sandbox.sh`; o script só aceita `true` ou `false` e a API também exige uma chave Stripe `sk_test_`.
+
+O domínio `sandbox-api-flowai.101service.com.br` precisa de um registro DNS `A` para o IP da VPS antes da publicação pública. Na VPS, instale o proxy do sandbox e emita o certificado TLS:
+
+```bash
+install -m 644 /opt/flowai-sandbox/deploy/vps/nginx-sandbox-api.conf.example \
+  /etc/nginx/sites-available/sandbox-api-flowai.101service.com.br
+ln -sfn /etc/nginx/sites-available/sandbox-api-flowai.101service.com.br \
+  /etc/nginx/sites-enabled/sandbox-api-flowai.101service.com.br
+nginx -t
+systemctl reload nginx
+certbot --nginx --redirect -d sandbox-api-flowai.101service.com.br
+```
+
+O app de teste deve usar `https://sandbox-api-flowai.101service.com.br/api/v1` e `wss://sandbox-api-flowai.101service.com.br/ws`. Para um APK remoto, defina `SANDBOX_ALLOW_CLEARTEXT=false`; o padrão continua permitindo HTTP apenas nos builds sandbox locais que usam o túnel SSH. Enquanto DNS/TLS não estiverem prontos, o acesso local deve ser feito pelo túnel SSH documentado em `backend/docs/stripe-sandbox-e2e.md`.
+
 ## Nova rota pública
 
 Instale [`nginx-api.conf.example`](nginx-api.conf.example) como configuração do Nginx, substitua `api.seu-dominio.com`, valide e recarregue:

@@ -43,7 +43,7 @@ mapas, sem "Always", sem push nesta versão.
 
 ## 3. Builds de loja (comandos)
 
-Builds de release sempre usam o Worker de produção, mesmo que variáveis ou
+Builds de release sempre usam a API da VPS, mesmo que variáveis ou
 `--dart-define` apontem para outro ambiente. Overrides são aceitos somente em
 debug para desenvolvimento local. O helper Web rejeita URLs diferentes das de
 produção:

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, setToken } from '../api';
-import type { AdminProvidersResponse, AdminProvider, Pagination } from '../api';
+import type { AdminDemoPayout, AdminProvidersResponse, AdminProvider, Pagination } from '../api';
 
 export default function Providers() {
   const navigate = useNavigate();
@@ -12,6 +12,9 @@ export default function Providers() {
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState<Pagination | null>(null);
   const [query, setQuery] = useState('');
+  const [historyProviderId, setHistoryProviderId] = useState<string | null>(null);
+  const [demoPayouts, setDemoPayouts] = useState<AdminDemoPayout[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   const load = useCallback((pageNum: number) => {
     const params = new URLSearchParams({ page: String(pageNum), take: '50' });
@@ -46,6 +49,28 @@ export default function Providers() {
     }
   }
 
+  async function toggleDemoPayoutHistory(provider: AdminProvider) {
+    if (historyProviderId === provider.id) {
+      setHistoryProviderId(null);
+      setDemoPayouts([]);
+      return;
+    }
+    setHistoryProviderId(provider.id);
+    setHistoryLoading(true);
+    setDemoPayouts([]);
+    try {
+      const response = await api.get<{ data: AdminDemoPayout[] }>(
+        `/admin/providers/${provider.id}/demo-payouts`,
+      );
+      setDemoPayouts(response.data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Erro ao carregar repasses de demonstração');
+      setHistoryProviderId(null);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
   const totalPages = pagination ? Math.max(1, Math.ceil(pagination.total / pagination.take)) : 1;
 
   return (
@@ -72,37 +97,74 @@ export default function Providers() {
           <table>
             <thead>
               <tr>
-                <th>Nome</th><th>Contato</th><th>Disponibilidade</th><th>Nota média</th><th>Serviços</th><th>Avaliações</th><th>Conta</th><th>Ações</th>
+                <th>Nome</th><th>Contato</th><th>Disponibilidade</th><th>Nota média</th><th>Serviços</th><th>Avaliações</th><th>Repasses demo</th><th>Conta</th><th>Ações</th>
               </tr>
             </thead>
             <tbody>
               {providers.map((p) => (
-                <tr key={p.id}>
-                  <td>{p.user.name}</td>
-                  <td>{p.user.email ?? p.user.phone ?? '—'}</td>
-                  <td>
-                    <span className={`badge ${p.available ? 'green' : 'gray'}`}>
-                      {p.available ? 'Disponível' : 'Offline'}
-                    </span>
-                  </td>
-                  <td>{p.ratingAvg != null ? `★ ${Number(p.ratingAvg).toFixed(1)}` : '—'}</td>
-                  <td>{p._count.requests}</td>
-                  <td>{p._count.reviews}</td>
-                  <td>
-                    <span className={`badge ${p.user.active ? 'green' : 'red'}`}>
-                      {p.user.active ? 'Ativo' : 'Suspenso'}
-                    </span>
-                  </td>
-                  <td className="row-actions">
-                    <button
-                      className={`btn btn-sm ${p.user.active ? 'danger' : ''}`}
-                      disabled={busyId === p.id}
-                      onClick={() => toggleActive(p)}
-                    >
-                      {busyId === p.id ? '…' : p.user.active ? 'Suspender' : 'Reativar'}
-                    </button>
-                  </td>
-                </tr>
+                <Fragment key={p.id}>
+                  <tr>
+                    <td>{p.user.name}</td>
+                    <td>{p.user.email ?? p.user.phone ?? '—'}</td>
+                    <td>
+                      <span className={`badge ${p.available ? 'green' : 'gray'}`}>
+                        {p.available ? 'Disponível' : 'Offline'}
+                      </span>
+                    </td>
+                    <td>{p.ratingAvg != null ? `★ ${Number(p.ratingAvg).toFixed(1)}` : '—'}</td>
+                    <td>{p._count.requests}</td>
+                    <td>{p._count.reviews}</td>
+                    <td>
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => void toggleDemoPayoutHistory(p)}
+                      >
+                        {p._count.demoPayouts} registro(s)
+                      </button>
+                    </td>
+                    <td>
+                      <span className={`badge ${p.user.active ? 'green' : 'red'}`}>
+                        {p.user.active ? 'Ativo' : 'Suspenso'}
+                      </span>
+                    </td>
+                    <td className="row-actions">
+                      <button
+                        className={`btn btn-sm ${p.user.active ? 'danger' : ''}`}
+                        disabled={busyId === p.id}
+                        onClick={() => toggleActive(p)}
+                      >
+                        {busyId === p.id ? '…' : p.user.active ? 'Suspender' : 'Reativar'}
+                      </button>
+                    </td>
+                  </tr>
+                  {historyProviderId === p.id && (
+                    <tr key={`${p.id}-demo-history`}>
+                      <td colSpan={9}>
+                        <strong>Repasses de demonstração — {p.user.name}</strong>
+                        {historyLoading ? (
+                          <div className="loading">Carregando histórico…</div>
+                        ) : demoPayouts.length === 0 ? (
+                          <div className="empty">Nenhum repasse simulado registrado.</div>
+                        ) : (
+                          <ul>
+                            {demoPayouts.map((payout) => (
+                              <li key={payout.id}>
+                                {new Intl.NumberFormat('pt-BR', {
+                                  style: 'currency',
+                                  currency: payout.currency.toUpperCase(),
+                                }).format(payout.amountCents / 100)}
+                                {' · '}
+                                {new Date(payout.createdAt).toLocaleString('pt-BR')}
+                                {' · '}
+                                {payout.label}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </table>

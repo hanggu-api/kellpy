@@ -311,6 +311,122 @@ Os dados salvos ficam disponíveis na tabela `ImportedPlace`. Para usar no autoc
 
 - Coluna nova `ImportedPlace.googlePlaceId` (UNIQUE, criada via `ensure_schema()` no scraper). Migracao Prisma pendente em `backend/prisma`: adicionar `googlePlaceId String? @unique`.
 
+## Scraper do TripAdvisor (restaurantes e hoteis)
+
+`scrape_tripadvisor.py` raspa **todos** os restaurantes e hoteis de
+Imperatriz-MA do TripAdvisor (listagem + detalhe + reviews + fotos +
+menu + comodidades) e grava no D1 remoto.
+
+```bash
+# Aplica as tabelas novas no D1 (uma vez)
+./venv/bin/python tripadvisor_d1.py --apply-migration
+./venv/bin/python tripadvisor_d1.py --check
+
+# Teste offline: valida a extracao contra fixtures locais (sem rede)
+./venv/bin/python scrape_tripadvisor.py --self-test
+
+# Execucao real
+./venv/bin/python scrape_tripadvisor.py --type both --dry-run        # so extrai
+./venv/bin/python scrape_tripadvisor.py --type restaurant            # grava no D1
+./venv/bin/python scrape_tripadvisor.py --type hotel --resume        # retoma
+./venv/bin/python scrape_tripadvisor.py --type restaurant --max-pages 2 --limit 10 --max-reviews 20 --max-photos 30
+```
+
+### O que raspa
+
+- **Listagem**: paginacao completa de `Restaurants-g303334` e
+  `Hotels-g303334` (offset `-oa30`, `-oa60`, ...).
+- **Detalhe**: nome, endereco, telefone, site, coordenadas (meta
+  `og:latitude`/`og:longitude` ou JSON-LD), rating, total de
+  reviews, faixa de preco, ranking ("#5 de 120 Restaurantes..."),
+  cozinhas, horarios, fechamento permanente.
+- **Reviews**: todas as paginas (URL determinista `-Reviews-or10-...`),
+  com clique nos botoes "More" para o texto completo, autor,
+  localizacao, contribuities, data da visita, fotos do review.
+- **Fotos**: galeria (`PhotoGallery-...`) com scroll para lazy-load.
+- **Menu** (restaurantes): secoes, itens, descricao, preco (R$).
+- **Comodidades** (hoteis): por categoria (Internet, Pool, ...).
+
+### Escrita no D1
+
+`tripadvisor_d1.py` grava em 6 tabelas (migration
+`backend/migrations/0014_tripadvisor_tables.sql`):
+
+| Tabela | Conteudo |
+|---|---|
+| `ImportedPlace` | lugar principal (`googlePlaceId = "taf:<id>"`) |
+| `TripAdvisorPlace` | detalhes ricos (rating, cozinhas, ranking...) |
+| `TripAdvisorReview` | reviews |
+| `TripAdvisorPhoto` | fotos |
+| `TripAdvisorMenu` | itens de menu |
+| `TripAdvisorHotelAmenity` | comodidades |
+
+- Ids deterministicos (`taf:<id>`, `taf:<id>:rev:<reviewId>`):
+  reexecucoes **atualizam** em vez de duplicar (upsert).
+- `ImportedPlace.id = uuid5` derivado do id TripAdvisor: o FK
+  `importedPlaceId` nunca precisa de consulta antes do INSERT.
+- Lotes de 50 statements via `D1RestClient` (mesmos limites/retries
+  do `cloudflare_d1.py`); fallback um-a-um se um lote falhar.
+- Lugares novos aparecem no autocomplete do backend
+  (`/api/places/autocomplete`, `cityContext = 'Imperatriz-MA'`).
+
+### Anti-bot (DataDome)
+
+O TripAdvisor usa DataDome. O scraper:
+
+- Chrome real (Selenium) com flags anti-automation, UA rotacionada,
+  `navigator.webdriver` sobrescrito via CDP;
+- Detecta o desafio (titulo `tripadvisor.com.br`, iframe de CAPTCHA,
+  `captcha-delivery.com`) e **espera ate 45s** para o desafio se
+  resolver via JS;
+- Entre tentativas: **recicla o browser** (fingerprint novo) com
+  backoff exponencial;
+- Bloqueio persistente: salva o estado e encerra com codigo **2**
+  (retome depois com `--resume`, quando o IP esfriar).
+
+Configuracao no `.env`: `TRIPADVISOR_DELAY_MIN/MAX` (3-8s),
+`TRIPADVISOR_MAX_RETRIES`, `TRIPADVISOR_HEADLESS`,
+`TRIPADVISOR_CHALLENGE_WAIT`.
+
+### Estado e retomada
+
+Progresso em `.ta_state.json` (listagem feita, lugares concluidos,
+contadores). `--resume` pula o que ja foi raspado.
+
+## Modo local (`--local`): paginas salvas por voce
+
+O DataDome bloqueia raspagem automatica do IP. Alternativa:
+**voce salva as paginas no navegador** (pessoa real, sem
+bloqueio) e o scraper processa os arquivos HTML:
+
+```bash
+# 1) Listagem salva: extrai o ranking (nome, endereco,
+#    coordenada, rating, #posicao) e GRAVA no D1
+./venv/bin/python scrape_tripadvisor.py --local \
+    "/home/irismar/Downloads/OS 10 MELHORES hotéis_ Imperatriz 2026 (com preços).html"
+
+# 2) Apos gravar a listagem, o scraper imprime as URLs de
+#    detalhe e salva em .ta_listing_urls.txt. Abra cada uma
+#    no navegador e salve a pagina (Ctrl+S).
+
+# 3) Passe as paginas de detalhe: completa telefone, site,
+#    reviews, fotos, amenidades (upsert no mesmo registro)
+./venv/bin/python scrape_tripadvisor.py --local \
+    ~/Downloads/Hotel_Tropical*.html \
+    ~/Downloads/Pousada_Ponta_Do_Sol*.html
+```
+
+- Listagens: o JSON-LD `ItemList` do "OS 10 MELHORES" tem
+  nome, endereco, lat/lng, rating, total de reviews e
+  posicao do ranking — dados suficientes para o lugar ja
+  aparecer no autocomplete.
+- Detalhes: a mesma extracao do modo ao vivo, sobre o
+  arquivo salvo (sem rede, sem bloqueio).
+- So lugares de Imperatriz (geocode `g303334`) sao
+  considerados; recomendacoes de outras cidades sao
+  descartadas.
+- Reexecucao: upsert — rodar de novo atualiza, nao duplica.
+
 ## Backend remoto (Cloudflare D1)
 
 O scraper grava direto no D1 remoto via REST API (`cloudflare_d1.py`), sem depender do PostgreSQL local.

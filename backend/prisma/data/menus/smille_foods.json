@@ -1,0 +1,538 @@
+{
+  "placeKey": "catalog:place:3bbfe186-65f1-4a6a-bd2a-a0498825171a",
+  "name": "Restaurante Smille Foods",
+  "lat": -5.5102284,
+  "lng": -47.4563793,
+  "source": "ifood",
+  "sourceLabel": "iFood (cardápio salvo em 10/10/2026)",
+  "categories": [
+    {
+      "name": "Destaques",
+      "items": [
+        {
+          "name": "Combo: Pastel + Guaraná Antarctica 350ml",
+          "description": "Clássico que nunca falha! Pastel crocante, bem recheado e feito na hora, acompanhado de uma Guaraná Antarctica 350ml bem gelada. Combinação perfeita para matar a fome com muito sabor e praticidade!",
+          "price": "R$ 26,90",
+          "priceOriginal": "R$ 59,90",
+          "imageFile": "smille_foods_202509212122_5786_i.jpg"
+        },
+        {
+          "name": "Combo: Pastel + Coca-Cola 350ml",
+          "description": "Clássico que nunca falha! Pastel crocante, bem recheado e feito na hora, acompanhado de uma Coca-Cola 350ml bem gelada. Combinação perfeita para matar a fome com muito sabor e praticidade!",
+          "price": "R$ 26,90",
+          "priceOriginal": "R$ 59,90",
+          "imageFile": "smille_foods_202509212122_5786_i.jpg"
+        },
+        {
+          "name": "Misto Quente no Pão de Hambúrguer",
+          "description": "Uma opção clássica e deliciosa, preparada no pão de hambúrguer macio com presunto e mussarela derretida, garantindo uma combinação simples, saborosa e irresistível. Perfeito para qualquer hora do Dia.",
+          "price": "R$ 11,90",
+          "priceOriginal": "R$ 21,90",
+          "imageFile": "smille_foods_202606252119_4FTP_i.jpg"
+        },
+        {
+          "name": "Cachorro Quente Completo",
+          "description": "Um clássico cheio de sabor, preparado no pão macio com salsicha, molho de carne moída bem temperado, presunto, mussarela derretida, milho e batata palha crocante. Finalizado para entregar uma combinação irresistível de cremosidade e crocância em cada mordida.",
+          "price": "R$ 13,90",
+          "priceOriginal": "R$ 24,90",
+          "imageFile": "smille_foods_202205131333_C6XW_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Qualidade, Óleo de Algodão e Catupiry",
+      "items": [
+        {
+          "name": "Pastel de Frango",
+          "description": "Pastel de frango crocante por fora e suculento por dentro, frito em Óleo De Algodão, garantindo uma fritura mais leve e sequinha. Preparado com Ingredientes De Altíssima Qualidade, entregando sabor marcante e uma experiência que surpreende a cada mordida.",
+          "price": "R$ 23,50",
+          "priceOriginal": "R$ 40,00",
+          "imageFile": "smille_foods_202607041006_4S8I_i.jpg"
+        },
+        {
+          "name": "Pastel de Calabresa",
+          "description": "Pastel de calabresa saboroso e bem recheado, frito em Óleo De Algodão, resultando em uma fritura mais leve, sequinha e sem excesso de gordura. Preparado com Ingredientes De Altíssima Qualidade, garantindo sabor intenso e uma experiência diferenciada.",
+          "price": "R$ 23,50",
+          "priceOriginal": "R$ 40,00",
+          "imageFile": "smille_foods_202607041010_P4GU_i.jpg"
+        },
+        {
+          "name": "Pastel de Carne com Queijo",
+          "description": "Pastel com combinação perfeita de queijo e carne, frito em Óleo De Algodão, garantindo uma fritura leve e crocante. Preparado com Ingredientes De Altíssima Qualidade, entregando equilíbrio de sabores e uma experiência irresistível.",
+          "price": "R$ 23,50",
+          "priceOriginal": "R$ 40,00",
+          "imageFile": "smille_foods_202607041012_6LF7_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Nossos Hambúrgueres 100% Caseiros",
+      "items": [
+        {
+          "name": "Xtudãooo",
+          "description": "O verdadeiro x-tudo para quem não abre mão de um lanche completo. Preparado no pão de hambúrguer com hambúrguer caseiro, filé de frango, ovo, bacon crocante, calabresa, salsicha, cebola, milho, tomate, alface, batata palha e o exclusivo molho da casa. Uma combinação generosa de sabores e texturas em um hambúrguer feito para matar a fome.",
+          "price": "R$ 29,90",
+          "priceOriginal": "R$ 36,90",
+          "imageFile": "smille_foods_202606252010_2A1R_i.jpg"
+        },
+        {
+          "name": "X-Tudim Artesanal",
+          "description": "O lanche ideal para quem busca muito sabor em cada mordida. Preparado no pão de hambúrguer com hambúrguer caseiro, salsicha, presunto, mussarela derretida, ovo, bacon crocante, tomate, alface, milho, batata palha e o exclusivo molho da casa. Uma combinação completa, suculenta e irresistível, feita na hora para satisfazer sua fome.",
+          "price": "R$ 23,90",
+          "priceOriginal": "R$ 29,90",
+          "imageFile": "smille_foods_202606252037_IKGT_i.jpg"
+        },
+        {
+          "name": "X Frango",
+          "description": "Uma combinação clássica e cheia de sabor. Preparado no pão de hambúrguer com filé de frango grelhado, ovo, presunto, mussarela derretida, cebola, tomate, alface e o exclusivo molho da casa. Um lanche suculento, equilibrado e preparado na hora para conquistar o seu paladar.",
+          "price": "R$ 22,90",
+          "priceOriginal": "R$ 29,90",
+          "imageFile": "smille_foods_202606252104_W21H_i.jpg"
+        },
+        {
+          "name": "X Bacon",
+          "description": "Uma combinação irresistível para os apaixonados por bacon. Preparado no pão de hambúrguer com hambúrguer caseiro, bacon crocante, presunto, mussarela derretida, ovo, cebola, tomate, alface e o exclusivo molho da casa. Um lanche suculento, completo e preparado na hora para entregar muito sabor em cada mordida.",
+          "price": "R$ 23,50",
+          "priceOriginal": "R$ 31,90",
+          "imageFile": "smille_foods_202606252109_8W1D_i.jpg"
+        },
+        {
+          "name": "Cachorro Quente Completo",
+          "description": "Um clássico cheio de sabor, preparado no pão macio com salsicha, molho de carne moída bem temperado, presunto, mussarela derretida, milho e batata palha crocante. Finalizado para entregar uma combinação irresistível de cremosidade e crocância em cada mordida.",
+          "price": "R$ 13,90",
+          "priceOriginal": "R$ 24,90",
+          "imageFile": "smille_foods_202205131333_C6XW_i.jpg"
+        },
+        {
+          "name": "Misto Quente no Pão de Hambúrguer",
+          "description": "Uma opção clássica e deliciosa, preparada no pão de hambúrguer macio com presunto e mussarela derretida, garantindo uma combinação simples, saborosa e irresistível. Perfeito para qualquer hora do Dia.",
+          "price": "R$ 11,90",
+          "priceOriginal": "R$ 21,90",
+          "imageFile": "smille_foods_202606252119_4FTP_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Você escolhe, Nós preparamos!",
+      "items": [
+        {
+          "name": "Monte Seu Macarrão do Seu Jeito 580g",
+          "description": "Monte um macarrão do jeito que você mais gosta. Escolha 1 tipo de massa, até 2 tipos de molho e personalize com até 7 ingredientes para criar a combinação perfeita. Você também pode escolher o preparo com cebola e alho, azeite ou margarina. Um prato feito na hora, do seu jeito e com muito sabor.",
+          "price": "R$ 37,90",
+          "priceOriginal": "R$ 65,90",
+          "imageFile": null
+        }
+      ]
+    },
+    {
+      "name": "Escolha!!Pastel Frito no óleo de Algodão",
+      "items": [
+        {
+          "name": "Escolha Aqui Seu Pastel",
+          "description": "Pastéis feitos para quem valoriza sabor e qualidade de verdade. Nossos pastéis são fritos em Óleo De Algodão, garantindo uma fritura mais leve, sequinha e sem gosto forte, o que faz toda a diferença na experiência. Utilizamos Ingredientes De Altíssima Qualidade, cuidadosamente selecionados para entregar muito mais sabor, textura e padrão em cada pedido. O requeijão utilizado é Catupiry Original, sem amido, cremoso de verdade — não é “tipo”, é Catupiry mesmo. Um diferencial que nenhum outro vendedor da região oferece. Prove e se surpreenda com um pastel que realmente se destaca dos demais.",
+          "price": "R$ 19,90",
+          "priceOriginal": null,
+          "imageFile": "smille_foods_202512021856_X402_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Economize Sem Abrir Mão do Sabor",
+      "items": [
+        {
+          "name": "Combo Casal: 2 X-Tudo + Batata Cheddar e Bacon",
+          "description": "O combo perfeito para compartilhar com quem você ama. Acompanha 2 X-Tudo completos, preparados no pão de hambúrguer com hambúrguer caseiro, ovo, presunto, queijo, bacon, calabresa, tomate, alface, cebola, milho, batata palha e o exclusivo molho da casa, além de uma deliciosa porção de batata frita coberta com cheddar cremoso e bacon crocante. Uma combinação generosa, preparada na hora e ideal para duas pessoas.",
+          "price": "R$ 64,90",
+          "priceOriginal": "R$ 68,90",
+          "imageFile": "smille_foods_202606260202_95GH_.jpeg"
+        },
+        {
+          "name": "Combo 3 X-Tudo Artesanal + Fritas + Guaraná Antarctica 1l",
+          "description": "Perfeito para compartilhar com a família ou os amigos. O combo acompanha 3 X-Tudo Artesanais, preparados no pão de hambúrguer com hambúrguer caseiro, ovo, presunto, mussarela, bacon, calabresa, cebola, tomate, alface, milho, batata palha e o exclusivo molho da casa, além de uma porção de batata frita dourada e crocante e 1 Guaraná Antarctica 1 litro bem gelado. Uma combinação completa, saborosa e preparada na hora para matar a fome de verdade.",
+          "price": "R$ 72,90",
+          "priceOriginal": "R$ 78,90",
+          "imageFile": "smille_foods_202606252132_5OM2_i.jpg"
+        },
+        {
+          "name": "Combo X-Tudão + Batata Frita",
+          "description": "O combo ideal para quem está com muita fome. Um X-Tudão completo preparado no pão de hambúrguer com hambúrguer caseiro, ovo, presunto, queijo, calabresa, bacon, cebola, tomate, alface e batata palha, acompanhado de uma generosa porção de batata frita dourada e crocante. Uma combinação completa, preparada na hora e cheia de sabor.",
+          "price": "R$ 29,90",
+          "priceOriginal": "R$ 37,90",
+          "imageFile": "smille_foods_202606260151_P842_.jpeg"
+        },
+        {
+          "name": "Combo Casal: 2 Macarronadas + Suco 1l",
+          "description": "O combo perfeito para compartilhar um momento especial. Acompanha 2 Macarronadas à Moda da Casa, preparadas na hora com ingredientes selecionados e muito sabor, além de 1 suco de 1 litro bem gelado para completar a refeição. Uma combinação ideal para um almoço ou jantar a dois.",
+          "price": "R$ 99,90",
+          "priceOriginal": "R$ 106,90",
+          "imageFile": "smille_foods_202606261345_I3C1_i.jpg"
+        },
+        {
+          "name": "Combo Família: 4 X-Tudo + Batata G com Cheddar e Bacon",
+          "description": "O combo perfeito para reunir toda a família. Acompanha 4 X-Tudo completos, preparados no pão de hambúrguer com hambúrguer caseiro, ovo, presunto, queijo, bacon, calabresa, cebola, tomate, alface, milho, batata palha e o exclusivo molho da casa, além de uma generosa batata frita G coberta com cheddar cremoso e bacon crocante. Uma combinação completa, preparada na hora e ideal para compartilhar.",
+          "price": "R$ 99,00",
+          "priceOriginal": "R$ 115,00",
+          "imageFile": "smille_foods_202606260208_8173_.jpeg"
+        },
+        {
+          "name": "Combo Prato de Alcatra Grelhada + Suco 300ml",
+          "description": "O combo perfeito para uma refeição completa. Acompanha 1 Prato de Alcatra Grelhada, servido com arroz, feijão, ovo frito, batata frita e salada fresca, além de 1 suco de 300ml bem gelado para completar sua refeição. Uma combinação preparada na hora, com muito sabor e qualidade.",
+          "price": "R$ 38,90",
+          "priceOriginal": "R$ 45,90",
+          "imageFile": "smille_foods_202606260228_8FBS_.jpeg"
+        },
+        {
+          "name": "Combo Panqueca de Carne Moída + Suco 300ml",
+          "description": "Uma combinação perfeita para uma refeição completa. O combo acompanha 1 Panqueca de Carne Moída, coberta com molho vermelho ao sugo e preparada na hora, além de 1 suco de 300ml bem gelado para completar seu jantar. Um prato saboroso, suculento e ideal para qualquer momento do Dia.",
+          "price": "R$ 28,90",
+          "priceOriginal": "R$ 36,90",
+          "imageFile": "smille_foods_202606260222_2V60_.jpeg"
+        }
+      ]
+    },
+    {
+      "name": "Promo: Pastel + Coca Cola!",
+      "items": [
+        {
+          "name": "Combo: Pastel + Coca-Cola 350ml",
+          "description": "Clássico que nunca falha! Pastel crocante, bem recheado e feito na hora, acompanhado de uma Coca-Cola 350ml bem gelada. Combinação perfeita para matar a fome com muito sabor e praticidade!",
+          "price": "R$ 26,90",
+          "priceOriginal": "R$ 59,90",
+          "imageFile": "smille_foods_202509212122_5786_i.jpg"
+        },
+        {
+          "name": "Promo: Leve 2 Pastéis + 2 Coca Cola 350ml",
+          "description": "A combinação perfeita para qualquer hora! Pastel crocante, bem recheado e feito na hora, acompanhado de um refrigerante bem gelado. Simples, saboroso e ideal para matar a fome com praticidade!",
+          "price": "R$ 53,90",
+          "priceOriginal": "R$ 79,90",
+          "imageFile": "smille_foods_202509212122_5786_i.jpg"
+        },
+        {
+          "name": "Promo: Combo Econômico 3 Pastéis + Coca Cola 600ml",
+          "description": "Mais sabor gastando menos! Três pastéis crocantes, bem recheados e preparados na hora, acompanhados de uma Coca-Cola 600ml bem gelada. Combo perfeito para matar a fome e aproveitar um ótimo custo-benefício!",
+          "price": "R$ 79,90",
+          "priceOriginal": "R$ 89,90",
+          "imageFile": "smille_foods_202509212122_R5L4_i.jpg"
+        },
+        {
+          "name": "Promo: Combo Da Casa 5 Pastéis + Coca Cola 2l",
+          "description": "Promoção perfeita para compartilhar! 5 pastéis crocantes, bem recheados e preparados na hora, acompanhados de uma Coca-Cola 2l bem gelada. Mais sabor, mais economia e muita satisfação em um só combo!",
+          "price": "R$ 99,90",
+          "priceOriginal": "R$ 112,90",
+          "imageFile": "smille_foods_202509192138_2TDF_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Promo: Pastel + Guaraná Antarctica!",
+      "items": [
+        {
+          "name": "Combo: Pastel + Guaraná Antarctica 350ml",
+          "description": "Clássico que nunca falha! Pastel crocante, bem recheado e feito na hora, acompanhado de uma Guaraná Antarctica 350ml bem gelada. Combinação perfeita para matar a fome com muito sabor e praticidade!",
+          "price": "R$ 26,90",
+          "priceOriginal": "R$ 59,90",
+          "imageFile": "smille_foods_202509212122_5786_i.jpg"
+        },
+        {
+          "name": "Promo: Leve 2 Pastéis + 2 Guaraná Antarctica 350ml",
+          "description": "A combinação perfeita para qualquer hora! Pastel crocante, bem recheado e feito na hora, acompanhado de um refrigerante bem gelado. Simples, saboroso e ideal para matar a fome com praticidade!",
+          "price": "R$ 51,90",
+          "priceOriginal": "R$ 79,90",
+          "imageFile": "smille_foods_202509212122_5786_i.jpg"
+        },
+        {
+          "name": "Promo: Combo Econômico 3 Pastéis + Guaraná Antarctica 600ml",
+          "description": "Mais sabor gastando menos! Três pastéis crocantes, bem recheados e preparados na hora, acompanhados de uma Guaraná Antarctica 600ml bem gelada. Combo perfeito para matar a fome e aproveitar um ótimo custo-benefício!",
+          "price": "R$ 79,90",
+          "priceOriginal": "R$ 89,90",
+          "imageFile": "smille_foods_202509212122_R5L4_i.jpg"
+        },
+        {
+          "name": "Promo: Combo Da Casa 5 Pastéis + Guaraná Antarctica 2l",
+          "description": "Promoção perfeita para compartilhar! 5 pastéis crocantes, bem recheados e preparados na hora, acompanhados de uma Guaraná Antarctica 2l bem gelada. Mais sabor, mais economia e muita satisfação em um só combo!",
+          "price": "R$ 99,90",
+          "priceOriginal": "R$ 112,90",
+          "imageFile": "smille_foods_202509192138_2TDF_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Combo Completo com Coca Cola 350ml",
+      "items": [
+        {
+          "name": "Combo Xtudãooo + Coca Cola Original 350ml",
+          "description": "O verdadeiro combo para quem não abre mão de um lanche completo. Acompanha um Xtudãooo preparado no pão de hambúrguer com hambúrguer caseiro, filé de frango, ovo, bacon crocante, calabresa, salsicha, cebola, milho, tomate, alface, batata palha e o exclusivo molho da casa, além de uma Coca-Cola Original 350ml bem gelada. Uma combinação generosa de sabores para matar a fome de verdade.",
+          "price": "R$ 35,90",
+          "priceOriginal": "R$ 41,90",
+          "imageFile": "smille_foods_202606252010_2A1R_i.jpg"
+        },
+        {
+          "name": "Combo X File com Bacon + Coca Cola Original 350ml",
+          "description": "A combinação perfeita para quem aprecia sabor e qualidade. O combo acompanha um X File com Bacon preparado no pão de hambúrguer com suculento filé mignon grelhado, bacon crocante, cebola, tomate fresco, alface, batata palha e o exclusivo molho da casa, além de uma Coca-Cola Original 350ml bem gelada. Um lanche completo, preparado na hora para proporcionar uma experiência irresistível.",
+          "price": "R$ 38,90",
+          "priceOriginal": "R$ 41,90",
+          "imageFile": "smille_foods_202606252030_UVRQ_i.jpg"
+        },
+        {
+          "name": "Combo X-Tudim Artesanal + Coca Cola Original 350ml",
+          "description": "O combo ideal para quem busca muito sabor em cada mordida. Acompanha um X-Tudim Artesanal preparado no pão de hambúrguer com hambúrguer caseiro, salsicha, presunto, mussarela derretida, ovo, bacon crocante, tomate, alface, milho, batata palha e o exclusivo molho da casa, além de uma Coca-Cola Original 350ml bem gelada. Uma combinação completa, suculenta e preparada na hora para matar a fome.",
+          "price": "R$ 29,90",
+          "priceOriginal": "R$ 35,90",
+          "imageFile": "smille_foods_202606252037_IKGT_i.jpg"
+        },
+        {
+          "name": "Combo X Frango + Coca Cola Original 350ml",
+          "description": "Uma combinação clássica e cheia de sabor. O combo acompanha um X Frango preparado no pão de hambúrguer com filé de frango grelhado, ovo, presunto, mussarela derretida, cebola, tomate, alface e o exclusivo molho da casa, além de uma Coca-Cola Original 350ml bem gelada. Um lanche suculento, equilibrado e preparado na hora para tornar sua refeição ainda mais completa.",
+          "price": "R$ 28,90",
+          "priceOriginal": "R$ 35,90",
+          "imageFile": "smille_foods_202606252104_W21H_i.jpg"
+        },
+        {
+          "name": "Combo X Bacon + Coca Cola Original 350ml",
+          "description": "Uma combinação irresistível para os apaixonados por bacon. O combo acompanha um X Bacon preparado no pão de hambúrguer com hambúrguer caseiro, bacon crocante, presunto, mussarela derretida, ovo, cebola, tomate, alface e o exclusivo molho da casa, além de uma Coca-Cola Original 350ml bem gelada. Um lanche completo, suculento e preparado na hora para entregar muito sabor em cada mordida.",
+          "price": "R$ 28,90",
+          "priceOriginal": "R$ 37,90",
+          "imageFile": "smille_foods_202606252109_8W1D_i.jpg"
+        },
+        {
+          "name": "Combo Cachorro-Quente Completo + Coca Cola Original 350ml",
+          "description": "Um clássico cheio de sabor, preparado no pão macio com salsicha, molho de carne moída bem temperado, presunto, mussarela derretida, milho e batata palha crocante. Finalizado para entregar uma combinação irresistível de cremosidade e crocância em cada mordida.",
+          "price": "R$ 21,90",
+          "priceOriginal": "R$ 29,90",
+          "imageFile": "smille_foods_202205131333_C6XW_i.jpg"
+        },
+        {
+          "name": "Combo Misto Quente + Coca Cola Original 350ml",
+          "description": "A escolha perfeita para qualquer momento do Dia. O combo acompanha um Misto Quente preparado no pão de hambúrguer macio com presunto e mussarela derretida, além de uma Coca-Cola Original 350ml bem gelada. Uma combinação clássica, saborosa e preparada na hora para deixar sua refeição ainda mais completa.",
+          "price": "R$ 18,90",
+          "priceOriginal": "R$ 27,90",
+          "imageFile": "smille_foods_202606252119_4FTP_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Combo completo com Guaraná",
+      "items": [
+        {
+          "name": "Combo Xtudãooo + Guaraná Antarctica 350ml",
+          "description": "O verdadeiro combo para quem não abre mão de um lanche completo. Acompanha um Xtudãooo preparado no pão de hambúrguer com hambúrguer caseiro, filé de frango, ovo, bacon crocante, calabresa, salsicha, cebola, milho, tomate, alface, batata palha e o exclusivo molho da casa, além de um Guaraná Antarctica 350ml bem gelado. Uma combinação generosa de sabores para matar a fome de verdade.",
+          "price": "R$ 36,90",
+          "priceOriginal": "R$ 41,90",
+          "imageFile": "smille_foods_202606252010_2A1R_i.jpg"
+        },
+        {
+          "name": "Combo X File com Bacon + Guaraná Antarctica 350ml",
+          "description": "A combinação perfeita para quem aprecia sabor e qualidade. O combo acompanha um X File com Bacon preparado no pão de hambúrguer com suculento filé mignon grelhado, bacon crocante, cebola, tomate fresco, alface, batata palha e o exclusivo molho da casa, além de um Guaraná Antarctica 350ml bem gelado. Um lanche completo, preparado na hora para proporcionar uma experiência irresistível.",
+          "price": "R$ 38,90",
+          "priceOriginal": "R$ 41,90",
+          "imageFile": "smille_foods_202606252030_UVRQ_i.jpg"
+        },
+        {
+          "name": "Combo X-Tudim Artesanal + Guaraná Antarctica 350ml",
+          "description": "O combo ideal para quem busca muito sabor em cada mordida. Acompanha um X-Tudim Artesanal preparado no pão de hambúrguer com hambúrguer caseiro, salsicha, presunto, mussarela derretida, ovo, bacon crocante, tomate, alface, milho, batata palha e o exclusivo molho da casa, além de um Guaraná Antarctica 350ml bem gelado. Uma combinação completa, suculenta e preparada na hora para matar a fome.",
+          "price": "R$ 29,90",
+          "priceOriginal": "R$ 35,90",
+          "imageFile": "smille_foods_202606252037_IKGT_i.jpg"
+        },
+        {
+          "name": "Combo X Frango + Guaraná Antarctica 350ml",
+          "description": "Uma combinação clássica e cheia de sabor. O combo acompanha um X Frango preparado no pão de hambúrguer com filé de frango grelhado, ovo, presunto, mussarela derretida, cebola, tomate, alface e o exclusivo molho da casa, além de um Guaraná Antarctica 350ml bem gelado. Um lanche suculento, equilibrado e preparado na hora para tornar sua refeição ainda mais completa.",
+          "price": "R$ 25,90",
+          "priceOriginal": "R$ 35,90",
+          "imageFile": "smille_foods_202606252104_W21H_i.jpg"
+        },
+        {
+          "name": "Combo X Bacon + Guaraná Antarctica 350ml",
+          "description": "Uma combinação irresistível para os apaixonados por bacon. O combo acompanha um X Bacon preparado no pão de hambúrguer com hambúrguer caseiro, bacon crocante, presunto, mussarela derretida, ovo, cebola, tomate, alface e o exclusivo molho da casa, além de um Guaraná Antarctica 350ml bem gelado. Um lanche completo, suculento e preparado na hora para entregar muito sabor em cada mordida.",
+          "price": "R$ 27,90",
+          "priceOriginal": "R$ 37,90",
+          "imageFile": "smille_foods_202606252109_8W1D_i.jpg"
+        },
+        {
+          "name": "Combo Cachorro-Quente Completo + Guaraná Antarctica 350ml",
+          "description": "A combinação perfeita para quem gosta de um clássico cheio de sabor. O combo acompanha um Cachorro-Quente Completo preparado no pão macio com salsicha, molho de carne moída bem temperado, presunto, mussarela derretida, milho e batata palha crocante, além de um Guaraná Antarctica 350ml bem gelado. Uma refeição completa, preparada na hora e irresistível do primeiro ao último pedaço.",
+          "price": "R$ 21,50",
+          "priceOriginal": "R$ 29,90",
+          "imageFile": "smille_foods_202205131333_C6XW_i.jpg"
+        },
+        {
+          "name": "Combo Misto Quente + Guaraná Antarctica 350ml",
+          "description": "A escolha perfeita para qualquer momento do Dia. O combo acompanha um Misto Quente preparado no pão de hambúrguer macio com presunto e mussarela derretida, além de um Guaraná Antarctica 350ml bem gelado. Uma combinação clássica, saborosa e preparada na hora para deixar sua refeição ainda mais completa.",
+          "price": "R$ 17,90",
+          "priceOriginal": "R$ 27,90",
+          "imageFile": "smille_foods_202606252119_4FTP_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Combos Preparados com Carinho",
+      "items": [
+        {
+          "name": "Combo Panqueca + Suco 300ml",
+          "description": "Uma combinação perfeita para uma refeição saborosa. O combo acompanha uma panqueca recheada, coberta com molho de tomate ao sugo e queijo gratinado, servida quente e preparada na hora, além de um refrescante suco de 300ml. Uma opção completa, cremosa e irresistível para qualquer momento do Dia.",
+          "price": "R$ 24,90",
+          "priceOriginal": "R$ 29,90",
+          "imageFile": "smille_foods_202606261335_PMAC_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Panquecas Recheadas e Gratinadas",
+      "items": [
+        {
+          "name": "Panqueca de Carne de Sol ao Molho Sugo",
+          "description": "Uma saborosa panqueca recheada com carne de sol, coberta com molho vermelho ao sugo e acompanhada de batata e banana-da-terra. Uma combinação equilibrada de sabores, preparada na hora para oferecer uma refeição completa e cheia de tradição.",
+          "price": "R$ 24,90",
+          "priceOriginal": "R$ 33,90",
+          "imageFile": null
+        },
+        {
+          "name": "Panqueca de Frango ao Molho Branco",
+          "description": "Uma deliciosa panqueca recheada com frango desfiado, coberta com um cremoso molho branco e finalizada com batata palha crocante. Uma combinação irresistível de cremosidade e crocância, preparada na hora para uma refeição saborosa e completa.",
+          "price": "R$ 19,90",
+          "priceOriginal": "R$ 29,90",
+          "imageFile": null
+        }
+      ]
+    },
+    {
+      "name": "Executivos Preparados na Hora",
+      "items": [
+        {
+          "name": "Prato de Alcatra Grelhada Acebolada",
+          "description": "Uma refeição completa e preparada na hora. Alcatra grelhada e acebolada, acompanhada de arroz, feijão, ovo frito, batatas fritas crocantes e salada fresca. Um prato generoso, com ingredientes selecionados para garantir muito sabor em cada garfada.",
+          "price": "R$ 34,90",
+          "priceOriginal": "R$ 45,90",
+          "imageFile": "smille_foods_202606252158_3I7H_i.jpg"
+        },
+        {
+          "name": "Prato de Filé de Frango Grelhado",
+          "description": "Uma refeição completa e preparada na hora. Filé de frango grelhado, suculento e bem temperado, acompanhado de arroz, feijão, ovo frito, batatas fritas crocantes e salada fresca. Um prato equilibrado, saboroso e perfeito para qualquer refeição.",
+          "price": "R$ 34,90",
+          "priceOriginal": "R$ 45,90",
+          "imageFile": "smille_foods_202606252204_YG5F_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Açaís e Cremes Irresistíveis",
+      "items": [
+        {
+          "name": "Creme de Cupuaçu 500ml",
+          "description": "Uma bebida cremosa e refrescante preparada com a polpa do autêntico cupuaçu e leite, resultando em uma textura aveludada e um sabor marcante, levemente ácido e irresistível. Servido em embalagem de 500 ml, é a escolha perfeita para quem aprecia os sabores da Amazônia.",
+          "price": "R$ 19,90",
+          "priceOriginal": "R$ 29,90",
+          "imageFile": "smille_foods_202606252225_2JNG_i.jpg"
+        },
+        {
+          "name": "Creme de Cajá 500ml",
+          "description": "Uma bebida cremosa e refrescante preparada com a polpa do autêntico cajá e leite, resultando em uma textura aveludada e um sabor marcante, com o equilíbrio perfeito entre o doce e o cítrico. Servido em embalagem de 500 ml, é a escolha ideal para quem aprecia sabores tropicais.",
+          "price": "R$ 19,90",
+          "priceOriginal": "R$ 29,90",
+          "imageFile": "smille_foods_202606252228_H253_i.jpg"
+        },
+        {
+          "name": "Creme de Açaí com Leite 500ml",
+          "description": "Uma bebida cremosa e refrescante preparada com a polpa do autêntico açaí e leite, resultando em uma textura aveludada e um sabor intenso e irresistível. Servido em embalagem de 500 ml, é a escolha perfeita para quem busca energia, cremosidade e muito sabor.",
+          "price": "R$ 19,90",
+          "priceOriginal": "R$ 29,90",
+          "imageFile": "smille_foods_202606252230_5XR2_i.jpg"
+        },
+        {
+          "name": "Combo Creme de Cupuaçu + Cajá + Açaí 500ml",
+          "description": "Aproveite um combo irresistível com Creme de Cupuaçu 500ml, Creme de Cajá 500ml e Creme de Açaí com Leite 500ml. Três bebidas cremosas, refrescantes e preparadas com ingredientes selecionados para oferecer uma experiência cheia de sabor em cada gole.",
+          "price": "R$ 59,90",
+          "priceOriginal": "R$ 77,90",
+          "imageFile": "smille_foods_202606261236_28SE_i.jpg"
+        }
+      ]
+    },
+    {
+      "name": "Batatas Crocantes e Irresistíveis",
+      "items": [
+        {
+          "name": "Batata Frita com Queijo e Carne de Sol Desfiada",
+          "description": "Uma porção irresistível de batatas fritas douradas e crocantes, cobertas com queijo derretido e carne de sol desfiada, preparada para quem não abre mão de muito sabor. A combinação perfeita entre crocância, cremosidade e o sabor marcante da carne de sol.",
+          "price": "R$ 33,90",
+          "priceOriginal": "R$ 43,90",
+          "imageFile": null
+        },
+        {
+          "name": "Batata Frita com Queijo e Bacon",
+          "description": "Uma deliciosa porção de batatas fritas douradas e crocantes, cobertas com queijo derretido e bacon crocante. Acompanha os exclusivos molhos e o tempero especial da casa, proporcionando uma combinação irresistível de sabor e cremosidade.",
+          "price": "R$ 28,90",
+          "priceOriginal": "R$ 38,90",
+          "imageFile": null
+        }
+      ]
+    },
+    {
+      "name": "Bebidas",
+      "items": [
+        {
+          "name": "Coca-Cola 1l",
+          "description": "Garrafa 1l",
+          "price": "R$ 18,00",
+          "priceOriginal": null,
+          "imageFile": "smille_foods_202312051703_i9mf59ukfbl.jpg"
+        },
+        {
+          "name": "Guaraná 1litro",
+          "description": "Garrafa 1l",
+          "price": "R$ 17,50",
+          "priceOriginal": null,
+          "imageFile": "smille_foods_202210181754_xsm9mrik64k.jpg"
+        },
+        {
+          "name": "Refrigerante Guaraná Antarctica Lata 350ml",
+          "description": "Lata 350ml",
+          "price": "R$ 9,50",
+          "priceOriginal": null,
+          "imageFile": "smille_foods_202302231328_3m8rwoqfyhr.jpg"
+        },
+        {
+          "name": "Refrigeranteschweppes Citrus 350ml",
+          "description": "Lata 350ml",
+          "price": "R$ 10,50",
+          "priceOriginal": null,
+          "imageFile": "smille_foods_202210190215_s0mba20d1w.jpg"
+        },
+        {
+          "name": "Refrigerante coca cola zero lata 350ml",
+          "description": "Lata 350ml",
+          "price": "R$ 9,90",
+          "priceOriginal": null,
+          "imageFile": "smille_foods_202210202206_zemi4vv60xq.jpg"
+        },
+        {
+          "name": "Fanta Uva 350ml",
+          "description": "Lata 350ml",
+          "price": "R$ 9,90",
+          "priceOriginal": null,
+          "imageFile": "smille_foods_202210180020_f43jm7splpp.jpg"
+        },
+        {
+          "name": "Refrigerante Fanta Laranja 350ml",
+          "description": "Lata 350ml",
+          "price": "R$ 9,90",
+          "priceOriginal": null,
+          "imageFile": "smille_foods_202210192312_6sd54spc02t.jpg"
+        },
+        {
+          "name": "Suco de maracujá 440ml",
+          "description": "",
+          "price": "R$ 12,50",
+          "priceOriginal": null,
+          "imageFile": "smille_foods_202205131325_8U63_i.jpg"
+        },
+        {
+          "name": "Suco de acerola 440ml",
+          "description": "",
+          "price": "R$ 12,50",
+          "priceOriginal": null,
+          "imageFile": "smille_foods_202205131328_74T8_i.jpg"
+        }
+      ]
+    }
+  ]
+}

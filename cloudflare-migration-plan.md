@@ -19,7 +19,7 @@ Deixar o `app_flutter` funcionando exclusivamente com Cloudflare Workers, D1, R2
 
 - Criar um Worker nativo TypeScript, sem Express, Prisma ou APIs Node.
 - Configurar bindings D1, R2, Workers AI e Durable Object no Wrangler.
-- Criar secrets: autenticação, Mercado Pago, Mapbox/Google, Firebase ou substituto Cloudflare.
+- Criar secrets: autenticação, Mapbox/Google, Firebase ou substituto Cloudflare.
 - Criar ambiente `staging` separado do Worker e do D1 de produção.
 - Verificar com `wrangler deploy --dry-run` e `wrangler dev`.
 
@@ -58,7 +58,6 @@ Deixar o `app_flutter` funcionando exclusivamente com Cloudflare Workers, D1, R2
 
 ### 5. Pagamentos, arquivos e notificações
 
-- Migrar checkout Mercado Pago para Worker com segredo em `wrangler secret`.
 - Validar assinatura de webhook, valor no servidor, idempotência e estados `PENDING`, `PAID`, `FAILED`, `REFUNDED`.
 - Migrar documentos e imagens para R2 com URLs assinadas e expiração.
 - Substituir ou isolar FCM em um serviço compatível com Worker; nenhum segredo fica no Flutter.
@@ -114,9 +113,6 @@ Deixar o `app_flutter` funcionando exclusivamente com Cloudflare Workers, D1, R2
 - [x] APK debug foi compilado com `API_BASE_URL`/`WS_BASE_URL` do Worker, instalado e aberto no Android físico `moto g34 5G`.
 - [x] Corrigida a configuração padrão do Flutter: `.env` e `ApiConfig` agora apontam para o Worker Cloudflare staging; `flutter run` confirmou `baseUrl: https://uber-backend-staging.carrobomebarato.workers.dev/api/v1` no Android físico.
 - [x] Worker staging publicado novamente com endpoints de compatibilidade para IA, alimentação e aprendizado; análise/testes Flutter passam.
-- [ ] Mercado Pago sandbox ainda bloqueado: a credencial configurada é de conta real (`APP_USR`); nenhum pedido real foi criado.
-- [x] Webhook Mercado Pago direcionado ao Worker Cloudflare: `POST https://uber-backend-staging.carrobomebarato.workers.dev/api/v1/payments/webhooks/mercadopago` (staging). O endpoint valida `x-signature`, consulta a Order no Mercado Pago e atualiza D1 idempotentemente.
-- [x] Corrigido o formato da assinatura Mercado Pago: `x-signature.v1` é HMAC-SHA256 hexadecimal, não Base64URL; webhook assinado validado remotamente com resposta `200`.
 - [x] Lote de fundação/autenticação/corrida repetido após correção do payload mínimo de criação: health, registro, `/users/me`, perfil provider e criação de serviço passaram no Worker remoto.
 - [x] E2E remoto cliente/prestador passou: oferta, aceite, `ARRIVED`, `IN_PROGRESS`, `COMPLETED` e pagamento `CASH` atualizado para `PAID` no D1.
 - [ ] Rotas avançadas (food/IA/liveness/learning) têm compatibilidade inicial, mas ainda precisam paridade funcional completa e E2E dos fluxos reais.

@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-"""Verificacao de seguranca do WebSocket do RideRoom (Cloudflare Durable Object).
+"""Verificacao de seguranca do WebSocket da API Express.
 
-O app Flutter e o unico cliente e conversa apenas com o Worker, entao este
-script exercita o mesmo caminho de producao: cria a corrida, faz o aceite,
-abre o WebSocket e confirma que
+O script cria uma corrida na API configurada, faz o aceite e confirma que
 
   1. passageiro e motorista atribuido conectam e recebem `pong`;
   2. usuario sem vinculo, token adulterado e corrida inexistente recebem
-     close 1008 (e o codigo que o Flutter traduz em `session:invalid`);
+     close 1008;
   3. o broadcast chega nos dois sentidos dentro da mesma sala.
 
 Requer `websockets` (pip install websockets).
 
-    npm run test:ws:staging
-WS_CHECK_BASE_URL=https://... npm run test:ws:staging
+    npm run test:ws
+WS_CHECK_BASE_URL=https://api-flowai.101service.com.br/api/v1 npm run test:ws
 """
 import asyncio
 import json
@@ -28,10 +26,8 @@ import websockets
 
 BASE = os.environ.get(
     "WS_CHECK_BASE_URL",
-    "https://uber-backend-staging.carrobomebarato.workers.dev/api/v1",
+    "https://api-flowai.101service.com.br/api/v1",
 )
-# User-Agent de navegador: a borda do Cloudflare bloqueia User-Agents de
-# script (erro 1010) e este script nao e o app.
 UA = "Mozilla/5.0 (compatible; ws-security-check)"
 WS = BASE.replace("https://", "wss://").replace("http://", "ws://").removesuffix("/api/v1") + "/ws"
 PASSWORD = os.environ.get("WS_CHECK_PASSWORD", "Senha@123")

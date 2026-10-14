@@ -21,11 +21,17 @@ import pharmacyRoutes from './routes/pharmacies';
 import importRoutes from './routes/import_places';
 import placesRoutes from './routes/places';
 import paymentRoutes from './routes/payment';
+import mercadoPagoRoutes, { mercadoPagoWebhookRoutes } from './routes/mercadoPago';
+import pagBankRoutes, { pagBankAdminRoutes } from './routes/pagbank';
 import publicTrackingRoutes from './routes/public_tracking';
 import layoutRoutes from './routes/layout';
 import notificationRoutes from './routes/notifications';
+import vehicleCatalogRoutes from './routes/vehicleCatalog';
+import { PagBankApiError } from './lib/pagbank';
+import { MercadoPagoApiError } from './lib/mercadoPago';
 
 const app = express();
+app.set('trust proxy', 1);
 
 app.use(cors({
   origin: config.isProduction
@@ -58,9 +64,9 @@ app.use('/api/v1', apiRateLimit);
 
 // Morgan → Winston (log HTTP verboso)
 app.use((req, res, next) => {
-  logger.info(`${req.method} ${req.url}`, {
+  logger.info(`${req.method} ${req.path}`, {
     method: req.method,
-    url: req.url,
+    url: req.path,
     ip: req.ip,
     userAgent: req.get('user-agent'),
   });
@@ -86,10 +92,15 @@ app.use('/api/v1/food', foodRoutes);
 app.use('/api/v1/pharmacies', pharmacyRoutes);
 app.use('/api/v1/import', importRoutes);
 app.use('/api/v1/places', placesRoutes);
+app.use('/api/v1/payments', mercadoPagoWebhookRoutes);
+app.use('/api/v1/payments/mercadopago', mercadoPagoRoutes);
+app.use('/api/v1/payments/pagbank', pagBankRoutes);
+app.use('/api/v1/payments/pagbank', pagBankAdminRoutes);
 app.use('/api/v1/payments', paymentRoutes);
 app.use('/api/v1/public', publicTrackingRoutes);
 app.use('/api/v1/layout', layoutRoutes);
 app.use('/api/v1/notifications', notificationRoutes);
+app.use('/api/v1/vehicle-catalog', vehicleCatalogRoutes);
 
 
 
@@ -105,6 +116,29 @@ app.use((err: Error, req: express.Request, res: express.Response, _next: express
     error: err.message,
     stack: err.stack,
   });
+  if (err instanceof PagBankApiError) {
+    res.status(502).json({
+      code: 'PAGBANK_UPSTREAM_ERROR',
+      error: err.status === 403
+        ? 'PagBank não autorizou a solicitação. Verifique as credenciais e o ambiente configurado.'
+        : `Não foi possível concluir a solicitação no PagBank (HTTP ${err.status}).`,
+      requestId: req.header('x-request-id') ?? res.getHeader('x-request-id'),
+    });
+    return;
+  }
+  if (err instanceof MercadoPagoApiError) {
+    const credentialsRejected = err.status === 401 || err.status === 403;
+    res.status(502).json({
+      code: credentialsRejected
+        ? 'MERCADOPAGO_CREDENTIALS_REJECTED'
+        : 'MERCADOPAGO_UPSTREAM_ERROR',
+      error: credentialsRejected
+        ? 'O Mercado Pago recusou as credenciais para esta operação. Confira se a Public Key e o Access Token são da mesma aplicação e do mesmo ambiente.'
+        : `Não foi possível concluir a operação no Mercado Pago (HTTP ${err.status}).`,
+      requestId: req.header('x-request-id') ?? res.getHeader('x-request-id'),
+    });
+    return;
+  }
   res.status(500).json({ error: 'Erro interno do servidor' });
 });
 

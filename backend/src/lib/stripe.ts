@@ -134,11 +134,12 @@ export async function createRideAuthorizationIntent(input: {
   }, { idempotencyKey: input.idempotencyKey });
 }
 
-export async function createRideFareBalanceIntent(input: {
+  export async function createRideFareBalanceIntent(input: {
   serviceId: string;
   clientId: string;
   amountCents: number;
   idempotencyKey: string;
+  purpose?: string;
 }): Promise<Stripe.PaymentIntent | null> {
   if (input.amountCents < 50) return null;
   const savedCard = await getDefaultStripeCard(input.clientId);
@@ -156,19 +157,94 @@ export async function createRideFareBalanceIntent(input: {
     metadata: {
       service_id: input.serviceId,
       client_id: input.clientId,
-      purpose: 'ride_fare_balance',
+      purpose: input.purpose ?? 'ride_fare_balance',
     },
     description: `Adicional da corrida ${input.serviceId}`,
   }, { idempotencyKey: input.idempotencyKey });
 }
 
-export async function createRideTransfer(input: {
+  export async function createManagedRiskCardIntent(input: {
+    serviceId: string;
+    clientId: string;
+    stripeAccountId: string;
+    customerId: string;
+    paymentMethodId: string;
+    amountCents: number;
+    idempotencyKey: string;
+    captureMethod: 'manual' | 'automatic';
+    purpose: string;
+  }): Promise<{ intent: Stripe.PaymentIntent; clonedPaymentMethodId: string; applicationFeeCents: number }> {
+    if (config.stripeSecretKey?.startsWith('sk_test_') !== true) {
+      throw new Error('Cobranças Managed Risk legadas estão habilitadas somente para a chave Stripe de teste');
+    }
+    if (input.amountCents < 50) throw new Error('O valor da cobrança deve ser de pelo menos R$ 0,50');
+
+    const stripe = getStripe();
+    const clonedPaymentMethod = await stripe.paymentMethods.create({
+      customer: input.customerId,
+      payment_method: input.paymentMethodId,
+    }, {
+      stripeAccount: input.stripeAccountId,
+      idempotencyKey: `${input.idempotencyKey}:payment-method`,
+    });
+    const applicationFeeCents = Math.min(input.amountCents, config.stripeApplicationFeeCents);
+    const intent = await stripe.paymentIntents.create({
+      amount: input.amountCents,
+      currency: 'brl',
+      capture_method: input.captureMethod,
+      payment_method: clonedPaymentMethod.id,
+      confirm: true,
+      off_session: true,
+      allowed_payment_method_types: ['card'],
+      ...(applicationFeeCents > 0 ? { application_fee_amount: applicationFeeCents } : {}),
+      metadata: {
+        service_id: input.serviceId,
+        client_id: input.clientId,
+        connected_account_id: input.stripeAccountId,
+        managed_risk: 'true',
+        purpose: input.purpose,
+      },
+      description: `Pagamento da corrida ${input.serviceId}`,
+    }, {
+      stripeAccount: input.stripeAccountId,
+      idempotencyKey: input.idempotencyKey,
+    });
+    return { intent, clonedPaymentMethodId: clonedPaymentMethod.id, applicationFeeCents };
+  }
+
+  export async function getManagedRiskDriverNetCents(
+    paymentIntent: Stripe.PaymentIntent,
+    stripeAccountId: string,
+  ): Promise<number> {
+    const chargeId = typeof paymentIntent.latest_charge === 'string'
+      ? paymentIntent.latest_charge
+      : paymentIntent.latest_charge?.id;
+    if (!chargeId) throw new Error(`PaymentIntent ${paymentIntent.id} não possui uma cobrança`);
+    const charge = await getStripe().charges.retrieve(chargeId, {
+      expand: ['balance_transaction'],
+    }, { stripeAccount: stripeAccountId });
+    const balanceTransaction = typeof charge.balance_transaction === 'string'
+      ? await getStripe().balanceTransactions.retrieve(charge.balance_transaction, {}, { stripeAccount: stripeAccountId })
+      : charge.balance_transaction;
+    if (!balanceTransaction || typeof balanceTransaction === 'string') {
+      throw new Error(`Cobrança ${charge.id} não possui uma transação de saldo expandida`);
+    }
+    const applicationFeeCents = Math.min(
+      paymentIntent.amount_received,
+      paymentIntent.application_fee_amount ?? config.stripeApplicationFeeCents,
+    );
+    return Math.max(0, balanceTransaction.net - applicationFeeCents);
+  }
+
+  export async function createRideTransfer(input: {
   serviceId: string;
   paymentIntentId: string;
   chargeId: string;
   grossAmountCents: number;
 }): Promise<Stripe.Transfer | null> {
-  const service = await prisma.serviceRequest.findUnique({
+    if (!config.stripePayoutsEnabled) return null;
+
+    const service = await prisma.serviceRequest.findUnique({
     where: { id: input.serviceId },
     select: { id: true, provider: { select: { stripeAccountId: true } } },
   });

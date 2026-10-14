@@ -22,9 +22,12 @@ import '../../widgets/block_renderer.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/osm_map.dart';
 import '../../widgets/swipe_to_confirm_button.dart';
+import '../../widgets/start_trip_pin_entry.dart';
+import '../../widgets/payment_method_info.dart';
 import '../../theme/brand_theme.dart';
 import '../client/ride_rating.dart';
 import '../../utils/address_format.dart';
+import '../../utils/avatar_image.dart';
 
 /// Endereco no padrao do projeto. Registros gravados antes do padrao novo
 /// (ou texto digitado a mao) continuam legiveis na tela.
@@ -50,6 +53,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   late final RideLocationSync _rideLocationSync;
   final DriverInteractionGuard _interactionGuard = DriverInteractionGuard();
   final _mapController = MapController();
+  final _offerMapController = MapController();
   WsService? _ws;
   WsService? _rideWs;
   String? _rideWsServiceId;
@@ -62,6 +66,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       _busy = false,
       _locating = false;
   String? _error, _locationError;
+  String? _paymentGateway;
+  String? _paymentGatewayError;
+  bool _paymentGatewayLoading = true;
   String? _screenTitle;
   Map<String, dynamic>? _profile;
   Map<String, dynamic> _earnings = {};
@@ -78,6 +85,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   static const double _cameraFollowDistanceThresholdM = 8.0;
   bool _simulatingGps = false;
   bool _externalNavigationPending = false;
+  bool _pollingRidePayment = false;
   bool _showTripDetails = false;
   List<LatLng> _offerRouteToPassenger = [];
   List<LatLng> _offerRouteTrip = [];
@@ -87,6 +95,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   double? _lastPickupDistanceKm;
   bool _enteredPickupRadius = false;
   bool _passedPickupOrigin = false;
+  String? _simulatedGpsHoldServiceId;
   Timer? _simTimer;
   StreamSubscription<Position>? _providerLocationSubscription;
   String? _providerLocationStreamServiceId;
@@ -289,7 +298,10 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           now.difference(previousSyncAt) < const Duration(seconds: 1)) {
         return;
       }
-      if (reached) timer.cancel();
+      if (reached) {
+        timer.cancel();
+        _simulatedGpsHoldServiceId = tripId;
+      }
       syncing = true;
       lastSyncAt = now;
       try {
@@ -428,19 +440,19 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       if (!mounted) return;
       _refresh();
       _loadLayout();
-      if (widget.api == null && ApiConfig.wsUrl.contains('workers.dev')) {
+      _loadPaymentGateway();
+      if (widget.api == null) {
         _ws = WsService(tokenProvider: () => auth.token, dispatchChannel: true)
           ..connect();
         _ws!.listen('service:dispatch', (_) => _refresh());
         _ws!.listen('service:status', (_) => _refresh());
         _ws!.listen('session:invalid', (_) => _forceLogout());
-      } else if (widget.api == null) {
-        _ws = WsService(tokenProvider: () => auth.token)..connect();
         for (final event in [
           'service:dispatch',
           'service:accepted',
           'service:status',
           'service:payment',
+          'service:payment-method',
         ]) {
           _ws!.listen(event, (_) => _refresh());
         }
@@ -470,6 +482,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     _maps.dispose();
     _rideLocationSync.dispose();
     _mapController.dispose();
+    _offerMapController.dispose();
     super.dispose();
   }
 
@@ -487,6 +500,34 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
   void _onInteractionGuardChanged() {
     if (mounted) setState(() {});
+  }
+
+  Future<void> _loadPaymentGateway() async {
+    if (mounted) {
+      setState(() {
+        _paymentGatewayLoading = true;
+        _paymentGatewayError = null;
+      });
+    }
+    try {
+      final gateway = await _api.getOnlinePaymentGateway();
+      if (mounted) {
+        setState(() {
+          _paymentGateway = gateway;
+          _paymentGatewayLoading = false;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _paymentGatewayError = error.toString().replaceFirst(
+            'Exception: ',
+            '',
+          );
+          _paymentGatewayLoading = false;
+        });
+      }
+    }
   }
 
   Future<void> _resumeAfterExternalNavigation() async {
@@ -578,6 +619,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       await _updateRoute();
       await _updateOfferRoutes();
       _showPendingProviderRating();
+      unawaited(_pollProviderPayment());
     } catch (e) {
       if (mounted) setState(() => _error = _message(e));
     } finally {
@@ -645,7 +687,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       ...tripRoute,
     ].whereType<LatLng>().toList();
     fitMapToPoints(
-      _mapController,
+      _offerMapController,
       points,
       padding: const EdgeInsets.fromLTRB(42, 72, 42, 42),
       maxZoom: 15,
@@ -653,7 +695,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   }
 
   void _syncRideSocket() {
-    if (widget.api != null || !ApiConfig.wsUrl.contains('workers.dev')) return;
+    if (widget.api != null) return;
     Map<String, dynamic>? activeRide;
     for (final offer in _offers) {
       if (offer['status'] != 'ACCEPTED' || offer['service'] is! Map) continue;
@@ -807,13 +849,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     }
   }
 
-  Future<String?> _requestStartPin() {
-    return showDialog<String>(
-      context: context,
-      builder: (dialogContext) => const _StartPinDialog(),
-    );
-  }
-
   Widget _criticalSwipe({
     required Key key,
     required String label,
@@ -831,7 +866,10 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     );
   }
 
-  Future<void> _advanceActiveTrip(Map<String, dynamic> trip) async {
+  Future<void> _advanceActiveTrip(
+    Map<String, dynamic> trip, {
+    String? pin,
+  }) async {
     final status = trip['status'] as String? ?? '';
     final nextStatus = switch (status) {
       'ACCEPTED' || 'MISSED_PICKUP' => 'ARRIVED',
@@ -841,7 +879,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     };
     if (nextStatus == null) return;
 
-    final pin = status == 'ARRIVED' ? await _requestStartPin() : null;
     if (!mounted || (status == 'ARRIVED' && pin == null)) return;
     await _action(() async {
       final payload = <String, dynamic>{'status': nextStatus};
@@ -849,6 +886,150 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         payload['pin'] = pin;
       }
       await _api.request('POST', '/services/${trip['id']}/status', payload);
+    });
+  }
+
+  Future<double?> _requestCashTendered(Map<String, dynamic> trip) async {
+    final controller = TextEditingController();
+    try {
+      return await showDialog<double>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Receber pagamento em dinheiro'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Valor da corrida: ${_money(_tripFare(trip))}'),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Valor da nota recebida',
+                  prefixText: 'R\$ ',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Se houver troco, o app calcula o valor. Devolva o troco ao passageiro por Pix.',
+                style: TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Voltar'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final amount = double.tryParse(
+                  controller.text.trim().replaceAll(',', '.'),
+                );
+                if (amount == null || !amount.isFinite || amount <= 0) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Informe um valor de nota válido.'),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.pop(dialogContext, amount);
+              },
+              child: const Text('Confirmar recebimento'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
+
+  double _tripFare(Map<String, dynamic> trip) {
+    for (final key in ['finalAmount', 'baseFare', 'suggestedPrice']) {
+      final value = trip[key];
+      final amount = value is num
+          ? value.toDouble()
+          : double.tryParse('$value');
+      if (amount != null && amount > 0) return amount;
+    }
+    return 0;
+  }
+
+  Future<void> _pollProviderPayment() async {
+    if (_pollingRidePayment || !mounted) return;
+    final trip = _activeTrip;
+    if (trip == null ||
+        trip['status'] != 'COMPLETED' ||
+        trip['paymentStatus'] == 'PAID' ||
+        !const {'CARD', 'PIX', 'MP_CHECKOUT'}.contains(trip['paymentMethod'])) {
+      return;
+    }
+    _pollingRidePayment = true;
+    try {
+      final payment = await _api.request(
+        'GET',
+        '/payments/mercadopago/rides/${trip['id']}/status',
+      );
+      if (payment is Map && payment['paymentStatus'] == 'PAID' && mounted) {
+        setState(() {
+          for (final offer in _offers) {
+            final service = offer['service'];
+            if (service is Map && service['id'] == trip['id']) {
+              service['paymentStatus'] = 'PAID';
+            }
+          }
+        });
+        await _refresh();
+      }
+    } catch (error) {
+      if (mounted) setState(() => _locationError = _message(error));
+    } finally {
+      _pollingRidePayment = false;
+    }
+  }
+
+  Future<void> _collectCompletedPayment(
+    Map<String, dynamic> trip,
+    String method,
+  ) async {
+    final cashTendered = method == 'CASH'
+        ? await _requestCashTendered(trip)
+        : null;
+    if (method == 'CASH' && (cashTendered == null || !mounted)) return;
+    final payment = <String, dynamic>{'method': method};
+    if (cashTendered != null) payment['cashTendered'] = cashTendered;
+    await _action(() async {
+      await _api.request('POST', '/services/${trip['id']}/payment', payment);
+    });
+  }
+
+  Future<void> _createCompletedPointOrder(Map<String, dynamic> trip) async {
+    await _action(() async {
+      final order = await _api.request(
+        'POST',
+        '/payments/mercadopago/rides/${trip['id']}/point-order',
+        null,
+        {
+          'Idempotency-Key':
+              'ride-payment:${trip['id']}:${trip['updatedAt'] ?? 'legacy'}',
+        },
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Pagamento de ${_money((order['amount'] as num).toDouble())} enviado à Point Smart 2.',
+          ),
+        ),
+      );
+      await _pollProviderPayment();
     });
   }
 
@@ -1205,11 +1386,14 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
             ),
           if (nextStatus != null && (!toPickup || pickupReady)) ...[
             const SizedBox(height: 6),
-            _criticalSwipe(
-              key: ValueKey('active-step-${trip['id']}-$nextStatus'),
-              label: 'Deslize para ${stageLabel.toLowerCase()}',
-              onConfirmed: () => _advanceActiveTrip(trip),
-            ),
+            if (status == 'ARRIVED')
+              _startTripPinEntry(trip)
+            else
+              _criticalSwipe(
+                key: ValueKey('active-step-${trip['id']}-$nextStatus'),
+                label: 'Deslize para ${stageLabel.toLowerCase()}',
+                onConfirmed: () => _advanceActiveTrip(trip),
+              ),
           ],
         ],
       ),
@@ -1253,6 +1437,14 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     );
   }
 
+  Widget _startTripPinEntry(Map<String, dynamic> trip) {
+    return StartTripPinEntry(
+      key: ValueKey('start-trip-pin-${trip['id']}'),
+      enabled: !_busy && !_interactionGuard.isLocked,
+      onSubmit: (pin) => _advanceActiveTrip(trip, pin: pin),
+    );
+  }
+
   String _elapsedLabel(Duration elapsed) {
     if (elapsed.isNegative) elapsed = Duration.zero;
     final hours = elapsed.inHours;
@@ -1287,11 +1479,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           );
         }
       }
-      final response = await _api.request(
-        'PATCH',
-        '/providers/availability',
-        {'available': value},
-      );
+      final response = await _api.request('PATCH', '/providers/availability', {
+        'available': value,
+      });
       if (!mounted) return;
       final confirmed = response is Map && response['available'] is bool
           ? response['available'] as bool
@@ -1306,6 +1496,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     if (_locating || _simulatingGps || !mounted) return false;
     final activeTrip = _activeTrip;
     final serviceId = activeTrip?['id'] as String?;
+    if (serviceId != null && serviceId == _simulatedGpsHoldServiceId) {
+      return true;
+    }
     final userId = context.read<AuthProvider>().user?.id;
     if (serviceId != null && userId != null) {
       unawaited(
@@ -1320,6 +1513,10 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     try {
       final position = await _location.getCurrentPosition();
       if (!mounted) return false;
+      if (_simulatingGps ||
+          (serviceId != null && serviceId == _simulatedGpsHoldServiceId)) {
+        return true;
+      }
       final capturedAt = position.timestamp.toUtc();
       if (serviceId != null && !_simulatingGps) {
         _animateProviderGpsPosition(position);
@@ -1386,6 +1583,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   }
 
   void _syncProviderLocationStream() {
+    final activeTripId = _activeTrip?['id'] as String?;
+    if (_simulatedGpsHoldServiceId != null &&
+        _simulatedGpsHoldServiceId != activeTripId) {
+      _simulatedGpsHoldServiceId = null;
+    }
     final serviceId = widget.tab == 0 ? (_activeTrip?['id'] as String?) : null;
     if (_providerLocationStreamServiceId == serviceId) return;
 
@@ -1415,7 +1617,12 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   }
 
   void _handleProviderGpsPosition(Position position, String serviceId) {
-    if (!mounted || _activeTrip?['id'] != serviceId || _simulatingGps) return;
+    if (!mounted ||
+        _activeTrip?['id'] != serviceId ||
+        _simulatingGps ||
+        _simulatedGpsHoldServiceId == serviceId) {
+      return;
+    }
 
     _animateProviderGpsPosition(position);
 
@@ -1464,6 +1671,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     Position position,
     String serviceId,
   ) async {
+    if (_simulatingGps || _simulatedGpsHoldServiceId == serviceId) return;
     try {
       final userId = context.read<AuthProvider>().user?.id;
       if (userId != null && userId.isNotEmpty) {
@@ -1475,6 +1683,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           lng: position.longitude,
           capturedAt: position.timestamp.toUtc(),
         );
+        if (_simulatingGps || _simulatedGpsHoldServiceId == serviceId) return;
         unawaited(
           _rideLocationSync.flush(
             serviceId: serviceId,
@@ -1655,8 +1864,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
   /// Cor do indicador de status: verde viva online; mesma cor com 50% de
   /// opacidade quando offline, deixando o ponto "apagado".
-  Color get _statusDotColor =>
-      _available
+  Color get _statusDotColor => _available
       ? BrandColors.positive
       : BrandColors.positive.withValues(alpha: 0.5);
 
@@ -1664,7 +1872,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   /// card branco offline usa vermelho para leitura imediata.
   Color get _topBarForeground {
     if (_activeTrip == null && !_available) return BrandColors.error;
-    return _topBarColor.computeLuminance() < 0.45 ? Colors.white : BrandColors.ink;
+    return _topBarColor.computeLuminance() < 0.45
+        ? Colors.white
+        : BrandColors.ink;
   }
 
   Future<void> _updateRoute() async {
@@ -1758,6 +1968,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     final showAppBar = widget.tab != 0 && _pendingOffer == null;
 
     return Scaffold(
+      resizeToAvoidBottomInset: widget.tab == 0 ? false : null,
       appBar: showAppBar
           ? AppBar(
               title: Text(_screenTitle ?? _titles[widget.tab]),
@@ -1853,16 +2064,17 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           : SafeArea(
               top: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
                 child: _floatingNavBar(),
               ),
             ),
     );
   }
 
-  /// Rodapé flutuante do motorista: corpo em cápsula (100% arredondado) com
-  /// borda preta fina. O item ativo vira um círculo preto com ícone e rótulo
-  /// brancos; os inativos ficam apenas com ícone e rótulo pretos.
+  /// Rodapé flutuante do motorista em estilo Uber: caixa branca em cápsula
+  /// (100% arredondado) com sombra suave e sem borda preta. O item ativo ganha
+  /// um círculo preto com o ícone branco e o rótulo fica oculto; os inativos
+  /// exibem o ícone e o rótulo em cinza.
   Widget _floatingNavBar() {
     const icons = [
       Icons.radar,
@@ -1873,16 +2085,15 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     const labels = ['Radar', 'Carteira', 'Atividade', 'Ajustes'];
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.black, width: 1),
-        boxShadow: [
+        boxShadow: const [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.14),
-            blurRadius: 22,
-            offset: const Offset(0, 8),
+            color: Color(0x1F000000),
+            blurRadius: 24,
+            offset: Offset(0, 10),
           ),
         ],
       ),
@@ -1898,56 +2109,43 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                   if (index != widget.tab) context.go(_paths[index]);
                 },
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOut,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: selected ? Colors.black : Colors.transparent,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: Colors.black,
-                        width: 1,
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOut,
+                        width: 34,
+                        height: 34,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: selected ? Colors.black : Colors.transparent,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          icons[index],
+                          size: 20,
+                          color: selected ? Colors.white : BrandColors.muted,
+                        ),
                       ),
-                    ),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            icons[index],
-                            size: 20,
-                            color: selected ? Colors.white : Colors.black,
-                          ),
-                          AnimatedSize(
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeOut,
-                            child: selected
-                                ? Padding(
-                                    padding: const EdgeInsets.only(left: 6),
-                                    child: Text(
-                                      labels[index],
-                                      maxLines: 1,
-                                      overflow: TextOverflow.clip,
-                                      softWrap: false,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                        ],
+                      const SizedBox(height: 1),
+                      // O rótulo do item ativo fica oculto (mantemos o espaço
+                      // para o círculo preto continuar alinhado aos demais).
+                      Text(
+                        labels[index],
+                        maxLines: 1,
+                        overflow: TextOverflow.clip,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: selected
+                              ? Colors.transparent
+                              : BrandColors.muted,
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
               ),
@@ -2061,8 +2259,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                           return;
                         }
                         setState(
-                          () => _dynamicIslandExpanded =
-                              !_dynamicIslandExpanded,
+                          () =>
+                              _dynamicIslandExpanded = !_dynamicIslandExpanded,
                         );
                       },
                       child: Padding(
@@ -2200,12 +2398,12 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                   horizontal: 16,
                   vertical: 8,
                 ),
-                child: _activeTripTopPanel(_activeTrip!),
+                child: _activeTripBottomCard(_activeTrip!),
               ),
             ),
           ),
 
-        // 3. Status Bar / Alertas de Veículo & Corridas em Andamento Flutuantes no Rodapé
+        // 3. Controles gerais e resumo da corrida ativa no rodapé.
         Positioned(
           left: 16,
           right: 16,
@@ -2214,7 +2412,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
             constraints: BoxConstraints(
               maxHeight:
                   MediaQuery.sizeOf(context).height *
-                  (_acceptedOffers.isNotEmpty ? .62 : .42),
+                  (_activeTrip != null || _acceptedOffers.isNotEmpty
+                      ? .62
+                      : .42),
             ),
             child: SingleChildScrollView(
               reverse: true,
@@ -2257,6 +2457,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                     ),
                   if (_pendingOffer != null && !_showOfferModal) ...[
                     _pendingOfferRadarCard(_pendingOffer!),
+                  ] else if (_activeTrip != null) ...[
+                    _activeTripTopPanel(_activeTrip!),
                   ] else if (_acceptedOffers.isNotEmpty) ...[
                     ..._acceptedOffers.map(_tripCard),
                   ],
@@ -2478,7 +2680,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
     // Mapa da oferta: rota até o passageiro (preto) e da viagem (verde).
     final offerMap = OsmMap(
-      controller: _mapController,
+      controller: _offerMapController,
       initialCenter: originPoint,
       initialZoom: 14,
       myLocationEnabled: false,
@@ -2796,11 +2998,13 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           color: BrandColors.positive,
           shape: BoxShape.circle,
           border: Border.all(color: Colors.white, width: 2),
-          boxShadow: const [
-            BoxShadow(color: Colors.black26, blurRadius: 4),
-          ],
+          boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
         ),
-        child: const Icon(Icons.person_pin_circle, color: Colors.white, size: 26),
+        child: const Icon(
+          Icons.person_pin_circle,
+          color: Colors.white,
+          size: 26,
+        ),
       ),
     ),
     if (trip['destLat'] != null && trip['destLng'] != null)
@@ -2898,6 +3102,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          PaymentMethodInfo(method: trip['paymentMethod'] as String? ?? 'CASH'),
+          const SizedBox(height: 8),
           _passengerLocationStatus(),
           Row(
             children: [
@@ -2958,7 +3164,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       'ARRIVED',
       'IN_PROGRESS',
     ].contains(status)) {
-      return _activeTripBottomCard(trip);
+      return const SizedBox.shrink();
     }
     final toPickup = status == 'ACCEPTED' || status == 'MISSED_PICKUP';
     final pending = offer['status'] == 'PENDING';
@@ -2979,8 +3185,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
     // Cálculos detalhados Uber/99
     final grossPrice = (num.tryParse('${offer['price']}') ?? 0).toDouble();
-    final platformFee = grossPrice * 0.025; // 2.5% da plataforma
-    final netEarnings = grossPrice - platformFee;
 
     // Distâncias
     final originLat = (trip['originLat'] as num).toDouble();
@@ -3016,7 +3220,12 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         distanceToPassengerKm != null &&
         distanceToPassengerKm <= _pickupArrivalRadiusKm;
     final canAdvance = !toPickup || pickupReady;
-
+    final paymentMethod = trip['paymentMethod'] as String? ?? 'CASH';
+    final paymentPending = trip['paymentStatus'] != 'PAID';
+    final driverCollectsPayment = const {
+      'CASH',
+      'DIRECT',
+    }.contains(paymentMethod);
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: SoftCard(
@@ -3031,27 +3240,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                   style: Theme.of(
                     context,
                   ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
-                ),
-                Flexible(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: BrandColors.surfaceHigh,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      'Seu ganho: ${_money(netEarnings)}',
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: BrandColors.ink,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
                 ),
               ],
             ),
@@ -3069,11 +3257,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       const Text(
-                        'Valor total pago pelo cliente:',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: BrandColors.ink,
-                        ),
+                        'Valor da corrida:',
+                        style: TextStyle(fontSize: 13, color: BrandColors.ink),
                       ),
                       Text(
                         _money(grossPrice),
@@ -3085,52 +3270,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                       ),
                     ],
                   ),
-                  const Divider(height: 12, color: Color(0x22000000)),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Taxa da plataforma (2,5%):',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: BrandColors.ink,
-                        ),
-                      ),
-                      Text(
-                        '- ${_money(platformFee)}',
-                        style: const TextStyle(
-                          color: BrandColors.error,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Lucro líquido para você:',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: BrandColors.ink,
-                        ),
-                      ),
-                      Text(
-                        _money(netEarnings),
-                        style: const TextStyle(
-                          color: BrandColors.ink,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 16,
-                        ),
-                      ),
-                    ],
-                  ),
                 ],
               ),
             ),
+            const SizedBox(height: 14),
+            PaymentMethodInfo(method: paymentMethod),
             const SizedBox(height: 14),
 
             // Métricas de Rota e Distância
@@ -3229,6 +3373,46 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               const SizedBox(height: 14),
             ],
 
+            if (status == 'COMPLETED' &&
+                paymentPending &&
+                !driverCollectsPayment)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: BrandColors.surfaceHigh,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.pending_actions, color: BrandColors.ink),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Aguardando confirmação do pagamento online pelo passageiro.',
+                        style: TextStyle(color: BrandColors.ink, fontSize: 13),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (status == 'COMPLETED' &&
+                paymentPending &&
+                !driverCollectsPayment)
+              const SizedBox(height: 14),
+            if (status == 'COMPLETED' &&
+                paymentPending &&
+                paymentMethod == 'CARD')
+              FilledButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => unawaited(_createCompletedPointOrder(trip)),
+                icon: const Icon(Icons.credit_card_rounded),
+                label: const Text('Cobrar na maquininha'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                ),
+              ),
+
             if (pending)
               _criticalSwipe(
                 key: ValueKey('trip-card-accept-${offer['offerId']}'),
@@ -3306,11 +3490,14 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 ),
               const SizedBox(height: 8),
               if (canAdvance)
-                _criticalSwipe(
-                  key: ValueKey('trip-card-step-${trip['id']}-$next'),
-                  label: 'Deslize para ${label.toLowerCase()}',
-                  onConfirmed: () => _advanceActiveTrip(trip),
-                ),
+                if (status == 'ARRIVED')
+                  _startTripPinEntry(trip)
+                else
+                  _criticalSwipe(
+                    key: ValueKey('trip-card-step-${trip['id']}-$next'),
+                    label: 'Deslize para ${label.toLowerCase()}',
+                    onConfirmed: () => _advanceActiveTrip(trip),
+                  ),
               if ([
                 'ACCEPTED',
                 'MISSED_PICKUP',
@@ -3330,26 +3517,14 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 ),
               ],
             ],
-            if (status == 'COMPLETED' && trip['paymentStatus'] != 'PAID')
+            if (status == 'COMPLETED' &&
+                paymentPending &&
+                driverCollectsPayment)
               _criticalSwipe(
                 key: ValueKey('confirm-payment-${trip['id']}'),
                 label: 'Deslize após receber o pagamento',
-                onConfirmed: () {
-                  final method = trip['paymentMethod'] as String? ?? 'CASH';
-                  unawaited(
-                    _action(() async {
-                      await _api.request(
-                        'POST',
-                        '/services/${trip['id']}/payment',
-                        {
-                          'method': ['CASH', 'DIRECT'].contains(method)
-                              ? method
-                              : 'CASH',
-                        },
-                      );
-                    }),
-                  );
-                },
+                onConfirmed: () =>
+                    unawaited(_collectCompletedPayment(trip, paymentMethod)),
               ),
           ],
         ),
@@ -3473,7 +3648,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
   Widget _passengerPanel(Map<String, dynamic> passenger) {
     final name = passenger['name'] as String? ?? 'Passageiro';
-    final avatarUrl = passenger['avatarUrl'] as String?;
+    final avatar = avatarImageProvider(passenger['avatarUrl'] as String?);
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -3485,12 +3660,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         children: [
           CircleAvatar(
             radius: 24,
-            backgroundImage: avatarUrl?.isNotEmpty == true
-                ? NetworkImage(avatarUrl!)
-                : null,
-            child: avatarUrl?.isNotEmpty == true
-                ? null
-                : const Icon(Icons.person_rounded),
+            backgroundImage: avatar,
+            child: avatar == null ? const Icon(Icons.person_rounded) : null,
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -3624,6 +3795,34 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       ),
     ),
     const SizedBox(height: 16),
+    if (_paymentGatewayLoading)
+      const Center(child: CircularProgressIndicator())
+    else if (_paymentGatewayError != null || _paymentGateway == null)
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_paymentGatewayError ?? 'Gateway de pagamento indisponível.'),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _loadPaymentGateway,
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Tentar novamente'),
+          ),
+        ],
+      )
+    else
+      OutlinedButton.icon(
+        onPressed: () => context.push(
+          _paymentGateway == 'PAGBANK'
+              ? '/provider/pagbank-connect'
+              : '/provider/connect-onboarding',
+        ),
+        icon: const Icon(Icons.account_balance_wallet_outlined),
+        label: Text(
+          'Configurar recebimentos ${_paymentGateway == 'PAGBANK' ? 'PagBank' : 'Mercado Pago'}',
+        ),
+      ),
+    const SizedBox(height: 8),
     OutlinedButton(
       onPressed: () => context.go('/provider/activity'),
       child: const Text('Ver viagens'),
@@ -3762,54 +3961,4 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
             math.sin(dLng / 2);
     return 2 * earthRadiusKm * math.asin(math.sqrt(a));
   }
-}
-
-/// Diálogo do PIN de embarque.
-///
-/// O controller pertence ao ciclo de vida deste widget: só é descartado em
-/// [dispose], quando a árvore do diálogo já desmontou. Dispor o controller
-/// logo após `showDialog` retornar (enquanto a rota ainda anima a saída)
-/// derruba o app com `'_dependents.isEmpty': is not true`.
-class _StartPinDialog extends StatefulWidget {
-  const _StartPinDialog();
-
-  @override
-  State<_StartPinDialog> createState() => _StartPinDialogState();
-}
-
-class _StartPinDialogState extends State<_StartPinDialog> {
-  final _controller = TextEditingController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    backgroundColor: Colors.white,
-    surfaceTintColor: Colors.white,
-    title: const Text('PIN do embarque'),
-    content: TextField(
-      controller: _controller,
-      autofocus: true,
-      keyboardType: TextInputType.number,
-      maxLength: 4,
-      decoration: const InputDecoration(
-        labelText: 'Digite o PIN informado pelo passageiro',
-        hintText: '0000',
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Cancelar'),
-      ),
-      FilledButton(
-        onPressed: () => Navigator.pop(context, _controller.text.trim()),
-        child: const Text('Iniciar viagem'),
-      ),
-    ],
-  );
 }

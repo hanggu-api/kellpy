@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 
@@ -7,6 +7,9 @@ const prismaMock = vi.hoisted(() => ({
     findUnique: vi.fn(),
     update: vi.fn(),
   },
+  provider: {
+    findUnique: vi.fn(),
+  },
 }));
 
 const awsMock = vi.hoisted(() => ({
@@ -14,14 +17,21 @@ const awsMock = vi.hoisted(() => ({
   createUploadUrl: vi.fn(),
   getLivenessResult: vi.fn(),
   getTemporaryLivenessCredentials: vi.fn(),
+  getVerificationAssetBytes: vi.fn(),
   verifyVerificationAsset: vi.fn(),
   createVerificationAssetDownloadUrl: vi.fn(),
   verificationConfigured: true,
   livenessCredentialsConfigured: true,
 }));
 
+const connectDocumentsMock = vi.hoisted(() => ({
+  syncConnectIdentityDocuments: vi.fn(),
+  ConnectDocumentStorageError: class extends Error {},
+}));
+
 vi.mock('../lib/prisma', () => ({ prisma: prismaMock }));
 vi.mock('../lib/awsVerification', () => awsMock);
+vi.mock('../lib/stripeConnectIdentityDocuments', () => connectDocumentsMock);
 vi.mock('../lib/auth', () => ({
   requireAuth: (req: { auth?: { userId: string; role: string } }, _res: unknown, next: () => void) => {
     req.auth = { userId: 'provider-user-1', role: 'PROVIDER' };
@@ -61,6 +71,14 @@ async function withApi(run: (url: string) => Promise<void>) {
 
 afterEach(() => vi.clearAllMocks());
 
+beforeEach(() => {
+  prismaMock.provider.findUnique.mockResolvedValue(null);
+  connectDocumentsMock.syncConnectIdentityDocuments.mockResolvedValue({
+    status: 'not_required',
+    requirementsDue: [],
+  });
+});
+
 describe('provider verification submission', () => {
   it('does not submit until every S3 object matches its recorded metadata', async () => {
     prismaMock.verificationCase.findUnique.mockResolvedValue({ id: 'case-1', assets: requiredAssets } as never);
@@ -79,5 +97,50 @@ describe('provider verification submission', () => {
 
     expect(awsMock.verifyVerificationAsset).toHaveBeenCalledTimes(4);
     expect(prismaMock.verificationCase.update).not.toHaveBeenCalled();
+  });
+
+  it('does not contact S3 or Stripe when a provider has no connected Stripe account', async () => {
+    prismaMock.verificationCase.findUnique.mockResolvedValue({ assets: [] } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/provider/sync-stripe-documents`, { method: 'POST' });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ submitted: false, requirementsDue: [] });
+    });
+
+    expect(awsMock.getVerificationAssetBytes).not.toHaveBeenCalled();
+    expect(connectDocumentsMock.syncConnectIdentityDocuments).not.toHaveBeenCalled();
+  });
+
+  it('requires renewed consent before sending documents when Stripe asks for identity verification', async () => {
+    prismaMock.provider.findUnique.mockResolvedValue({
+      id: 'provider-1',
+      stripeAccountId: 'acct_1',
+      stripeConnectProfileEncrypted: 'encrypted-profile',
+    } as never);
+    prismaMock.verificationCase.findUnique.mockResolvedValue({ assets: [] } as never);
+    connectDocumentsMock.syncConnectIdentityDocuments.mockResolvedValue({
+      status: 'consent_required',
+      requirementsDue: ['identity.individual.documents.primary_verification'],
+    });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/provider/sync-stripe-documents`, { method: 'POST' });
+
+      expect(response.status).toBe(428);
+      expect(await response.json()).toEqual({
+        error: 'A Stripe exige seu documento. Reabra o cadastro de recebimentos e aceite o envio condicional de documentos.',
+      });
+    });
+
+    expect(connectDocumentsMock.syncConnectIdentityDocuments).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: 'provider-1',
+        accountId: 'acct_1',
+        encryptedProfile: 'encrypted-profile',
+        assets: [],
+      }),
+    );
   });
 });

@@ -221,6 +221,7 @@ export default function Services() {
   const [newStatus, setNewStatus] = useState('');
   const [finalAmount, setFinalAmount] = useState('');
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [incidentNotes, setIncidentNotes] = useState<Record<string, string>>({});
   const [reviewingIncidentId, setReviewingIncidentId] = useState<string | null>(null);
 
@@ -390,6 +391,29 @@ export default function Services() {
     }
   }
 
+  async function deleteSelected() {
+    if (!selected) return;
+
+    const confirmed = window.confirm(
+      'Remover esta corrida permanentemente? Os pagamentos e registros do app, notificações pendentes e histórico relacionados serão apagados. Também serão zerados todos os saldos pendentes agregados deste passageiro, inclusive valores de outras corridas. Esta ação não estorna pagamentos na Stripe, não apaga registros do processador e não remove notificações já entregues.',
+    );
+    if (!confirmed) return;
+
+    setDeleting(true);
+    setActionError(null);
+    try {
+      await api.delete(`/admin/services/${selected.id}`);
+      setSelected(null);
+      load(page);
+      loadOperations();
+      loadIncidentQueue();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : 'Erro ao remover a corrida');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   async function reviewIncident(incidentId: string, nextStatus: 'CONFIRMED' | 'DISMISSED') {
     if (!selected) return;
     const note = incidentNotes[incidentId]?.trim() ?? '';
@@ -531,7 +555,7 @@ export default function Services() {
                   <td>{fmtDate(s.createdAt)}</td>
                   <td>
                     <button className="btn btn-sm" onClick={() => openDetail(s.id)} disabled={detailLoading}>
-                      {detailLoading ? 'Abrindo...' : 'Gerenciar'}
+                      {detailLoading ? 'Abrindo...' : 'Editar corrida'}
 
                     </button>
                   </td>
@@ -793,7 +817,7 @@ export default function Services() {
 
               {targets.length > 0 ? (
                 <div className="drawer-form">
-                  <h3>Ajustar viagem</h3>
+                  <h3>Editar corrida</h3>
                   <label className="field">
                     <span>Novo status</span>
                     <select value={newStatus} onChange={(e) => setNewStatus(e.target.value)}>
@@ -828,7 +852,7 @@ export default function Services() {
                     />
                   </label>
 
-                  <button className="btn" onClick={saveChange} disabled={saving}>
+                  <button className="btn" onClick={saveChange} disabled={saving || deleting}>
                     {saving ? 'Salvando…' : 'Salvar alterações'}
                   </button>
                 </div>
@@ -837,6 +861,23 @@ export default function Services() {
                   Viagem encerrada - não aceita mais alterações de status.
                 </p>
               )}
+
+              <section className="ride-audit-section">
+                <h3>Remover corrida</h3>
+                <p className="detail-note">
+                  A remoção apaga os registros relacionados no app e zera todos os saldos
+                  pendentes agregados do passageiro, inclusive valores de outras corridas.
+                  Não pode ser desfeita; pagamentos processados e notificações já entregues
+                  não são revertidos.
+                </p>
+                <button
+                  className="btn danger"
+                  onClick={deleteSelected}
+                  disabled={deleting || saving}
+                >
+                  {deleting ? 'Removendo…' : 'Remover corrida'}
+                </button>
+              </section>
 
               {selected.reviews.length > 0 && (
                 <>

@@ -60,6 +60,7 @@ describe('smartSearch OSM fallback', () => {
         lat: -5.5125,
         lng: -47.4594,
         kind: 'address',
+        group: 'generic',
         attributions: [{ provider: 'OpenStreetMap', providerUri: 'https://www.openstreetmap.org/copyright' }],
       },
     });

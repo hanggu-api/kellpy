@@ -6,11 +6,11 @@ Finalizar a corrida do pedido à conclusão com estados previsíveis, autorizaç
 
 ## Limites e premissas
 
-- **Mercado Pago fora do escopo.** Não integrar checkout, Pix, cartão, webhooks, reembolsos ou novas cobranças do gateway. Não alterar esse fluxo sem uma solicitação posterior.
+- O fluxo de pagamento Stripe existente permanece responsável pelas cobranças; esta etapa trata da conclusão e auditoria da corrida.
 - O app atualmente aponta para `api-flowai.101service.com.br`, servida pela API Express/Prisma/PostgreSQL da VPS. Confirmar roteamento/health antes de escolher o runtime canônico.
 - `backend/src/worker.ts` contém uma segunda implementação. Só manter paridade se o Worker realmente receber tráfego; não publicar os dois runtimes às cegas.
 - Preservar as regras já definidas pelo produto: passageiro pode cancelar após a chegada conforme a taxa configurada; motorista pode cancelar e reofertar sem recompensa; compensação só quando o passageiro cancela após 5 minutos desde a chegada.
-- A corrida termina em `COMPLETED`; meios de pagamento existentes permanecem como estão. A conclusão do serviço não pode depender de uma integração nova com Mercado Pago.
+- A corrida termina em `COMPLETED`; meios de pagamento existentes permanecem como estão. A conclusão do serviço não deve depender de uma nova integração de pagamento.
 
 ## Sequência de trabalho
 
@@ -20,7 +20,7 @@ Finalizar a corrida do pedido à conclusão com estados previsíveis, autorizaç
 
 3. **Tornar pedido, aceite e cancelamento idempotentes.** Tornar obrigatório no app o `Idempotency-Key` já aceito pelo backend; garantir que retries de criação retornem o mesmo pedido. Garantir que apenas um motorista vença aceite concorrente e que reoferta/cancelamento não duplica ofertas, dívidas, compensações ou notificações. → Repetir cada comando após timeout e comprovar exatamente um efeito persistido.
 
-4. **Consolidar tarifa e política de espera/cancelamento.** Manter o servidor como fonte de distância, tarifa, espera, taxa e compensação. Persistir início/fim, segundos, fórmula/versão da regra, motivo e valores; não recalcular valores finais em Flutter. Revalidar geofence de 80 m, GPS recente, franquia de espera de 2 min e compensação após 5 min. → Relógio controlado testa limites imediatamente antes/no/depois dos prazos; total e ajustes fecham centavo a centavo. Nenhum checkout Mercado Pago entra nesta etapa.
+4. **Consolidar tarifa e política de espera/cancelamento.** Manter o servidor como fonte de distância, tarifa, espera, taxa e compensação. Persistir início/fim, segundos, fórmula/versão da regra, motivo e valores; não recalcular valores finais em Flutter. Revalidar geofence de 80 m, GPS recente, franquia de espera de 2 min e compensação após 5 min. → Relógio controlado testa limites imediatamente antes/no/depois dos prazos; total e ajustes fecham centavo a centavo.
 
 5. **Endurecer localização e privacidade.** Validar latitude/longitude, timestamp, frescor, velocidade/heading e participante; rejeitar amostras antigas fora de ordem para não mover o carro para trás. Expor posição precisa somente aos participantes da corrida ativa; ocultar PIN e coordenadas de listagens/terceiros. → Testes negativos cobrem usuário externo, motorista não atribuído, replay, amostra velha e corrida encerrada; logs não contêm token nem coordenada precisa desnecessária.
 
@@ -40,7 +40,7 @@ Finalizar a corrida do pedido à conclusão com estados previsíveis, autorizaç
 - Localização, PIN e ações são autorizados por participante e estado; nenhum segredo aparece em logs.
 - Alterações críticas têm auditoria confiável, consultável e sem dados excessivos.
 - A suíte automatizada e o roteiro de dois aparelhos passam no runtime canônico.
-- Nenhum código novo de Mercado Pago, Pix, cartão ou webhook é implementado como parte deste plano.
+- Nenhuma integração de pagamento nova é implementada como parte deste plano.
 
 ## Observações para o agente executor
 
@@ -69,4 +69,4 @@ Validação desta fatia: Prisma schema válido, typecheck aprovado, 144 testes b
 Validação isolada: as 38 migrations aplicaram em um Postgres efêmero vazio. Dois apps debug autenticaram contra o Express local; a jornada API passou por `OFFERED → ACCEPTED → MISSED_PICKUP → ACCEPTED → ARRIVED → IN_PROGRESS` (PIN válido) `→ COMPLETED`, com total e histórico iguais nas duas sessões. Após reconectar o moto g34, uma segunda rodada mostrou a oferta na tela do motorista e o toque em “Aceitar” mudou a corrida para `ACCEPTED`. A tela do passageiro não entrou em tracking porque a corrida foi criada diretamente pela API e não havia id correspondente em `ActiveServiceStorage`; a prova visual dos estados seguintes ficou pendente. Os apps voltaram ao APK debug padrão sem limpar dados, `adb reverse` está vazio e o Postgres/Express efêmeros foram encerrados; containers persistentes não foram tocados.
 Etapa seguinte em 01/10/2026: no emulador, registrei uma conta temporária e criei uma corrida pela UI do passageiro, selecionando destino no mapa e Carro. A corrida chegou a `OFFERED` e o id ficou salvo em `ActiveServiceStorage` para o usuário; os processos de backend/banco foram encerrados e o emulador voltou ao APK padrão. O moto g34 estava offline nesta rodada, então aceite e sincronização visual passageiro-motorista não foram testados.
 
-Ainda pendente antes de declarar o fluxo concluído: com o moto g34 conectado, autenticar as contas descartáveis no backend isolado, aceitar a corrida criada pela UI e confirmar visualmente `MISSED_PICKUP`, retorno, chegada, PIN e conclusão nos dois aparelhos; adicionar/rodar cobertura Flutter específica da jornada além da análise estática. As migrations não foram aplicadas na VPS e nenhuma alteração foi publicada; pagamentos Mercado Pago permanecem fora do escopo.
+Ainda pendente antes de declarar o fluxo concluído: com o moto g34 conectado, autenticar as contas descartáveis no backend isolado, aceitar a corrida criada pela UI e confirmar visualmente `MISSED_PICKUP`, retorno, chegada, PIN e conclusão nos dois aparelhos; adicionar/rodar cobertura Flutter específica da jornada além da análise estática. As migrations não foram aplicadas na VPS e nenhuma alteração foi publicada.

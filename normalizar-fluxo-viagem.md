@@ -2,7 +2,7 @@
 
 ## Objetivo
 
-Implementar uma corrida com aceite automático do primeiro motorista compatível, tarifa-base fechada na solicitação, adicionais auditáveis calculados durante a viagem e pagamento por Mercado Pago (Pix, cartão ou dinheiro), expirando em cinco minutos se ninguém aceitar.
+Implementar uma corrida com aceite automático do primeiro motorista compatível, tarifa-base fechada na solicitação, adicionais auditáveis calculados durante a viagem e pagamento Stripe por cartão ou Pix quando habilitado, expirando em cinco minutos se ninguém aceitar.
 
 ## Contrato fechado
 
@@ -17,7 +17,7 @@ CLIENTE confirma origem, destino, categoria e forma de pagamento
   -> COMPLETED
   -> API fecha o demonstrativo: tarifa-base + adicionais discriminados = total final
   -> passageiro vê o demonstrativo final
-  -> pagamento confirmado pelo Mercado Pago ou pelo motorista no dinheiro
+  -> pagamento confirmado pela Stripe
 ```
 
 O passageiro não escolhe ou aceita ofertas. `suggestedPrice` deixa de ser entrada confiável do cliente: o servidor calcula e persiste a **tarifa-base** antes do despacho. O valor final é a composição explícita abaixo; nunca é alterado silenciosamente no cliente.
@@ -44,7 +44,7 @@ Antes de confirmar Pix/cartão, e no encerramento para dinheiro, a API retorna o
 
 - [ ] **5. Endurecer as transições e o rastreamento.** Preservar `ACCEPTED → ARRIVED → IN_PROGRESS → COMPLETED`, validando GPS recente e raio de 80 m para chegada. Medir, no servidor, espera, retenção acima da ETA/tolerância, paradas e mudanças confirmadas pelo passageiro; publicar eventos com `serviceId`, status, localização, ETA e demonstrativo parcial. → Testes de transições ilegais, GPS vencido, geofence, condições que não devem gerar adicional e evento com contrato consistente.
 
-- [ ] **6. Integrar Mercado Pago no backend.** Criar um adaptador de pagamento via **Orders API** para Pix e cartão, idempotency key, webhook autenticado do tópico `order`, persistência de ID externo e estados `PENDING|PAID|FAILED|REFUNDED`; para dinheiro, permitir confirmação somente pelo motorista atribuído após `COMPLETED`. Pix retorna QR Code/Copia e Cola; cartão aceita somente token obtido com a Public Key. O valor enviado ao gateway deve ser exclusivamente o `finalAmount` do demonstrativo fechado pelo servidor. → Testes mockados para criação, webhook duplicado, assinatura inválida, divergência de valor e confirmação de dinheiro não autorizada.
+- [ ] **6. Consolidar o fluxo de pagamento Stripe.** Cobrir autorização e captura de cartão, checkout Pix somente quando habilitado e webhook idempotente; o valor enviado ao gateway deve ser exclusivamente o `finalAmount` fechado pelo servidor. → Testes mockados cobrem criação, webhook duplicado, assinatura inválida e divergência de valor.
 
 - [ ] **7. Simplificar o Flutter para o novo contrato.** Em `app_flutter/lib/providers/service_provider.dart`, enviar somente os dados da solicitação; em `client_home.dart` exibir tarifa-base e escolha Pix/cartão/dinheiro; em `provider_home.dart` manter o botão único de aceitar e ações contextuais da viagem. `ride_status.dart` deve mostrar motorista, etapa, ETA, adicionais em andamento e demonstrativo final sempre a partir da API/evento. → Testes de widget cobrem solicitar, receber aceite automático, chegada, início, adicional válido, conclusão, demonstrativo e pagamento.
 
@@ -56,5 +56,5 @@ Antes de confirmar Pix/cartão, e no encerramento para dinheiro, a API retorna o
 - [ ] Sem aceite em cinco minutos, a corrida expira de maneira idempotente e avisada.
 - [ ] A tarifa-base, distância e ETA são calculadas no servidor e permanecem imutáveis durante a viagem.
 - [ ] Todo adicional tem motivo, dados de cálculo e valor apresentados no demonstrativo final; não há cobrança por desvio do motorista.
-- [ ] Pix e cartão usam Mercado Pago com webhook idempotente sobre o total final; dinheiro é confirmado pelo motorista vinculado.
+- [ ] Cartão e Pix habilitado usam Stripe com webhook idempotente sobre o total final.
 - [ ] Não há transições de estado, pagamentos ou eventos pertencentes a outra corrida/usuário.

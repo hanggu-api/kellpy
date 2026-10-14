@@ -63,14 +63,19 @@ class LayoutBlocks {
       _ => Icons.chevron_right,
     };
     final subtitle = block.props['subtitle'];
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(icon),
-      title: Text(block.title ?? block.textOr('', 'text')),
-      subtitle: subtitle is String && subtitle.isNotEmpty ? Text(subtitle) : null,
-      trailing: block.props['showChevron'] == false
-          ? null
-          : const Icon(Icons.chevron_right),
+    return Material(
+      color: Colors.transparent,
+      child: ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(icon),
+        title: Text(block.title ?? block.textOr('', 'text')),
+        subtitle: subtitle is String && subtitle.isNotEmpty
+            ? Text(subtitle)
+            : null,
+        trailing: block.props['showChevron'] == false
+            ? null
+            : const Icon(Icons.chevron_right),
+      ),
     );
   }
 

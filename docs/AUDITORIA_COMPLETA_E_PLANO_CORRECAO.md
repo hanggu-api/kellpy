@@ -27,7 +27,7 @@ O WebSocket valida token, usuário ativo, versão da sessão e participação na
 
 ### Qualidade local
 
-Há testes unitários para autenticação, autorização, transições de status, WebSocket, cotação, cancelamento, geolocalização, pagamentos Mercado Pago e serviços de busca. Também há testes Flutter para contrato de eventos, provider e busca de endereços.
+Há testes unitários para autenticação, autorização, transições de status, WebSocket, cotação, cancelamento, geolocalização, pagamentos Stripe e serviços de busca. Também há testes Flutter para contrato de eventos, provider e busca de endereços.
 
 ## Lacunas e riscos encontrados
 
@@ -36,7 +36,7 @@ Há testes unitários para autenticação, autorização, transições de status
 1. **CORS contradiz a configuração de produção.** `backend/src/app.ts` usa `cors({ origin: true, credentials: true })`, aceitando a origem recebida, enquanto `backend/src/lib/config.ts` calcula uma lista restrita. A lista não controla o middleware real.
 2. **Segredo JWT possui fallback fraco.** `backend/src/lib/config.ts` usa `uber_dev_secret_change_me` quando a variável não existe. Produção valida o segredo apenas quando `NODE_ENV=production`; o deploy precisa garantir essa variável e esse modo.
 3. **Token público Mapbox está embutido no app.** Não é segredo de servidor, mas deve ter restrições de domínio/pacote e orçamento. Chaves Firebase/Google também precisam de restrições no provedor.
-4. **Pagamento externo ainda não está homologado.** Existem checkout, idempotência e webhook no código, mas os testes atuais não provam Pix/cartão contra Mercado Pago real, repetição de webhook, reconciliação ou falha de rede.
+4. **Pagamento externo ainda não está homologado.** Existem checkout, idempotência e webhook Stripe no código, mas os testes atuais não provam cartão/Pix em sandbox, repetição de webhook, reconciliação ou falha de rede.
 
 ### P1: validar o fluxo principal em integração
 
@@ -146,4 +146,4 @@ O roteiro completo foi executado contra o backend local com PostgreSQL e aprovad
 - O roteiro valida a API, não os dois aparelhos. A homologação visual com passageiro e motorista em Android continua pendente e não pode ser substituída por este roteiro.
 - A publicação dessas correções no backend usado pelos aparelhos (`flowi.101service.com.br` e o Worker de staging) ainda não ocorreu; o Flutter aponta para um ambiente que não recebe estas mudanças.
 - A migração para Cloudflare Workers/D1 continua sem paridade de rotas, pagamentos e uploads, conforme a rodada anterior.
-- Pagamentos reais do Mercado Pago (Pix/cartão, webhook repetido, valor divergente) seguem sem homologação em sandbox.
+- Pagamentos reais Stripe (cartão/Pix, webhook repetido, valor divergente) seguem sem homologação em sandbox.

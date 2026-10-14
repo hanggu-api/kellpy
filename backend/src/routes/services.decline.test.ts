@@ -59,7 +59,13 @@ const offer = {
   providerId: 'provider-1',
   serviceRequestId: 'service-1',
   status: 'PENDING',
-  serviceRequest: { id: 'service-1', clientId: 'client-1', status: 'OFFERED' },
+  serviceRequest: {
+    id: 'service-1',
+    clientId: 'client-1',
+    status: 'OFFERED',
+    paymentMethod: 'CARD',
+    paymentStatus: 'AUTHORIZED',
+  },
 };
 
 async function withApi(run: (url: string) => Promise<void>) {
@@ -128,11 +134,34 @@ describe('provider offer decline', () => {
 });
 
 describe('provider offer acceptance', () => {
+  it('does not let a provider accept a card ride without a configured Point terminal', async () => {
+    prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce({
+      ...offer,
+      serviceRequest: { ...offer.serviceRequest, paymentStatus: 'PENDING' },
+    } as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      id: 'provider-record-1',
+      locations: { lat: -7.1, lng: -48.2 },
+      mercadoPagoConnection: null,
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/offers/${offer.id}/accept-provider`, {
+        method: 'POST',
+      });
+
+      expect(response.status).toBe(409);
+      expect(prismaMock.prisma.provider.findUnique).toHaveBeenCalled();
+      expect(prismaMock.tx.serviceRequest.count).not.toHaveBeenCalled();
+    });
+  });
+
   it('writes the acceptance audit in the same transaction as the claim', async () => {
     prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce(offer as never);
     prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
       id: 'provider-record-1',
       locations: { lat: -7.1, lng: -48.2 },
+      mercadoPagoConnection: { terminalId: 'point-terminal-1' },
     } as never);
     prismaMock.tx.serviceRequest.count.mockResolvedValueOnce(0);
     prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });

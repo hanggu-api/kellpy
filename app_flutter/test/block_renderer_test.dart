@@ -33,7 +33,7 @@ void main() {
           'spacer': (context, b) => LayoutBlocks.spacer(b),
           'divider': (context, b) => LayoutBlocks.divider(context, b),
           'banner': (context, b) => LayoutBlocks.banner(context, b),
-              'list_row': (context, b) => LayoutBlocks.listRow(context, b),
+          'list_row': (context, b) => LayoutBlocks.listRow(context, b),
           'field': (context, b) => TextFormField(
             maxLength: (b.props['maxLength'] as num?)?.toInt(),
             maxLines: (b.props['maxLines'] as num?)?.toInt(),
@@ -107,6 +107,37 @@ void main() {
     expect(find.text('Aviso'), findsOneWidget);
     expect(find.text('Atualização de serviço'), findsOneWidget);
   });
+
+  testWidgets(
+    'list_row mantém o ink dentro de Material sobre superfícies decoradas',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DecoratedBox(
+              decoration: const BoxDecoration(color: Colors.white),
+              child: BlockRenderer(
+                layout: layoutOf([
+                  LayoutBlock(
+                    id: 'profile',
+                    type: 'list_row',
+                    order: 0,
+                    title: 'Perfil',
+                    props: const {},
+                    visibleWhen: const {},
+                  ),
+                ]),
+                builders: {'list_row': LayoutBlocks.listRow},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Perfil'), findsOneWidget);
+    },
+  );
 
   testWidgets('spacer respeita size e limita o tamanho', (tester) async {
     await tester.pumpWidget(

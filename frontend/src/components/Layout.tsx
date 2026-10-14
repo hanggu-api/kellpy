@@ -1,10 +1,12 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import type { ReactNode } from 'react';
-import { logout } from '../api';
+import { getTokenRole, logout } from '../api';
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Visão geral', icon: '⌂' },
   { to: '/services', label: 'Viagens', icon: '↗' },
+  { to: '/pix-settlements', label: 'Repasses Pix', icon: '⇄', adminOnly: true },
+  { to: '/payment-settings', label: 'Pagamentos', icon: '▣', adminOnly: true },
   { to: '/users', label: 'Usuários', icon: '◉' },
   { to: '/providers', label: 'Prestadores', icon: '◌' },
   { to: '/approvals', label: 'Aprovações', icon: '✓' },
@@ -19,6 +21,7 @@ interface Props {
 
 export default function Layout({ children, adminName }: Props) {
   const navigate = useNavigate();
+  const isAdmin = getTokenRole() === 'ADMIN';
 
   async function handleLogout() {
     console.log('[Auth] Logout do painel admin');
@@ -35,7 +38,7 @@ export default function Layout({ children, adminName }: Props) {
         </div>
         <div className="workspace-label">Central de operações</div>
         <nav>
-          {NAV_ITEMS.map((item) => (
+          {NAV_ITEMS.filter((item) => !('adminOnly' in item) || isAdmin).map((item) => (
             <NavLink
               key={item.to}
               to={item.to}

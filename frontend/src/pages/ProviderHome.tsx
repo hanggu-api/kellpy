@@ -59,6 +59,11 @@ export default function ProviderHome() {
   const [workingServiceId, setWorkingServiceId] = useState<string | null>(null);
   const [pinByService, setPinByService] = useState<Record<string, string>>({});
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [stripeConnectStatus, setStripeConnectStatus] = useState<{
+    connected: boolean;
+    transfersEnabled: boolean;
+  } | null>(null);
+  const [connectingStripe, setConnectingStripe] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -91,6 +96,24 @@ export default function ProviderHome() {
   }, [refreshVersion]);
 
   const hasActiveRide = requests.some((offer) => ACTIVE_RIDE_STATUSES.includes(offer.service.status));
+
+  useEffect(() => {
+    void api.get<{ connected: boolean; transfersEnabled: boolean }>('/payments/connect/status')
+      .then(setStripeConnectStatus)
+      .catch((statusError) => setError(statusError instanceof Error ? statusError.message : 'Não foi possível consultar o Stripe'));
+  }, []);
+
+  const handleStripeConnect = async () => {
+    setConnectingStripe(true);
+    setError(null);
+    try {
+      const result = await api.post<{ url: string }>('/payments/connect/onboarding-link', {});
+      window.location.assign(result.url);
+    } catch (connectError) {
+      setError(connectError instanceof Error ? connectError.message : 'Não foi possível iniciar o cadastro Stripe');
+      setConnectingStripe(false);
+    }
+  };
 
   useEffect(() => {
     if (!profile?.available && !hasActiveRide) return;
@@ -389,6 +412,27 @@ export default function ProviderHome() {
       {activeTab === 'wallet' && (
         <div className="wallet-panel">
           <h2 className="section-title">Carteira</h2>
+          <section className="payment-notice">
+            <h3>Recebimentos pelo Stripe</h3>
+            <p>{stripeConnectStatus?.transfersEnabled
+              ? 'Sua conta está pronta para receber repasses das corridas.'
+              : stripeConnectStatus?.connected
+                ? 'Conclua a verificação da conta para receber corridas pagas online.'
+                : 'Conecte sua conta Stripe para aceitar corridas pagas com cartão ou Pix.'}</p>
+            <button
+              className="btn btn-primary"
+              disabled={connectingStripe || stripeConnectStatus?.transfersEnabled === true}
+              onClick={() => void handleStripeConnect()}
+            >
+              {connectingStripe ? 'Abrindo cadastro...' : stripeConnectStatus?.transfersEnabled ? 'Conta conectada' : 'Configurar recebimentos'}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void api.get<{ connected: boolean; transfersEnabled: boolean }>('/payments/connect/status').then(setStripeConnectStatus)}
+            >
+              Atualizar status
+            </button>
+          </section>
           <div className="wallet-cards">
             <div className="wallet-card">
               <div className="wallet-label">Recebido</div>

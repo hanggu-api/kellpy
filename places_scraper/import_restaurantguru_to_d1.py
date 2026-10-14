@@ -39,6 +39,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+
+from urllib.parse import urlencode
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from dotenv import load_dotenv  # noqa: E402
@@ -63,6 +66,7 @@ TIMEOUT_S = 8
 # Politica do Nominatim: no maximo 1 req/s por cliente.
 THROTTLE_S = 1.1
 MAX_RETRIES = 3
+GOOGLE_GEOCODE_URL = "https://maps.googleapis.com/maps/api/geocode/json"
 
 # --------------------------------------------------------------------------- leitura
 
@@ -117,6 +121,9 @@ def load_records(path: Path) -> List[Dict[str, Any]]:
         return _read_csv(path)
     if suffix in (".sqlite", ".db", ".sqlite3"):
         return _read_sqlite(path)
+    if suffix == ".json":
+        return _read_json(path)
+    raise SystemExit(f"Formato nao suportado para {path.name}: {suffix}")
 # ---------------------------------------------------------------------- mapeamento
 
 
@@ -202,7 +209,40 @@ def dedup_places(places: Iterable[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]]
     """Os tres arquivos da pasta se sobrepoem. Mantem o primeiro registro de cada
     rg_id e completa a coordenada se algum deles a tiver."""
     unique: Dict[str, Dict[str, Any]] = {}
-# ----------------------------------------------------------------------- geocoding
+    duplicates = 0
+    for place in places:
+        key = place.get("placeId") or ""
+        if not key:
+            rg_id = str(place.get("rg_id") or place.get("id") or "").strip()
+            key = f"rg:{rg_id}" if rg_id else str(place.get("title") or "")
+        if key in unique:
+            duplicates += 1
+            # Completa a coordenada se o registro guardado nao tem e este tem
+            existing = unique[key]
+            if not existing.get("location") and place.get("location"):
+                existing["location"] = place["location"]
+            continue
+        unique[key] = place
+    return list(unique.values()), duplicates
+
+
+# Constantes de geocoding (Imperatriz/MA)
+DEFAULT_CITY = "Imperatriz"
+DEFAULT_STATE = "MA"
+CITY_CENTER = (-5.51896, -47.47779)  # centro da grade 2km do scraper_bulk.py
+MAX_DISTANCE_KM = 120.0  # homonimos em outras cidades sao descartados
+
+# Mapeia os codigos de dia do opening_hours do Restaurant Guru (2 letras minusculas)
+DAY_MAP = {
+    "se": "segunda-feira",
+    "tu": "terça-feira",
+    "we": "quarta-feira",
+    "qa": "quinta-feira",
+    "qi": "sexta-feira",
+    "sx": "sábado",
+    "sa": "domingo",
+    "do": "domingo",
+}
 
 
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -214,6 +254,43 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
         + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(d_lng / 2) ** 2
     )
     return 2 * radius * math.asin(math.sqrt(a))
+
+
+def _google_key() -> str:
+    return os.getenv("GOOGLE_PLACES_API_KEY", "").strip()
+
+
+def _google_geocode(query: str) -> Optional[Dict[str, float]]:
+    """Geocoding via Google (mesmo key do Places API) - fallback do Nominatim.
+    Retorna {'lat':..., 'lng':...} ou None. Nenhum custo se o key nao estiver
+    disponivel (chamada apply somente quando a variavel existe)."""
+    key = _google_key()
+    if not key:
+        return None
+    params = {
+        "address": query,
+        "components": "country:br",
+        "key": key,
+    }
+    url = f"{GOOGLE_GEOCODE_URL}?{urlencode(params)}"
+    for attempt in range(MAX_RETRIES):
+        try:
+            response = requests.get(url, timeout=TIMEOUT_S, headers={"User-Agent": USER_AGENT})
+            if response.status_code in (429, 502, 503, 504):
+                time.sleep(2 ** attempt * 2)
+                continue
+            response.raise_for_status()
+            data = response.json()
+            if not data.get("results"):
+                return None
+            location = data["results"][0].get("geometry", {}).get("location")
+            if not location:
+                return None
+            return {"lat": to_float(location.get("lat")), "lng": to_float(location.get("lng"))}
+        except Exception as exc:
+            logger.debug("Google Geocoding erro (%s/%s): %s", attempt + 1, MAX_RETRIES, exc)
+            time.sleep(2 ** attempt)
+    raise D1RequestError(f"Google Geocoding indisponivel para: {query}")
 
 
 def geocode_query(place: Dict[str, Any]) -> str:
@@ -237,6 +314,16 @@ def load_cache(path: Path) -> Dict[str, Any]:
     except (OSError, json.JSONDecodeError):
         logger.warning("Cache de geocoding ilegivel, recomecando: %s", path)
         return {}
+
+
+def save_cache(path: Path, cache: Dict[str, Any]) -> None:
+    """Persiste o cache de geocoding num arquivo JSON, mesmo contendo falhas."""
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as handle:
+        json.dump(cache, handle, ensure_ascii=False, indent=2)
+    tmp.replace(path)
+
+
 class Geocoder:
     """Nominatim (OSM): 1 req/s, cache em disco, retries com backoff."""
 
@@ -289,8 +376,9 @@ class Geocoder:
             hit = self.cache[query]
             return hit if isinstance(hit, dict) else None
 
-        results = self._fetch(query)
         hit: Optional[Dict[str, float]] = None
+        # 1) Nominatim (OSM, gratuito) - cacheado sempre
+        results = self._fetch(query)
         if not results:
             self.stats["sem_resultado"] += 1
         else:
@@ -305,6 +393,22 @@ class Geocoder:
             else:
                 hit = {"lat": lat, "lng": lng}
                 self.stats["ok"] += 1
+
+        # 2) Google Geocoding (mesmo key do Places API, pago) - se o OSM nao achou
+        if hit is None and _google_key():
+            try:
+                google_hit = _google_geocode(query)
+                if google_hit is not None and haversine_km(
+                    CITY_CENTER[0], CITY_CENTER[1], google_hit["lat"], google_hit["lng"]
+                ) <= MAX_DISTANCE_KM:
+                    hit = google_hit
+                    self.stats["ok"] += 1
+                    logger.info("Google aceito para: %s", query)
+                elif google_hit is None:
+                    self.stats["erro"] += 1
+            except D1RequestError:
+                logger.error("Google Geocoding indisponivel para: %s", query)
+                self.stats["erro"] += 1
 
         # Guarda acerto e erro: reexecucao nao gasta taxa do Nominatim de novo.
         self.cache[query] = hit

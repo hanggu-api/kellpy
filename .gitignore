@@ -44,6 +44,7 @@ places_scraper/*.log
 places_scraper/.env
 places_scraper/.*_state.json
 places_scraper/.unsupported_types.json
+places_scraper/.rg_geocode_cache.json
 places_scraper/backup_importedplace_*.json
 
 # Segredo Firebase (conta de serviço com private_key — NUNCA versionar).

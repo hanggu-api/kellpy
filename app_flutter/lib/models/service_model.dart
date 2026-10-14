@@ -1,6 +1,8 @@
 double? _jsonDouble(dynamic value) {
   if (value is num) return value.toDouble();
-  if (value is String) return double.tryParse(value.trim().replaceAll(',', '.'));
+  if (value is String) {
+    return double.tryParse(value.trim().replaceAll(',', '.'));
+  }
   return null;
 }
 
@@ -46,6 +48,7 @@ class ServiceRequest {
   final RideLocationSnapshot? passengerLocation;
   final DateTime createdAt;
   final DateTime updatedAt;
+
   /// Valor entregue ao motorista quando o cliente cancela a viagem atribuída.
   final double cancellationFee;
   final DateTime? waitingStartedAt;
@@ -54,6 +57,9 @@ class ServiceRequest {
   final double waitingFee;
   final double totalAmount;
   final String? startPin;
+
+  /// Segredo de cliente Stripe de uso imediato, retornado apenas ao criar a corrida.
+  final String? paymentIntentClientSecret;
 
   /// Prestadores notificados no despacho, antes do aceite.
   final List<NotifiedDriver> notifiedDrivers;
@@ -89,8 +95,12 @@ class ServiceRequest {
     this.waitingFee = 0.0,
     this.totalAmount = 0.0,
     this.startPin,
+    this.paymentIntentClientSecret,
     this.notifiedDrivers = const [],
   });
+
+  bool get canShowStartPin =>
+      status == 'ARRIVED' && (startPin?.isNotEmpty ?? false);
 
   factory ServiceRequest.fromJson(Map<String, dynamic> json) => ServiceRequest(
     id: json['id'] as String,
@@ -106,9 +116,11 @@ class ServiceRequest {
     suggestedPrice: json['suggestedPrice'] != null
         ? _jsonDouble(json['suggestedPrice'])
         : null,
-      baseFare: _jsonDouble(json['baseFare']),
-      finalAmount: _jsonDouble(json['finalAmount']) ??
-        _jsonDouble(json['totalAmount']) ?? 0.0,
+    baseFare: _jsonDouble(json['baseFare']),
+    finalAmount:
+        _jsonDouble(json['finalAmount']) ??
+        _jsonDouble(json['totalAmount']) ??
+        0.0,
     fareAdjustments: (json['fareAdjustments'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(FareAdjustment.fromJson)
@@ -133,12 +145,17 @@ class ServiceRequest {
     createdAt: _jsonDate(json['createdAt']),
     updatedAt: _jsonDate(json['updatedAt']),
     cancellationFee: _jsonDouble(json['cancellationFee']) ?? 0.0,
-    waitingStartedAt: json['waitingStartedAt'] != null ? DateTime.tryParse(json['waitingStartedAt'] as String) : null,
-    waitingFreeUntil: json['waitingFreeUntil'] != null ? DateTime.tryParse(json['waitingFreeUntil'] as String) : null,
+    waitingStartedAt: json['waitingStartedAt'] != null
+        ? DateTime.tryParse(json['waitingStartedAt'] as String)
+        : null,
+    waitingFreeUntil: json['waitingFreeUntil'] != null
+        ? DateTime.tryParse(json['waitingFreeUntil'] as String)
+        : null,
     waitingSeconds: _jsonInt(json['waitingSeconds']),
     waitingFee: _jsonDouble(json['waitingFee']) ?? 0.0,
     totalAmount: _jsonDouble(json['totalAmount']) ?? 0.0,
     startPin: json['startPin'] as String?,
+    paymentIntentClientSecret: json['paymentIntentClientSecret'] as String?,
     notifiedDrivers: (json['notifiedDrivers'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(NotifiedDriver.fromJson)
@@ -197,6 +214,7 @@ class ServiceRequest {
     double? waitingFee,
     double? totalAmount,
     String? startPin,
+    String? paymentIntentClientSecret,
   }) {
     return ServiceRequest(
       id: id ?? this.id,
@@ -229,6 +247,8 @@ class ServiceRequest {
       waitingFee: waitingFee ?? this.waitingFee,
       totalAmount: totalAmount ?? this.totalAmount,
       startPin: startPin ?? this.startPin,
+      paymentIntentClientSecret:
+          paymentIntentClientSecret ?? this.paymentIntentClientSecret,
     );
   }
 }
@@ -259,8 +279,10 @@ class AssignedDriver {
   final double ratingAvg;
   final int ratingCount;
   final int completedTrips;
+  final String? vehicleBrand;
   final String? vehicleModel;
   final String? vehicleColor;
+  final String? vehicleYear;
   final String? vehiclePlate;
   final double? lat;
   final double? lng;
@@ -275,8 +297,10 @@ class AssignedDriver {
     this.ratingAvg = 0,
     this.ratingCount = 0,
     this.completedTrips = 0,
+    this.vehicleBrand,
     this.vehicleModel,
     this.vehicleColor,
+    this.vehicleYear,
     this.vehiclePlate,
     this.lat,
     this.lng,
@@ -292,23 +316,27 @@ class AssignedDriver {
     ratingAvg: _jsonDouble(json['ratingAvg']) ?? 0,
     ratingCount: _jsonInt(json['ratingCount']) ?? 0,
     completedTrips: _jsonInt(json['completedTrips']) ?? 0,
+    vehicleBrand: json['vehicleBrand'] as String?,
     vehicleModel: json['vehicleModel'] as String?,
     vehicleColor: json['vehicleColor'] as String?,
+    vehicleYear: json['vehicleYear'] as String?,
     vehiclePlate: json['vehiclePlate'] as String?,
     lat: _jsonDouble(json['lat']),
     lng: _jsonDouble(json['lng']),
     speedKmh: _jsonDouble(json['speedKmh']),
     locationUpdatedAt: json['locationUpdatedAt'] is String
-      ? DateTime.tryParse(json['locationUpdatedAt'] as String)
-      : null,
+        ? DateTime.tryParse(json['locationUpdatedAt'] as String)
+        : null,
   );
 
   AssignedDriver copyWith({
     String? id,
     String? name,
     String? vehicleType,
+    String? vehicleBrand,
     String? vehicleModel,
     String? vehicleColor,
+    String? vehicleYear,
     String? vehiclePlate,
     double? lat,
     double? lng,
@@ -323,8 +351,10 @@ class AssignedDriver {
       ratingAvg: ratingAvg,
       ratingCount: ratingCount,
       completedTrips: completedTrips,
+      vehicleBrand: vehicleBrand ?? this.vehicleBrand,
       vehicleModel: vehicleModel ?? this.vehicleModel,
       vehicleColor: vehicleColor ?? this.vehicleColor,
+      vehicleYear: vehicleYear ?? this.vehicleYear,
       vehiclePlate: vehiclePlate ?? this.vehiclePlate,
       lat: lat ?? this.lat,
       lng: lng ?? this.lng,

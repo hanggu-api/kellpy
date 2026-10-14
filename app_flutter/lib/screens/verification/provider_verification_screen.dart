@@ -9,6 +9,7 @@ import '../../providers/auth_provider.dart';
 import '../../services/verification_service.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/vehicle_form_fields.dart';
 
 /// Verificação do prestador: documento frente/verso, foto e vídeo do carro
 /// (prova de condições) + dados do veículo. Upload direto ao S3 privado
@@ -61,9 +62,7 @@ class _ProviderVerificationScreenState
   String? _assetBusy; // tipo sendo enviado agora
   String _screenTitle = 'Verificação do prestador';
 
-  final _vehicleTypeCtrl = TextEditingController();
-  final _vehicleModelCtrl = TextEditingController();
-  final _vehicleColorCtrl = TextEditingController();
+  final _vehicle = VehicleFormValues();
   final _vehiclePlateCtrl = TextEditingController();
 
   @override
@@ -78,9 +77,6 @@ class _ProviderVerificationScreenState
   @override
   void dispose() {
     _service.dispose();
-    _vehicleTypeCtrl.dispose();
-    _vehicleModelCtrl.dispose();
-    _vehicleColorCtrl.dispose();
     _vehiclePlateCtrl.dispose();
     super.dispose();
   }
@@ -96,17 +92,17 @@ class _ProviderVerificationScreenState
       setState(() {
         _status = status;
         if (status.vehicle != null) {
-          if (_vehicleTypeCtrl.text.isEmpty) {
-            _vehicleTypeCtrl.text = status.vehicle!['vehicleType'] ?? '';
-          }
-          if (_vehicleModelCtrl.text.isEmpty) {
-            _vehicleModelCtrl.text = status.vehicle!['vehicleModel'] ?? '';
-          }
-          if (_vehicleColorCtrl.text.isEmpty) {
-            _vehicleColorCtrl.text = status.vehicle!['vehicleColor'] ?? '';
-          }
-          if (_vehiclePlateCtrl.text.isEmpty) {
-            _vehiclePlateCtrl.text = status.vehicle!['vehiclePlate'] ?? '';
+          String? nonEmpty(String? s) =>
+              (s == null || s.isEmpty) ? null : s;
+          _vehicle.type ??= nonEmpty(status.vehicle!['vehicleType']);
+          _vehicle.brand ??= nonEmpty(status.vehicle!['vehicleBrand']);
+          _vehicle.model ??= nonEmpty(status.vehicle!['vehicleModel']);
+          _vehicle.color ??= nonEmpty(status.vehicle!['vehicleColor']);
+          _vehicle.year ??= nonEmpty(status.vehicle!['vehicleYear']);
+          final plate = nonEmpty(status.vehicle!['vehiclePlate']);
+          if (plate != null && _vehiclePlateCtrl.text.isEmpty) {
+            _vehiclePlateCtrl.text = plate;
+            _vehicle.plate = plate;
           }
         }
       });
@@ -171,18 +167,29 @@ class _ProviderVerificationScreenState
   }
 
   void _applyVehicleValues(Map<String, dynamic> values) {
-    if (values['vehicleType'] is String) {
-      _vehicleTypeCtrl.text = values['vehicleType'] as String;
+    String? asString(Object? v) =>
+        v is String && v.isNotEmpty ? v : null;
+    _vehicle.type = asString(values['vehicleType']) ?? _vehicle.type;
+    _vehicle.brand = asString(values['vehicleBrand']) ?? _vehicle.brand;
+    _vehicle.model = asString(values['vehicleModel']) ?? _vehicle.model;
+    _vehicle.color = asString(values['vehicleColor']) ?? _vehicle.color;
+    _vehicle.year = asString(values['vehicleYear']) ?? _vehicle.year;
+    final plate = asString(values['vehiclePlate']);
+    if (plate != null) {
+      _vehicle.plate = plate;
+      _vehiclePlateCtrl.text = plate;
+    } else {
+      _vehicle.plate = _vehiclePlateCtrl.text.trim().isEmpty
+          ? _vehicle.plate
+          : _vehiclePlateCtrl.text.trim();
     }
-    if (values['vehicleModel'] is String) {
-      _vehicleModelCtrl.text = values['vehicleModel'] as String;
-    }
-    if (values['vehicleColor'] is String) {
-      _vehicleColorCtrl.text = values['vehicleColor'] as String;
-    }
-    if (values['vehiclePlate'] is String) {
-      _vehiclePlateCtrl.text = values['vehiclePlate'] as String;
-    }
+  }
+
+  String? _plate() {
+    final typed = _vehiclePlateCtrl.text.trim();
+    if (typed.isNotEmpty) return typed;
+    final stored = _vehicle.plate?.trim() ?? '';
+    return stored.isEmpty ? null : stored;
   }
 
   Future<void> _saveVehicle() async {
@@ -192,18 +199,12 @@ class _ProviderVerificationScreenState
     });
     try {
       await _service.updateProviderVehicle(
-        vehicleType: _vehicleTypeCtrl.text.trim().isEmpty
-            ? null
-            : _vehicleTypeCtrl.text.trim(),
-        vehicleModel: _vehicleModelCtrl.text.trim().isEmpty
-            ? null
-            : _vehicleModelCtrl.text.trim(),
-        vehicleColor: _vehicleColorCtrl.text.trim().isEmpty
-            ? null
-            : _vehicleColorCtrl.text.trim(),
-        vehiclePlate: _vehiclePlateCtrl.text.trim().isEmpty
-            ? null
-            : _vehiclePlateCtrl.text.trim(),
+        vehicleType: _vehicle.type,
+        vehicleBrand: _vehicle.brand,
+        vehicleModel: _vehicle.model,
+        vehicleColor: _vehicle.color,
+        vehicleYear: _vehicle.year,
+        vehiclePlate: _plate(),
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -224,18 +225,12 @@ class _ProviderVerificationScreenState
     });
     try {
       await _service.updateProviderVehicle(
-        vehicleType: _vehicleTypeCtrl.text.trim().isEmpty
-            ? null
-            : _vehicleTypeCtrl.text.trim(),
-        vehicleModel: _vehicleModelCtrl.text.trim().isEmpty
-            ? null
-            : _vehicleModelCtrl.text.trim(),
-        vehicleColor: _vehicleColorCtrl.text.trim().isEmpty
-            ? null
-            : _vehicleColorCtrl.text.trim(),
-        vehiclePlate: _vehiclePlateCtrl.text.trim().isEmpty
-            ? null
-            : _vehiclePlateCtrl.text.trim(),
+        vehicleType: _vehicle.type,
+        vehicleBrand: _vehicle.brand,
+        vehicleModel: _vehicle.model,
+        vehicleColor: _vehicle.color,
+        vehicleYear: _vehicle.year,
+        vehiclePlate: _plate(),
       );
       await _service.submitProvider();
       if (!mounted) return;
@@ -246,6 +241,30 @@ class _ProviderVerificationScreenState
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  Future<void> _syncStripeIdentityDocuments() async {
+    if (_working) return;
+    setState(() {
+      _working = true;
+      _error = null;
+    });
+    try {
+      final submitted = await _service.syncStripeIdentityDocuments();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(submitted
+              ? 'Cópia enviada à Stripe; os originais continuam no S3 privado.'
+              : 'A Stripe não solicitou documentos de identidade neste momento.'),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -269,9 +288,7 @@ class _ProviderVerificationScreenState
           }
         },
         controllers: {
-          'vehicleType': _vehicleTypeCtrl,
-          'vehicleModel': _vehicleModelCtrl,
-          'vehicleColor': _vehicleColorCtrl,
+          'vehicleType': _vehiclePlateCtrl,
           'vehiclePlate': _vehiclePlateCtrl,
         },
         actions: {
@@ -310,40 +327,23 @@ class _ProviderVerificationScreenState
                 SoftCard(
                   child: Column(
                     children: [
-                      DropdownButtonFormField<String>(
-                        initialValue: _vehicleTypeCtrl.text.isEmpty
-                            ? null
-                            : _vehicleTypeCtrl.text,
+                      VehicleFormFields(
+                        values: _vehicle,
+                        enabled: !_working,
+                        showPlate: false,
+                        onChanged: (_) => setState(() {}),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _vehiclePlateCtrl,
+                        enabled: !_working,
+                        textCapitalization: TextCapitalization.characters,
+                        maxLength: 10,
                         decoration: const InputDecoration(
-                          labelText: 'Tipo de veículo',
-                          prefixIcon: Icon(
-                            Icons.directions_car_filled_outlined,
-                          ),
+                          labelText: 'Placa',
+                          prefixIcon: Icon(Icons.pin_rounded),
                         ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'carro',
-                            child: Text('Carro'),
-                          ),
-                          DropdownMenuItem(value: 'moto', child: Text('Moto')),
-                        ],
-                        onChanged: (v) =>
-                            setState(() => _vehicleTypeCtrl.text = v ?? ''),
                       ),
-                      const SizedBox(height: 12),
-                      _vehField(
-                        _vehicleModelCtrl,
-                        'Modelo (ex.: Onix 2022)',
-                        Icons.model_training_rounded,
-                      ),
-                      const SizedBox(height: 12),
-                      _vehField(
-                        _vehicleColorCtrl,
-                        'Cor',
-                        Icons.palette_outlined,
-                      ),
-                      const SizedBox(height: 12),
-                      _vehField(_vehiclePlateCtrl, 'Placa', Icons.pin_rounded),
                       const SizedBox(height: 14),
                       OutlinedButton.icon(
                         onPressed: _working ? null : _saveVehicle,
@@ -358,9 +358,10 @@ class _ProviderVerificationScreenState
                   icon: Icons.badge_outlined,
                   title: 'Documentos e veículo',
                   subtitle:
-                      'Fotos + vídeo enviados direto ao armazenamento privado '
-                      '(AWS S3 — não ficam no app). Vídeo: circule o carro '
-                      'mostrando lataria, pneus e interior.',
+                      'Os originais ficam no armazenamento privado do VeloDireto '
+                      '(AWS S3). Uma cópia da identidade só vai à Stripe se ela '
+                      'solicitar e você tiver aceitado no cadastro. Vídeo: '
+                      'circule o carro mostrando lataria, pneus e interior.',
                 ),
                 const SizedBox(height: 12),
                 for (var i = 0; i < _assets.length; i++) ...[
@@ -375,6 +376,15 @@ class _ProviderVerificationScreenState
                     onUpload: () => _uploadAsset(_assets[i].type),
                   ),
                   if (i < _assets.length - 1) const SizedBox(height: 10),
+                ],
+                if (uploadedTypes.contains('ID_FRONT') &&
+                    uploadedTypes.contains('ID_BACK')) ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: _working ? null : _syncStripeIdentityDocuments,
+                    icon: const Icon(Icons.verified_user_outlined),
+                    label: const Text('Verificar se a Stripe exige os documentos'),
+                  ),
                 ],
                 const SizedBox(height: 18),
                 if (_error != null)
@@ -422,12 +432,9 @@ class _ProviderVerificationScreenState
   }
 }
 
-Widget _vehField(TextEditingController ctrl, String label, IconData icon) {
-  return TextField(
-    controller: ctrl,
-    decoration: InputDecoration(labelText: label, prefixIcon: Icon(icon)),
-  );
-}
+/// Legado removido: campos de veículo agora usam [VehicleFormFields]
+/// (marca → modelo, cor com amostra, ano). Mantido o símbolo para
+/// referências antigas de bundle/docs não quebrarem imports.
 
 class _StatusHero extends StatelessWidget {
   const _StatusHero({this.status, this.loading = false});

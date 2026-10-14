@@ -8,8 +8,14 @@ import { requireAuth, optionalAuth } from '../lib/auth';
 import { asyncHandler } from '../lib/asyncHandler';
 import { prisma } from '../lib/prisma';
 import { haversineKm, h3CellsWithinRadius } from '../lib/geo';
-import { mapboxConfigured, mapboxReverse, mapboxRoute } from '../lib/mapbox';
+import {
+  mapboxConfigured,
+  mapboxReverseDetails,
+  mapboxRoute,
+} from '../lib/mapbox';
 import { smartSearch, confirmSearchSelection, SearchUpstreamError } from '../lib/smart_search';
+import { getPlaceProfile } from '../lib/place_profile';
+import { getPlaceMenu, menuPhotoUrl, isAllowedMenuImage, menuImagesDir } from '../lib/place_menu';
 
 const router = Router();
 
@@ -152,12 +158,12 @@ router.get('/reverse', requireAuth, asyncHandler(async (req, res) => {
     res.status(503).json({ error: 'Mapbox não configurado no servidor' });
     return;
   }
-  const address = await mapboxReverse(lat, lng);
-  if (!address) {
+  const result = await mapboxReverseDetails(lat, lng);
+  if (!result) {
     res.status(404).json({ error: 'Endereço não encontrado' });
     return;
   }
-  res.json({ address, provider: 'mapbox' });
+  res.json({ ...result, provider: 'mapbox' });
 }));
 
 router.get('/directions', requireAuth, asyncHandler(async (req, res) => {
@@ -319,6 +325,105 @@ router.get('/pois', requireAuth, asyncHandler(async (req, res) => {
     logger.warn('POI search falhou', { error: (err as Error).message });
     res.status(502).json({ error: 'Erro na busca de estabelecimentos' });
   }
+}));
+
+// ── Perfil completo do local (página/micro-site) ──
+// Junta Google Places (nota, fotos, horários) + catálogo local (redes sociais,
+// pedido online, contatos) num único payload para a tela do app.
+router.get('/places/profile', requireAuth, asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'private, max-age=300');
+  const placeId = String(req.query.placeId ?? '').trim();
+  if (!placeId || placeId.length > 300) {
+    res.status(400).json({ error: 'Lugar não informado' });
+    return;
+  }
+  const lat = req.query.lat === undefined ? null : Number(req.query.lat);
+  const lng = req.query.lng === undefined ? null : Number(req.query.lng);
+  if ((lat != null && !Number.isFinite(lat)) || (lng != null && !Number.isFinite(lng))) {
+    res.status(400).json({ error: 'Coordenadas inválidas' });
+    return;
+  }
+  const profile = await getPlaceProfile({
+    placeId,
+    fallbackName: String(req.query.name ?? ''),
+    fallbackAddress: String(req.query.address ?? ''),
+    lat,
+    lng,
+  }).catch((err) => {
+    logger.warn('Perfil do local falhou', { error: (err as Error).message });
+    return null;
+  });
+  if (!profile) {
+    res.status(502).json({ error: 'Não foi possível montar o perfil do local' });
+    return;
+  }
+  res.json(profile);
+}));
+
+// ── Cardápio do local (place page / marketplace) ──
+// Documento do estabelecimento (categorias + itens com preço/descrição/foto).
+// Sem cardápio cadastrado → 200 com categories [] (não é erro: a tela apenas
+// não exibe a seção da lojinha).
+router.get('/places/menu', requireAuth, asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'private, max-age=300');
+  const placeId = String(req.query.placeId ?? '').trim();
+  if (!placeId || placeId.length > 300) {
+    res.status(400).json({ error: 'Lugar não informado' });
+    return;
+  }
+  const lat = req.query.lat === undefined ? null : Number(req.query.lat);
+  const lng = req.query.lng === undefined ? null : Number(req.query.lng);
+  if ((lat == null) !== (lng == null) || (lat != null && !validCoordinates(lat, lng as number))) {
+    res.status(400).json({ error: 'Coordenadas inválidas' });
+    return;
+  }
+  let menu;
+  try {
+    menu = await getPlaceMenu({
+      placeId,
+      fallbackName: String(req.query.name ?? ''),
+      lat,
+      lng,
+    });
+  } catch (err) {
+    logger.warn('Cardápio do local falhou', { error: (err as Error).message });
+    res.status(503).json({ error: 'Não foi possível carregar o cardápio agora' });
+    return;
+  }
+  if (!menu) {
+    res.json({ placeKey: null, source: null, sourceLabel: null, categories: [], itemCount: 0 });
+    return;
+  }
+  res.json({
+    ...menu,
+    categories: menu.categories.map((c) => ({
+      name: c.name,
+      items: c.items.map((i) => ({
+        name: i.name,
+        description: i.description,
+        price: i.price,
+        priceOriginal: i.priceOriginal,
+        imageUrl: i.imageFile ? menuPhotoUrl(i.imageFile) : null,
+      })),
+    })),
+  });
+}));
+
+// ── Fotos do cardápio (arquivos estáticos em prisma/data/menu_images) ──
+// Público e cacheável: o <Image> do Flutter não envia token; não há dado
+// sensível aqui (só fotos de cardápio).
+router.get('/places/menu/photo/:file', asyncHandler(async (req, res) => {
+  const file = String(req.params.file ?? '');
+  if (!isAllowedMenuImage(file)) {
+    res.status(400).json({ error: 'Arquivo inválido' });
+    return;
+  }
+  const dir = menuImagesDir();
+  res.sendFile(file, { root: dir, headers: { 'Cache-Control': 'public, max-age=604800' } }, (err) => {
+    if (err && !res.headersSent) {
+      res.status(404).json({ error: 'Foto não encontrada' });
+    }
+  });
 }));
 
 export default router;

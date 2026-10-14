@@ -111,15 +111,18 @@ class SearchCacheService {
   }
 
   /// Serializa um PlacePrediction para JSON (para gravar no cache).
-  static Map<String, dynamic> _predictionToJson(PlacePrediction p) => {
+  static Map<String, dynamic> _predictionToJson(PlacePrediction p) {
+    final meta = <String, dynamic>{...?p.meta, 'group': p.group.name};
+    return {
       'place_id': p.placeId,
       'description': p.description,
       'structured_formatting': {
         'main_text': p.mainText,
         'secondary_text': p.secondaryText,
       },
-        'distance_meters': p.distanceMeters,
-        'types': p.types,
-        if (p.meta != null) 'meta': p.meta,
-      };
+      'distance_meters': p.distanceMeters,
+      'types': p.types,
+      'meta': meta,
+    };
+  }
 }

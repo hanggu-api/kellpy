@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flowai/constants/api_config.dart';
 import 'package:flowai/services/maps_service.dart';
 import 'package:flowai/services/search_cache_service.dart';
 import 'package:flowai/widgets/address_autocomplete_field.dart';
@@ -18,6 +19,44 @@ final fixture = <String, dynamic>{
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('resultado do Smille Foods mostra a foto real do perfil', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    const prediction = {
+      'place_id': 'catalog:place:3bbfe186-65f1-4a6a-bd2a-a0498825171a',
+      'description': 'Restaurante Smille Foods, Imperatriz',
+      'structured_formatting': {
+        'main_text': 'Restaurante Smille Foods',
+        'secondary_text': 'Imperatriz, MA',
+      },
+      'types': ['restaurant'],
+      'meta': {'kind': 'place', 'lat': -5.53, 'lng': -47.47},
+    };
+
+    await http.runWithClient(() async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(
+        body: AddressAutocompleteField(label: 'Destino', tokenProvider: () => 'test-token'),
+      )));
+      await tester.enterText(find.byType(TextField), 'Smille Foods');
+      await tester.pump(const Duration(milliseconds: 801));
+      await tester.pumpAndSettle();
+
+      final image = tester.widget<Image>(find.byWidgetPredicate(
+        (widget) => widget is Image && widget.image is NetworkImage,
+      ));
+      expect((image.image as NetworkImage).url,
+          '${ApiConfig.baseUrl}/geo/places/menu/photo/smille_foods_profile.png');
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, () => MockClient((request) async {
+      if (request.url.path.endsWith('/autocomplete')) {
+        return http.Response(jsonEncode({
+          'provider': 'catalog',
+          'predictions': [prediction],
+        }), 200);
+      }
+      return http.Response('{}', 200);
+    }));
+  });
 
 testWidgets('Search Box seleciona com sessão sem cache nem aprendizado', (tester) async {
   SharedPreferences.setMockInitialValues({});

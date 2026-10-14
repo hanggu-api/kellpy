@@ -33,8 +33,10 @@ dependencies:
   url_launcher: ^6.3.2
   flutter_svg: ^2.3.0
   font_awesome_flutter: ^11.0.0
-  webview_flutter: ^4.14.1
   web: ^1.1.1
+  flutter_stripe: ^13.1.0
+  flutter_stripe_web: ^8.1.0
+  webview_flutter: ^4.14.1
 
 dev_dependencies:
   flutter_test:
@@ -62,3 +64,6 @@ flutter:
     - assets/branding/flowai_splash_logo.png
     - assets/icon/drop_pin.png
     - assets/icon/pin_user.png
+    - assets/icon/taxi.png
+    - assets/icon/maquina.png
+    - assets/icon/vehicle_car_front.svg

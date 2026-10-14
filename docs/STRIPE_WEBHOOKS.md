@@ -29,6 +29,4 @@ Pix permanece desabilitado por padrão. Configure `STRIPE_PIX_ENABLED=true`
 somente quando a conta Stripe tiver Pix habilitado.
 
 No Worker, aplique a migration D1 `0011_stripe_payments.sql` em cada ambiente
-antes de habilitar os endpoints Stripe. Migrations antigas do Mercado Pago são
-histórico e não devem ser apagadas, pois podem ser necessárias para preservar
-dados existentes.
+antes de habilitar os endpoints Stripe.

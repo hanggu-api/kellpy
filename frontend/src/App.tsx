@@ -13,6 +13,8 @@ import ClientRide from './pages/ClientRide';
 import ClientPaymentMethod from './pages/ClientPaymentMethod';
 import ProviderHome from './pages/ProviderHome';
 import LayoutEditor from './pages/LayoutEditor';
+import PixSettlements from './pages/PixSettlements';
+import PaymentGatewaySettings from './pages/PaymentGatewaySettings';
 
 /**
  * Hosts liberados a acessar o painel. O domínio antigo (admin.101service.com.br)
@@ -78,6 +80,8 @@ export default function App() {
       <Route path="/users" element={<RequireAuth role="ADMIN"><Users /></RequireAuth>} />
       <Route path="/providers" element={<RequireAuth role="ADMIN"><Providers /></RequireAuth>} />
       <Route path="/services" element={<RequireAuth role="ADMIN"><Services /></RequireAuth>} />
+      <Route path="/pix-settlements" element={<RequireAuth role="ADMIN"><PixSettlements /></RequireAuth>} />
+      <Route path="/payment-settings" element={<RequireAuth role="ADMIN"><PaymentGatewaySettings /></RequireAuth>} />
       <Route path="/audit" element={<RequireAuth role="ADMIN"><Audit /></RequireAuth>} />
       <Route path="/approvals" element={<RequireAuth role="ADMIN"><Approvals /></RequireAuth>} />
       <Route path="/layout" element={<RequireAuth role="ADMIN"><LayoutEditor /></RequireAuth>} />

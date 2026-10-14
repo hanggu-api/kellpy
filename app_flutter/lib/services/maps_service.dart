@@ -10,6 +10,46 @@ import 'package:uuid/uuid.dart';
 
 typedef TokenProvider = String? Function();
 
+class ReverseGeocodedAddress {
+  const ReverseGeocodedAddress({
+    required this.address,
+    this.street,
+    this.number,
+    this.city,
+    this.state,
+    this.postalCode,
+  });
+
+  final String address;
+  final String? street;
+  final String? number;
+  final String? city;
+  final String? state;
+  final String? postalCode;
+
+  factory ReverseGeocodedAddress.fromJson(Map<String, dynamic> json) {
+    final components = json['components'];
+    final addressComponents = components is Map<String, dynamic>
+        ? components
+        : const <String, dynamic>{};
+    String? value(String key) {
+      final candidate = addressComponents[key];
+      return candidate is String && candidate.trim().isNotEmpty
+          ? candidate.trim()
+          : null;
+    }
+
+    return ReverseGeocodedAddress(
+      address: json['address'] as String? ?? '',
+      street: value('street'),
+      number: value('number'),
+      city: value('city'),
+      state: value('state'),
+      postalCode: value('postalCode'),
+    );
+  }
+}
+
 /// Erro de autenticação ao buscar motoristas próximos: o token expirou ou
 /// foi revogado no servidor. Quem chama deve parar o polling e pedir login.
 class NearbyDriversAuthError implements Exception {
@@ -18,6 +58,67 @@ class NearbyDriversAuthError implements Exception {
 
 /// Tipo de resultado retornado pelo backend com classificação da IA.
 enum PlacePredictionKind { address, place, product, service }
+
+/// Grupo do lugar (Parte 1): define qual página abrir no clique.
+///  food = restaurante, lanchonete, padaria e outros que vendem comida → Cardápio
+///  pharmacy = farmácia → página Farmácia
+///  fuel = posto → página Posto
+///  hotel = hotel → página Hotel
+///  generic = resto → página genérica
+/// Mesmo layout por grupo, mudando só os dados do banco.
+enum PlaceGroup { food, pharmacy, fuel, hotel, generic }
+
+PlaceGroup placeGroupFromJson(dynamic value, {List<String> types = const [], String? category}) {
+  switch (value) {
+    case 'food':
+      return PlaceGroup.food;
+    case 'pharmacy':
+      return PlaceGroup.pharmacy;
+    case 'fuel':
+      return PlaceGroup.fuel;
+    case 'hotel':
+      return PlaceGroup.hotel;
+    case 'generic':
+      return PlaceGroup.generic;
+    default:
+      break;
+  }
+  // Fallback local (backend antigo sem `group`): mesma regra do backend.
+  final hay = [...types, if (category != null) category].join(' ').toLowerCase();
+  if (hay.contains('pharmac') ||
+      hay.contains('farmacia') ||
+      hay.contains('farmácia') ||
+      hay.contains('drogaria') ||
+      hay.contains('remedio') ||
+      hay.contains('medicamento')) {
+    return PlaceGroup.pharmacy;
+  }
+  if (hay.contains('gas_station') ||
+      hay.contains('fuel') ||
+      hay.contains('posto') ||
+      hay.contains('gasolina') ||
+      hay.contains('combust')) {
+    return PlaceGroup.fuel;
+  }
+  if (hay.contains('hotel') ||
+      hay.contains('lodging') ||
+      hay.contains('hostel') ||
+      hay.contains('motel') ||
+      hay.contains('pousada')) {
+    return PlaceGroup.hotel;
+  }
+  if (hay.contains('restaurant') ||
+      hay.contains('food') ||
+      hay.contains('cafe') ||
+      hay.contains('bakery') ||
+      hay.contains('pizza') ||
+      hay.contains('burger') ||
+      hay.contains('bar') ||
+      hay.contains('meal')) {
+    return PlaceGroup.food;
+  }
+  return PlaceGroup.generic;
+}
 
 /// Ações disponíveis para cada resultado (construídas pelo backend).
 class PredictionActions {
@@ -65,6 +166,9 @@ class PlacePrediction {
   /// Classificação da IA: address | place | product | service
   final PlacePredictionKind kind;
 
+  /// Grupo (Parte 1): food | pharmacy | fuel | hotel | generic — define a página.
+  final PlaceGroup group;
+
   /// Status de funcionamento (null = desconhecido)
   final bool? openNow;
 
@@ -82,6 +186,7 @@ class PlacePrediction {
     this.distanceMeters,
     this.types = const [],
     this.kind = PlacePredictionKind.address,
+    this.group = PlaceGroup.generic,
     this.openNow,
     this.actions = const PredictionActions(),
     this.meta,
@@ -98,6 +203,7 @@ class PlacePrediction {
       'service' => PlacePredictionKind.service,
       _ => PlacePredictionKind.address,
     };
+    final rawTypes = (json['types'] as List? ?? const []).whereType<String>().toList();
     return PlacePrediction(
       placeId: json['place_id'] as String,
       description: json['description'] as String,
@@ -106,8 +212,9 @@ class PlacePrediction {
       secondaryText:
           (json['structured_formatting'] as Map?)?['secondary_text'] as String?,
       distanceMeters: (json['distance_meters'] as num?)?.round(),
-      types: (json['types'] as List? ?? const []).whereType<String>().toList(),
+      types: rawTypes,
       kind: kind,
+      group: placeGroupFromJson(metaMap?['group'], types: rawTypes),
       openNow: metaMap?['openNow'] as bool?,
       actions: json['actions'] is Map
           ? PredictionActions.fromJson(
@@ -142,8 +249,28 @@ class PlacePrediction {
       return 'Restaurante';
     }
     if (types.any((type) => type.contains('pharmacy'))) return 'Farmácia';
-    if (types.any((type) => type.contains('hospital') || type == 'doctor')) {
-      return 'Saúde';
+    if (types.any((type) => type.contains('gas_station') || type == 'fuel')) {
+      return 'Posto de combustível';
+    }
+    if (types.any(
+      (type) =>
+          type.contains('lodging') ||
+          type.contains('hotel') ||
+          type.contains('hostel'),
+    )) {
+      return 'Hotel';
+    }
+    if (types.any((type) => type.contains('gym') || type.contains('fitness'))) {
+      return 'Academia';
+    }
+    if (types.any(
+      (type) =>
+          type.contains('hospital') ||
+          type.contains('clinic') ||
+          type.contains('doctor') ||
+          type.contains('dentist'),
+    )) {
+      return 'Clínica médica';
     }
     if (types.any(
       (type) =>
@@ -225,6 +352,221 @@ class PlaceLocation {
     required this.lng,
     this.formattedAddress,
   });
+}
+
+/// Redes sociais e contatos vindos do catálogo local (scraper/enrich).
+class PlaceSocialData {
+  final String? instagram;
+  final String? facebook;
+  final String? whatsapp;
+  final String? email;
+  final String? orderUrl;
+
+  const PlaceSocialData({
+    this.instagram,
+    this.facebook,
+    this.whatsapp,
+    this.email,
+    this.orderUrl,
+  });
+
+  factory PlaceSocialData.fromJson(Map<String, dynamic> json) =>
+      PlaceSocialData(
+        instagram: json['instagram'] as String?,
+        facebook: json['facebook'] as String?,
+        whatsapp: json['whatsapp'] as String?,
+        email: json['email'] as String?,
+        orderUrl: json['orderUrl'] as String?,
+      );
+
+  bool get hasAny =>
+      instagram != null ||
+      facebook != null ||
+      whatsapp != null ||
+      email != null ||
+      orderUrl != null;
+}
+
+/// Perfil completo do local (página/micro-site): mescla Google Places (nota,
+/// fotos, horários) com o catálogo local (redes sociais, pedido online).
+class PlaceProfileData {
+  final String placeId;
+  final String name;
+  final String address;
+  final double? lat;
+  final double? lng;
+  final double? rating;
+  final int? userRatingsTotal;
+  final String? category;
+  final String? editorial;
+  final String? phone;
+  final String? website;
+  final bool? openNow;
+  final List<String> openingHours;
+  final String? mapsUri;
+  final String directionsUrl;
+  final String? streetViewUrl;
+  final String? profileImageUrl;
+  final List<String> photos;
+  final PlaceSocialData social;
+  final String source;
+
+  const PlaceProfileData({
+    required this.placeId,
+    required this.name,
+    required this.address,
+    required this.social,
+    required this.source,
+    this.lat,
+    this.lng,
+    this.rating,
+    this.userRatingsTotal,
+    this.category,
+    this.editorial,
+    this.phone,
+    this.website,
+    this.openNow,
+    this.openingHours = const [],
+    this.mapsUri,
+    this.directionsUrl = '',
+    this.streetViewUrl,
+    this.profileImageUrl,
+    this.photos = const [],
+  });
+
+  factory PlaceProfileData.fromJson(Map<String, dynamic> json) {
+    final socialRaw = json['social'];
+    return PlaceProfileData(
+      placeId: json['placeId'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      address: json['address'] as String? ?? '',
+      lat: (json['lat'] as num?)?.toDouble(),
+      lng: (json['lng'] as num?)?.toDouble(),
+      rating: (json['rating'] as num?)?.toDouble(),
+      userRatingsTotal: (json['userRatingsTotal'] as num?)?.toInt(),
+      category: json['category'] as String?,
+      editorial: json['editorial'] as String?,
+      phone: json['phone'] as String?,
+      website: json['website'] as String?,
+      openNow: json['openNow'] as bool?,
+      openingHours: (json['openingHours'] as List? ?? const [])
+          .whereType<String>()
+          .toList(),
+      mapsUri: json['mapsUri'] as String?,
+      directionsUrl: json['directionsUrl'] as String? ?? '',
+      streetViewUrl: json['streetViewUrl'] as String?,
+      profileImageUrl: json['profileImageUrl'] as String?,
+      photos: (json['photos'] as List? ?? const [])
+          .whereType<Map>()
+          .map((p) => p['uri'] as String?)
+          .whereType<String>()
+          .toList(),
+      social: socialRaw is Map
+          ? PlaceSocialData.fromJson(Map<String, dynamic>.from(socialRaw))
+          : const PlaceSocialData(),
+      source: json['source'] as String? ?? 'none',
+    );
+  }
+
+  /// Capa: primeira foto do Google; fallback Street View quando não há fotos.
+  String? get coverUrl {
+    final profileImage = profileImageUrl?.trim();
+    if (profileImage != null && profileImage.isNotEmpty) {
+      if (Uri.tryParse(profileImage)?.hasScheme ?? false) return profileImage;
+      final separator = profileImage.startsWith('/') ? '' : '/';
+      return '${ApiConfig.baseUrl}$separator$profileImage';
+    }
+    return photos.isNotEmpty ? photos.first : streetViewUrl;
+  }
+
+  /// Nota formatada "4,5" (pt-BR) ou null.
+  String? get ratingLabel {
+    final r = rating;
+    if (r == null) return null;
+    return r.toStringAsFixed(1).replaceAll('.', ',');
+  }
+
+  String? get openStatusLabel {
+    if (openNow == null) return null;
+    return openNow! ? 'Aberto agora' : 'Fechado';
+  }
+}
+
+/// Item do cardápio de um estabelecimento (place page / marketplace).
+class PlaceMenuItemData {
+  final String name;
+  final String description;
+  final String price;
+  final String? priceOriginal;
+
+  /// Caminho relativo à base da API (ex.: /geo/places/menu/photo/x.jpg).
+  final String? imageUrl;
+
+  const PlaceMenuItemData({
+    required this.name,
+    required this.price,
+    this.description = '',
+    this.priceOriginal,
+    this.imageUrl,
+  });
+
+  factory PlaceMenuItemData.fromJson(Map<String, dynamic> json) =>
+      PlaceMenuItemData(
+        name: json['name'] as String? ?? '',
+        description: json['description'] as String? ?? '',
+        price: json['price'] as String? ?? '',
+        priceOriginal: json['priceOriginal'] as String?,
+        imageUrl: json['imageUrl'] as String?,
+      );
+}
+
+/// Categoria do cardápio (ex.: "Bebidas") com seus itens.
+class PlaceMenuCategoryData {
+  final String name;
+  final List<PlaceMenuItemData> items;
+
+  const PlaceMenuCategoryData({required this.name, required this.items});
+
+  factory PlaceMenuCategoryData.fromJson(Map<String, dynamic> json) =>
+      PlaceMenuCategoryData(
+        name: json['name'] as String? ?? '',
+        items: (json['items'] as List? ?? const [])
+            .whereType<Map>()
+            .map(
+              (i) => PlaceMenuItemData.fromJson(Map<String, dynamic>.from(i)),
+            )
+            .toList(),
+      );
+}
+
+/// Cardápio completo do local. `placeKey == null` (ou `categories` vazio)
+/// significa "este local não tem cardápio cadastrado".
+class PlaceMenuData {
+  final String? placeKey;
+  final String? sourceLabel;
+  final List<PlaceMenuCategoryData> categories;
+  final int itemCount;
+
+  const PlaceMenuData({
+    this.placeKey,
+    this.sourceLabel,
+    this.categories = const [],
+    this.itemCount = 0,
+  });
+
+  bool get isEmpty => categories.isEmpty;
+
+  factory PlaceMenuData.fromJson(Map<String, dynamic> json) => PlaceMenuData(
+    placeKey: json['placeKey'] as String?,
+    sourceLabel: json['sourceLabel'] as String?,
+    categories: (json['categories'] as List? ?? const [])
+        .whereType<Map>()
+        .map(
+          (c) => PlaceMenuCategoryData.fromJson(Map<String, dynamic>.from(c)),
+        )
+        .toList(),
+    itemCount: (json['itemCount'] as num?)?.toInt() ?? 0,
+  );
 }
 
 /// Ponto geográfico simples (latitude/longitude).
@@ -496,6 +838,81 @@ class MapsService {
     }
   }
 
+  /// Perfil completo do local para a "página do lugar" (nota, fotos, redes,
+  /// horários, direção). Combina Google Places + catálogo local no backend.
+  Future<PlaceProfileData?> getPlaceProfile({
+    required String placeId,
+    String? name,
+    String? address,
+    double? lat,
+    double? lng,
+  }) async {
+    final token = tokenProvider?.call();
+    if (token == null || token.isEmpty) return null;
+    final params = <String, String>{
+      'placeId': placeId,
+      if (name != null && name.isNotEmpty) 'name': name,
+      if (address != null && address.isNotEmpty) 'address': address,
+      if (lat != null) 'lat': '$lat',
+      if (lng != null) 'lng': '$lng',
+    };
+    final uri = Uri.parse(
+      '${ApiConfig.baseUrl}/geo/places/profile',
+    ).replace(queryParameters: params);
+    try {
+      final response = await _client
+          .get(uri, headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        AppLogger.warn('PlaceProfile', 'HTTP ${response.statusCode}');
+        return null;
+      }
+      return PlaceProfileData.fromJson(
+        jsonDecode(response.body) as Map<String, dynamic>,
+      );
+    } catch (err) {
+      AppLogger.warn('PlaceProfile', 'Erro ao buscar perfil: $err');
+      return null;
+    }
+  }
+
+  /// Cardápio do local para a "lojinha" da place page (categorias + itens com
+  /// preço/descrição/foto). Local sem cardápio → categories vazio; falha de
+  /// rede → null. As fotos são caminhos relativos à mesma base da API.
+  Future<PlaceMenuData?> getPlaceMenu({
+    required String placeId,
+    String? name,
+    double? lat,
+    double? lng,
+  }) async {
+    final token = tokenProvider?.call();
+    if (token == null || token.isEmpty) return null;
+    final params = <String, String>{
+      'placeId': placeId,
+      if (name != null && name.isNotEmpty) 'name': name,
+      if (lat != null) 'lat': '$lat',
+      if (lng != null) 'lng': '$lng',
+    };
+    final uri = Uri.parse(
+      '${ApiConfig.baseUrl}/geo/places/menu',
+    ).replace(queryParameters: params);
+    try {
+      final response = await _client
+          .get(uri, headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        AppLogger.warn('PlaceMenu', 'HTTP ${response.statusCode}');
+        throw StateError('HTTP ${response.statusCode}');
+      }
+      return PlaceMenuData.fromJson(
+        jsonDecode(response.body) as Map<String, dynamic>,
+      );
+    } catch (err) {
+      AppLogger.warn('PlaceMenu', 'Erro ao buscar cardápio: $err');
+      rethrow;
+    }
+  }
+
   /// Busca negócios reais (restaurantes, farmácias, lojas, etc.) via
   /// Overpass API — 100% gratuita, sem chave API.
   ///
@@ -692,10 +1109,13 @@ class MapsService {
 
   /// Converte coordenadas em endereço (Geocoding reverso).
   Future<String?> reverseGeocode(double lat, double lng) async {
-    return _reverseGeocodeOnBackend(lat, lng);
+    return (await reverseGeocodeDetails(lat, lng))?.address;
   }
 
-  Future<String?> _reverseGeocodeOnBackend(double lat, double lng) async {
+  Future<ReverseGeocodedAddress?> reverseGeocodeDetails(
+    double lat,
+    double lng,
+  ) async {
     final token = tokenProvider?.call();
     if (token == null || token.isEmpty) return null;
     try {
@@ -705,10 +1125,18 @@ class MapsService {
         ).replace(queryParameters: {'lat': '$lat', 'lng': '$lng'}),
         headers: {'Authorization': 'Bearer $token'},
       );
-      if (response.statusCode != 200) return null;
+      if (response.statusCode != 200) {
+        AppLogger.warn(
+          'MapsService',
+          'Reverse geocoding HTTP ${response.statusCode}',
+        );
+        return null;
+      }
       final data = jsonDecode(response.body) as Map<String, dynamic>;
-      return data['address'] as String?;
-    } catch (_) {
+      final result = ReverseGeocodedAddress.fromJson(data);
+      return result.address.isEmpty ? null : result;
+    } catch (error) {
+      AppLogger.warn('MapsService', 'Reverse geocoding falhou: $error');
       return null;
     }
   }

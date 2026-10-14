@@ -19,7 +19,6 @@ val mapboxPublicToken: String = (project.findProperty("MAPBOX_PUBLIC_TOKEN") as 
     ?: System.getenv("MAPBOX_PUBLIC_TOKEN")
     ?: ""
 val mapboxDownloadsToken: String = (project.findProperty("MAPBOX_DOWNLOADS_TOKEN") as String?) ?: ""
-
 val signingProperties = Properties().apply {
     val signingPropertiesFile = rootProject.file("key.properties")
     if (signingPropertiesFile.exists()) {
@@ -52,6 +51,7 @@ android {
         // NUNCA confundir com o token secreto de download (sk.*).
         manifestPlaceholders["MAPBOX_PUBLIC_TOKEN"] = mapboxPublicToken
         manifestPlaceholders["MAPBOX_ACCESS_TOKEN"] = mapboxPublicToken
+        manifestPlaceholders["APP_LABEL"] = "Flowai"
     }
 
     buildTypes {

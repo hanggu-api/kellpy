@@ -53,6 +53,7 @@ router.patch('/me', asyncHandler(async (req, res) => {
     name: user.name,
     email: user.email,
     phone: user.phone,
+    avatarUrl: user.avatarUrl ?? null,
     role: user.role,
     active: user.active,
     createdAt: user.createdAt,

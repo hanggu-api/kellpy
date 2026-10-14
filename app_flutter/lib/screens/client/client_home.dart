@@ -16,6 +16,7 @@ import '../../services/maps_service.dart';
 import '../../services/fare_calculator.dart';
 import '../../services/layout_service.dart';
 import '../../services/ride_location_sync.dart';
+import '../../services/pending_pix_ride_storage.dart';
 import '../../models/home_layout.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/address_autocomplete_field.dart';
@@ -23,7 +24,12 @@ import '../../widgets/block_renderer.dart';
 import '../../widgets/osm_map.dart';
 import '../../widgets/pix_payment_dialog.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/payment_method_info.dart';
+import '../../widgets/ride_payment_method_selector.dart';
+import 'mercado_pago_card_entry.dart';
 import '../../utils/address_format.dart';
+import '../../utils/geo_distance.dart';
+import '../../utils/service_status.dart';
 
 /// Endereco enviado ao backend ja no padrao do projeto (logradouro, numero,
 /// bairro, cidade, UF e CEP), para o registro nao depender do texto exato
@@ -143,7 +149,8 @@ class ClientHomeScreen extends StatefulWidget {
   State<ClientHomeScreen> createState() => _ClientHomeScreenState();
 }
 
-class _ClientHomeScreenState extends State<ClientHomeScreen> {
+class _ClientHomeScreenState extends State<ClientHomeScreen>
+    with WidgetsBindingObserver {
   static const double _maxDirectTripDistanceKm = 100;
 
   final _titleCtrl = TextEditingController(text: 'Corrida VeloDireto');
@@ -152,9 +159,13 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   final _categoryCtrl = TextEditingController();
   final _originCtrl = TextEditingController();
   final _destCtrl = TextEditingController();
-  String _paymentMethod = 'PIX';
+  String _paymentMethod = 'CARD';
+  bool _mercadoPagoReady = false;
+  bool _pagBankReady = false;
+  int _rideFarePocCents = 0;
+  String? _changingActiveRidePaymentMethod;
+  bool _mercadoPagoCardPaymentProcessing = false;
 
-  bool _checkingCardSetup = false;
   final _originLatCtrl = TextEditingController();
   final _originLngCtrl = TextEditingController();
   final _destLatCtrl = TextEditingController();
@@ -184,6 +195,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   double _currentCompassHeading = 0;
   bool _followModeEnabled = true;
   StreamSubscription<MagnetometerEvent>? _compassSubscription;
+  StreamSubscription<AccelerometerEvent>? _gravitySubscription;
+  AccelerometerEvent? _lastGravity;
+  bool _compassPrimed = false;
   bool _mapTilted = true;
   bool _pickingDestinationOnMap = false;
   int _routeAnimationSeq = 0;
@@ -193,6 +207,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   String? _trackingRequestId;
   String? _requeuedRequestId;
   bool _trackingHadDriver = false;
+  bool _trackingMapManuallyMoved = false;
+  String? _closeDriverZoomRequestId;
   bool _passengerLocationCapturing = false;
   // Paleta do mapa nativo do iOS: pinos pretos (sao os unicos pontos de
   // referencia que se destacam) sobre fundo de rua claro.
@@ -207,6 +223,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     routeWidth: 5,
   );
   String? _requestIdempotencyKey;
+  bool _pixPrepaymentProcessing = false;
   List<LatLng> _pickupRoute = [];
   bool _trackingRefreshing = false;
   String? _pickupRouteKey;
@@ -229,6 +246,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _maps = MapsService(
       tokenProvider: () => context.read<AuthProvider>().token,
     );
@@ -246,6 +264,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _useCurrentLocation();
       _loadLayout();
+      _loadMercadoPagoPaymentConfig();
+      unawaited(_restorePendingPixRide());
       _startCompassTracking();
       context
           .read<ServiceProvider>()
@@ -262,6 +282,229 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     });
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_restorePendingPixRide());
+    }
+  }
+
+  Future<void> _restorePendingPixRide() async {
+    if (_pixPrepaymentProcessing) return;
+    _pixPrepaymentProcessing = true;
+    var retryPendingPix = false;
+    try {
+      final draft = await PendingPixRideStorage.read();
+      if (!mounted || draft == null) return;
+
+      final service = context.read<ServiceProvider>();
+      if (draft.prepaymentId case final prepaymentId?) {
+        final status = await service.refreshMercadoPagoPixPrepaymentStatus(
+          prepaymentId,
+        );
+        final paymentStatus = '${status['status'] ?? 'PENDING'}';
+        final serviceRequestId = status['serviceRequestId'] as String?;
+        if (paymentStatus == 'PAID' &&
+            serviceRequestId != null &&
+            serviceRequestId.isNotEmpty) {
+          await PendingPixRideStorage.clear();
+          if (mounted) _startTracking(serviceRequestId);
+          return;
+        }
+        if (paymentStatus == 'FAILED' ||
+            paymentStatus == 'EXPIRED' ||
+            paymentStatus == 'REFUND_PENDING' ||
+            paymentStatus == 'REFUNDED') {
+          await PendingPixRideStorage.clear();
+          throw Exception(
+            'Este Pix expirou ou foi reembolsado. Solicite uma nova corrida.',
+          );
+        }
+        if (paymentStatus == 'PAID') {
+          await _createRideFromPixDraft(service, draft);
+          return;
+        }
+      }
+
+      final prepayment = await service.createMercadoPagoPixPrepayment(
+        category: draft.category,
+        originAddress: draft.originAddress,
+        originLat: draft.originLat,
+        originLng: draft.originLng,
+        destAddress: draft.destAddress,
+        destLat: draft.destLat,
+        destLng: draft.destLng,
+        idempotencyKey: draft.idempotencyKey,
+      );
+      final prepaymentId = prepayment['prepaymentId'] as String?;
+      if (prepaymentId == null || prepaymentId.isEmpty) {
+        throw Exception('O Mercado Pago não retornou o identificador do Pix');
+      }
+      final savedDraft = draft.withPrepaymentId(prepaymentId);
+      await PendingPixRideStorage.save(savedDraft);
+
+      if (prepayment['status'] != 'PAID') {
+        final qrCode = prepayment['qrCode'] as String?;
+        if (qrCode == null || qrCode.isEmpty) {
+          throw Exception('O Mercado Pago não retornou o código Pix');
+        }
+        final expiresAt = DateTime.tryParse('${prepayment['expiresAt'] ?? ''}');
+        final paid = await _showPixPrepaymentDialog(
+          service: service,
+          prepayment: prepayment,
+          prepaymentId: prepaymentId,
+          qrCode: qrCode,
+          expiresAt: expiresAt,
+        );
+        if (paid != true) {
+          _showPixResumeSnackBar();
+          return;
+        }
+      }
+
+      await _createRideFromPixDraft(service, savedDraft);
+    } catch (error) {
+      if (!mounted) return;
+      final canRetry = await PendingPixRideStorage.read() != null;
+      if (!mounted) return;
+      retryPendingPix = await _showPixRecoveryError(error, canRetry: canRetry);
+    } finally {
+      _pixPrepaymentProcessing = false;
+    }
+    if (retryPendingPix && mounted) {
+      unawaited(_restorePendingPixRide());
+    }
+  }
+
+  Future<bool> _showPixRecoveryError(
+    Object error, {
+    required bool canRetry,
+  }) async {
+    final message = error.toString().replaceFirst('Exception: ', '');
+    return showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Não foi possível carregar sua corrida'),
+        content: Text(
+          canRetry
+              ? '$message\n\nOs dados do Pix foram preservados. '
+                    'Se ele já foi pago, tentar novamente não gera outra cobrança.'
+              : message,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Fechar'),
+          ),
+          if (canRetry)
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Tentar novamente'),
+            ),
+        ],
+      ),
+    ).then((retry) => retry ?? false);
+  }
+
+  Future<bool?> _showPixPrepaymentDialog({
+    required ServiceProvider service,
+    required Map<String, dynamic> prepayment,
+    required String prepaymentId,
+    required String qrCode,
+    required DateTime? expiresAt,
+  }) {
+    return showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => RidePixPrepaymentDialog(
+        prepaymentId: prepaymentId,
+        qrCodeText: qrCode,
+        qrCodeBase64: prepayment['qrCodeBase64'] as String?,
+        amount: (prepayment['amount'] as num?)?.toDouble() ?? 0.5,
+        expiresAt: expiresAt ?? DateTime.now().add(const Duration(minutes: 10)),
+        checkStatus: (id) async {
+          final payment = await service.refreshMercadoPagoPixPrepaymentStatus(
+            id,
+          );
+          return '${payment['status'] ?? 'PENDING'}';
+        },
+      ),
+    );
+  }
+
+  Future<void> _createRideFromPixDraft(
+    ServiceProvider service,
+    PendingPixRideDraft draft,
+  ) async {
+    final prepaymentId = draft.prepaymentId;
+    if (prepaymentId == null || prepaymentId.isEmpty) {
+      throw Exception('Não foi possível recuperar o pagamento Pix');
+    }
+    final request = await service.createService(
+      title: draft.title,
+      category: draft.category,
+      originAddress: draft.originAddress,
+      originLat: draft.originLat,
+      originLng: draft.originLng,
+      destAddress: draft.destAddress,
+      destLat: draft.destLat,
+      destLng: draft.destLng,
+      paymentMethod: 'PIX',
+      idempotencyKey: draft.idempotencyKey,
+      pixPrepaymentId: prepaymentId,
+    );
+    await PendingPixRideStorage.clear();
+    _requestIdempotencyKey = null;
+    if (mounted) _startTracking(request.id);
+  }
+
+  void _showPixResumeSnackBar() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('O Pix continua pendente. Retome para continuar.'),
+        action: SnackBarAction(
+          label: 'Retomar Pix',
+          onPressed: () => unawaited(_restorePendingPixRide()),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _loadMercadoPagoPaymentConfig() async {
+    final service = context.read<ServiceProvider>();
+    try {
+      final config = await service.getMercadoPagoPaymentConfig();
+      final pagBankConfig = config['gateway'] == 'PAGBANK'
+          ? await service.getPagBankCheckoutConfig()
+          : null;
+      if (!mounted) return;
+      setState(() {
+        _mercadoPagoReady =
+            config['enabled'] == true && config['gateway'] == 'MERCADOPAGO';
+        _pagBankReady = pagBankConfig?['pagBankEnabled'] == true;
+        _rideFarePocCents = config['rideFarePocCents'] is num
+            ? (config['rideFarePocCents'] as num).toInt()
+            : 0;
+        _syncPaymentMethodSelection();
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _mercadoPagoReady = false;
+        _pagBankReady = false;
+        _rideFarePocCents = 0;
+        _syncPaymentMethodSelection();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+        ),
+      );
+    }
+  }
+
   Future<void> _loadLayout() async {
     if (mounted) setState(() => _layoutLoading = true);
     final layout = await _layoutService.loadHome('CLIENT');
@@ -272,17 +515,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       _mapAppearance = MapAppearanceConfig.fromLayoutBlock(
         _blockOfType('map_appearance'),
       );
-      final paymentBlock = _blockOfType('payment_selector');
-      if (paymentBlock == null) return;
-      final methods = RideOption.listFrom(paymentBlock.props, 'methods');
-      if (methods.isEmpty) return;
-      final configuredDefault = paymentBlock.props['defaultMethod'];
-      if (!methods.any((method) => method.key == _paymentMethod)) {
-        _paymentMethod =
-            methods.any((method) => method.key == configuredDefault)
-            ? configuredDefault as String
-            : methods.first.key;
-      }
+      _syncPaymentMethodSelection();
     });
   }
 
@@ -301,8 +534,105 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
 
   List<RideOption> _paymentMethods() {
     final block = _blockOfType('payment_selector');
-    if (block == null) return const [];
-    return RideOption.listFrom(block.props, 'methods');
+    final configuredMethods = block == null
+        ? const <RideOption>[
+            RideOption(
+              key: 'PIX',
+              label: 'Pix',
+              icon: 'pix',
+              color: Color(0xFF1565C0),
+            ),
+            RideOption(
+              key: 'CARD',
+              label: 'Cartão de crédito com motorista',
+              icon: 'credit_card',
+              color: Color(0xFF1565C0),
+            ),
+            RideOption(
+              key: 'CASH',
+              label: 'Dinheiro direto com motorista',
+              icon: 'payments',
+              color: Color(0xFF2E7D32),
+            ),
+          ]
+        : RideOption.listFrom(block.props, 'methods');
+    final methods = <String, RideOption>{};
+    for (final method in configuredMethods) {
+      if (method.key == 'CARD' ||
+          method.key == 'MP_CHECKOUT' ||
+          method.key == 'PAGBANK_CARD') {
+        if (_mercadoPagoReady) {
+          methods.putIfAbsent(
+            'MP_CHECKOUT',
+            () => const RideOption(
+              key: 'MP_CHECKOUT',
+              label: 'Cartão Mercado Pago (checkout após a corrida)',
+              icon: 'credit_card',
+              color: Color(0xFF1565C0),
+            ),
+          );
+        }
+        if (_pagBankReady) {
+          methods.putIfAbsent(
+            'PAGBANK_CARD',
+            () => const RideOption(
+              key: 'PAGBANK_CARD',
+              label: 'Cartão PagBank (após a corrida)',
+              icon: 'credit_card',
+              color: Color(0xFF1565C0),
+            ),
+          );
+        }
+      } else if (method.key == 'PIX' || method.key == 'PAGBANK_PIX') {
+        if (_mercadoPagoReady) {
+          methods.putIfAbsent(
+            'PIX',
+            () => const RideOption(
+              key: 'PIX',
+              label: 'Pix pelo Mercado Pago (após a corrida)',
+              icon: 'pix',
+              color: Color(0xFF1565C0),
+            ),
+          );
+        } else if (_pagBankReady) {
+          methods.putIfAbsent(
+            'PAGBANK_PIX',
+            () => const RideOption(
+              key: 'PAGBANK_PIX',
+              label: 'Pix PagBank (após a corrida)',
+              icon: 'pix',
+              color: Color(0xFF1565C0),
+            ),
+          );
+        }
+      } else if (method.key == 'CASH') {
+        methods.putIfAbsent(
+          'CASH',
+          () => RideOption(
+            key: 'CASH',
+            label: 'Dinheiro direto com motorista',
+            icon: method.icon,
+            color: method.color,
+          ),
+        );
+      }
+    }
+    methods.putIfAbsent(
+      'CASH',
+      () => const RideOption(
+        key: 'CASH',
+        label: 'Dinheiro direto com motorista',
+        icon: 'payments',
+        color: Color(0xFF2E7D32),
+      ),
+    );
+    return methods.values.toList();
+  }
+
+  void _syncPaymentMethodSelection() {
+    final methods = _paymentMethods();
+    if (methods.any((method) => method.key == _paymentMethod)) return;
+    if (methods.isNotEmpty) _paymentMethod = methods.first.key;
   }
 
   Map<String, BlockBuilder> get _homeBlockBuilders => {
@@ -364,7 +694,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _compassSubscription?.cancel();
+    _gravitySubscription?.cancel();
     _layoutService.dispose();
     for (final controller in [
       _titleCtrl,
@@ -801,6 +1133,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
               controller: _pageScrollController,
               padding: const EdgeInsets.only(bottom: 24),
               child: Column(
+                crossAxisAlignment: tracking
+                    ? CrossAxisAlignment.stretch
+                    : CrossAxisAlignment.center,
                 children: [
                   if (!_destinationSearchOpen || tracking) _buildMap(),
                   if (tracking && trackingRequest?.status == 'ARRIVED')
@@ -996,7 +1331,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
           ? SafeArea(
               top: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
                 child: _floatingNavBar(selectedIndex),
               ),
             )
@@ -1004,9 +1339,10 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     );
   }
 
-  /// Rodapé flutuante do passageiro: corpo em cápsula (100% arredondado) com
-  /// borda preta fina e sombra. O item ativo vira uma pílula preta com ícone e
-  /// rótulo brancos; os inativos ficam apenas com o ícone preto.
+  /// Rodapé flutuante do passageiro em estilo Uber: caixa branca em cápsula
+  /// (100% arredondado) com sombra suave e sem borda preta. O item ativo ganha
+  /// um círculo preto com o ícone branco e o rótulo fica oculto; os inativos
+  /// exibem o ícone e o rótulo em cinza.
   Widget _floatingNavBar(int selectedIndex) {
     const icons = [
       Icons.home_outlined,
@@ -1018,16 +1354,15 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     const routes = ['/client/home', '/client/history', '/client/profile'];
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.black, width: 1),
-        boxShadow: [
+        boxShadow: const [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.14),
-            blurRadius: 22,
-            offset: const Offset(0, 8),
+            color: Color(0x1F000000),
+            blurRadius: 24,
+            offset: Offset(0, 10),
           ),
         ],
       ),
@@ -1043,53 +1378,43 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                   if (!selected) context.go(routes[index]);
                 },
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOut,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: selected ? Colors.black : Colors.transparent,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: Colors.black, width: 1),
-                    ),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            selected ? activeIcons[index] : icons[index],
-                            size: 20,
-                            color: selected ? Colors.white : Colors.black,
-                          ),
-                          AnimatedSize(
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeOut,
-                            child: selected
-                                ? Padding(
-                                    padding: const EdgeInsets.only(left: 6),
-                                    child: Text(
-                                      labels[index],
-                                      maxLines: 1,
-                                      overflow: TextOverflow.clip,
-                                      softWrap: false,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                        ],
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOut,
+                        width: 34,
+                        height: 34,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: selected ? Colors.black : Colors.transparent,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          selected ? activeIcons[index] : icons[index],
+                          size: 20,
+                          color: selected ? Colors.white : BrandColors.muted,
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 1),
+                      // O rótulo do item ativo fica oculto (mantemos o espaço
+                      // para o círculo preto continuar alinhado aos demais).
+                      Text(
+                        labels[index],
+                        maxLines: 1,
+                        overflow: TextOverflow.clip,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: selected
+                              ? Colors.transparent
+                              : BrandColors.muted,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1171,6 +1496,15 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     final trackedDriver = trackedRequest?.assignedDriver;
     final origin = _origin;
     final currentLocation = _currentLatLng;
+    final driverDistanceMeters =
+        trackedDriver?.lat != null &&
+            trackedDriver?.lng != null &&
+            currentLocation != null
+        ? distanceBetweenMeters(
+            currentLocation,
+            LatLng(trackedDriver!.lat!, trackedDriver.lng!),
+          )
+        : null;
     final originMatchesCurrentLocation =
         origin != null &&
         currentLocation != null &&
@@ -1198,13 +1532,20 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       if (_destination != null)
         Marker(
           point: LatLng(_destination!.lat, _destination!.lng),
-          width: 36,
-          height: 36,
+          width: 52,
+          height: 58,
           alignment: Alignment.bottomCenter,
-          child: Icon(
-            _mapAppearance.destinationIcon,
-            color: _mapAppearance.destinationColor,
-            size: 30,
+          child: Image.asset(
+            'assets/icon/pin_user.png',
+            width: 52,
+            height: 58,
+            fit: BoxFit.contain,
+            semanticLabel: 'Destino',
+            errorBuilder: (context, error, stackTrace) => Icon(
+              _mapAppearance.destinationIcon,
+              color: _mapAppearance.destinationColor,
+              size: 36,
+            ),
           ),
         ),
     ];
@@ -1260,8 +1601,17 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                 markers: markers,
                 vehicleMarkers: vehicleMarkers,
                 routePoints: routePoints,
-                routeColor: _mapAppearance.routeColor,
-                routeStrokeWidth: _mapAppearance.routeWidth,
+                routeColor: _trackingRequestId != null
+                    ? const Color(0xFF14532D)
+                    : _mapAppearance.routeColor,
+                routeStrokeWidth: _trackingRequestId != null
+                    ? 7
+                    : _mapAppearance.routeWidth,
+                onUserInteraction: () {
+                  if (_trackingRequestId != null) {
+                    _trackingMapManuallyMoved = true;
+                  }
+                },
                 onTap: _pickingDestinationOnMap
                     ? _selectDestinationOnMap
                     : null,
@@ -1284,6 +1634,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                     const SizedBox(width: 8),
                     const Spacer(),
                     Container(
+                      constraints: BoxConstraints(
+                        maxWidth: MediaQuery.sizeOf(context).width - 96,
+                      ),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 13,
                         vertical: 9,
@@ -1299,20 +1652,26 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                           ),
                         ],
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
-                            Icons.location_on_rounded,
+                          const Icon(
+                            Icons.directions_car_rounded,
                             size: 16,
-                            color: BrandColors.primary,
+                            color: Color(0xFF14532D),
                           ),
-                          SizedBox(width: 5),
-                          Text(
-                            'Sua localização',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              driverDistanceMeters == null
+                                  ? 'Sua localização'
+                                  : 'Motorista a ${formatDistanceMeters(driverDistanceMeters)} de você',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
                             ),
                           ),
                         ],
@@ -1613,29 +1972,106 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     });
   }
 
+  /// Direção do aparelho (0 = norte, horário) compensando a inclinação.
+  ///
+  /// O magnetômetro sozinho só descreve o campo no plano do celular; com o
+  /// aparelho em pé (uso normal) isso gira o mapa de cabeça para baixo. Para
+  /// corrigir usamos o acelerômetro como "para cima", projetamos o campo
+  /// magnético no plano horizontal (norte) e medimos o ângulo da direção
+  /// frente do aparelho — o topo (+Y) quando deitado, o olhar (-Z) quando em
+  /// pé — contra o norte. Devolve `null` quando o sensor não dá leitura útil.
+  double? _tiltCompensatedHeading(MagnetometerEvent mag) {
+    // "Para cima" no sistema de coordenadas do aparelho. Sem gravidade
+    // disponível assumimos o celular deitado (Z para cima).
+    double ux = 0, uy = 0, uz = 1;
+    final gravity = _lastGravity;
+    if (gravity != null) {
+      final norm = math.sqrt(
+        gravity.x * gravity.x + gravity.y * gravity.y + gravity.z * gravity.z,
+      );
+      if (norm > 1) {
+        ux = gravity.x / norm;
+        uy = gravity.y / norm;
+        uz = gravity.z / norm;
+      }
+    }
+
+    // Norte = componente horizontal do campo magnético.
+    final vertical = mag.x * ux + mag.y * uy + mag.z * uz;
+    var nx = mag.x - vertical * ux;
+    var ny = mag.y - vertical * uy;
+    var nz = mag.z - vertical * uz;
+    final northNorm = math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (northNorm < 1e-6) return null; // campo quase paralelo à gravidade.
+    nx /= northNorm;
+    ny /= northNorm;
+    nz /= northNorm;
+
+    // Leste = norte × cima (sistema de referência do aparelho).
+    final ex = ny * uz - nz * uy;
+    final ey = nz * ux - nx * uz;
+    final ez = nx * uy - ny * ux;
+
+    // Frente do aparelho: escolhe +Y (topo) ou -Z (olhar, atrás da tela),
+    // o que tiver maior projeção horizontal. Os dois apontam para a mesma
+    // direção no plano, então a troca não pula.
+    final double fx, fy, fz;
+    if (1 - uy * uy >= 1 - uz * uz) {
+      fx = -ux * uy;
+      fy = 1 - uy * uy;
+      fz = -uz * uy;
+    } else {
+      fx = uz * ux;
+      fy = uz * uy;
+      fz = uz * uz - 1;
+    }
+
+    return _normalizeCompassHeading(
+      math.atan2(fx * ex + fy * ey + fz * ez, fx * nx + fy * ny + fz * nz) *
+          180 /
+          math.pi,
+    );
+  }
+
+  /// Suaviza por menor arco para não "dar a volta" ao cruzar 0°/360°.
+  double _smoothHeadingToward(double heading) {
+    var delta = heading - _currentCompassHeading;
+    if (delta > 180) delta -= 360;
+    if (delta < -180) delta += 360;
+    return _normalizeCompassHeading(_currentCompassHeading + delta * 0.2);
+  }
+
   void _startCompassTracking() {
     if (!_followModeEnabled) return;
     _compassSubscription?.cancel();
+    _gravitySubscription?.cancel();
+    _compassPrimed = false;
     try {
+      // A gravidade permite compensar a inclinação do aparelho; sem ela a
+      // rotação do mapa sai errada quando o celular não está deitado.
+      _gravitySubscription = accelerometerEventStream().listen(
+        (event) => _lastGravity = event,
+        onError: (_) {
+          // Sem acelerômetro usamos o fallback "celular deitado".
+        },
+      );
       _compassSubscription = magnetometerEventStream().listen(
         (event) {
           if (!mounted) return;
-          final heading = _normalizeCompassHeading(
-            math.atan2(event.y, event.x) * 180 / math.pi,
-          );
-          final smoothed = (_currentCompassHeading * 0.8) + (heading * 0.2);
-          final nextHeading = _normalizeCompassHeading(smoothed);
-          if ((_currentCompassHeading - heading).abs() > 180) {
-            setState(() {
-              _currentCompassHeading = heading;
-              _mapRotation = nextHeading;
-            });
-          } else {
-            setState(() {
-              _currentCompassHeading = nextHeading;
-              _mapRotation = nextHeading;
-            });
-          }
+          final heading = _tiltCompensatedHeading(event);
+          if (heading == null) return;
+          // Primeira leitura cola direto; as seguintes suavizam.
+          final nextHeading = _compassPrimed
+              ? _smoothHeadingToward(heading)
+              : heading;
+          _compassPrimed = true;
+          setState(() {
+            _currentCompassHeading = nextHeading;
+            // O flutter_map gira o conteúdo no sentido horário; para manter
+            // a direção do aparelho apontando para o topo a rotação é o
+            // negativo do rumo (mesma convenção do -heading do motorista).
+            _mapRotation = -nextHeading;
+          });
           _applyMapRotation();
         },
         onError: (_) {
@@ -1650,6 +2086,10 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   void _stopCompassTracking() {
     _compassSubscription?.cancel();
     _compassSubscription = null;
+    _gravitySubscription?.cancel();
+    _gravitySubscription = null;
+    _lastGravity = null;
+    _compassPrimed = false;
   }
 
   void _toggleFollowMode() {
@@ -2090,13 +2530,13 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   Widget _tripMetricInline(IconData icon, String text) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Icon(icon, size: 15, color: BrandColors.primary),
-      const SizedBox(width: 4),
+      Icon(icon, size: 20, color: BrandColors.primary),
+      const SizedBox(width: 6),
       Text(
         text,
         style: const TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w800,
+          fontSize: 17,
+          fontWeight: FontWeight.w900,
           color: BrandColors.ink,
         ),
       ),
@@ -2123,7 +2563,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
               key: 'carro',
               label: 'Carro',
               icon: 'directions_car',
-              color: Color(0xFF1565C0),
+              color: Color(0xFF04458F),
             ),
             RideOption(
               key: 'moto',
@@ -2167,7 +2607,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                       Text(
                         option.label,
                         style: const TextStyle(
-                          fontSize: 11,
+                          fontSize: 14,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -2181,8 +2621,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                       Text(
                         '${distance.toStringAsFixed(1)} km · $minutes min',
                         style: const TextStyle(
-                          fontSize: 10,
-                          color: BrandColors.muted,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: BrandColors.ink,
                         ),
                       ),
                     ],
@@ -2316,38 +2757,10 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             const labels = {
               'DIRECT': 'Direto',
               'PIX': 'Pix',
-              'CARD': 'Cartão',
-              'CASH': 'Dinheiro',
+              'CARD': 'Cartão de crédito com motorista',
+              'CASH': 'Dinheiro direto com motorista',
             };
-            final methodsBlock = _blockOfType('payment_selector');
-            final methods = methodsBlock == null
-                ? const [
-                    RideOption(
-                      key: 'DIRECT',
-                      label: 'Direto',
-                      icon: 'cash',
-                      color: Color(0xFF1565C0),
-                    ),
-                    RideOption(
-                      key: 'PIX',
-                      label: 'Pix',
-                      icon: 'pix',
-                      color: Color(0xFF1565C0),
-                    ),
-                    RideOption(
-                      key: 'CARD',
-                      label: 'Cartão',
-                      icon: 'credit_card',
-                      color: Color(0xFF1565C0),
-                    ),
-                    RideOption(
-                      key: 'CASH',
-                      label: 'Dinheiro',
-                      icon: 'cash',
-                      color: Color(0xFF1565C0),
-                    ),
-                  ]
-                : _paymentMethods();
+            final methods = _paymentMethods();
             if (methods.isEmpty) {
               return const Text('Nenhuma forma de pagamento disponível.');
             }
@@ -2359,12 +2772,18 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                     if (index > 0) const SizedBox(width: 8),
                     _paymentOptionCard(
                       value: methods[index].key,
-                      label: methods[index].label.isEmpty
-                          ? (labels[methods[index].key] ?? methods[index].key)
-                          : methods[index].label,
+                      label:
+                          labels[methods[index].key] ??
+                          (methods[index].label.isEmpty
+                              ? methods[index].key
+                              : methods[index].label),
                       icon: RideOption.paymentIcon(methods[index].icon),
-                      amount: base * (factors[methods[index].key] ?? 1.0),
-                      directAmount: direct,
+                      amount: _rideFarePocCents > 0
+                          ? _rideFarePocCents / 100
+                          : base * (factors[methods[index].key] ?? 1.0),
+                      directAmount: _rideFarePocCents > 0
+                          ? _rideFarePocCents / 100
+                          : direct,
                     ),
                   ],
                 ],
@@ -2372,10 +2791,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             );
           },
         ),
-        if (_checkingCardSetup) ...[
-          const SizedBox(height: 10),
-          const LinearProgressIndicator(),
-        ],
       ],
     ),
   );
@@ -2397,12 +2812,12 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     final cardColor = selected ? Colors.black : Colors.white;
     final foregroundColor = selected ? Colors.white : Colors.black;
     return InkWell(
-      onTap: _checkingCardSetup ? null : () => _changePaymentMethod(value),
+      onTap: () => _changePaymentMethod(value),
       borderRadius: BorderRadius.circular(14),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        width: 108,
-        height: 104,
+        width: const {'CARD', 'CASH'}.contains(value) ? 148 : 108,
+        height: 124,
         padding: const EdgeInsets.all(9),
         decoration: BoxDecoration(
           color: cardColor,
@@ -2419,8 +2834,11 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             const SizedBox(height: 3),
             Text(
               label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: foregroundColor,
+                fontSize: 12,
                 fontWeight: FontWeight.w800,
               ),
             ),
@@ -2447,25 +2865,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   }
 
   Future<void> _changePaymentMethod(String method) async {
-    if (method != 'CARD') {
-      setState(() => _paymentMethod = method);
-      return;
-    }
-    setState(() => _checkingCardSetup = true);
-    try {
-      await context.read<ServiceProvider>().getMercadoPagoPublicKey();
-      if (!mounted) return;
-      setState(() => _paymentMethod = 'CARD');
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _checkingCardSetup = false);
-    }
+    setState(() => _paymentMethod = method);
   }
 
   ServiceRequest? _findRequest(List<ServiceRequest> requests, String id) {
@@ -2479,6 +2879,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     if (!mounted) return;
     _trackingTimer?.cancel();
     _requeuedRequestId = null;
+    _trackingMapManuallyMoved = false;
+    _closeDriverZoomRequestId = null;
     final service = context.read<ServiceProvider>();
     final request = service.currentRequest?.id == requestId
         ? service.currentRequest
@@ -2557,13 +2959,38 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     final id = _trackingRequestId ?? _requeuedRequestId;
     if (!mounted || id == null || _trackingRefreshing) return;
     final returningToForm = _requeuedRequestId == id;
+    final services = context.read<ServiceProvider>();
+    final userId = context.read<AuthProvider>().user?.id;
     _trackingRefreshing = true;
     try {
-      final request = await context.read<ServiceProvider>().refreshService(id);
+      var request = await services.refreshService(id);
       if (!mounted ||
           (_trackingRequestId != id && _requeuedRequestId != id) ||
           request == null) {
         return;
+      }
+      if (request.status == 'COMPLETED' &&
+          const {
+            'CARD',
+            'PIX',
+            'MP_CHECKOUT',
+          }.contains(request.paymentMethod) &&
+          request.paymentStatus != 'PAID') {
+        await services.refreshMercadoPagoPaymentStatus(id);
+        if (!mounted) return;
+        request = await services.refreshService(id) ?? request;
+        if (!mounted) return;
+      }
+      if (request.status == 'COMPLETED' &&
+          const {
+            'PAGBANK_PIX',
+            'PAGBANK_CARD',
+          }.contains(request.paymentMethod) &&
+          request.paymentStatus != 'PAID') {
+        await services.getPagBankRidePaymentStatus(id);
+        if (!mounted) return;
+        request = await services.refreshService(id) ?? request;
+        if (!mounted) return;
       }
       if (returningToForm) {
         if (['PENDING', 'OFFERED'].contains(request.status) &&
@@ -2596,6 +3023,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
           _pickupRoute = [];
           _pickupRouteKey = null;
         });
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Pedido mantido. Buscando outro motorista.'),
@@ -2611,7 +3039,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       ].contains(request.status)) {
         _passengerLocationTimer?.cancel();
         _trackingTimer?.cancel();
-        final userId = context.read<AuthProvider>().user?.id;
         if (userId != null) {
           unawaited(
             _rideLocationSync.flush(
@@ -2623,6 +3050,30 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         }
       }
       final driver = request.assignedDriver;
+      if (_trackingRequestId == id &&
+          const [
+            'ACCEPTED',
+            'MISSED_PICKUP',
+            'ARRIVED',
+          ].contains(request.status) &&
+          driver?.lat != null &&
+          driver?.lng != null &&
+          _currentLatLng != null &&
+          distanceBetweenMeters(
+                _currentLatLng!,
+                LatLng(driver!.lat!, driver.lng!),
+              ) <=
+              200 &&
+          _closeDriverZoomRequestId != id &&
+          !_trackingMapManuallyMoved) {
+        _closeDriverZoomRequestId = id;
+        fitMapToPoints(
+          _mapController,
+          [_currentLatLng!, LatLng(driver.lat!, driver.lng!)],
+          padding: const EdgeInsets.all(64),
+          maxZoom: 19,
+        );
+      }
       if (![
             'ACCEPTED',
             'MISSED_PICKUP',
@@ -2658,11 +3109,13 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         _pickupRoute = route.map((p) => LatLng(p.lat, p.lng)).toList();
         _pickupRouteKey = route.length >= 2 ? key : null;
       });
-      fitMapToPoints(_mapController, [
-        LatLng(driver.lat!, driver.lng!),
-        LatLng(lat, lng),
-        ..._pickupRoute,
-      ]);
+      if (!_trackingMapManuallyMoved && _closeDriverZoomRequestId != id) {
+        fitMapToPoints(_mapController, [
+          LatLng(driver.lat!, driver.lng!),
+          LatLng(lat, lng),
+          ..._pickupRoute,
+        ]);
+      }
     } catch (_) {
       // A próxima atualização tenta novamente sem interromper o acompanhamento.
     } finally {
@@ -2709,13 +3162,19 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                 color: BrandColors.primary,
               ),
             ),
-            if (request.startPin != null &&
-                request.startPin!.isNotEmpty &&
-                [
-                  'ACCEPTED',
-                  'MISSED_PICKUP',
-                  'ARRIVED',
-                ].contains(request.status)) ...[
+            const SizedBox(height: 10),
+            PaymentMethodInfo(method: request.paymentMethod),
+            if (request.paymentStatus != 'PAID' &&
+                request.status != 'CANCELLED') ...[
+              const SizedBox(height: 12),
+              RidePaymentMethodSelector(
+                selectedMethod: request.paymentMethod,
+                busy: _changingActiveRidePaymentMethod != null,
+                onChanged: (method) =>
+                    _changeActiveRidePaymentMethod(request, method),
+              ),
+            ],
+            if (request.canShowStartPin) ...[
               const SizedBox(height: 8),
               Container(
                 width: double.infinity,
@@ -2864,7 +3323,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                         ),
                         SizedBox(width: 8),
                         Text(
-                          'Pagamento em dinheiro recebido',
+                          'Pagamento recebido e confirmado',
                           style: TextStyle(
                             fontWeight: FontWeight.w800,
                             color: BrandColors.success,
@@ -2873,25 +3332,91 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                       ],
                     ),
                   ],
+                  if (request.status == 'COMPLETED' &&
+                      request.paymentStatus != 'PAID' &&
+                      request.paymentMethod == 'PIX') ...[
+                    const SizedBox(height: 14),
+                    FilledButton.icon(
+                      onPressed: () => _payRideWithPix(request),
+                      icon: const Icon(Icons.pix_rounded),
+                      label: const Text('Gerar QR Code Pix para pagar'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: BrandColors.success,
+                        foregroundColor: BrandColors.ink,
+                        minimumSize: const Size.fromHeight(52),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Gere o Pix para pagar o valor final da corrida.',
+                      style: TextStyle(color: BrandColors.muted),
+                    ),
+                  ],
+                  if (request.status == 'COMPLETED' &&
+                      request.paymentStatus != 'PAID' &&
+                      request.paymentMethod == 'MP_CHECKOUT') ...[
+                    const SizedBox(height: 14),
+                    FilledButton.icon(
+                      onPressed: _mercadoPagoCardPaymentProcessing
+                          ? null
+                          : () => _payRideWithMercadoPagoCard(request),
+                      icon: const Icon(Icons.credit_card_rounded),
+                      label: Text(
+                        _mercadoPagoCardPaymentProcessing
+                            ? 'Processando pagamento...'
+                            : request.paymentStatus == 'FAILED'
+                            ? 'Tentar pagar com cartão novamente'
+                            : 'Pagar R\$ ${request.finalAmount.toStringAsFixed(2).replaceAll('.', ',')} com cartão',
+                      ),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(52),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Pague o valor final no app, sem sair para o Mercado Pago.',
+                      style: TextStyle(color: BrandColors.muted),
+                    ),
+                  ],
+                  if (const {'ARRIVED', 'COMPLETED'}.contains(request.status) &&
+                      request.paymentStatus != 'PAID' &&
+                      request.paymentMethod == 'CARD') ...[
+                    const SizedBox(height: 14),
+                    Material(
+                      color: Colors.transparent,
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const PaymentMachineIcon(
+                          color: BrandColors.primary,
+                          size: 32,
+                        ),
+                        title: const Text(
+                          'Pague na Máquina do Motorista',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        subtitle: Text(
+                          request.status == 'COMPLETED'
+                              ? 'Peça ao motorista para concluir a cobrança na máquina.'
+                              : 'Pague na maquininha do motorista. A viagem começa depois da aprovação.',
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   _trackingProgressBar(request.status),
                 ],
               ),
             ),
-            if ([
-              'PENDING',
-              'OFFERED',
-              'ACCEPTED',
-              'MISSED_PICKUP',
-              'ARRIVED',
-              'IN_PROGRESS',
-            ].contains(request.status)) ...[
+            if (canCancelService(request.status)) ...[
               const SizedBox(height: 12),
               OutlinedButton.icon(
                 onPressed: () =>
                     _cancelTracking(request.id, status: request.status),
                 icon: const Icon(Icons.close_rounded),
-                label: const Text('Cancelar corrida'),
+                label: const Text('Cancelar serviço'),
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size.fromHeight(48),
                   foregroundColor: const Color(0xFFB42318),
@@ -2900,34 +3425,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
               ),
             ],
             if (request.status == 'COMPLETED') ...[
-              if (request.paymentStatus != 'PAID' &&
-                  request.paymentMethod == 'PIX') ...[
-                const SizedBox(height: 14),
-                FilledButton.icon(
-                  onPressed: () => _payCompletedRideWithPix(request),
-                  icon: const Icon(Icons.pix_rounded),
-                  label: const Text('Pagar corrida com Pix'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: BrandColors.success,
-                    foregroundColor: BrandColors.ink,
-                    minimumSize: const Size.fromHeight(52),
-                  ),
-                ),
-              ],
-              if (request.paymentStatus != 'PAID' &&
-                  request.paymentMethod == 'CARD') ...[
-                const SizedBox(height: 14),
-                FilledButton.icon(
-                  onPressed: () => _payCompletedRideWithCard(request),
-                  icon: const Icon(Icons.credit_card_rounded),
-                  label: const Text('Pagar corrida com cartão'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: BrandColors.success,
-                    foregroundColor: BrandColors.ink,
-                    minimumSize: const Size.fromHeight(52),
-                  ),
-                ),
-              ],
               const SizedBox(height: 18),
               ElevatedButton.icon(
                 onPressed: () => context.push('/client/rating/${request.id}'),
@@ -2963,7 +3460,15 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         }
       },
       'ride.pay': (_) async {
-        if (request != null) await _payCompletedRideWithPix(request);
+        if (request != null && request.status == 'ARRIVED') {
+          if (request.paymentMethod != 'MP_CHECKOUT') {
+            await _payRideWithPix(request);
+          }
+        } else if (request != null &&
+            request.status == 'COMPLETED' &&
+            request.paymentMethod == 'MP_CHECKOUT') {
+          await _payRideWithMercadoPagoCard(request);
+        }
       },
       'ride.review': (_) async {
         if (request != null) await context.push('/client/rating/${request.id}');
@@ -2999,7 +3504,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
 
   Widget _trackingProgressBar(String status) {
     final progress = switch (status) {
-      'PENDING' || 'OFFERED' => 0.25,
+      'PAYMENT_AUTHORIZING' || 'PENDING' || 'OFFERED' => 0.25,
       'ACCEPTED' => 0.50,
       'ARRIVED' => 0.75,
       'IN_PROGRESS' => 0.90,
@@ -3022,6 +3527,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             ),
             Text(
               switch (status) {
+                'PAYMENT_AUTHORIZING' => 'Aguardando pagamento',
                 'PENDING' || 'OFFERED' => 'Buscando motorista',
                 'ACCEPTED' => 'A caminho',
                 'MISSED_PICKUP' => 'Aguardando retorno',
@@ -3119,26 +3625,22 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     ).showSnackBar(const SnackBar(content: Text('Avaliação ignorada.')));
   }
 
-  Future<void> _payCompletedRideWithPix(ServiceRequest request) async {
+  Future<void> _payRideWithPix(ServiceRequest request) async {
     try {
-      final checkout = await context
-          .read<ServiceProvider>()
-          .createPaymentCheckout(request.id);
+      final services = context.read<ServiceProvider>();
+      final checkout = await services.createMercadoPagoPix(request.id);
       if (!mounted) return;
-      final pix = checkout['pix'] as Map<String, dynamic>?;
-      final code = pix?['qrCode'] as String?;
+      final code = checkout['qrCode'] as String?;
       if (code == null || code.isEmpty) {
         throw Exception('O Mercado Pago não retornou o código Pix');
       }
       await showDialog<void>(
         context: context,
         builder: (_) => PixPaymentDialog(
-          qrCodeBase64: pix?['qrCodeBase64'] as String?,
+          qrCodeBase64: checkout['qrCodeBase64'] as String?,
           qrCodeText: code,
           amount:
               (checkout['amount'] as num?)?.toDouble() ?? request.finalAmount,
-          onPaymentConfirmed: () =>
-              context.read<ServiceProvider>().refreshService(request.id),
         ),
       );
     } catch (error) {
@@ -3151,27 +3653,31 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     }
   }
 
-  Future<void> _payCompletedRideWithCard(ServiceRequest request) async {
+  Future<void> _changeActiveRidePaymentMethod(
+    ServiceRequest request,
+    String method,
+  ) async {
+    if (_changingActiveRidePaymentMethod != null) return;
+    setState(() => _changingActiveRidePaymentMethod = method);
+    _scrollTrackingPageToBottom();
     try {
-      final checkout = await context.push<Map<String, dynamic>>(
-        '/client/card-payment/${request.id}',
+      await context.read<ServiceProvider>().changeRidePaymentMethod(
+        request.id,
+        method,
       );
-      if (!mounted) {
-        return;
-      }
-      await context.read<ServiceProvider>().refreshService(request.id);
-      if (!mounted) {
-        return;
-      }
-      if (checkout?['paymentStatus'] == 'PENDING') {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Pagamento em processamento. A confirmação será atualizada pelo Mercado Pago.',
-            ),
+      if (!mounted) return;
+      final label = switch (method) {
+        'CARD' => 'cartão na maquininha',
+        'PIX' => 'Pix',
+        _ => 'dinheiro',
+      };
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Pagamento alterado para $label. A corrida continua com o mesmo motorista.',
           ),
-        );
-      }
+        ),
+      );
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3179,6 +3685,68 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
           content: Text(error.toString().replaceFirst('Exception: ', '')),
         ),
       );
+    } finally {
+      if (mounted) setState(() => _changingActiveRidePaymentMethod = null);
+    }
+  }
+
+  void _scrollTrackingPageToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pageScrollController.hasClients) return;
+      unawaited(
+        _pageScrollController.animateTo(
+          _pageScrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 450),
+          curve: Curves.easeOut,
+        ),
+      );
+    });
+  }
+
+  Future<void> _payRideWithMercadoPagoCard(ServiceRequest request) async {
+    if (_mercadoPagoCardPaymentProcessing) return;
+    setState(() => _mercadoPagoCardPaymentProcessing = true);
+    try {
+      final service = context.read<ServiceProvider>();
+      final config = await service.getMercadoPagoRideCardConfig(request.id);
+      if (!mounted) return;
+      final tokenizedCard = await showDialog<Map<String, dynamic>>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => MercadoPagoCardEntryDialog(
+          publicKey: config['publicKey'] as String,
+          forPayment: true,
+        ),
+      );
+      if (tokenizedCard == null || !mounted) return;
+      final result = await service.payRideWithMercadoPagoCard(
+        serviceId: request.id,
+        tokenizedCard: tokenizedCard,
+      );
+      final paymentStatus = result['paymentStatus'] as String? ?? 'PENDING';
+      await service.refreshMercadoPagoPaymentStatus(request.id);
+      await service.refreshService(request.id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            paymentStatus == 'PAID'
+                ? 'Pagamento confirmado pelo Mercado Pago.'
+                : paymentStatus == 'FAILED'
+                ? 'O Mercado Pago recusou o pagamento. Confira os dados ou tente outro cartão.'
+                : 'Pagamento em análise pelo Mercado Pago.',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _mercadoPagoCardPaymentProcessing = false);
     }
   }
 
@@ -3203,52 +3771,26 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       _showInvalidTripDistance();
       return;
     }
-    if (_categoryCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Escolha Carro ou Moto para continuar.')),
-      );
-      return;
-    }
+
     try {
       _requestIdempotencyKey ??=
           'ride:${DateTime.now().microsecondsSinceEpoch}';
-      Map<String, dynamic>? cardAuthorization;
-      if (_paymentMethod == 'CARD') {
-        final quote = await service.quoteService(
-          category: _categoryCtrl.text.trim(),
-          originLat: origin.lat,
-          originLng: origin.lng,
-          destLat: destination.lat,
-          destLng: destination.lng,
-          paymentMethod: _paymentMethod,
-        );
-        final amount = quote['amount'];
-        if (!mounted) return;
-        final result = await context.push<Map<String, dynamic>>(
-          '/client/card-preauthorization',
-          extra: {'quotedAmount': amount},
-        );
-        if (!mounted || result == null) return;
-        cardAuthorization = result;
-      }
+      final originAddress = _tripAddress(
+        origin.formattedAddress ?? _originCtrl.text,
+      );
+      final destAddress = _tripAddress(
+        destination.formattedAddress ?? _destCtrl.text,
+      );
       final request = await service.createService(
         title: _titleCtrl.text.trim(),
         category: _categoryCtrl.text.trim(),
-        originAddress: _tripAddress(
-          origin.formattedAddress ?? _originCtrl.text,
-        ),
+        originAddress: originAddress,
         originLat: origin.lat,
         originLng: origin.lng,
-        destAddress: _tripAddress(
-          destination.formattedAddress ?? _destCtrl.text,
-        ),
+        destAddress: destAddress,
         destLat: destination.lat,
         destLng: destination.lng,
         paymentMethod: _paymentMethod,
-        cardToken: cardAuthorization?['cardToken'] as String?,
-        paymentMethodId: cardAuthorization?['paymentMethodId'] as String?,
-        paymentMethodType: cardAuthorization?['paymentMethodType'] as String?,
-        identificationNumber: cardAuthorization?['identificationNumber'] as String?,
         idempotencyKey: _requestIdempotencyKey,
       );
       _requestIdempotencyKey = null;

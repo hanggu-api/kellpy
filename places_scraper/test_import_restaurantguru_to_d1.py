@@ -183,14 +183,16 @@ def test_geocode_dentro_do_raio(tmp_path: Path):
     assert geocoder.stats["ok"] == 1
 
 
-def test_geocode_fora_do_raio_e_descartado(tmp_path: Path):
+def test_geocode_fora_do_raio_e_descartado(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("GOOGLE_PLACES_API_KEY", raising=False)
     # Roma, Italia: homonimo que nao deve entrar com coordenada errada
     geocoder = _geocoder(tmp_path, [{"lat": "41.90", "lon": "12.49"}])
     assert geocoder.geocode({"title": "Pizzaria X", "address": "R. A, 1"}) is None
     assert geocoder.stats["fora_raio"] == 1
 
 
-def test_geocode_sem_resultado(tmp_path: Path):
+def test_geocode_sem_resultado(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("GOOGLE_PLACES_API_KEY", raising=False)
     geocoder = _geocoder(tmp_path, [])
     assert geocoder.geocode({"title": "Pizzaria X", "address": "R. A, 1"}) is None
     assert geocoder.stats["sem_resultado"] == 1
@@ -219,7 +221,8 @@ def test_geocode_usa_cache_e_nao_chama_rede(tmp_path: Path):
     assert geocoder.stats["cache"] == 1
 
 
-def test_cache_guarda_tambem_as_falhas(tmp_path: Path):
+def test_cache_guarda_tambem_as_falhas(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("GOOGLE_PLACES_API_KEY", raising=False)
     cache_path = tmp_path / "cache.json"
     geocoder = _geocoder(tmp_path, [])
     geocoder.geocode({"title": "Pizzaria X", "address": "R. A, 1"})

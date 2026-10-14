@@ -15,14 +15,17 @@ import 'services/route_recovery.dart';
 import 'constants/api_config.dart';
 import 'screens/shared/login_screen.dart';
 import 'screens/shared/register_screen.dart';
+import 'screens/shared/public_home_screen.dart';
 import 'screens/client/client_home.dart';
 import 'screens/client/client_profile.dart';
+import 'screens/client/ride_status.dart';
 import 'screens/client/ride_rating.dart';
 import 'screens/client/wallet_screen.dart';
-import 'screens/client/card_registration_screen.dart';
 import 'screens/client/notifications_screen.dart';
 import 'screens/provider/provider_home.dart';
 import 'screens/provider/provider_profile.dart';
+import 'screens/provider/mercado_pago_connect_screen.dart';
+import 'screens/provider/pagbank_connect_screen.dart';
 import 'screens/client/food_screen.dart';
 import 'screens/client/pharmacy_screen.dart';
 import 'screens/verification/client_verification_screen.dart';
@@ -132,13 +135,14 @@ bool _firebaseOk = false;
 late final AuthProvider globalAuthProvider;
 
 final _router = GoRouter(
-  initialLocation: '/login',
+  initialLocation: kIsWeb ? '/' : '/login',
   // Reavalia os redirects sempre que o estado de autenticação mudar.
   refreshListenable: globalAuthProvider,
   observers: [_RouteLogger()],
   redirect: (context, state) async {
     final auth = context.read<AuthProvider>();
-    final loc = state.uri.toString();
+    final loc = state.uri.path;
+    if (loc == '/') return null;
     final loggingIn = loc == '/login' || loc == '/register';
 
     final pendingRoute = await RouteRecoveryStorage.read();
@@ -146,7 +150,7 @@ final _router = GoRouter(
         pendingRoute.isNotEmpty &&
         auth.user != null &&
         pendingRoute.startsWith(auth.isProvider ? '/provider' : '/client')) {
-      if (loc != pendingRoute) {
+      if (state.uri.toString() != pendingRoute) {
         return pendingRoute;
       }
     }
@@ -158,6 +162,7 @@ final _router = GoRouter(
     return loc.startsWith('/client') ? null : '/client/home';
   },
   routes: [
+    GoRoute(path: '/', builder: (context, state) => const PublicHomeScreen()),
     GoRoute(path: '/login', builder: (context, state) => const LoginScreen()),
     GoRoute(
       path: '/register',
@@ -186,6 +191,17 @@ final _router = GoRouter(
       redirect: (_, _) => '/client/home',
     ),
     GoRoute(
+      path: '/client/card-payment/:id',
+      // Links salvos pela versão anterior devem voltar aos detalhes da corrida.
+      redirect: (_, state) =>
+          '/client/ride-details/${state.pathParameters['id']}',
+    ),
+    GoRoute(
+      path: '/client/ride-details/:id',
+      builder: (context, state) =>
+          RideStatusScreen(serviceId: state.pathParameters['id']!),
+    ),
+    GoRoute(
       path: '/client/food',
       builder: (context, state) => const FoodScreen(),
     ),
@@ -201,26 +217,6 @@ final _router = GoRouter(
     GoRoute(
       path: '/client/wallet',
       builder: (context, state) => const WalletScreen(),
-    ),
-    GoRoute(
-      path: '/client/card-registration',
-      builder: (context, state) => const CardRegistrationScreen(),
-    ),
-    GoRoute(
-      path: '/client/card-preauthorization',
-      builder: (context, state) {
-        final extra = state.extra;
-        final amount = extra is Map ? extra['quotedAmount'] : null;
-        return CardRegistrationScreen(
-          forRidePreauthorization: true,
-          quotedAmount: amount is num ? amount.toDouble() : null,
-        );
-      },
-    ),
-    GoRoute(
-      path: '/client/card-payment/:id',
-      builder: (context, state) =>
-          CardRegistrationScreen(serviceId: state.pathParameters['id']!),
     ),
     GoRoute(
       path: '/client/notifications',
@@ -248,6 +244,14 @@ final _router = GoRouter(
     GoRoute(
       path: '/provider/verification',
       builder: (context, state) => const ProviderVerificationScreen(),
+    ),
+    GoRoute(
+      path: '/provider/connect-onboarding',
+      builder: (context, state) => const MercadoPagoConnectScreen(),
+    ),
+    GoRoute(
+      path: '/provider/pagbank-connect',
+      builder: (context, state) => const PagBankConnectScreen(),
     ),
     GoRoute(
       path: '/provider/profile',

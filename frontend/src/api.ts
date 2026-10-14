@@ -118,6 +118,7 @@ export const api = {
   post: <T>(path: string, body?: unknown, headers?: Record<string, string>) => request<T>('POST', path, body, headers),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
+  delete: <T>(path: string) => request<T>('DELETE', path),
 };
 
 // ── Tipos ──
@@ -162,7 +163,35 @@ export interface AdminProvider {
   lat: number | null;
   lng: number | null;
   user: { id: string; name: string; email: string | null; phone: string | null; active: boolean };
-  _count: { requests: number; reviews: number };
+  _count: { requests: number; reviews: number; demoPayouts: number };
+}
+
+export interface AdminDemoPayout {
+  id: string;
+  amountCents: number;
+  currency: string;
+  createdAt: string;
+  simulated: true;
+  label: string;
+}
+
+export interface AdminPixSettlement {
+  id: string;
+  amount: number;
+  currency: string;
+  createdAt: string;
+  paidAt: string | null;
+  serviceRequest: {
+    id: string;
+    status: string;
+    originAddress: string;
+    destAddress: string | null;
+  } | null;
+  provider: {
+    id: string;
+    user: { name: string; email: string | null };
+  } | null;
+  client: { name: string; email: string | null };
 }
 
 export interface AdminService {
@@ -400,7 +429,8 @@ export interface ServiceRequestPage {
   destAddress: string | null;
   suggestedPrice: string | number | null;
   finalAmount?: string | number | null;
-  paymentMethod?: 'PIX' | 'CARD' | 'CASH' | 'DIRECT';
+  paymentMethod?: 'PIX' | 'CARD' | 'MP_CHECKOUT' | 'PAGBANK_PIX' | 'PAGBANK_CARD' | 'CASH' | 'DIRECT';
+  paymentGateway?: 'STRIPE' | 'MERCADOPAGO' | 'PAGBANK' | null;
   paymentStatus: string;
   assignedDriver: {
     name: string;

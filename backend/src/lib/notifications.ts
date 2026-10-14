@@ -11,8 +11,10 @@ export type RideNotificationInput = {
   amount?: number | null;
   vehicle?: {
     vehicleType?: string | null;
+    vehicleBrand?: string | null;
     vehicleModel?: string | null;
     vehicleColor?: string | null;
+    vehicleYear?: string | null;
     vehiclePlate?: string | null;
   } | null;
   metadata?: Record<string, unknown>;
@@ -52,8 +54,10 @@ export async function createRideNotification(input: RideNotificationInput): Prom
       type: input.type,
       amount: input.amount == null ? '' : input.amount.toFixed(2),
       vehicleType: input.vehicle?.vehicleType ?? '',
+      vehicleBrand: input.vehicle?.vehicleBrand ?? '',
       vehicleModel: input.vehicle?.vehicleModel ?? '',
       vehicleColor: input.vehicle?.vehicleColor ?? '',
+      vehicleYear: input.vehicle?.vehicleYear ?? '',
       vehiclePlate: input.vehicle?.vehiclePlate ?? '',
     },
   });

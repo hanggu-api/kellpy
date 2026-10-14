@@ -2,7 +2,7 @@ package com.velodireto.app
 
 import androidx.annotation.NonNull
 import android.view.ViewGroup
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -15,7 +15,7 @@ import com.amplifyframework.core.Consumer
 import com.amplifyframework.ui.liveness.ui.FaceLivenessDetector
 import com.amplifyframework.ui.liveness.ui.LivenessColorScheme
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     private var activeLivenessResult: MethodChannel.Result? = null
     private var activeLivenessView: ComposeView? = null
 

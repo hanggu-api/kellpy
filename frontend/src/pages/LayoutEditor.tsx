@@ -189,10 +189,8 @@ function createBlock(
       { key: 'moto', label: 'Moto', icon: 'two_wheeler', color: '#0B8F72', enabled: true },
     ] } : {}),
     ...(type === 'payment_selector' ? { defaultMethod: 'PIX', methods: [
-      { key: 'DIRECT', label: 'Direto', icon: 'cash', enabled: true },
       { key: 'PIX', label: 'Pix', icon: 'pix', enabled: true },
       { key: 'CARD', label: 'Cartão', icon: 'credit_card', enabled: true },
-      { key: 'CASH', label: 'Dinheiro', icon: 'cash', enabled: true },
     ] } : {}),
     ...(type === 'map_appearance' ? {
       originIcon: 'trip_origin_rounded',

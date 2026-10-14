@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidColor, isValidModelForBrand, isValidVehicleYear } from './vehicleCatalog';
 
 export const registerSchema = z.object({
   name: z.string().min(2).max(120),
@@ -33,10 +34,19 @@ export const providerProfileSchema = z.object({
   bio: z.string().max(500).optional(),
   serviceAreaRadiusKm: z.number().min(1).max(500).optional(),
   vehicleType: z.enum(['carro', 'moto']).optional(),
+  vehicleBrand: z.string().min(2).max(40).optional(),
   vehicleModel: z.string().min(2).max(80).optional(),
-  vehicleColor: z.string().min(2).max(40).optional(),
+  vehicleColor: z.string().min(2).max(40).refine(isValidColor, 'Cor inválida').optional(),
+  vehicleYear: z
+    .string()
+    .regex(/^(19|20)\d{2}$/)
+    .refine(isValidVehicleYear, 'Ano do veículo inválido')
+    .optional(),
   vehiclePlate: z.string().regex(/^[A-Za-z0-9-]{4,10}$/).optional(),
-});
+}).refine(
+  (data) => isValidModelForBrand(data.vehicleBrand, data.vehicleModel, data.vehicleType),
+  { message: 'Modelo não pertence à marca informada', path: ['vehicleModel'] },
+);
 
 export const providerServicesSchema = z.object({
   title: z.string().min(2).max(120),
@@ -54,7 +64,25 @@ export const serviceRequestSchema = z.object({
   destAddress: z.string().min(3).max(300),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum(['PIX', 'CARD']),
+  paymentMethod: z.enum([
+    'PIX',
+    'CARD',
+    'MP_CHECKOUT',
+    'PAGBANK_PIX',
+    'PAGBANK_CARD',
+    'CASH',
+  ]),
+  pixPrepaymentId: z.string().uuid().optional(),
+});
+
+export const ridePixPrepaymentSchema = z.object({
+  category: z.enum(['carro', 'moto']),
+  originAddress: z.string().min(3).max(300),
+  originLat: z.number().min(-90).max(90),
+  originLng: z.number().min(-180).max(180),
+  destAddress: z.string().min(3).max(300),
+  destLat: z.number().min(-90).max(90),
+  destLng: z.number().min(-180).max(180),
 });
 
 export const rideQuoteSchema = z.object({
@@ -63,7 +91,14 @@ export const rideQuoteSchema = z.object({
   originLng: z.number().min(-180).max(180),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum(['PIX', 'CARD']),
+  paymentMethod: z.enum([
+    'PIX',
+    'CARD',
+    'MP_CHECKOUT',
+    'PAGBANK_PIX',
+    'PAGBANK_CARD',
+    'CASH',
+  ]),
 });
 
 export const offerSchema = z.object({
@@ -93,10 +128,18 @@ export const reviewSchema = z.object({
 
 export const paymentSchema = z.object({
   method: z.enum(['CASH', 'DIRECT']),
+  cashTendered: z.number().positive().max(100000).optional(),
 });
 
 export const paymentMethodChangeSchema = z.object({
-  method: z.literal('PIX'),
+  method: z.enum([
+    'CARD',
+    'PIX',
+    'MP_CHECKOUT',
+    'PAGBANK_CARD',
+    'PAGBANK_PIX',
+    'CASH',
+  ]),
 });
 
 export const checkoutSchema = z.object({}).strict();

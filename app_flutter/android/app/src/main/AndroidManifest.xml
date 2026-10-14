@@ -11,9 +11,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <application
-        android:label="Flowai"
+        android:label="${APP_LABEL}"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="false">
         <!-- Canal "rides": o backend envia channelId=rides. Sem canal, no
              Android 8+ a notificacao chega sem som ou nem aparece.
              (O service MESSAGING_EVENT e registrado pelo plugin
@@ -41,6 +42,12 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="flowai"/>
             </intent-filter>
         </activity>
     </application>

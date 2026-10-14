@@ -32,6 +32,7 @@ void main() {
     final service = WsService(
       tokenProvider: () => 'provider-token',
       dispatchChannel: true,
+      baseUri: Uri.parse('ws://127.0.0.1:${server.port}/ws'),
     );
     final dispatched = Completer<Map<String, dynamic>>();
     service.listen('service:dispatch', dispatched.complete);
@@ -77,6 +78,7 @@ void main() {
       final service = WsService(
         tokenProvider: () => 'test-token',
         serviceId: 'ride-1',
+        baseUri: Uri.parse('ws://127.0.0.1:${server.port}/ws'),
       );
       final arrived = Completer<Map<String, dynamic>>();
       final location = Completer<Map<String, dynamic>>();

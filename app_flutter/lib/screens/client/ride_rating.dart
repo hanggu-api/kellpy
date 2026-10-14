@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/service_provider.dart';
+import '../../models/service_model.dart';
 import 'package:go_router/go_router.dart';
 import '../../theme/brand_theme.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../utils/avatar_image.dart';
 
 /// Formulário reutilizável de avaliação de viagem.
 ///
@@ -14,6 +16,7 @@ import '../../widgets/screen_layout_body.dart';
 class RideRatingForm extends StatefulWidget {
   final String serviceId;
   final bool forPassenger;
+  final AssignedDriver? assignedDriver;
 
   /// Callback chamado após a avaliação ser enviada com sucesso.
   /// Quem chamar é responsável por fechar o modal (se aplicável) e/ou
@@ -24,6 +27,7 @@ class RideRatingForm extends StatefulWidget {
     super.key,
     required this.serviceId,
     this.forPassenger = false,
+    this.assignedDriver,
     this.onRatingSubmitted,
   });
 
@@ -34,6 +38,49 @@ class RideRatingForm extends StatefulWidget {
 class _RideRatingFormState extends State<RideRatingForm> {
   int _rating = 5;
   final _commentCtrl = TextEditingController();
+  final Set<String> _selectedQuickResponses = {};
+  bool _submitting = false;
+
+  List<String> get _quickResponses {
+    if (widget.forPassenger) {
+      return _rating >= 4
+          ? const [
+              'Passageiro educado',
+              'Pontual',
+              'Boa comunicação',
+              'Local fácil de encontrar',
+            ]
+          : const [
+              'Atrasou no embarque',
+              'Comunicação difícil',
+              'Local difícil de encontrar',
+              'Comportamento inadequado',
+            ];
+    }
+    return _rating >= 4
+        ? const [
+            'Motorista educado',
+            'Chegou no horário',
+            'Veículo limpo',
+            'Direção segura',
+            'Boa comunicação',
+          ]
+        : const [
+            'Atraso na chegada',
+            'Veículo precisava de limpeza',
+            'Direção desconfortável',
+            'Comunicação difícil',
+          ];
+  }
+
+  void _selectRating(int rating) {
+    setState(() {
+      _rating = rating;
+      _selectedQuickResponses.removeWhere(
+        (response) => !_quickResponses.contains(response),
+      );
+    });
+  }
 
   @override
   void dispose() {
@@ -42,13 +89,19 @@ class _RideRatingFormState extends State<RideRatingForm> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
     final service = context.read<ServiceProvider>();
     final messenger = ScaffoldMessenger.maybeOf(context);
+    setState(() => _submitting = true);
     try {
+      final comment = [
+        ..._selectedQuickResponses,
+        if (_commentCtrl.text.trim().isNotEmpty) _commentCtrl.text.trim(),
+      ].join('. ');
       await service.submitReview(
         widget.serviceId,
         _rating,
-        _commentCtrl.text,
+        comment,
         asProvider: widget.forPassenger,
       );
       if (!mounted) return;
@@ -61,15 +114,102 @@ class _RideRatingFormState extends State<RideRatingForm> {
       messenger?.showSnackBar(
         SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
       );
+    } finally {
+      if (mounted) setState(() => _submitting = false);
     }
+  }
+
+  Widget _driverSummary(AssignedDriver driver) {
+    final isMoto = driver.vehicleType.toLowerCase() == 'moto';
+    final vehicleType = isMoto ? 'Moto' : 'Carro';
+    final avatar = avatarImageProvider(driver.avatarUrl);
+    final vehicleDetails =
+        [
+              driver.vehicleBrand,
+              driver.vehicleModel,
+              driver.vehicleColor,
+              driver.vehicleYear,
+            ]
+            .whereType<String>()
+            .map((value) => value.trim())
+            .where((value) => value.isNotEmpty)
+            .toList();
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF7F9FD),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFDCE5F4)),
+      ),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 26,
+            backgroundColor: BrandColors.primary.withValues(alpha: 0.12),
+            backgroundImage: avatar,
+            child: avatar == null
+                ? Icon(
+                    isMoto
+                        ? Icons.two_wheeler_rounded
+                        : Icons.directions_car_filled_rounded,
+                    color: BrandColors.primary,
+                  )
+                : null,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  driver.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: BrandColors.ink,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                Text(
+                  [vehicleType, ...vehicleDetails].join(' • '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: BrandColors.muted,
+                    fontSize: 12,
+                  ),
+                ),
+                if (driver.vehiclePlate?.trim().isNotEmpty == true)
+                  Text(
+                    'Placa ${driver.vehiclePlate}',
+                    style: const TextStyle(
+                      color: BrandColors.ink,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final quickResponses = _quickResponses;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (!widget.forPassenger && widget.assignedDriver != null) ...[
+          _driverSummary(widget.assignedDriver!),
+          const SizedBox(height: 20),
+        ],
         const Text(
           'COMO FOI?',
           style: TextStyle(
@@ -106,8 +246,9 @@ class _RideRatingFormState extends State<RideRatingForm> {
             children: List.generate(5, (i) {
               final filled = i < _rating;
               return IconButton(
+                tooltip: 'Nota ${i + 1}',
                 padding: const EdgeInsets.symmetric(horizontal: 4),
-                constraints: const BoxConstraints(),
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                 icon: Icon(
                   filled ? Icons.star : Icons.star_border,
                   size: 38,
@@ -116,12 +257,40 @@ class _RideRatingFormState extends State<RideRatingForm> {
                       ? const Color(0xFFFFE600)
                       : const Color(0xFF9AA0A6),
                 ),
-                onPressed: () => setState(() => _rating = i + 1),
+                onPressed: () => _selectRating(i + 1),
               );
             }),
           ),
         ),
         const SizedBox(height: 16),
+        Text(
+          'Respostas rápidas',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: BrandColors.ink,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: quickResponses.map((response) {
+            final selected = _selectedQuickResponses.contains(response);
+            return ChoiceChip(
+              label: Text(response),
+              selected: selected,
+              onSelected: (value) => setState(() {
+                if (value) {
+                  _selectedQuickResponses.add(response);
+                } else {
+                  _selectedQuickResponses.remove(response);
+                }
+              }),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 12),
         TextField(
           controller: _commentCtrl,
           decoration: InputDecoration(
@@ -134,8 +303,17 @@ class _RideRatingFormState extends State<RideRatingForm> {
         ),
         const SizedBox(height: 24),
         FilledButton.icon(
-          onPressed: _submit,
-          icon: const Icon(Icons.send_rounded),
+          onPressed: _submitting ? null : _submit,
+          icon: _submitting
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.send_rounded),
           style: FilledButton.styleFrom(
             backgroundColor: BrandColors.primary,
             foregroundColor: Colors.white,
@@ -144,7 +322,7 @@ class _RideRatingFormState extends State<RideRatingForm> {
               borderRadius: BorderRadius.circular(18),
             ),
           ),
-          label: const Text('Enviar avaliação'),
+          label: Text(_submitting ? 'Enviando...' : 'Enviar avaliação'),
         ),
       ],
     );
@@ -162,6 +340,46 @@ class RideRatingScreen extends StatefulWidget {
 class _RideRatingScreenState extends State<RideRatingScreen> {
   final _comment = TextEditingController();
   String _screenTitle = 'Avaliar serviço';
+  AssignedDriver? _assignedDriver;
+  bool _driverLoading = true;
+  String? _driverLoadError;
+
+  @override
+  void initState() {
+    super.initState();
+    final services = context.read<ServiceProvider>();
+    final cachedRequest = services.requests
+        .where((request) => request.id == widget.serviceId)
+        .firstOrNull;
+    _assignedDriver = cachedRequest?.assignedDriver;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadAssignedDriver();
+    });
+  }
+
+  Future<void> _loadAssignedDriver() async {
+    try {
+      final request = await context.read<ServiceProvider>().refreshService(
+        widget.serviceId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _assignedDriver = request?.assignedDriver ?? _assignedDriver;
+        _driverLoading = false;
+        _driverLoadError = _assignedDriver == null
+            ? 'Não foi possível carregar os dados do motorista.'
+            : null;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _driverLoading = false;
+        if (_assignedDriver == null) {
+          _driverLoadError = 'Falha ao carregar os dados do motorista.';
+        }
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -201,9 +419,35 @@ class _RideRatingScreenState extends State<RideRatingScreen> {
         },
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-          child: RideRatingForm(
-            serviceId: widget.serviceId,
-            onRatingSubmitted: () => context.go('/client/home?ratingDone=1'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_driverLoading && _assignedDriver == null)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 16),
+                  child: LinearProgressIndicator(),
+                ),
+              if (_driverLoadError != null && _assignedDriver == null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(_driverLoadError!)),
+                      IconButton(
+                        tooltip: 'Tentar novamente',
+                        onPressed: _loadAssignedDriver,
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+              RideRatingForm(
+                serviceId: widget.serviceId,
+                assignedDriver: _assignedDriver,
+                onRatingSubmitted: () =>
+                    context.go('/client/home?ratingDone=1'),
+              ),
+            ],
           ),
         ),
       ),

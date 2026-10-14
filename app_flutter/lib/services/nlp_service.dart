@@ -161,6 +161,7 @@ class NlpService {
           secondaryText: address,
           distanceMeters: distanceM,
           types: [category],
+          group: placeGroupFromJson(null, types: [category], category: '$name $address'),
           meta: meta,
         );
       }).toList();

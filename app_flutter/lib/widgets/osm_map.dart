@@ -2,8 +2,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-// Web usa flutter_map (mapbox_maps_flutter não tem suporte a Web).
-// Mobile (Android/iOS) usa o SDK nativo via MapboxMapWidget.
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
@@ -47,12 +45,8 @@ void fitMapToPoints(
   });
 }
 
-/// Mapa Mapbox.
-///
-/// - Android/iOS: SDK nativo via [MapboxMapWidget].
-/// - Web: fallback raster com tiles Mapbox Streets (mapbox_maps_flutter
-///   não tem suporte a Web), mesma API de marcadores/rota/toque.
-class OsmMap extends StatelessWidget {
+/// Mapa raster via `flutter_map`, com tiles Mapbox ou Carto.
+class OsmMap extends StatefulWidget {
   final MapController controller;
   final LatLng initialCenter;
   final double initialZoom;
@@ -65,6 +59,7 @@ class OsmMap extends StatelessWidget {
   final bool myLocationEnabled;
   final LatLng? myLocation;
   final List<Polyline> extraPolylines;
+  final VoidCallback? onUserInteraction;
 
   /// Inclinação da câmera em graus (0 = visão de cima / 2D).
   ///
@@ -90,13 +85,35 @@ class OsmMap extends StatelessWidget {
     this.myLocationEnabled = false,
     this.myLocation,
     this.pitch = 0.0,
+    this.onUserInteraction,
   });
+
+  @override
+  State<OsmMap> createState() => _OsmMapState();
+}
+
+class _OsmMapState extends State<OsmMap> {
+  // Keep options stable: flutter_map notifies its viewer when options change.
+  late final MapOptions _mapOptions = MapOptions(
+    initialCenter: widget.initialCenter,
+    initialZoom: widget.initialZoom,
+    maxZoom: 19,
+    minZoom: 3,
+    onTap: _handleTap,
+    onPositionChanged: (_, hasGesture) {
+      if (hasGesture) widget.onUserInteraction?.call();
+    },
+  );
+
+  void _handleTap(TapPosition _, LatLng point) {
+    widget.onTap?.call(point);
+  }
 
   @override
   Widget build(BuildContext context) {
     final map = _buildMap();
-    if (pitch <= 0.5) return map;
-    return _MapPitchView(pitch: pitch, child: map);
+    if (widget.pitch <= 0.5) return map;
+    return _MapPitchView(pitch: widget.pitch, child: map);
   }
 
   /// Deriva a URL de tiles raster do estilo configurado em `ApiConfig`.
@@ -125,14 +142,8 @@ class OsmMap extends StatelessWidget {
         : 'https://a.basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}.png';
 
     return FlutterMap(
-      mapController: controller,
-      options: MapOptions(
-        initialCenter: initialCenter,
-        initialZoom: initialZoom,
-        maxZoom: 19,
-        minZoom: 3,
-        onTap: onTap == null ? null : (_, point) => onTap!(point),
-      ),
+      mapController: widget.controller,
+      options: _mapOptions,
       children: [
         // ── Tile Layer Elegante (Mapbox Streets com token, Carto Voyager HD de alta estética) ──
         TileLayer(
@@ -142,18 +153,22 @@ class OsmMap extends StatelessWidget {
         ),
 
         // ── Polylines extra (tracking) ──
-        if (extraPolylines.isNotEmpty) PolylineLayer(polylines: extraPolylines),
+        if (widget.extraPolylines.isNotEmpty)
+          PolylineLayer(polylines: widget.extraPolylines),
 
         // ── Rota principal ──
-        if (routePoints.length >= 2)
+        if (widget.routePoints.length >= 2)
           PolylineLayer(
             polylines: [
               Polyline(
-                points: routePoints,
-                color: routeColor,
-                strokeWidth: routeStrokeWidth,
+                points: widget.routePoints,
+                color: widget.routeColor,
+                strokeWidth: widget.routeStrokeWidth,
                 borderColor: const Color(0xCC202124),
-                borderStrokeWidth: (routeStrokeWidth / 2.5).clamp(1.0, 3.0),
+                borderStrokeWidth: (widget.routeStrokeWidth / 2.5).clamp(
+                  1.0,
+                  3.0,
+                ),
               ),
             ],
           ),
@@ -161,9 +176,9 @@ class OsmMap extends StatelessWidget {
         // ── Marcadores ──
         MarkerLayer(
           markers: [
-            if (myLocationEnabled && myLocation != null)
+            if (widget.myLocationEnabled && widget.myLocation != null)
               Marker(
-                point: myLocation!,
+                point: widget.myLocation!,
                 width: 44,
                 height: 52,
                 alignment: Alignment.bottomCenter,
@@ -180,12 +195,12 @@ class OsmMap extends StatelessWidget {
                   ),
                 ),
               ),
-            ...markers,
-            ...vehicleMarkers.map(
+            ...widget.markers,
+            ...widget.vehicleMarkers.map(
               (vehicle) => Marker(
                 point: vehicle.position is LatLng
                     ? vehicle.position as LatLng
-                    : initialCenter,
+                    : widget.initialCenter,
                 width: vehicle.pulsing ? 68 : 42,
                 height: vehicle.pulsing ? 68 : 42,
                 child: vehicle.pulsing

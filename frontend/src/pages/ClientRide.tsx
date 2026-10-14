@@ -1,9 +1,9 @@
-import { lazy, Suspense, useCallback, useState, useEffect, useRef } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
-import { api, ApiError, logout } from '../api';
+import { api, logout } from '../api';
 import type { ServiceRequestPage } from '../api';
 
-const MercadoPagoCardForm = lazy(() => import('../components/MercadoPagoCardForm'));
+import StripeCardPaymentForm from '../components/StripeCardPaymentForm';
 
 export default function ClientRide() {
   const { id } = useParams<{ id: string }>();
@@ -15,121 +15,59 @@ export default function ClientRide() {
   const [comment, setComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
   const [paying, setPaying] = useState(false);
-  const [pixCheckout, setPixCheckout] = useState<{ qrCode?: string; qrCodeBase64?: string; ticketUrl?: string } | null>(null);
+  const [pixCheckout, setPixCheckout] = useState<{ qrCode?: string; qrCodeImageUrl?: string; ticketUrl?: string } | null>(null);
   const [pixCopied, setPixCopied] = useState(false);
-  const [mercadoPagoPublicKey, setMercadoPagoPublicKey] = useState<string | null>(null);
-  const [clientEmail, setClientEmail] = useState<string | null>(null);
+  const [stripePublishableKey, setStripePublishableKey] = useState<string | null>(null);
+  const [cardClientSecret, setCardClientSecret] = useState<string | null>(null);
   const [loadingCardConfig, setLoadingCardConfig] = useState(false);
-  const cardCheckoutKey = useRef<{ serviceId: string; key: string } | null>(null);
 
   const amountToPay = Number(ride?.finalAmount ?? ride?.suggestedPrice ?? 0) || 0;
   const needsCardCheckout = ride?.status === 'COMPLETED'
     && ride.paymentMethod === 'CARD'
+    && (!ride.paymentGateway || ride.paymentGateway === 'STRIPE')
     && ['PENDING', 'FAILED'].includes(ride.paymentStatus);
   const needsCardCapture = ride?.status === 'COMPLETED'
     && ride.paymentMethod === 'CARD'
+    && (!ride.paymentGateway || ride.paymentGateway === 'STRIPE')
     && ride.paymentStatus === 'AUTHORIZED';
 
   useEffect(() => {
-    if (!needsCardCheckout) return;
+    if (!needsCardCheckout || !id) return;
     let active = true;
     setLoadingCardConfig(true);
+    setCardClientSecret(null);
     Promise.all([
-      api.get<{ publicKey: string | null }>('/payments/public-config'),
-      api.get<{ email: string | null }>('/auth/me'),
-    ]).then(([config, user]) => {
+      api.get<{ publishableKey: string | null }>('/payments/public-config'),
+      api.post<{ paymentIntentClientSecret?: string; paymentStatus: string }>(`/payments/checkout/${id}`),
+    ]).then(([config, checkout]) => {
       if (!active) return;
-      setMercadoPagoPublicKey(config.publicKey);
-      setClientEmail(user.email);
-      if (!config.publicKey) setError('Pagamento com cartão não está configurado no servidor.');
+      setStripePublishableKey(config.publishableKey);
+      setCardClientSecret(checkout.paymentIntentClientSecret ?? null);
+      if (!config.publishableKey) setError('Pagamento com cartão não está configurado no servidor.');
+      else if (!checkout.paymentIntentClientSecret) setError('O Stripe não retornou a sessão segura do cartão.');
     }).catch((err) => {
       if (active) setError(err instanceof Error ? err.message : 'Não foi possível preparar o checkout.');
     }).finally(() => {
       if (active) setLoadingCardConfig(false);
     });
     return () => { active = false; };
-  }, [needsCardCheckout]);
+  }, [needsCardCheckout, id]);
 
-  useEffect(() => {
-    if (ride?.paymentStatus === 'FAILED' && cardCheckoutKey.current?.serviceId === id) {
-      cardCheckoutKey.current = null;
-    }
-  }, [id, ride?.paymentStatus]);
-
-  const handleCardCheckout = useCallback(async (
-    card: {
-      token: string;
-      payment_method_id: string;
-      installments: number;
-      payer?: { identification?: { number?: string } };
-    },
-    details?: { paymentTypeId?: string },
-  ) => {
+  const handleCardCheckoutSuccess = useCallback(async () => {
     if (!id) return;
-    const paymentMethodType = details?.paymentTypeId;
-    if (paymentMethodType !== 'credit_card') {
-      const invalidType = new Error('Tipo de cartão não reconhecido. Escolha outro cartão.');
-      setError(invalidType.message);
-      throw invalidType;
-    }
-
     setPaying(true);
     setError(null);
-    const requestId = crypto.randomUUID();
     try {
-      if (cardCheckoutKey.current?.serviceId !== id) {
-        cardCheckoutKey.current = { serviceId: id, key: crypto.randomUUID() };
-      }
-      console.info('[payment.card] Token recebido do Brick; enviando ao backend', {
-        requestId,
-        serviceId: id,
-        paymentMethodId: card.payment_method_id,
-        paymentMethodType,
-        installments: card.installments,
-        amount: amountToPay,
-      });
-      const result = await api.post<{ paymentStatus: string }>(`/payments/checkout/${id}`, {
-        cardToken: card.token,
-        paymentMethodId: card.payment_method_id,
-        paymentMethodType,
-        installments: card.installments,
-        identificationNumber: card.payer?.identification?.number?.replace(/\D/g, ''),
-      }, {
-        'Idempotency-Key': cardCheckoutKey.current.key,
-        'X-Request-Id': requestId,
-      });
-      console.info('[payment.card] Resposta do backend', {
-        requestId,
-        serviceId: id,
-        paymentStatus: result.paymentStatus,
-      });
-      if (result.paymentStatus === 'PAID' || result.paymentStatus === 'FAILED') {
-        cardCheckoutKey.current = null;
-      }
       const refreshed = await api.get<ServiceRequestPage>(`/services/${id}`);
       setRide(refreshed);
-      if (result.paymentStatus === 'FAILED') {
-        throw new Error('Pagamento não aprovado. Confira os dados ou tente outro cartão.');
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
-        cardCheckoutKey.current = null;
-      }
-      console.error('[payment.card] Checkout não concluído', {
-        requestId,
-        serviceId: id,
-        httpStatus: err instanceof ApiError ? err.status : undefined,
-        errorCode: err instanceof ApiError ? err.message.match(/^[A-Z][A-Z0-9_]+/)?.[0] : undefined,
-      });
-      setError(err instanceof Error ? err.message : 'Erro ao processar pagamento');
-      throw err;
+      setCardClientSecret(null);
     } finally {
       setPaying(false);
     }
-  }, [amountToPay, id]);
+  }, [id]);
 
   const handleCheckout = async () => {
-    if (!id) return;
+    if (!id || !ride || (ride.paymentGateway && ride.paymentGateway !== 'STRIPE')) return;
     setPaying(true);
     setError(null);
 
@@ -138,7 +76,7 @@ export default function ClientRide() {
         serviceId: string;
         amount: number;
         paymentStatus: string;
-        pix?: { qrCode?: string; ticketUrl?: string; qrCodeBase64?: string };
+        pix?: { qrCode?: string; ticketUrl?: string; qrCodeImageUrl?: string };
         checkoutUrl?: string;
       }>(`/payments/checkout/${id}`);
 
@@ -345,7 +283,7 @@ export default function ClientRide() {
             </div>
           )}
 
-          {ride.paymentMethod === 'CARD' && ride.paymentStatus === 'AUTHORIZED' && ride.status !== 'COMPLETED' && (
+          {ride.paymentMethod === 'CARD' && (!ride.paymentGateway || ride.paymentGateway === 'STRIPE') && ride.paymentStatus === 'AUTHORIZED' && ride.status !== 'COMPLETED' && (
             <div className="payment-notice">
               <p>Valor estimado pré-autorizado no cartão. A captura acontece quando a corrida for concluída.</p>
             </div>
@@ -353,6 +291,7 @@ export default function ClientRide() {
 
           {ride.status === 'PAYMENT_AUTHORIZING' &&
             ride.paymentMethod === 'CARD' &&
+            (!ride.paymentGateway || ride.paymentGateway === 'STRIPE') &&
             ride.paymentStatus === 'FAILED' && (
               <div className="payment-notice" role="alert">
                 <p>O cartão não foi aprovado. A corrida ainda não foi enviada aos motoristas.</p>
@@ -362,17 +301,17 @@ export default function ClientRide() {
               </div>
             )}
 
-          {ride.paymentStatus === 'PENDING' && ride.status === 'COMPLETED' && ride.paymentMethod === 'PIX' && (
+          {ride.paymentStatus === 'PENDING' && ride.status === 'COMPLETED' && ride.paymentMethod === 'PIX' && (!ride.paymentGateway || ride.paymentGateway === 'STRIPE') && (
             <div className="payment-notice">
               <p>Pagamento pendente para a viagem.</p>
               <div className="payment-amount">R$ {amountToPay.toFixed(2)}</div>
               <button className="btn btn-primary btn-full" onClick={handleCheckout} disabled={paying}>
                 {paying ? 'Gerando pagamento...' : pixCheckout ? 'Atualizar código PIX' : 'Gerar código PIX'}
               </button>
-              {pixCheckout?.qrCodeBase64 && (
+              {pixCheckout?.qrCodeImageUrl && (
                 <img
                   className="pix-qr-code"
-                  src={`data:image/png;base64,${pixCheckout.qrCodeBase64}`}
+                  src={pixCheckout.qrCodeImageUrl}
                   alt="QR Code para pagamento PIX"
                 />
               )}
@@ -419,16 +358,23 @@ export default function ClientRide() {
               <p>Pagamento com cartão</p>
               <div className="payment-amount">R$ {amountToPay.toFixed(2)}</div>
               {loadingCardConfig && <div className="loading">Preparando checkout seguro...</div>}
-              {mercadoPagoPublicKey && (
-                <Suspense fallback={<div className="loading">Carregando formulário seguro...</div>}>
-                  <MercadoPagoCardForm
-                    publicKey={mercadoPagoPublicKey}
-                    amount={amountToPay}
-                    payerEmail={clientEmail}
-                    onSubmit={handleCardCheckout}
-                  />
-                </Suspense>
+              {stripePublishableKey && cardClientSecret && (
+                <StripeCardPaymentForm
+                  publishableKey={stripePublishableKey}
+                  clientSecret={cardClientSecret}
+                  submitLabel="Pagar com cartão"
+                  onSuccess={handleCardCheckoutSuccess}
+                />
               )}
+
+              {ride.status === 'COMPLETED' &&
+                ride.paymentGateway === 'MERCADOPAGO' &&
+                ride.paymentStatus !== 'PAID' &&
+                ['CARD', 'MP_CHECKOUT', 'PIX'].includes(ride.paymentMethod ?? '') && (
+                  <div className="payment-notice">
+                    <p>Este pagamento deve ser concluído pelo fluxo Mercado Pago da corrida; o checkout Stripe não será usado.</p>
+                  </div>
+                )}
               {paying && <div className="text-xs text-dim">Processando pagamento...</div>}
             </div>
           )}

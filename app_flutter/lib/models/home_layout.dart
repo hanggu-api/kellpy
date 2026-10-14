@@ -186,6 +186,25 @@ class RideOption {
     }
   }
 
+  static List<RideOption> prioritizePixPaymentOption(
+    List<RideOption> methods, {
+    required bool enabled,
+  }) {
+    if (!enabled) return methods;
+    final available = [...methods];
+    final pixIndex = available.indexWhere((method) => method.key == 'PIX');
+    final pix = pixIndex >= 0
+        ? available.removeAt(pixIndex)
+        : const RideOption(
+            key: 'PIX',
+            label: 'Pix',
+            icon: 'pix',
+            color: Color(0xFF1565C0),
+          );
+    available.insert(0, pix);
+    return available;
+  }
+
   static Color parseHex(
     String raw, {
     Color fallback = const Color(0xFF1565C0),

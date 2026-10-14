@@ -8,9 +8,147 @@ import { createVerificationAssetDownloadUrl, verifyVerificationAsset } from '../
 import { Prisma, Role, VerificationStatus, ServiceStatus, PaymentStatus } from '@prisma/client';
 import { VerificationAssetType } from '@prisma/client';
 import { decodePolylineCoordinates, distanceBetweenCoordinatesMeters, secondsBetween } from '../lib/rideTelemetry';
+import { z } from 'zod';
+import {
+  getOnlinePaymentGateway,
+  isOnlinePaymentGateway,
+  onlinePaymentGatewayAvailability,
+  ONLINE_PAYMENT_GATEWAY_KEY,
+} from '../lib/paymentGateway';
 
 const router = Router();
 router.use(requireAuth, requireRole('ADMIN'), userRateLimit);
+
+router.get('/payment-gateway', asyncHandler(async (_req, res) => {
+  const [gateway, setting, available] = await Promise.all([
+    getOnlinePaymentGateway(),
+    prisma.systemSetting.findUnique({
+      where: { key: ONLINE_PAYMENT_GATEWAY_KEY },
+      select: { updatedAt: true },
+    }),
+    onlinePaymentGatewayAvailability(),
+  ]);
+  res.json({
+    gateway,
+    available,
+    updatedAt: setting?.updatedAt ?? null,
+  });
+}));
+
+router.put('/payment-gateway', asyncHandler(async (req, res) => {
+  const parsed = z.object({
+    gateway: z.enum(['MERCADOPAGO', 'PAGBANK']),
+  }).strict().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Selecione Mercado Pago ou PagBank' });
+    return;
+  }
+  const gateway = parsed.data.gateway;
+  if (!isOnlinePaymentGateway(gateway)) {
+    res.status(400).json({ error: 'Gateway de pagamento inválido' });
+    return;
+  }
+  const available = await onlinePaymentGatewayAvailability();
+  if (!available[gateway]) {
+    res.status(409).json({
+      code: 'PAYMENT_GATEWAY_NOT_CONFIGURED',
+      error: `${gateway === 'PAGBANK' ? 'PagBank' : 'Mercado Pago'} não está completamente configurado no servidor.`,
+    });
+    return;
+  }
+
+  const setting = await prisma.systemSetting.upsert({
+    where: { key: ONLINE_PAYMENT_GATEWAY_KEY },
+    update: { value: gateway },
+    create: {
+      key: ONLINE_PAYMENT_GATEWAY_KEY,
+      value: gateway,
+      description: 'Gateway de pagamentos online para novas corridas',
+    },
+    select: { updatedAt: true },
+  });
+  await writeAuditLog({
+    actorId: req.auth!.userId,
+    action: 'ONLINE_PAYMENT_GATEWAY_CHANGED',
+    entityType: 'SystemSetting',
+    entityId: ONLINE_PAYMENT_GATEWAY_KEY,
+    metadata: { gateway },
+    ip: req.ip,
+  });
+  res.json({
+    gateway,
+    available: await onlinePaymentGatewayAvailability(),
+    updatedAt: setting.updatedAt,
+  });
+}));
+
+router.get('/mercadopago/pix-settlements', asyncHandler(async (_req, res) => {
+  const items = await prisma.mercadoPagoPixPrepayment.findMany({
+    where: { status: 'SETTLEMENT_DUE' },
+    orderBy: { createdAt: 'asc' },
+    take: 100,
+    select: {
+      id: true,
+      amount: true,
+      currency: true,
+      createdAt: true,
+      paidAt: true,
+      serviceRequest: {
+        select: {
+          id: true,
+          status: true,
+          originAddress: true,
+          destAddress: true,
+        },
+      },
+      provider: {
+        select: { id: true, user: { select: { name: true, email: true } } },
+      },
+      client: { select: { name: true, email: true } },
+    },
+  });
+  res.json({
+    data: items.map((item) => ({
+      ...item,
+      amount: Number(item.amount),
+    })),
+    label: 'Repasse manual ao motorista; nenhuma transferência foi iniciada pela API.',
+  });
+}));
+
+router.post('/mercadopago/pix-settlements/:id/settle', asyncHandler(async (req, res) => {
+  const reference = typeof req.body?.reference === 'string'
+    ? req.body.reference.trim()
+    : '';
+  if (reference.length < 3 || reference.length > 160) {
+    res.status(400).json({ error: 'Informe uma referência válida do repasse manual' });
+    return;
+  }
+  const updated = await prisma.mercadoPagoPixPrepayment.updateMany({
+    where: { id: req.params.id, status: 'SETTLEMENT_DUE' },
+    data: {
+      status: 'SETTLED_MANUAL',
+      settlementReference: reference,
+      settledAt: new Date(),
+      settlementActorId: req.auth!.userId,
+    },
+  });
+  if (updated.count !== 1) {
+    res.status(409).json({
+      error: 'Este repasse não está pendente ou já foi baixado',
+    });
+    return;
+  }
+  await writeAuditLog({
+    actorId: req.auth!.userId,
+    action: 'MERCADOPAGO_PIX_DRIVER_SETTLEMENT_RECORDED',
+    entityType: 'MercadoPagoPixPrepayment',
+    entityId: req.params.id,
+    metadata: { reference },
+    ip: req.ip,
+  });
+  res.json({ id: req.params.id, status: 'SETTLED_MANUAL', reference });
+}));
 
 /** Converte query params em inteiros validados, com limites. */
 function intParam(value: unknown, fallback: number, min: number, max: number): number {
@@ -516,12 +654,47 @@ router.get('/providers', asyncHandler(async (req, res) => {
       take,
       include: {
         user: { select: { id: true, name: true, email: true, phone: true, active: true } },
-        _count: { select: { requests: true, reviews: true } },
+        _count: {
+          select: { requests: true, reviews: true, demoPayouts: true },
+        },
       },
     }),
     prisma.provider.count({ where }),
   ]);
-  res.json({ data: providers, pagination: { page, take, total, hasMore: skip + take < total } });
+  res.json({
+    data: providers.map(({ stripeConnectProfileEncrypted: _encryptedProfile, stripeConnectTermsAcceptedAt: _termsAcceptedAt, ...provider }) => provider),
+    pagination: { page, take, total, hasMore: skip + take < total },
+  });
+}));
+
+router.get('/providers/:id/demo-payouts', asyncHandler(async (req, res) => {
+  const provider = await prisma.provider.findUnique({
+    where: { id: req.params.id },
+    select: { id: true },
+  });
+  if (!provider) {
+    res.status(404).json({ error: 'Prestador não encontrado' });
+    return;
+  }
+
+  const payouts = await prisma.demoPayout.findMany({
+    where: { providerId: provider.id },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 100,
+    select: {
+      id: true,
+      amountCents: true,
+      currency: true,
+      createdAt: true,
+    },
+  });
+  res.json({
+    data: payouts.map((payout) => ({
+      ...payout,
+      simulated: true,
+      label: 'Repasse simulado — sem movimentação financeira',
+    })),
+  });
 }));
 
 /** Suspende ou reativa um prestador, derrubando as sessões ativas dele. */
@@ -733,6 +906,60 @@ router.get('/services/:id', asyncHandler(async (req, res) => {
       providerLocationSamples: routePoints.length,
     },
   });
+}));
+
+router.delete('/services/:id', asyncHandler(async (req, res) => {
+  const deleted = await prisma.$transaction(async (tx) => {
+    const service = await tx.serviceRequest.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, clientId: true, providerId: true },
+    });
+    if (!service) return false;
+
+    const offers = await tx.serviceOffer.findMany({
+      where: { serviceRequestId: service.id },
+      select: { id: true },
+    });
+    const result = await tx.serviceRequest.deleteMany({ where: { id: service.id } });
+    if (result.count !== 1) return false;
+
+    await tx.notification.deleteMany({ where: { serviceId: service.id } });
+    await tx.auditLog.deleteMany({
+      where: {
+        OR: [
+          { entityType: 'ServiceRequest', entityId: service.id },
+          { entityType: 'ServiceOffer', entityId: { in: offers.map(({ id }) => id) } },
+        ],
+      },
+    });
+    await tx.user.update({
+      where: { id: service.clientId },
+      data: { pendingCancellationFee: 0, pendingCardFareBalance: 0 },
+    });
+
+    if (service.providerId) {
+      const ratings = await tx.review.aggregate({
+        where: { providerId: service.providerId },
+        _avg: { rating: true },
+        _count: { _all: true },
+      });
+      await tx.provider.update({
+        where: { id: service.providerId },
+        data: {
+          ratingAvg: Math.round((ratings._avg.rating ?? 0) * 10) / 10,
+          ratingCount: ratings._count._all,
+        },
+      });
+    }
+
+    return true;
+  });
+
+  if (!deleted) {
+    res.status(404).json({ error: 'Viagem não encontrada' });
+    return;
+  }
+  res.json({ deleted: true });
 }));
 
 router.patch('/services/:id/incidents/:incidentId', asyncHandler(async (req, res) => {

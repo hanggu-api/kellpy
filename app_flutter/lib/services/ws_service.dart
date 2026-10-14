@@ -13,6 +13,7 @@ class WsService {
   final String? Function()? _tokenProvider;
   final String? _serviceId;
   final bool _dispatchChannel;
+  final Uri _baseUri;
   WebSocketChannel? _channel;
   final StreamController<Map<String, dynamic>> _eventController =
       StreamController.broadcast();
@@ -29,7 +30,8 @@ class WsService {
     this._tokenProvider,
     this._serviceId,
     this._dispatchChannel = false,
-  });
+    Uri? baseUri,
+  }) : _baseUri = baseUri ?? Uri.parse(ApiConfig.wsUrl);
 
   bool get connected => _connected;
   Stream<Map<String, dynamic>> get events => _eventController.stream;
@@ -49,10 +51,9 @@ class WsService {
 
     _connecting = true;
     try {
-      final baseUri = Uri.parse(ApiConfig.wsUrl);
-      final basePath = baseUri.path.replaceFirst(RegExp(r'/+$'), '');
-      final uri = baseUri.replace(
-        path: _dispatchChannel ? '$basePath/dispatch' : baseUri.path,
+      final basePath = _baseUri.path.replaceFirst(RegExp(r'/+$'), '');
+      final uri = _baseUri.replace(
+        path: _dispatchChannel ? '$basePath/dispatch' : _baseUri.path,
         queryParameters: {
           'token': token,
           if (_serviceId != null) 'serviceId': _serviceId,

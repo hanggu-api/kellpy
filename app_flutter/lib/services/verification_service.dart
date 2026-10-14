@@ -52,8 +52,10 @@ class VerificationStatusInfo {
       vehicle: v != null
           ? {
               'vehicleType': (v['vehicleType'] as String?) ?? '',
+              'vehicleBrand': (v['vehicleBrand'] as String?) ?? '',
               'vehicleModel': (v['vehicleModel'] as String?) ?? '',
               'vehicleColor': (v['vehicleColor'] as String?) ?? '',
+              'vehicleYear': (v['vehicleYear'] as String?) ?? '',
               'vehiclePlate': (v['vehiclePlate'] as String?) ?? '',
             }
           : null,
@@ -262,11 +264,26 @@ class VerificationService {
     return body['status'] as String;
   }
 
+  /// Envia identidade à Stripe somente quando ela consta como requisito pendente.
+  Future<bool> syncStripeIdentityDocuments() async {
+    final resp = await _client.post(
+      Uri.parse('${ApiConfig.baseUrl}/verification/provider/sync-stripe-documents'),
+      headers: _headers,
+    );
+    if (resp.statusCode != 200) {
+      throw Exception(_errorBody(resp, 'Falha ao verificar documentos exigidos pela Stripe'));
+    }
+    final body = jsonDecode(resp.body) as Map<String, dynamic>;
+    return body['submitted'] == true;
+  }
+
   /// Prestador: salva dados do veículo (PUT /providers/me).
   Future<void> updateProviderVehicle({
     String? vehicleType,
+    String? vehicleBrand,
     String? vehicleModel,
     String? vehicleColor,
+    String? vehicleYear,
     String? vehiclePlate,
   }) async {
     final resp = await _client.put(
@@ -275,10 +292,14 @@ class VerificationService {
       body: jsonEncode({
         if (vehicleType != null && vehicleType.isNotEmpty)
           'vehicleType': vehicleType,
+        if (vehicleBrand != null && vehicleBrand.isNotEmpty)
+          'vehicleBrand': vehicleBrand,
         if (vehicleModel != null && vehicleModel.isNotEmpty)
           'vehicleModel': vehicleModel,
         if (vehicleColor != null && vehicleColor.isNotEmpty)
           'vehicleColor': vehicleColor,
+        if (vehicleYear != null && vehicleYear.isNotEmpty)
+          'vehicleYear': vehicleYear,
         if (vehiclePlate != null && vehiclePlate.isNotEmpty)
           'vehiclePlate': vehiclePlate,
       }),

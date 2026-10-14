@@ -423,22 +423,49 @@ class _HistoryTile extends StatelessWidget {
   const _HistoryTile({required this.request});
 
   @override
-  Widget build(BuildContext context) => Card(
-    child: ListTile(
-      leading: const CircleAvatar(child: Icon(Icons.route_rounded)),
-      title: Text(
-        request.destAddress ?? 'Destino não informado',
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
+  Widget build(BuildContext context) {
+    final paymentPending =
+        request.status == 'COMPLETED' &&
+        request.paymentStatus != 'PAID' &&
+        const {'CARD', 'PIX', 'MP_CHECKOUT'}.contains(request.paymentMethod);
+    final statusLabel = paymentPending
+        ? 'COMPLETED • pagamento pendente'
+        : request.status;
+
+    return Card(
+      child: Column(
+        children: [
+          ListTile(
+            leading: const CircleAvatar(child: Icon(Icons.route_rounded)),
+            title: Text(
+              request.destAddress ?? 'Destino não informado',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              '$statusLabel • ${request.createdAt.day.toString().padLeft(2, '0')}/${request.createdAt.month.toString().padLeft(2, '0')}/${request.createdAt.year}',
+            ),
+            trailing: request.suggestedPrice == null
+                ? null
+                : Text('R\$ ${request.suggestedPrice!.toStringAsFixed(2)}'),
+          ),
+          if (paymentPending)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () =>
+                      context.push('/client/ride-details/${request.id}'),
+                  icon: const Icon(Icons.credit_card_rounded),
+                  label: const Text('Retomar pagamento com cartão'),
+                ),
+              ),
+            ),
+        ],
       ),
-      subtitle: Text(
-        '${request.status} • ${request.createdAt.day.toString().padLeft(2, '0')}/${request.createdAt.month.toString().padLeft(2, '0')}/${request.createdAt.year}',
-      ),
-      trailing: request.suggestedPrice == null
-          ? null
-          : Text('R\$ ${request.suggestedPrice!.toStringAsFixed(2)}'),
-    ),
-  );
+    );
+  }
 }
 
 class _ProfileHeader extends StatelessWidget {

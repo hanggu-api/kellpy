@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export const placeGroupSchema = z.enum(['food', 'pharmacy', 'fuel', 'hotel', 'generic']);
+export type PlaceGroup = z.infer<typeof placeGroupSchema>;
 export const interpretationSchema = z.object({
   kind: z.enum(['address', 'place', 'product', 'service']),
   searchQuery: z.string().trim().min(2).max(160),
@@ -21,9 +23,12 @@ export interface SearchPrediction {
   meta: {
     lat: number | null; lng: number | null;
     kind: SearchInterpretation['kind'];
+    group: PlaceGroup;
     openNow?: boolean | null; hoursCheckedAt?: string; openingHours?: string[];
     businessStatus?: string; phone?: string | null; website?: string | null;
     whatsapp?: string | null; orderUrl?: string | null;
+    profileImageUrl?: string | null;
+    logoUrl?: string | null;
     available?: boolean | null; sessionToken?: string;
     attributions?: Array<{ provider: string; providerUri?: string }>;
   };
