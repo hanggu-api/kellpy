@@ -73,7 +73,7 @@ async function fetchSearch(analysis: SearchAnalysis, position: SearchPosition, s
       structured_formatting: { main_text: p.structuredFormat?.mainText?.text ?? p.text?.text ?? '', secondary_text: p.structuredFormat?.secondaryText?.text ?? '' },
       distance_meters: p.distanceMeters ?? null, types: p.types ?? [], source: 'google' as const,
       meta: { lat: null, lng: null, kind: 'address' as const, group: 'generic' as const },
-    }] : []).slice(0, 7);
+    }] : []);
   }
   const fields = ['id', 'displayName', 'formattedAddress', 'location', 'types', 'currentOpeningHours', 'businessStatus', 'internationalPhoneNumber', 'websiteUri', 'attributions'];
   const data = await googleRequest('places:searchText', {
@@ -83,7 +83,7 @@ async function fetchSearch(analysis: SearchAnalysis, position: SearchPosition, s
   return ((data.places ?? []) as GooglePlace[]).flatMap(place => {
     const prediction = placePrediction(place, position, analysis);
     return prediction ? [prediction] : [];
-  }).slice(0, 7);
+  });
 }
 
 export async function searchGoogle(analysis: SearchAnalysis, position: SearchPosition, session?: string): Promise<SearchPrediction[]> {

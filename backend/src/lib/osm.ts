@@ -108,7 +108,10 @@ export async function osmAutocomplete(input: string, lat?: number, lng?: number)
     url.searchParams.set('q', queryWithCity);
     url.searchParams.set('format', 'jsonv2');
     url.searchParams.set('addressdetails', '1');
-    url.searchParams.set('limit', '12');
+    // Limite alto: a filtragem por raio (<=60km) e a ordenação por distância
+    // acontecem abaixo; trazer muitos permite a lista completa do bairro/cidade
+    // e a paginação por rolagem no app. O app ainda pagina de 10 em 10.
+    url.searchParams.set('limit', '50');
     url.searchParams.set('countrycodes', 'br');
     url.searchParams.set('accept-language', 'pt-BR');
     if (hasBias) {
@@ -350,7 +353,7 @@ function buildOverpassQuery(intent: string, lat: number, lng: number, radiusM: n
   ${nodeQueries}
   ${wayQueries}
 );
-out body center 20;
+out body center 200;
 `.trim();
 }
 
@@ -419,8 +422,7 @@ export async function overpassPOISearch(
         };
       })
       .filter((r) => r.distanceM <= radiusM)
-      .sort((a, b) => a.distanceM - b.distanceM)
-      .slice(0, 15);
+      .sort((a, b) => a.distanceM - b.distanceM);
 
     cacheSet(cacheKey, results);
     return results;

@@ -70,6 +70,13 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
   List<PlacePrediction> _products =
       const []; // produtos/serviços (kind=product|service)
 
+  // Paginação da lista de estabelecimentos (rolagem infinita): guardamos a
+  // lista completa do backend em _allPlaces e exibimos só _visibleCount,
+  // aumentando o contador conforme o usuário rola a tela até o fim.
+  static const int _pageSize = 10;
+  List<PlacePrediction> _allPlaces = const [];
+  int _visibleCount = _pageSize;
+
   // Informações NLP vindas do backend
   String? _nlpKind;
   String? _nlpCategory;
@@ -172,9 +179,8 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
           .where((p) => p.kind == PlacePredictionKind.address)
           .take(5)
           .toList(growable: false);
-      List<PlacePrediction> establishments = allResults
+      final allPlaces = allResults
           .where((p) => p.kind == PlacePredictionKind.place)
-          .take(6)
           .toList(growable: false);
       final prods = allResults
           .where(
@@ -187,18 +193,23 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
 
       // Fallback: se o backend enviou resultados mas a filtragem estrita por kind não separou nenhum,
       // exibe os resultados na lista de estabelecimentos ou endereços para a tela nunca ficar em branco.
+      var placesFallback = allPlaces;
       if (allResults.isNotEmpty &&
           addresses.isEmpty &&
-          establishments.isEmpty &&
+          allPlaces.isEmpty &&
           prods.isEmpty) {
-        establishments = allResults.take(6).toList(growable: false);
+        placesFallback = allResults.toList(growable: false);
       }
 
       final nlp = _maps.lastNlp;
       setState(() {
         _lastQuery = normalized;
         _options = addresses;
-        _places = establishments;
+        // Guarda a lista completa e exibe só a primeira página; a rolagem
+        // infinita (NotificationListener no build) vai aumentando _visibleCount.
+        _allPlaces = placesFallback;
+        _visibleCount = _pageSize;
+        _places = _allPlaces.take(_visibleCount).toList(growable: false);
         _products = prods;
         _nlpKind = nlp?['kind'] as String?;
         _nlpCategory = nlp?['category'] as String?;
@@ -213,6 +224,8 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
       setState(() {
         _options = const [];
         _places = const [];
+        _allPlaces = const [];
+        _visibleCount = _pageSize;
         _products = const [];
         _loading = false;
       });
@@ -460,6 +473,22 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
             borderColor: const Color(0xFFBBDEFB),
             onTap: _onPlaceOrProductSelected,
           ),
+          // Rodapé da rolagem infinita: mostra o progresso e convida a rolar
+          // para carregar o restante dos estabelecimentos dentro do raio.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+            child: Text(
+              _visibleCount < _allPlaces.length
+                  ? 'Exibindo $_visibleCount de ${_allPlaces.length} — '
+                      'role para ver mais'
+                  : 'Exibindo todos os ${_allPlaces.length} resultados',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: BrandColors.muted,
+              ),
+            ),
+          ),
           const SizedBox(height: 8),
         ],
 
@@ -597,13 +626,38 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
       ],
     );
 
-    if (widget.validator == null) return content;
+    // Rolagem infinita: detecta quando algum scroll da tela chega perto do
+    // fim e aumenta a quantidade de estabelecimentos exibidos (_visibleCount),
+    // de _pageSize em _pageSize, até mostrar todos dentro do raio de busca.
+    final scrollAware = NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification is ScrollEndNotification) {
+          final metrics = notification.metrics;
+          final maxScroll = metrics.maxScrollExtent;
+          final current = metrics.pixels;
+          if (maxScroll > 0 &&
+              current >= (maxScroll - 300) &&
+              _visibleCount < _allPlaces.length) {
+            setState(() {
+              _visibleCount =
+                  (_visibleCount + _pageSize).clamp(0, _allPlaces.length);
+              _places =
+                  _allPlaces.take(_visibleCount).toList(growable: false);
+            });
+          }
+        }
+        return false;
+      },
+      child: content,
+    );
+
+    if (widget.validator == null) return scrollAware;
     return FormField<String>(
       validator: widget.validator,
       builder: (state) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          content,
+          scrollAware,
           if (state.hasError)
             Padding(
               padding: const EdgeInsets.only(top: 4, left: 12),

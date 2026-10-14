@@ -101,7 +101,7 @@ async function searchOpenStreetMap(analysis: SearchAnalysis, position: SearchPos
         attributions: [{ provider: 'OpenStreetMap', providerUri: 'https://www.openstreetmap.org/copyright' }],
       },
     };
-  }).slice(0, 7);
+  });
 }
 
 // ── Busca principal ───────────────────────────────────────────────────────────

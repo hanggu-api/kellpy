@@ -74,5 +74,5 @@ export async function searchCatalog(analysis: SearchAnalysis, position: SearchPo
   ];
   return result.map(p => ({ ...p, distance_meters: Math.round(haversineKm(position, { lat: p.meta.lat!, lng: p.meta.lng! }) * 1000) }))
     .filter(p => p.distance_meters <= position.radius && (!analysis.openNow || p.meta.openNow === true))
-    .sort((a, b) => a.distance_meters - b.distance_meters).slice(0, 7);
+    .sort((a, b) => a.distance_meters - b.distance_meters);
 }
