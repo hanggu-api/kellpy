@@ -530,9 +530,9 @@ class _SectionCard extends StatelessWidget {
   const _SectionCard({required this.title, required this.children});
 
   @override
-  Widget build(BuildContext context) => Container(
-    decoration: BoxDecoration(
-      color: Colors.white,
+  Widget build(BuildContext context) => Material(
+    color: Colors.white,
+    shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(20),
     ),
     child: Column(

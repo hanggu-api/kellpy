@@ -213,6 +213,16 @@ async function findOrCreateMercadoPagoCustomer(
   return created.id;
 }
 
+function isInaccessibleSandboxCustomer(
+  error: unknown,
+): error is MercadoPagoApiError {
+  return (
+    error instanceof MercadoPagoApiError &&
+    (error.status === 401 ||
+      (error.status === 404 && error.diagnostic.code === "not_found"))
+  );
+}
+
 type OAuthTokenResponse = {
   access_token?: string;
   refresh_token?: string;
@@ -1287,35 +1297,86 @@ router.get(
     }
     const customer = await prisma.mercadoPagoCustomer.findUnique({
       where: { userId: req.auth!.userId },
-      select: { externalCustomerId: true },
+      select: { id: true, externalCustomerId: true },
     });
     if (!customer) {
       res.set("Cache-Control", "no-store, private").json({ cards: [] });
       return;
     }
-    let cards: Array<{
+    type MercadoPagoCard = {
       id?: string;
       last_four_digits?: string;
       expiration_month?: number;
       expiration_year?: number;
       payment_method?: { name?: string };
-    }>;
-    try {
-      cards = await mercadoPagoRequest<
-        Array<{
-          id?: string;
-          last_four_digits?: string;
-          expiration_month?: number;
-          expiration_year?: number;
-          payment_method?: { name?: string };
-        }>
-      >(
-        `/v1/customers/${encodeURIComponent(customer.externalCustomerId)}/cards`,
+    };
+    const listCards = (customerId: string) =>
+      mercadoPagoRequest<MercadoPagoCard[]>(
+        `/v1/customers/${encodeURIComponent(customerId)}/cards`,
         accessToken,
       );
+    let externalCustomerId = customer.externalCustomerId;
+    let cards: MercadoPagoCard[];
+    try {
+      cards = await listCards(externalCustomerId);
     } catch (error) {
-      if (respondToMercadoPagoCredentialRejection(res, error)) return;
-      throw error;
+      if (
+        config.mercadoPagoSandboxMode &&
+        error instanceof MercadoPagoApiError &&
+        error.status === 404 &&
+        error.diagnostic.code === "not_found"
+      ) {
+        logger.warn(
+          "Stored Mercado Pago sandbox customer was not found; recreating it for card listing",
+          { upstreamStatus: error.status },
+        );
+        const account = await prisma.user.findUnique({
+          where: { id: req.auth!.userId },
+          select: { name: true },
+        });
+        const sandboxEmail = mercadoPagoSandboxCustomerEmail(
+          req.auth!.userId,
+        );
+        let replacementCustomerId: string | null;
+        try {
+          replacementCustomerId = await findOrCreateMercadoPagoCustomer(
+            sandboxEmail,
+            account?.name ?? "",
+            req.auth!.userId,
+            accessToken,
+          );
+        } catch (retryError) {
+          if (
+            respondToMercadoPagoCredentialRejection(res, retryError, {
+              sandboxCustomerEmail: sandboxEmail,
+            })
+          ) {
+            return;
+          }
+          throw retryError;
+        }
+        if (!replacementCustomerId) {
+          res.status(409).json({
+            error:
+              "Já existe um cadastro Mercado Pago de teste não vinculado a esta conta. Entre em contato com o suporte.",
+          });
+          return;
+        }
+        await prisma.mercadoPagoCustomer.update({
+          where: { id: customer.id },
+          data: { externalCustomerId: replacementCustomerId },
+        });
+        externalCustomerId = replacementCustomerId;
+        try {
+          cards = await listCards(externalCustomerId);
+        } catch (retryError) {
+          if (respondToMercadoPagoCredentialRejection(res, retryError)) return;
+          throw retryError;
+        }
+      } else {
+        if (respondToMercadoPagoCredentialRejection(res, error)) return;
+        throw error;
+      }
     }
     if (!Array.isArray(cards)) {
       throw new MercadoPagoApiError(
@@ -1451,14 +1512,10 @@ router.post(
     try {
       card = await saveCard(externalCustomerId);
     } catch (error) {
-      const isInaccessibleSandboxCustomer =
-        error instanceof MercadoPagoApiError &&
-        (error.status === 401 ||
-          (error.status === 404 && error.diagnostic.code === "not_found"));
       if (
         !hasStoredCustomer ||
         !config.mercadoPagoSandboxMode ||
-        !isInaccessibleSandboxCustomer
+        !isInaccessibleSandboxCustomer(error)
       ) {
         if (respondToMercadoPagoCredentialRejection(res, error)) return;
         throw error;

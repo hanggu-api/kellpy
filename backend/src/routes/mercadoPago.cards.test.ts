@@ -138,6 +138,107 @@ it("exposes only the configured public key for card tokenization", async () => {
   });
 });
 
+it("recreates a missing sandbox customer before listing saved cards", async () => {
+  prismaMock.mercadoPagoCustomer.findUnique.mockResolvedValue(customer);
+  prismaMock.user.findUnique.mockResolvedValue({ name: "Maria Silva" });
+  prismaMock.mercadoPagoCustomer.update.mockResolvedValue({});
+
+  const externalRequests: Array<{
+    url: string;
+    method: string;
+    body: unknown;
+  }> = [];
+  const originalFetch = globalThis.fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.startsWith("https://api.mercadopago.com/")) {
+        return originalFetch(input, init);
+      }
+      externalRequests.push({
+        url,
+        method: init?.method ?? "GET",
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      if (url.includes("/v1/customers/search")) {
+        return Response.json({ results: [] });
+      }
+      if (url.endsWith("/v1/customers")) {
+        return Response.json(
+          { id: "replacement-test-customer-id" },
+          { status: 201 },
+        );
+      }
+      if (url.includes("/mp-customer-id/cards")) {
+        return Response.json(
+          { error: "not_found", message: "customer not found" },
+          { status: 404 },
+        );
+      }
+      return Response.json([]);
+    }),
+  );
+
+  await withApi(async (url) => {
+    const response = await fetch(`${url}/api/v1/payments/mercadopago/cards`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ cards: [] });
+  });
+
+  expect(externalRequests.map((request) => request.method)).toEqual([
+    "GET",
+    "GET",
+    "POST",
+    "GET",
+  ]);
+  expect(externalRequests[1].body).toEqual(null);
+  expect(externalRequests[2].body).toMatchObject({
+    email: expect.stringMatching(/^test_payer_\d{1,10}@testuser\.com$/),
+    first_name: "Maria",
+    last_name: "Silva",
+    metadata: { flowai_user_id: authState.userId },
+  });
+  expect(externalRequests[3].url).toContain(
+    "/v1/customers/replacement-test-customer-id/cards",
+  );
+  expect(prismaMock.mercadoPagoCustomer.update).toHaveBeenCalledWith({
+    where: { id: customer.id },
+    data: { externalCustomerId: "replacement-test-customer-id" },
+  });
+});
+
+it("does not recreate a missing customer when listing production cards", async () => {
+  featureState.sandboxMode = false;
+  prismaMock.mercadoPagoCustomer.findUnique.mockResolvedValue(customer);
+
+  const externalRequests: string[] = [];
+  const originalFetch = globalThis.fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.startsWith("https://api.mercadopago.com/")) {
+        return originalFetch(input, init);
+      }
+      externalRequests.push(url);
+      return Response.json(
+        { error: "not_found", message: "customer not found" },
+        { status: 404 },
+      );
+    }),
+  );
+
+  await withApi(async (url) => {
+    const response = await fetch(`${url}/api/v1/payments/mercadopago/cards`);
+    expect(response.status).toBe(502);
+  });
+
+  expect(externalRequests).toHaveLength(1);
+  expect(prismaMock.user.findUnique).not.toHaveBeenCalled();
+  expect(prismaMock.mercadoPagoCustomer.update).not.toHaveBeenCalled();
+});
+
 it("creates or reuses the passenger customer and stores only a Mercado Pago token", async () => {
   featureState.platformAccessToken = "save-card-platform-access-token";
   prismaMock.user.findUnique.mockResolvedValue({
