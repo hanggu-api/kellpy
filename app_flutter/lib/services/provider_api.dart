@@ -50,15 +50,5 @@ class ProviderApi {
     }
   }
 
-  Future<String> getOnlinePaymentGateway() async {
-    final result = await request('GET', '/payments/pagbank/checkout-config');
-    if (result is! Map ||
-        (result['gateway'] != 'MERCADOPAGO' &&
-            result['gateway'] != 'PAGBANK')) {
-      throw const FormatException('Gateway de pagamento inválido no servidor.');
-    }
-    return result['gateway'] as String;
-  }
-
   void dispose() => _client.close();
 }

@@ -5,8 +5,6 @@ import { getTokenRole, logout } from '../api';
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Visão geral', icon: '⌂' },
   { to: '/services', label: 'Viagens', icon: '↗' },
-  { to: '/pix-settlements', label: 'Repasses Pix', icon: '⇄', adminOnly: true },
-  { to: '/payment-settings', label: 'Pagamentos', icon: '▣', adminOnly: true },
   { to: '/users', label: 'Usuários', icon: '◉' },
   { to: '/providers', label: 'Prestadores', icon: '◌' },
   { to: '/approvals', label: 'Aprovações', icon: '✓' },

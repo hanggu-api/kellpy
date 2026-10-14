@@ -6,25 +6,17 @@ class PaymentMethodInfo extends StatelessWidget {
   final String method;
 
   String get _label => switch (method) {
-    'CARD' => 'Cartão de crédito com motorista',
+    'CARD' => 'Cartão',
     'CASH' => 'Dinheiro direto com motorista',
     'PIX' => 'Pix',
-    'MP_CHECKOUT' => 'Cartão online',
-    'PAGBANK_PIX' => 'Pix online pelo PagBank',
-    'PAGBANK_CARD' => 'Cartão online pelo PagBank',
     'DIRECT' => 'Pagamento direto',
     _ => method,
   };
 
   Widget _buildIcon() {
-    if (method == 'CARD') {
-      return const PaymentMachineIcon(color: Color(0xFF1565C0));
-    }
     final icon = switch (method) {
-      'MP_CHECKOUT' => Icons.credit_card_rounded,
-      'PAGBANK_CARD' => Icons.credit_card_rounded,
+      'CARD' => Icons.credit_card_rounded,
       'CASH' => Icons.payments_rounded,
-      'PAGBANK_PIX' => Icons.pix_rounded,
       'PIX' => Icons.pix_rounded,
       _ => Icons.account_balance_wallet_rounded,
     };

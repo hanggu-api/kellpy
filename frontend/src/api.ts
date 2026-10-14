@@ -175,25 +175,6 @@ export interface AdminDemoPayout {
   label: string;
 }
 
-export interface AdminPixSettlement {
-  id: string;
-  amount: number;
-  currency: string;
-  createdAt: string;
-  paidAt: string | null;
-  serviceRequest: {
-    id: string;
-    status: string;
-    originAddress: string;
-    destAddress: string | null;
-  } | null;
-  provider: {
-    id: string;
-    user: { name: string; email: string | null };
-  } | null;
-  client: { name: string; email: string | null };
-}
-
 export interface AdminService {
   id: string;
   title: string;
@@ -429,8 +410,8 @@ export interface ServiceRequestPage {
   destAddress: string | null;
   suggestedPrice: string | number | null;
   finalAmount?: string | number | null;
-  paymentMethod?: 'PIX' | 'CARD' | 'MP_CHECKOUT' | 'PAGBANK_PIX' | 'PAGBANK_CARD' | 'CASH' | 'DIRECT';
-  paymentGateway?: 'STRIPE' | 'MERCADOPAGO' | 'PAGBANK' | null;
+  paymentMethod?: string;
+  paymentGateway?: string | null;
   paymentStatus: string;
   assignedDriver: {
     name: string;

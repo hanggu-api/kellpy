@@ -14,13 +14,9 @@ import '../../providers/auth_provider.dart';
 import '../../services/maps_service.dart';
 import 'ride_rating.dart';
 import '../../constants/api_config.dart';
-import '../../widgets/pix_payment_dialog.dart';
 import '../../widgets/notifying_driver_card.dart';
 import '../../widgets/payment_method_info.dart';
 import '../../widgets/ride_payment_method_selector.dart';
-import '../../widgets/pagbank_pix_payment_dialog.dart';
-import '../../widgets/pagbank_card_payment_dialog.dart';
-import 'mercado_pago_card_entry.dart';
 import '../../utils/address_format.dart';
 import '../../utils/avatar_image.dart';
 import '../../utils/geo_distance.dart';
@@ -48,14 +44,11 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   /// Garante que o modal de avaliação apareça apenas uma vez por viagem.
   bool _ratingShown = false;
 
-  /// Trava o processamento de fim de viagem enquanto um checkout está em
-  /// andamento, evitando abrir dois checkouts/avaliações no polling.
+  /// Trava o processamento de fim de viagem para evitar avaliações duplicadas.
   bool _completionHandled = false;
   bool _driverCancellationShown = false;
   String? _driverCancellationReason;
   String? _changingPaymentMethod;
-  bool _pagBankPaymentBusy = false;
-  bool _mercadoPagoPaymentBusy = false;
   bool _rideNotFound = false;
   bool _wsDisposed = false;
 
@@ -142,27 +135,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     if (!mounted || _rideNotFound) return;
     try {
       final services = context.read<ServiceProvider>();
-      var request = await services.refreshService(widget.serviceId);
-      if (request != null &&
-          request.status == 'COMPLETED' &&
-          request.paymentStatus != 'PAID' &&
-          const {
-            'CARD',
-            'PIX',
-            'MP_CHECKOUT',
-          }.contains(request.paymentMethod)) {
-        await services.refreshMercadoPagoPaymentStatus(widget.serviceId);
-        request = await services.refreshService(widget.serviceId);
-      }
-      if (request?.status == 'COMPLETED' &&
-          request?.paymentStatus != 'PAID' &&
-          const {
-            'PAGBANK_PIX',
-            'PAGBANK_CARD',
-          }.contains(request?.paymentMethod)) {
-        await services.getPagBankRidePaymentStatus(widget.serviceId);
-        request = await services.refreshService(widget.serviceId);
-      }
+      final request = await services.refreshService(widget.serviceId);
       if (request != null) {
         if ([
           'PENDING',
@@ -175,8 +148,6 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
         }
         await _refreshDriverRoute(request);
       }
-      // Viagem concluída: garante primeiro o pagamento (PIX/cartão). O modal
-      // de avaliação só é exibido depois que `paymentStatus` virar PAID.
       if (request?.status == 'COMPLETED') {
         await _onRideCompleted(request);
       }
@@ -196,10 +167,6 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     _ws.dispose();
   }
 
-  Future<bool> _maybeStartOnlinePayment(ServiceRequest request) async {
-    return request.paymentStatus == 'PAID';
-  }
-
   Future<void> _changeRidePaymentMethod(
     String method, {
     required bool keepCurrentDriver,
@@ -213,13 +180,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
         method,
       );
       if (!mounted) return;
-      final label = switch (method) {
-        'CARD' => 'cartão na maquininha',
-        'PIX' => 'Pix',
-        'PAGBANK_PIX' => 'Pix pelo PagBank',
-        'PAGBANK_CARD' => 'cartão pelo PagBank',
-        _ => 'dinheiro',
-      };
+      const label = 'dinheiro';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -255,203 +216,6 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     });
   }
 
-  Future<bool> _startPixPayment(ServiceRequest request) async {
-    try {
-      final checkout = await context
-          .read<ServiceProvider>()
-          .createMercadoPagoPix(request.id);
-      if (!mounted) return false;
-      final code = checkout['qrCode'] as String?;
-      if (code == null || code.isEmpty) {
-        throw Exception('O Mercado Pago não retornou o código Pix');
-      }
-      await showDialog<void>(
-        context: context,
-        builder: (_) => PixPaymentDialog(
-          qrCodeBase64: checkout['qrCodeBase64'] as String?,
-          qrCodeImageUrl: checkout['ticketUrl'] as String?,
-          qrCodeText: code,
-          amount:
-              (checkout['amount'] as num?)?.toDouble() ?? request.finalAmount,
-        ),
-      );
-      return true;
-    } catch (error) {
-      if (!mounted) return false;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-        ),
-      );
-      return false;
-    }
-  }
-
-  Future<void> _startMercadoPagoCardPayment(ServiceRequest request) async {
-    if (_mercadoPagoPaymentBusy) return;
-    setState(() => _mercadoPagoPaymentBusy = true);
-    try {
-      final service = context.read<ServiceProvider>();
-      final config = await service.getMercadoPagoRideCardConfig(request.id);
-      if (!mounted) return;
-      final tokenizedCard = await showDialog<Map<String, dynamic>>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => MercadoPagoCardEntryDialog(
-          publicKey: config['publicKey'] as String,
-          forPayment: true,
-        ),
-      );
-      if (tokenizedCard == null || !mounted) return;
-      final result = await service.payRideWithMercadoPagoCard(
-        serviceId: request.id,
-        tokenizedCard: tokenizedCard,
-      );
-      final paymentStatus = result['paymentStatus'] as String? ?? 'PENDING';
-      await service.refreshMercadoPagoPaymentStatus(request.id);
-      await service.refreshService(request.id);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            paymentStatus == 'PAID'
-                ? 'Pagamento confirmado pelo Mercado Pago.'
-                : paymentStatus == 'FAILED'
-                ? 'O Mercado Pago recusou o pagamento. Confira os dados ou tente outro cartão.'
-                : 'Pagamento em análise pelo Mercado Pago.',
-          ),
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _mercadoPagoPaymentBusy = false);
-    }
-  }
-
-  Future<void> _startPagBankPixPayment(ServiceRequest request) async {
-    if (_pagBankPaymentBusy || request.status != 'COMPLETED') return;
-    setState(() => _pagBankPaymentBusy = true);
-    try {
-      final service = context.read<ServiceProvider>();
-      final checkout = await service.payRideWithPagBank(
-        serviceId: request.id,
-        method: 'PIX',
-      );
-      if (!mounted) return;
-      if (checkout['paymentStatus'] == 'FAILED') {
-        throw StateError(
-          'O PagBank não criou a cobrança Pix. Tente novamente.',
-        );
-      }
-      final qrCode = checkout['qrCode'] as String?;
-      if (qrCode == null || qrCode.isEmpty) {
-        throw StateError('O PagBank não retornou o código Pix.');
-      }
-      final expiresAt = DateTime.tryParse('${checkout['expiresAt'] ?? ''}');
-      await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => PagBankPixPaymentDialog(
-          qrCode: qrCode,
-          qrCodeImageUrl: checkout['qrCodeImageUrl'] as String?,
-          amount: request.finalAmount,
-          expiresAt: expiresAt,
-          checkStatus: () async {
-            final status = await service.getPagBankRidePaymentStatus(
-              request.id,
-            );
-            return '${status['paymentStatus'] ?? 'PENDING'}';
-          },
-        ),
-      );
-      if (!mounted) return;
-      final updated = await service.refreshService(request.id);
-      if (updated?.paymentStatus == 'PAID') {
-        await _onRideCompleted(updated);
-      }
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _pagBankPaymentBusy = false);
-    }
-  }
-
-  Future<void> _startPagBankCardPayment(ServiceRequest request) async {
-    if (_pagBankPaymentBusy || request.status != 'COMPLETED') return;
-    final router = GoRouter.of(context);
-    setState(() => _pagBankPaymentBusy = true);
-    try {
-      final service = context.read<ServiceProvider>();
-      final cards = await service.getPagBankSavedCards();
-      if (!mounted) return;
-      if (cards.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Adicione um cartão PagBank à sua carteira primeiro.',
-            ),
-          ),
-        );
-        await router.push('/client/wallet');
-        return;
-      }
-
-      final paymentDetails = await showDialog<Map<String, String>>(
-        context: context,
-        builder: (_) => PagBankCardPaymentDialog(cards: cards),
-      );
-      if (paymentDetails == null || !mounted) return;
-      final payment = await service.payRideWithPagBank(
-        serviceId: request.id,
-        method: 'CARD',
-        savedCardId: paymentDetails['savedCardId'],
-        securityCode: paymentDetails['securityCode'],
-      );
-      if (!mounted) return;
-      if (payment['paymentStatus'] == 'FAILED') {
-        throw StateError('O PagBank não aprovou o pagamento. Tente novamente.');
-      }
-      final status = await service.getPagBankRidePaymentStatus(request.id);
-      final updated = await service.refreshService(request.id);
-      if (!mounted) return;
-      if (status['paymentStatus'] == 'PAID' ||
-          updated?.paymentStatus == 'PAID') {
-        await _onRideCompleted(updated);
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Aguardando confirmação do cartão.')),
-        );
-      }
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _pagBankPaymentBusy = false);
-    }
-  }
-
-  /// Orquestra o fim da viagem: pagamento primeiro, avaliação depois.
-  ///
-  /// - Se o pagamento já está `PAID`, abre a avaliação imediatamente.
-  /// - Se ainda não está, dispara o checkout (PIX/cartão) e espera a
-  ///   confirmação; só então abre a avaliação.
-  /// - Se o passageiro não concluir o pagamento, a avaliação fica bloqueada
-  ///   (o backend também recusa com 409).
   Future<void> _onRideCompleted([ServiceRequest? known]) async {
     if (!mounted || _completionHandled) return;
     _completionHandled = true;
@@ -464,18 +228,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
       }
       if (!mounted || request == null) return;
 
-      if (request.paymentStatus != 'PAID') {
-        final left = await _maybeStartOnlinePayment(request);
-        if (!mounted) return;
-        // Sem pagamento confirmado não há avaliação.
-        if (!left) return;
-        final updated = await context.read<ServiceProvider>().refreshService(
-          widget.serviceId,
-        );
-        if (!mounted) return;
-        request = updated ?? request;
-        if (request.paymentStatus != 'PAID') return;
-      }
+      if (request.paymentStatus != 'PAID') return;
 
       if (_ratingShown) return;
       _ratingShown = true;
@@ -911,13 +664,11 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     _startPinCard(request.startPin!),
                   ],
                   if (request.paymentStatus != 'PAID' &&
-                      request.status != 'CANCELLED') ...[
+                      request.status != 'CANCELLED' &&
+                      request.paymentMethod != 'CASH') ...[
                     const SizedBox(height: 12),
                     RidePaymentMethodSelector(
                       selectedMethod: request.paymentMethod,
-                      includePagBankMethods: request.paymentMethod.startsWith(
-                        'PAGBANK_',
-                      ),
                       busy: _changingPaymentMethod != null,
                       onChanged: (method) => _changeRidePaymentMethod(
                         method,
@@ -1019,144 +770,6 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                           color: Color(0xFF7A4B00),
                           fontWeight: FontWeight.w600,
                         ),
-                      ),
-                    ),
-                  ],
-                  if (request.status == 'COMPLETED' &&
-                      request.paymentStatus != 'PAID' &&
-                      request.paymentMethod == 'PIX') ...[
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: () => _startPixPayment(request),
-                      icon: const Icon(Icons.pix_rounded),
-                      label: const Text('Gerar QR Code Pix para pagar'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: BrandColors.success,
-                        foregroundColor: BrandColors.ink,
-                        minimumSize: const Size.fromHeight(52),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Gere o Pix para pagar o valor final da corrida.',
-                      style: TextStyle(color: BrandColors.muted),
-                    ),
-                  ],
-                  if (request.status == 'COMPLETED' &&
-                      request.paymentStatus != 'PAID' &&
-                      request.paymentMethod == 'MP_CHECKOUT') ...[
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: _mercadoPagoPaymentBusy
-                          ? null
-                          : () => _startMercadoPagoCardPayment(request),
-                      icon: _mercadoPagoPaymentBusy
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.credit_card_rounded),
-                      label: Text(
-                        _mercadoPagoPaymentBusy
-                            ? 'Processando cartão…'
-                            : request.paymentStatus == 'FAILED'
-                            ? 'Tentar pagar com cartão novamente'
-                            : 'Pagar R\$ ${request.finalAmount.toStringAsFixed(2)} com cartão',
-                      ),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(52),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Pague dentro do app, sem redirecionamento. Os dados do cartão são tokenizados pelo Mercado Pago e não ficam salvos nesta cobrança.',
-                      style: TextStyle(color: BrandColors.muted),
-                    ),
-                  ],
-                  if (request.status == 'COMPLETED' &&
-                      request.paymentStatus != 'PAID' &&
-                      request.paymentMethod == 'PAGBANK_PIX') ...[
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: _pagBankPaymentBusy
-                          ? null
-                          : () => _startPagBankPixPayment(request),
-                      icon: _pagBankPaymentBusy
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.pix_rounded),
-                      label: Text(
-                        request.paymentStatus == 'FAILED'
-                            ? 'Tentar pagar novamente com Pix'
-                            : 'Pagar R\$ ${request.finalAmount.toStringAsFixed(2)} com Pix',
-                      ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: BrandColors.success,
-                        foregroundColor: BrandColors.ink,
-                        minimumSize: const Size.fromHeight(52),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'O Pix será dividido entre a plataforma e o motorista. A cobrança só é iniciada após a conclusão.',
-                      style: TextStyle(color: BrandColors.muted),
-                    ),
-                  ],
-                  if (request.status == 'COMPLETED' &&
-                      request.paymentStatus != 'PAID' &&
-                      request.paymentMethod == 'PAGBANK_CARD') ...[
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: _pagBankPaymentBusy
-                          ? null
-                          : () => _startPagBankCardPayment(request),
-                      icon: _pagBankPaymentBusy
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.credit_card_rounded),
-                      label: Text(
-                        request.paymentStatus == 'FAILED'
-                            ? 'Tentar pagar novamente com cartão'
-                            : 'Pagar R\$ ${request.finalAmount.toStringAsFixed(2)} com cartão',
-                      ),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(52),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'O cartão salvo será cobrado pelo PagBank após a conclusão da corrida.',
-                      style: TextStyle(color: BrandColors.muted),
-                    ),
-                  ],
-                  if (const {'ARRIVED', 'COMPLETED'}.contains(request.status) &&
-                      request.paymentStatus != 'PAID' &&
-                      request.paymentMethod == 'CARD') ...[
-                    const SizedBox(height: 16),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const PaymentMachineIcon(
-                        color: BrandColors.primary,
-                        size: 32,
-                      ),
-                      title: const Text(
-                        'Pague na Máquina do Motorista',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      subtitle: Text(
-                        request.status == 'COMPLETED'
-                            ? 'Peça ao motorista para concluir a cobrança na máquina.'
-                            : 'Pague na maquininha do motorista. A viagem começa depois da aprovação.',
                       ),
                     ),
                   ],

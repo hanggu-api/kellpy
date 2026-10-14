@@ -45,7 +45,7 @@ export default function ClientHome() {
         destAddress: destination.address,
         destLat: destination.lat,
         destLng: destination.lng,
-        paymentMethod: 'CARD',
+        paymentMethod: 'CASH',
       };
       const fingerprint = JSON.stringify(payload);
       if (rideRequestAttempt.current?.fingerprint !== fingerprint) {
@@ -124,8 +124,8 @@ export default function ClientHome() {
             </div>
           </div>
           <div className="payment-notice">
-            <strong>Cartão na maquininha do motorista</strong>
-            <p>O cartão é cobrado presencialmente pelo motorista. Cartão salvo e cobrança automática após a corrida ainda não estão disponíveis aqui.</p>
+            <strong>Pagamento em dinheiro</strong>
+            <p>O pagamento é feito diretamente ao motorista após a corrida.</p>
           </div>
           {error && <div className="error-msg">{error}</div>}
           <button className="btn btn-primary btn-full" disabled={creating || origin.lat == null || destination.lat == null} onClick={handleCreateRequest}>

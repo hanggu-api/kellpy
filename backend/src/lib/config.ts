@@ -8,9 +8,6 @@ const jwtSecret = process.env.JWT_SECRET?.trim();
 const stripeSecretKey = process.env.STRIPE_SECRET_KEY?.trim();
 const stripePublishableKey = process.env.STRIPE_PUBLISHABLE_KEY?.trim();
 const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
-const pagbankApplicationFeeCents = Number(
-  process.env.PAGBANK_APPLICATION_FEE_CENTS ?? 50,
-);
 const stripeConnectDemoMode =
   process.env.STRIPE_CONNECT_DEMO_MODE?.trim().toLowerCase() === "true";
 const stripePixEnabled =
@@ -79,43 +76,7 @@ export const config = {
   stripeSecretKey,
   stripePublishableKey,
   stripeWebhookSecret,
-  pagbankPlatformAccessToken:
-    process.env.PAGBANK_PLATFORM_ACCESS_TOKEN?.trim(),
-  pagbankPublicKey: process.env.PAGBANK_PUBLIC_KEY?.trim(),
-  pagbankConnectClientId: process.env.PAGBANK_CONNECT_CLIENT_ID?.trim(),
-  pagbankConnectClientSecret:
-    process.env.PAGBANK_CONNECT_CLIENT_SECRET?.trim(),
-  pagbankConnectRedirectUri:
-    process.env.PAGBANK_CONNECT_REDIRECT_URI?.trim(),
-  pagbankEncryptionKey: process.env.PAGBANK_ENCRYPTION_KEY?.trim(),
-  pagbankWebhookUrl: process.env.PAGBANK_WEBHOOK_URL?.trim(),
-  pagbankWebhookSecret: process.env.PAGBANK_WEBHOOK_SECRET?.trim(),
-  pagbankSandboxMode:
-    process.env.PAGBANK_SANDBOX_MODE?.trim().toLowerCase() !== "false",
-  pagbankPaymentsEnabled:
-    process.env.PAGBANK_PAYMENTS_ENABLED?.trim().toLowerCase() === "true",
-  pagbankApplicationFeeCents:
-    Number.isSafeInteger(pagbankApplicationFeeCents) &&
-    pagbankApplicationFeeCents >= 0
-      ? pagbankApplicationFeeCents
-      : 50,
   stripeConnectDemoMode,
-  mercadoPagoClientId: process.env.MERCADOPAGO_CLIENT_ID?.trim(),
-  mercadoPagoClientSecret: process.env.MERCADOPAGO_CLIENT_SECRET?.trim(),
-  mercadoPagoRedirectUri: process.env.MERCADOPAGO_REDIRECT_URI?.trim(),
-  mercadoPagoEncryptionKey: process.env.MERCADOPAGO_ENCRYPTION_KEY?.trim(),
-  mercadoPagoSandboxMode:
-    process.env.MERCADOPAGO_SANDBOX_MODE?.trim().toLowerCase() === "true",
-  mercadoPagoPlatformAccessToken:
-    process.env.MERCADOPAGO_PLATFORM_ACCESS_TOKEN?.trim(),
-  mercadoPagoPlatformPublicKey:
-    process.env.MERCADOPAGO_PLATFORM_PUBLIC_KEY?.trim(),
-  mercadoPagoSavedCardsEnabled:
-    process.env.MERCADOPAGO_SAVED_CARDS_ENABLED?.trim().toLowerCase() ===
-    "true",
-  mercadoPagoWebhookSecret:
-    process.env.MERCADOPAGO_WEBHOOK_SECRET?.trim(),
-  mercadoPagoWebhookUrl: process.env.MERCADOPAGO_WEBHOOK_URL?.trim(),
   rideFarePocCents: configuredRideFarePocCents,
   stripePixEnabled,
   stripePayoutsEnabled:

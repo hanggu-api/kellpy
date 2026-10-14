@@ -75,6 +75,39 @@ else
   ssh -o ConnectTimeout=15 "${USER_SSH}@${HOST}" "
     set -euo pipefail
     cd ${DIR}
+    rm -f \
+      backend/src/lib/mercadoPago.test.ts \
+      backend/src/lib/mercadoPago.ts \
+      backend/src/lib/mercadoPagoCredentials.ts \
+      backend/src/lib/mercadoPagoEncryption.ts \
+      backend/src/lib/mercadoPagoOrders.test.ts \
+      backend/src/lib/mercadoPagoOrders.ts \
+      backend/src/lib/mercadoPagoSignature.ts \
+      backend/src/lib/mercadoPagoWebhookSignature.test.ts \
+      backend/src/lib/mercadoPagoWebhookSignature.ts \
+      backend/src/lib/pagbank.test.ts \
+      backend/src/lib/pagbank.ts \
+      backend/src/lib/pagbankAccount.test.ts \
+      backend/src/lib/pagbankAccount.ts \
+      backend/src/lib/pagbankConnectSms.test.ts \
+      backend/src/lib/pagbankConnectSms.ts \
+      backend/src/lib/pagbankEncryption.ts \
+      backend/src/lib/paymentGateway.test.ts \
+      backend/src/lib/paymentGateway.ts \
+      backend/src/routes/mercadoPago.cards.test.ts \
+      backend/src/routes/mercadoPago.checkout.test.ts \
+      backend/src/routes/mercadoPago.oauth.test.ts \
+      backend/src/routes/mercadoPago.pix-prepayment.test.ts \
+      backend/src/routes/mercadoPago.ts \
+      backend/src/routes/mercadoPagoMarketplace.test.ts \
+      backend/src/routes/mercadoPagoMarketplace.ts \
+      backend/src/routes/pagbank.ts \
+      backend/src/scripts/create-pagbank-sandbox-account.ts \
+      backend/src/worker.test.ts \
+      backend/src/worker.ts
+    if [[ -f deploy/vps/.env ]]; then
+      sed -i -E '/^[[:space:]]*([A-Z0-9_]*MERCADO[A-Z0-9_]*|[A-Z0-9_]*PAGBANK[A-Z0-9_]*|[A-Z0-9_]*PAGSEGURO[A-Z0-9_]*)[[:space:]]*=/Id' deploy/vps/.env
+    fi
     ${COMPOSE} build
     mkdir -p backups
     chmod 700 backups

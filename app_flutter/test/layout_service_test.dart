@@ -1,68 +1,11 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:flowai/models/home_layout.dart';
 import 'package:flowai/services/layout_service.dart';
 
 void main() {
-  test('keeps enabled Pix visible first when a saved layout omits it', () {
-    const methods = [
-      RideOption(
-        key: 'CARD',
-        label: 'Cartão na Point',
-        icon: 'credit_card',
-        color: Color(0xFF1565C0),
-      ),
-      RideOption(
-        key: 'CASH',
-        label: 'Dinheiro',
-        icon: 'payments',
-        color: Color(0xFF2E7D32),
-      ),
-      RideOption(
-        key: 'MP_CHECKOUT',
-        label: 'Cartão online',
-        icon: 'credit_card',
-        color: Color(0xFF1565C0),
-      ),
-    ];
-
-    final available = RideOption.prioritizePixPaymentOption(
-      methods,
-      enabled: true,
-    );
-
-    expect(available.map((method) => method.key), [
-      'PIX',
-      'CARD',
-      'CASH',
-      'MP_CHECKOUT',
-    ]);
-    expect(available.first.label, 'Pix');
-    expect(available.first.icon, 'pix');
-  });
-
-  test('does not expose Pix when the backend has it disabled', () {
-    const methods = [
-      RideOption(
-        key: 'CASH',
-        label: 'Dinheiro',
-        icon: 'payments',
-        color: Color(0xFF2E7D32),
-      ),
-    ];
-
-    final available = RideOption.prioritizePixPaymentOption(
-      methods,
-      enabled: false,
-    );
-
-    expect(available.map((method) => method.key), ['CASH']);
-  });
-
   test(
     'encodes screen keys, sends auth and caches successful layouts',
     () async {

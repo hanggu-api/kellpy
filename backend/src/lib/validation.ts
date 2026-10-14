@@ -64,25 +64,7 @@ export const serviceRequestSchema = z.object({
   destAddress: z.string().min(3).max(300),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum([
-    'PIX',
-    'CARD',
-    'MP_CHECKOUT',
-    'PAGBANK_PIX',
-    'PAGBANK_CARD',
-    'CASH',
-  ]),
-  pixPrepaymentId: z.string().uuid().optional(),
-});
-
-export const ridePixPrepaymentSchema = z.object({
-  category: z.enum(['carro', 'moto']),
-  originAddress: z.string().min(3).max(300),
-  originLat: z.number().min(-90).max(90),
-  originLng: z.number().min(-180).max(180),
-  destAddress: z.string().min(3).max(300),
-  destLat: z.number().min(-90).max(90),
-  destLng: z.number().min(-180).max(180),
+  paymentMethod: z.enum(['CASH', 'CARD']),
 });
 
 export const rideQuoteSchema = z.object({
@@ -91,14 +73,7 @@ export const rideQuoteSchema = z.object({
   originLng: z.number().min(-180).max(180),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum([
-    'PIX',
-    'CARD',
-    'MP_CHECKOUT',
-    'PAGBANK_PIX',
-    'PAGBANK_CARD',
-    'CASH',
-  ]),
+  paymentMethod: z.enum(['CASH', 'CARD']),
 });
 
 export const offerSchema = z.object({
@@ -132,14 +107,7 @@ export const paymentSchema = z.object({
 });
 
 export const paymentMethodChangeSchema = z.object({
-  method: z.enum([
-    'CARD',
-    'PIX',
-    'MP_CHECKOUT',
-    'PAGBANK_CARD',
-    'PAGBANK_PIX',
-    'CASH',
-  ]),
+  method: z.enum(['CASH']),
 });
 
 export const checkoutSchema = z.object({}).strict();

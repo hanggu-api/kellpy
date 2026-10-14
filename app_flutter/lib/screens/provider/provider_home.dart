@@ -66,9 +66,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       _busy = false,
       _locating = false;
   String? _error, _locationError;
-  String? _paymentGateway;
-  String? _paymentGatewayError;
-  bool _paymentGatewayLoading = true;
   String? _screenTitle;
   Map<String, dynamic>? _profile;
   Map<String, dynamic> _earnings = {};
@@ -85,7 +82,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   static const double _cameraFollowDistanceThresholdM = 8.0;
   bool _simulatingGps = false;
   bool _externalNavigationPending = false;
-  bool _pollingRidePayment = false;
   bool _showTripDetails = false;
   List<LatLng> _offerRouteToPassenger = [];
   List<LatLng> _offerRouteTrip = [];
@@ -440,7 +436,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       if (!mounted) return;
       _refresh();
       _loadLayout();
-      _loadPaymentGateway();
       if (widget.api == null) {
         _ws = WsService(tokenProvider: () => auth.token, dispatchChannel: true)
           ..connect();
@@ -500,34 +495,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
   void _onInteractionGuardChanged() {
     if (mounted) setState(() {});
-  }
-
-  Future<void> _loadPaymentGateway() async {
-    if (mounted) {
-      setState(() {
-        _paymentGatewayLoading = true;
-        _paymentGatewayError = null;
-      });
-    }
-    try {
-      final gateway = await _api.getOnlinePaymentGateway();
-      if (mounted) {
-        setState(() {
-          _paymentGateway = gateway;
-          _paymentGatewayLoading = false;
-        });
-      }
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _paymentGatewayError = error.toString().replaceFirst(
-            'Exception: ',
-            '',
-          );
-          _paymentGatewayLoading = false;
-        });
-      }
-    }
   }
 
   Future<void> _resumeAfterExternalNavigation() async {
@@ -619,7 +586,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       await _updateRoute();
       await _updateOfferRoutes();
       _showPendingProviderRating();
-      unawaited(_pollProviderPayment());
     } catch (e) {
       if (mounted) setState(() => _error = _message(e));
     } finally {
@@ -962,39 +928,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     return 0;
   }
 
-  Future<void> _pollProviderPayment() async {
-    if (_pollingRidePayment || !mounted) return;
-    final trip = _activeTrip;
-    if (trip == null ||
-        trip['status'] != 'COMPLETED' ||
-        trip['paymentStatus'] == 'PAID' ||
-        !const {'CARD', 'PIX', 'MP_CHECKOUT'}.contains(trip['paymentMethod'])) {
-      return;
-    }
-    _pollingRidePayment = true;
-    try {
-      final payment = await _api.request(
-        'GET',
-        '/payments/mercadopago/rides/${trip['id']}/status',
-      );
-      if (payment is Map && payment['paymentStatus'] == 'PAID' && mounted) {
-        setState(() {
-          for (final offer in _offers) {
-            final service = offer['service'];
-            if (service is Map && service['id'] == trip['id']) {
-              service['paymentStatus'] = 'PAID';
-            }
-          }
-        });
-        await _refresh();
-      }
-    } catch (error) {
-      if (mounted) setState(() => _locationError = _message(error));
-    } finally {
-      _pollingRidePayment = false;
-    }
-  }
-
   Future<void> _collectCompletedPayment(
     Map<String, dynamic> trip,
     String method,
@@ -1007,29 +940,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     if (cashTendered != null) payment['cashTendered'] = cashTendered;
     await _action(() async {
       await _api.request('POST', '/services/${trip['id']}/payment', payment);
-    });
-  }
-
-  Future<void> _createCompletedPointOrder(Map<String, dynamic> trip) async {
-    await _action(() async {
-      final order = await _api.request(
-        'POST',
-        '/payments/mercadopago/rides/${trip['id']}/point-order',
-        null,
-        {
-          'Idempotency-Key':
-              'ride-payment:${trip['id']}:${trip['updatedAt'] ?? 'legacy'}',
-        },
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Pagamento de ${_money((order['amount'] as num).toDouble())} enviado à Point Smart 2.',
-          ),
-        ),
-      );
-      await _pollProviderPayment();
     });
   }
 
@@ -3388,7 +3298,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Aguardando confirmação do pagamento online pelo passageiro.',
+                        'Pagamento pendente. Peça ajuda ao suporte para regularizar esta corrida.',
                         style: TextStyle(color: BrandColors.ink, fontSize: 13),
                       ),
                     ),
@@ -3399,19 +3309,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 paymentPending &&
                 !driverCollectsPayment)
               const SizedBox(height: 14),
-            if (status == 'COMPLETED' &&
-                paymentPending &&
-                paymentMethod == 'CARD')
-              FilledButton.icon(
-                onPressed: _busy
-                    ? null
-                    : () => unawaited(_createCompletedPointOrder(trip)),
-                icon: const Icon(Icons.credit_card_rounded),
-                label: const Text('Cobrar na maquininha'),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                ),
-              ),
 
             if (pending)
               _criticalSwipe(
@@ -3795,33 +3692,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       ),
     ),
     const SizedBox(height: 16),
-    if (_paymentGatewayLoading)
-      const Center(child: CircularProgressIndicator())
-    else if (_paymentGatewayError != null || _paymentGateway == null)
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(_paymentGatewayError ?? 'Gateway de pagamento indisponível.'),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: _loadPaymentGateway,
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('Tentar novamente'),
-          ),
-        ],
-      )
-    else
-      OutlinedButton.icon(
-        onPressed: () => context.push(
-          _paymentGateway == 'PAGBANK'
-              ? '/provider/pagbank-connect'
-              : '/provider/connect-onboarding',
-        ),
-        icon: const Icon(Icons.account_balance_wallet_outlined),
-        label: Text(
-          'Configurar recebimentos ${_paymentGateway == 'PAGBANK' ? 'PagBank' : 'Mercado Pago'}',
-        ),
-      ),
+    OutlinedButton.icon(
+      onPressed: () => context.push('/provider/connect-onboarding'),
+      icon: const Icon(Icons.account_balance_wallet_outlined),
+      label: const Text('Configurar recebimentos Stripe'),
+    ),
     const SizedBox(height: 8),
     OutlinedButton(
       onPressed: () => context.go('/provider/activity'),

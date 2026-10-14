@@ -67,6 +67,15 @@ if [[ -f "${backend_dir}/.env" ]]; then
   fi
 fi
 
+# Refaz o adb reverse exatamente na porta que o app vai usar (backend/.env),
+# nao em 3001 fixo - assim o APK alcanca o backend local em qualquer porta.
+if [[ "$device_type" != "1" && -n "$device_id" ]]; then
+  if ! adb -s "$device_id" reverse "tcp:${api_port}" "tcp:${api_port}" >/dev/null 2>&1; then
+    echo "AVISO: nao foi possivel fazer 'adb reverse tcp:${api_port}'. "\
+"Verifique a conexao USB." >&2
+  fi
+fi
+
 api_url="${API_BASE_URL:-http://${host_ip}:${api_port}/api/v1}"
 ws_url="${WS_BASE_URL:-ws://${host_ip}:${api_port}/ws}"
 

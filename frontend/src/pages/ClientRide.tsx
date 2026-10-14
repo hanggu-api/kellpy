@@ -367,14 +367,6 @@ export default function ClientRide() {
                 />
               )}
 
-              {ride.status === 'COMPLETED' &&
-                ride.paymentGateway === 'MERCADOPAGO' &&
-                ride.paymentStatus !== 'PAID' &&
-                ['CARD', 'MP_CHECKOUT', 'PIX'].includes(ride.paymentMethod ?? '') && (
-                  <div className="payment-notice">
-                    <p>Este pagamento deve ser concluído pelo fluxo Mercado Pago da corrida; o checkout Stripe não será usado.</p>
-                  </div>
-                )}
               {paying && <div className="text-xs text-dim">Processando pagamento...</div>}
             </div>
           )}

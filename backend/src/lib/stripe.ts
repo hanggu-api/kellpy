@@ -134,7 +134,33 @@ export async function createRideAuthorizationIntent(input: {
   }, { idempotencyKey: input.idempotencyKey });
 }
 
-  export async function createRideFareBalanceIntent(input: {
+export async function createRideOnSessionAuthorizationIntent(input: {
+  serviceId: string;
+  clientId: string;
+  customerId: string;
+  amount: unknown;
+  idempotencyKey: string;
+}): Promise<Stripe.PaymentIntent> {
+  const amount = toStripeCents(input.amount);
+  if (amount < 50) throw new Error('O valor da pré-autorização deve ser de pelo menos R$ 0,50');
+
+  return getStripe().paymentIntents.create({
+    amount,
+    currency: 'brl',
+    capture_method: 'manual',
+    customer: input.customerId,
+    allowed_payment_method_types: ['card'],
+    transfer_group: `ride_${input.serviceId}`,
+    metadata: {
+      service_id: input.serviceId,
+      client_id: input.clientId,
+      purpose: 'ride_authorization',
+    },
+    description: `Pré-autorização da corrida ${input.serviceId}`,
+  }, { idempotencyKey: input.idempotencyKey });
+}
+
+export async function createRideFareBalanceIntent(input: {
   serviceId: string;
   clientId: string;
   amountCents: number;
@@ -163,7 +189,7 @@ export async function createRideAuthorizationIntent(input: {
   }, { idempotencyKey: input.idempotencyKey });
 }
 
-  export async function createManagedRiskCardIntent(input: {
+export async function createManagedRiskCardIntent(input: {
     serviceId: string;
     clientId: string;
     stripeAccountId: string;

@@ -15,4 +15,3 @@ frontend
 logs
 *.log
 deploy/vps/.env
-/backend/src/routes/mercadoPagoMarketplace.ts

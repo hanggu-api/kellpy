@@ -16,16 +16,14 @@ void main() {
     expect(find.text('Dinheiro direto com motorista'), findsOneWidget);
   });
 
-  testWidgets('shows card payment as processed with the driver', (
-    tester,
-  ) async {
+  testWidgets('shows the card label for a legacy card payment', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(body: PaymentMethodInfo(method: 'CARD')),
       ),
     );
 
-    expect(find.text('Cartão de crédito com motorista'), findsOneWidget);
-    expect(find.byKey(const ValueKey('payment-machine-icon')), findsOneWidget);
+    expect(find.text('Cartão'), findsOneWidget);
+    expect(find.byKey(const ValueKey('payment-machine-icon')), findsNothing);
   });
 }

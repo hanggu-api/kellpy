@@ -225,11 +225,6 @@ model Provider {
   stripeConnectProfileEncrypted String?                    @db.Text
   stripeConnectTermsAcceptedAt  DateTime?
   demoFaceVerifiedAt            DateTime?
-  mercadoPagoConnection         MercadoPagoConnection?
-  mercadoPagoOAuthStates        MercadoPagoOAuthState[]
-  pagbankConnection             PagBankConnection?
-  pagbankOAuthStates            PagBankOAuthState[]
-  pixPrepayments                MercadoPagoPixPrepayment[]
   user                          User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
   locations                     ProviderLocation?
   services                      ProviderService[]
@@ -396,7 +391,6 @@ model ServiceRequest {
   startPin                        String?
   pinVerifiedAt                   DateTime?
   paymentTransactions             PaymentTransaction[]
-  pixPrepayment                   MercadoPagoPixPrepayment?
   idempotencyKey                  String?
   cancelledBy                     String?
   cancellationReason              String?
@@ -522,136 +516,6 @@ model PaymentTransaction {
   @@index([serviceRequestId, status])
 }
 
-model MercadoPagoPixPrepayment {
-  id                  String          @id @default(uuid())
-  clientId            String
-  serviceRequestId    String?         @unique
-  providerId          String?
-  requestHash         String
-  amount              Decimal         @db.Decimal(10, 2)
-  currency            String          @default("brl")
-  idempotencyKey      String          @unique
-  externalPaymentId   String?         @unique
-  status              String          @default("PENDING")
-  qrCode              String?         @db.Text
-  qrCodeBase64        String?         @db.Text
-  ticketUrl           String?
-  providerPayload     Json?
-  expiresAt           DateTime
-  nextAttemptAt       DateTime?
-  paidAt              DateTime?
-  refundedAt          DateTime?
-  refundExternalId    String?
-  settlementReference String?
-  settledAt           DateTime?
-  settlementActorId   String?
-  attempts            Int             @default(0)
-  lastError           String?         @db.Text
-  createdAt           DateTime        @default(now())
-  updatedAt           DateTime        @updatedAt
-  client              User            @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  serviceRequest      ServiceRequest? @relation(fields: [serviceRequestId], references: [id], onDelete: SetNull)
-  provider            Provider?       @relation(fields: [providerId], references: [id], onDelete: SetNull)
-
-  @@index([status, expiresAt])
-  @@index([providerId, status, createdAt])
-  @@index([clientId, createdAt])
-}
-
-model MercadoPagoCustomer {
-  id                        String    @id @default(uuid())
-  userId                    String    @unique
-  externalCustomerId        String    @unique
-  cardStorageConsentAt      DateTime?
-  cardStorageConsentVersion String?
-  createdAt                 DateTime  @default(now())
-  user                      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-}
-
-model MercadoPagoConnection {
-  id                    String   @id @default(uuid())
-  providerId            String   @unique
-  mercadoPagoUserId     String
-  accessTokenEncrypted  String   @db.Text
-  refreshTokenEncrypted String   @db.Text
-  publicKey             String?
-  expiresAt             DateTime
-  terminalId            String?
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
-  provider              Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
-
-  @@index([expiresAt])
-}
-
-model MercadoPagoOAuthState {
-  id                    String    @id @default(uuid())
-  providerId            String
-  stateHash             String?   @unique
-  codeVerifierEncrypted String    @db.Text
-  expiresAt             DateTime
-  consumedAt            DateTime?
-  createdAt             DateTime  @default(now())
-  provider              Provider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
-
-  @@index([providerId, expiresAt])
-}
-
-model PagBankConnection {
-  id                    String   @id @default(uuid())
-  providerId            String   @unique
-  accountId             String
-  accessTokenEncrypted  String   @db.Text
-  refreshTokenEncrypted String   @db.Text
-  expiresAt             DateTime
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
-  provider              Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
-
-  @@index([expiresAt])
-}
-
-model PagBankPlatformApplication {
-  id                    String   @id @default("platform")
-  clientId              String   @unique
-  clientSecretEncrypted String   @db.Text
-  accountId             String
-  redirectUri           String
-  publicKey             String?  @db.Text
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
-}
-
-model PagBankOAuthState {
-  id         String    @id @default(uuid())
-  providerId String
-  stateHash  String    @unique
-  expiresAt  DateTime
-  consumedAt DateTime?
-  createdAt  DateTime  @default(now())
-  provider   Provider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
-
-  @@index([providerId, expiresAt])
-}
-
-model PagBankSavedCard {
-  id                   String   @id @default(uuid())
-  userId               String
-  tokenEncrypted       String   @db.Text
-  holderName           String?
-  holderTaxIdEncrypted String?  @db.Text
-  brand                String
-  last4                String
-  expMonth             Int?
-  expYear              Int?
-  isDefault            Boolean  @default(false)
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
-  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId, isDefault, createdAt])
-}
-
 model DriverPayout {
   id                    String             @id @default(uuid())
   paymentTransactionId  String             @unique
@@ -716,10 +580,7 @@ model User {
   stripeDefaultPaymentMethodId   String?
   stripeOffSessionConsentAt      DateTime?
   stripeOffSessionConsentVersion String?
-  pagbankCards                   PagBankSavedCard[]
-  mercadoPagoCustomer            MercadoPagoCustomer?
   provider                       Provider?
-  pixPrepayments                 MercadoPagoPixPrepayment[]
   rideLocations                  RideLocation[]
   reviewsGiven                   Review[]                   @relation("Reviewer")
   reviewsReceived                Review[]                   @relation("ReviewTarget")

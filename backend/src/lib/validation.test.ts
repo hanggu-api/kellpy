@@ -55,14 +55,14 @@ describe('request validation', () => {
       title: 'Viagem',
       originAddress: 'Origem', originLat: -7.1, originLng: -48.2,
       destAddress: 'Destino', destLat: -7.2, destLng: -48.3,
-      paymentMethod: 'PIX',
+      paymentMethod: 'CASH',
     };
     expect(parseBody(serviceRequestSchema, { ...base, category: 'moto' }).error).toBeUndefined();
     expect(parseBody(serviceRequestSchema, { ...base, category: 'bicicleta' }).data).toBeUndefined();
   });
 
-  it('accepts Stripe card rides without accepting legacy card data', () => {
-    const cardRequest = {
+  it('accepts cash rides and ignores legacy card data', () => {
+    const cashRequest = {
       title: 'Viagem',
       category: 'carro',
       originAddress: 'Origem',
@@ -71,19 +71,39 @@ describe('request validation', () => {
       destAddress: 'Destino',
       destLat: -7.2,
       destLng: -48.3,
-      paymentMethod: 'CARD',
+      paymentMethod: 'CASH',
     };
 
     const result = parseBody(serviceRequestSchema, {
-      ...cardRequest,
+      ...cashRequest,
       cardToken: 'legacy-token',
       paymentMethodId: 'legacy-method',
     });
 
     expect(result.error).toBeUndefined();
-    expect(result.data).toMatchObject({ paymentMethod: 'CARD' });
+    expect(result.data).toMatchObject({ paymentMethod: 'CASH' });
     expect(result.data).not.toHaveProperty('cardToken');
     expect(result.data).not.toHaveProperty('paymentMethodId');
+  });
+
+  it('accepts Stripe card rides and rejects unsupported payment methods', () => {
+    const base = {
+      title: 'Viagem',
+      category: 'carro',
+      originAddress: 'Origem',
+      originLat: -7.1,
+      originLng: -48.2,
+      destAddress: 'Destino',
+      destLat: -7.2,
+      destLng: -48.3,
+    };
+
+    expect(
+      parseBody(serviceRequestSchema, { ...base, paymentMethod: 'CARD' }).data,
+    ).toMatchObject({ paymentMethod: 'CARD' });
+    expect(
+      parseBody(serviceRequestSchema, { ...base, paymentMethod: 'PIX' }).data,
+    ).toBeUndefined();
   });
 
   it('rejects legacy direct payments for new rides', () => {

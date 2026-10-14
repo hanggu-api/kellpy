@@ -1015,20 +1015,41 @@ describe("Stripe payments API", () => {
     expect(paymentMock.updateProvider).not.toHaveBeenCalled();
   });
 
-  it("requires explicit consent before creating a saved-card SetupIntent", async () => {
+  it("creates an on-session SetupIntent when automatic charges are not authorized", async () => {
+    paymentMock.findUser.mockResolvedValue({ stripeOffSessionConsentAt: null });
+    paymentMock.ensureCustomer.mockResolvedValue("cus_client_1");
+    paymentMock.stripe.setupIntents.create.mockResolvedValue({
+      id: "seti_on_session",
+      client_secret: "seti_secret",
+    });
+
     await withApi(async (url) => {
       const response = await fetch(`${url}/cards/setup-intent`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ consent: false }),
+        body: JSON.stringify({}),
       });
-      expect(response.status).toBe(400);
-      expect(paymentMock.ensureCustomer).not.toHaveBeenCalled();
-      expect(paymentMock.stripe.setupIntents.create).not.toHaveBeenCalled();
+      expect(response.status).toBe(200);
     });
+
+    expect(paymentMock.stripe.setupIntents.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customer: "cus_client_1",
+        usage: "on_session",
+        metadata: {
+          user_id: "client-1",
+          purpose: "saved_ride_card",
+        },
+      }),
+      expect.any(Object),
+    );
+    expect(paymentMock.updateUser).not.toHaveBeenCalled();
   });
 
-  it("creates an off-session SetupIntent and records the consent version", async () => {
+  it("creates an off-session SetupIntent only with stored consent", async () => {
+    paymentMock.findUser.mockResolvedValue({
+      stripeOffSessionConsentAt: new Date(),
+    });
     paymentMock.ensureCustomer.mockResolvedValue("cus_client_1");
     paymentMock.stripe.setupIntents.create.mockResolvedValue({
       id: "seti_1",
@@ -1043,7 +1064,7 @@ describe("Stripe payments API", () => {
           "content-type": "application/json",
           "Idempotency-Key": "card-setup-test-1",
         },
-        body: JSON.stringify({ consent: true }),
+        body: JSON.stringify({}),
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
@@ -1056,17 +1077,134 @@ describe("Stripe payments API", () => {
         customer: "cus_client_1",
         usage: "off_session",
         allowed_payment_method_types: ["card"],
+        metadata: {
+          user_id: "client-1",
+          purpose: "saved_ride_card",
+          off_session_consent_version: "ride-auto-charge-v1",
+        },
       }),
       expect.objectContaining({
         idempotencyKey: expect.stringContaining("card-setup-test-1"),
       }),
     );
-    expect(paymentMock.updateUser).toHaveBeenCalledWith(
+    expect(paymentMock.updateUser).not.toHaveBeenCalled();
+  });
+
+  it("allows card listing after off-session consent is revoked", async () => {
+    paymentMock.findUser.mockResolvedValue({
+      stripeCustomerId: "cus_client_1",
+      stripeDefaultPaymentMethodId: "pm_default",
+      stripeOffSessionConsentAt: null,
+    });
+    paymentMock.stripe.customers.retrieve.mockResolvedValue({
+      deleted: false,
+      invoice_settings: { default_payment_method: "pm_default" },
+    });
+    paymentMock.stripe.paymentMethods.list.mockResolvedValue({
+      data: [
+        {
+          id: "pm_default",
+          type: "card",
+          card: { brand: "visa", last4: "4242", exp_month: 12, exp_year: 2030 },
+        },
+      ],
+    });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/cards`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        cards: [{ id: "pm_default", isDefault: true }],
+        offSessionConsent: false,
+      });
+    });
+  });
+
+  it("updates and revokes off-session consent explicitly", async () => {
+    paymentMock.updateUser.mockResolvedValue({});
+
+    paymentMock.findUser.mockResolvedValue({ stripeOffSessionConsentAt: null });
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/cards/off-session-consent`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ enabled: false });
+    });
+
+    await withApi(async (url) => {
+      const enabled = await fetch(`${url}/cards/off-session-consent`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: true }),
+      });
+      expect(enabled.status).toBe(200);
+      expect(await enabled.json()).toEqual({ enabled: true });
+    });
+
+    expect(paymentMock.updateUser).toHaveBeenLastCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
+          stripeOffSessionConsentAt: expect.any(Date),
           stripeOffSessionConsentVersion: "ride-auto-charge-v1",
         }),
       }),
+    );
+
+    await withApi(async (url) => {
+      const disabled = await fetch(`${url}/cards/off-session-consent`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(disabled.status).toBe(200);
+      expect(await disabled.json()).toEqual({ enabled: false });
+    });
+
+    expect(paymentMock.updateUser).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: {
+          stripeOffSessionConsentAt: null,
+          stripeOffSessionConsentVersion: null,
+        },
+      }),
+    );
+  });
+
+  it("does not restore off-session consent from a completed SetupIntent webhook", async () => {
+    paymentMock.findUser.mockResolvedValue({
+      stripeCustomerId: "cus_client_1",
+      stripeDefaultPaymentMethodId: null,
+      stripeOffSessionConsentAt: null,
+    });
+    paymentMock.stripe.webhooks.constructEvent.mockReturnValue({
+      type: "setup_intent.succeeded",
+      data: {
+        object: {
+          customer: "cus_client_1",
+          payment_method: "pm_default",
+          metadata: {
+            user_id: "client-1",
+            purpose: "saved_ride_card",
+          },
+        },
+      },
+    });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/webhooks/stripe`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "stripe-signature": "valid",
+        },
+        body: JSON.stringify({ id: "evt_setup", type: "setup_intent.succeeded" }),
+      });
+      expect(response.status).toBe(200);
+    });
+
+    expect(paymentMock.updateUser).not.toHaveBeenCalled();
+    expect(paymentMock.setDefaultCard).toHaveBeenCalledWith(
+      "client-1",
+      "pm_default",
     );
   });
 
@@ -1105,6 +1243,7 @@ describe("Stripe payments API", () => {
           },
         ],
         defaultPaymentMethodId: "pm_default",
+        offSessionConsent: true,
       });
     });
   });
@@ -1197,18 +1336,18 @@ describe("Stripe payments API", () => {
     ).not.toHaveProperty("application_fee_amount");
   });
 
-  it("does not route Mercado Pago rides through Stripe checkout", async () => {
+  it("does not route unsupported gateway rides through Stripe checkout", async () => {
     paymentMock.findService.mockResolvedValue({
-      id: "ride-mp-card",
+      id: "ride-unsupported-card",
       clientId: "client-1",
       status: "COMPLETED",
       paymentMethod: "CARD",
-      paymentGateway: "MERCADOPAGO",
+      paymentGateway: "UNSUPPORTED",
       paymentStatus: "PENDING",
     });
 
     await withApi(async (url) => {
-      const response = await fetch(`${url}/checkout/ride-mp-card`, {
+      const response = await fetch(`${url}/checkout/ride-unsupported-card`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({}),

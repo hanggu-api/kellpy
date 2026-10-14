@@ -104,7 +104,7 @@ describe("Stripe payout configuration", () => {
   });
 });
 
-describe("Mercado Pago configuration", () => {
+describe("ride fare test configuration", () => {
   it("enables the 50-cent ride POC by default only in production", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("DATABASE_URL", "postgresql://test:test@localhost:5432/test");
@@ -138,27 +138,4 @@ describe("Mercado Pago configuration", () => {
     );
   });
 
-  it("reads credentials and defaults to sandbox-disabled", async () => {
-    vi.stubEnv("MERCADOPAGO_CLIENT_ID", "client-id");
-    vi.stubEnv("MERCADOPAGO_CLIENT_SECRET", "client-secret");
-    vi.stubEnv("MERCADOPAGO_REDIRECT_URI", "https://example.test/callback");
-    vi.stubEnv("MERCADOPAGO_ENCRYPTION_KEY", "a".repeat(64));
-    vi.stubEnv("MERCADOPAGO_SANDBOX_MODE", "true");
-    vi.stubEnv("MERCADOPAGO_PLATFORM_ACCESS_TOKEN", "platform-token");
-    vi.stubEnv("MERCADOPAGO_PLATFORM_PUBLIC_KEY", "public-key");
-    vi.stubEnv("MERCADOPAGO_WEBHOOK_SECRET", "webhook-secret");
-    vi.stubEnv("MERCADOPAGO_WEBHOOK_URL", "https://example.test/webhook");
-
-    const { config } = await loadConfig();
-
-    expect(config.mercadoPagoClientId).toBe("client-id");
-    expect(config.mercadoPagoClientSecret).toBe("client-secret");
-    expect(config.mercadoPagoRedirectUri).toBe("https://example.test/callback");
-    expect(config.mercadoPagoEncryptionKey).toBe("a".repeat(64));
-    expect(config.mercadoPagoSandboxMode).toBe(true);
-    expect(config.mercadoPagoPlatformAccessToken).toBe("platform-token");
-    expect(config.mercadoPagoPlatformPublicKey).toBe("public-key");
-    expect(config.mercadoPagoWebhookSecret).toBe("webhook-secret");
-    expect(config.mercadoPagoWebhookUrl).toBe("https://example.test/webhook");
-  });
 });

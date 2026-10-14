@@ -1,35 +1,20 @@
 import 'package:flutter/material.dart';
 
-import 'payment_method_info.dart';
-
 class RidePaymentMethodSelector extends StatelessWidget {
   const RidePaymentMethodSelector({
     super.key,
     required this.selectedMethod,
     required this.onChanged,
     this.busy = false,
-    this.includePagBankMethods = false,
   });
 
   final String selectedMethod;
   final ValueChanged<String> onChanged;
   final bool busy;
-  final bool includePagBankMethods;
 
   @override
   Widget build(BuildContext context) {
-    const methods = [
-      ('CARD', 'Maquininha'),
-      ('PIX', 'Pix'),
-      ('CASH', 'Dinheiro'),
-    ];
-    final availableMethods = includePagBankMethods
-        ? const [
-            ...methods,
-            ('PAGBANK_PIX', 'Pix PagBank'),
-            ('PAGBANK_CARD', 'Cartão PagBank'),
-          ]
-        : methods;
+    const availableMethods = [('CASH', 'Dinheiro')];
     Widget methodButton(String method, String label) {
       final selected = selectedMethod == method;
       final colorScheme = Theme.of(context).colorScheme;
@@ -60,23 +45,13 @@ class RidePaymentMethodSelector extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  if (method == 'CARD')
-                    PaymentMachineIcon(
-                      size: 18,
-                      color: selected
-                          ? colorScheme.onPrimary
-                          : colorScheme.onSurface,
-                    )
-                  else
-                    Icon(
-                      method.contains('PIX')
-                          ? Icons.pix_rounded
-                          : Icons.payments_rounded,
-                      size: 18,
-                      color: selected
-                          ? colorScheme.onPrimary
-                          : colorScheme.onSurface,
-                    ),
+                  Icon(
+                    Icons.payments_rounded,
+                    size: 18,
+                    color: selected
+                        ? colorScheme.onPrimary
+                        : colorScheme.onSurface,
+                  ),
                   const SizedBox(width: 4),
                   Flexible(
                     child: FittedBox(
@@ -120,32 +95,17 @@ class RidePaymentMethodSelector extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 8),
-        if (includePagBankMethods)
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final width = (constraints.maxWidth - 8) / 2;
-              return Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final (method, label) in availableMethods)
-                    SizedBox(width: width, child: methodButton(method, label)),
-                ],
-              );
-            },
-          )
-        else
-          Row(
-            children: [
-              for (final (method, label) in availableMethods)
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: methodButton(method, label),
-                  ),
+        Row(
+          children: [
+            for (final (method, label) in availableMethods)
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: methodButton(method, label),
                 ),
-            ],
-          ),
+              ),
+          ],
+        ),
       ],
     );
   }

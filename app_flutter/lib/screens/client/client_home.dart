@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
@@ -16,17 +17,15 @@ import '../../services/maps_service.dart';
 import '../../services/fare_calculator.dart';
 import '../../services/layout_service.dart';
 import '../../services/ride_location_sync.dart';
-import '../../services/pending_pix_ride_storage.dart';
 import '../../models/home_layout.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/address_autocomplete_field.dart';
 import '../../widgets/block_renderer.dart';
 import '../../widgets/osm_map.dart';
-import '../../widgets/pix_payment_dialog.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/payment_method_info.dart';
 import '../../widgets/ride_payment_method_selector.dart';
-import 'mercado_pago_card_entry.dart';
+import '../../widgets/stripe_intent_element_web.dart';
 import '../../utils/address_format.dart';
 import '../../utils/geo_distance.dart';
 import '../../utils/service_status.dart';
@@ -149,8 +148,7 @@ class ClientHomeScreen extends StatefulWidget {
   State<ClientHomeScreen> createState() => _ClientHomeScreenState();
 }
 
-class _ClientHomeScreenState extends State<ClientHomeScreen>
-    with WidgetsBindingObserver {
+class _ClientHomeScreenState extends State<ClientHomeScreen> {
   static const double _maxDirectTripDistanceKm = 100;
 
   final _titleCtrl = TextEditingController(text: 'Corrida VeloDireto');
@@ -159,12 +157,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   final _categoryCtrl = TextEditingController();
   final _originCtrl = TextEditingController();
   final _destCtrl = TextEditingController();
-  String _paymentMethod = 'CARD';
-  bool _mercadoPagoReady = false;
-  bool _pagBankReady = false;
+  String _paymentMethod = 'CASH';
   int _rideFarePocCents = 0;
   String? _changingActiveRidePaymentMethod;
-  bool _mercadoPagoCardPaymentProcessing = false;
 
   final _originLatCtrl = TextEditingController();
   final _originLngCtrl = TextEditingController();
@@ -223,7 +218,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     routeWidth: 5,
   );
   String? _requestIdempotencyKey;
-  bool _pixPrepaymentProcessing = false;
   List<LatLng> _pickupRoute = [];
   bool _trackingRefreshing = false;
   String? _pickupRouteKey;
@@ -246,7 +240,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _maps = MapsService(
       tokenProvider: () => context.read<AuthProvider>().token,
     );
@@ -264,8 +257,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _useCurrentLocation();
       _loadLayout();
-      _loadMercadoPagoPaymentConfig();
-      unawaited(_restorePendingPixRide());
+      unawaited(_loadRidePricingConfig());
       _startCompassTracking();
       context
           .read<ServiceProvider>()
@@ -282,221 +274,17 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     });
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      unawaited(_restorePendingPixRide());
-    }
-  }
-
-  Future<void> _restorePendingPixRide() async {
-    if (_pixPrepaymentProcessing) return;
-    _pixPrepaymentProcessing = true;
-    var retryPendingPix = false;
+  Future<void> _loadRidePricingConfig() async {
     try {
-      final draft = await PendingPixRideStorage.read();
-      if (!mounted || draft == null) return;
-
-      final service = context.read<ServiceProvider>();
-      if (draft.prepaymentId case final prepaymentId?) {
-        final status = await service.refreshMercadoPagoPixPrepaymentStatus(
-          prepaymentId,
-        );
-        final paymentStatus = '${status['status'] ?? 'PENDING'}';
-        final serviceRequestId = status['serviceRequestId'] as String?;
-        if (paymentStatus == 'PAID' &&
-            serviceRequestId != null &&
-            serviceRequestId.isNotEmpty) {
-          await PendingPixRideStorage.clear();
-          if (mounted) _startTracking(serviceRequestId);
-          return;
-        }
-        if (paymentStatus == 'FAILED' ||
-            paymentStatus == 'EXPIRED' ||
-            paymentStatus == 'REFUND_PENDING' ||
-            paymentStatus == 'REFUNDED') {
-          await PendingPixRideStorage.clear();
-          throw Exception(
-            'Este Pix expirou ou foi reembolsado. Solicite uma nova corrida.',
-          );
-        }
-        if (paymentStatus == 'PAID') {
-          await _createRideFromPixDraft(service, draft);
-          return;
-        }
-      }
-
-      final prepayment = await service.createMercadoPagoPixPrepayment(
-        category: draft.category,
-        originAddress: draft.originAddress,
-        originLat: draft.originLat,
-        originLng: draft.originLng,
-        destAddress: draft.destAddress,
-        destLat: draft.destLat,
-        destLng: draft.destLng,
-        idempotencyKey: draft.idempotencyKey,
-      );
-      final prepaymentId = prepayment['prepaymentId'] as String?;
-      if (prepaymentId == null || prepaymentId.isEmpty) {
-        throw Exception('O Mercado Pago não retornou o identificador do Pix');
-      }
-      final savedDraft = draft.withPrepaymentId(prepaymentId);
-      await PendingPixRideStorage.save(savedDraft);
-
-      if (prepayment['status'] != 'PAID') {
-        final qrCode = prepayment['qrCode'] as String?;
-        if (qrCode == null || qrCode.isEmpty) {
-          throw Exception('O Mercado Pago não retornou o código Pix');
-        }
-        final expiresAt = DateTime.tryParse('${prepayment['expiresAt'] ?? ''}');
-        final paid = await _showPixPrepaymentDialog(
-          service: service,
-          prepayment: prepayment,
-          prepaymentId: prepaymentId,
-          qrCode: qrCode,
-          expiresAt: expiresAt,
-        );
-        if (paid != true) {
-          _showPixResumeSnackBar();
-          return;
-        }
-      }
-
-      await _createRideFromPixDraft(service, savedDraft);
-    } catch (error) {
-      if (!mounted) return;
-      final canRetry = await PendingPixRideStorage.read() != null;
-      if (!mounted) return;
-      retryPendingPix = await _showPixRecoveryError(error, canRetry: canRetry);
-    } finally {
-      _pixPrepaymentProcessing = false;
-    }
-    if (retryPendingPix && mounted) {
-      unawaited(_restorePendingPixRide());
-    }
-  }
-
-  Future<bool> _showPixRecoveryError(
-    Object error, {
-    required bool canRetry,
-  }) async {
-    final message = error.toString().replaceFirst('Exception: ', '');
-    return showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Não foi possível carregar sua corrida'),
-        content: Text(
-          canRetry
-              ? '$message\n\nOs dados do Pix foram preservados. '
-                    'Se ele já foi pago, tentar novamente não gera outra cobrança.'
-              : message,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Fechar'),
-          ),
-          if (canRetry)
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Tentar novamente'),
-            ),
-        ],
-      ),
-    ).then((retry) => retry ?? false);
-  }
-
-  Future<bool?> _showPixPrepaymentDialog({
-    required ServiceProvider service,
-    required Map<String, dynamic> prepayment,
-    required String prepaymentId,
-    required String qrCode,
-    required DateTime? expiresAt,
-  }) {
-    return showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => RidePixPrepaymentDialog(
-        prepaymentId: prepaymentId,
-        qrCodeText: qrCode,
-        qrCodeBase64: prepayment['qrCodeBase64'] as String?,
-        amount: (prepayment['amount'] as num?)?.toDouble() ?? 0.5,
-        expiresAt: expiresAt ?? DateTime.now().add(const Duration(minutes: 10)),
-        checkStatus: (id) async {
-          final payment = await service.refreshMercadoPagoPixPrepaymentStatus(
-            id,
-          );
-          return '${payment['status'] ?? 'PENDING'}';
-        },
-      ),
-    );
-  }
-
-  Future<void> _createRideFromPixDraft(
-    ServiceProvider service,
-    PendingPixRideDraft draft,
-  ) async {
-    final prepaymentId = draft.prepaymentId;
-    if (prepaymentId == null || prepaymentId.isEmpty) {
-      throw Exception('Não foi possível recuperar o pagamento Pix');
-    }
-    final request = await service.createService(
-      title: draft.title,
-      category: draft.category,
-      originAddress: draft.originAddress,
-      originLat: draft.originLat,
-      originLng: draft.originLng,
-      destAddress: draft.destAddress,
-      destLat: draft.destLat,
-      destLng: draft.destLng,
-      paymentMethod: 'PIX',
-      idempotencyKey: draft.idempotencyKey,
-      pixPrepaymentId: prepaymentId,
-    );
-    await PendingPixRideStorage.clear();
-    _requestIdempotencyKey = null;
-    if (mounted) _startTracking(request.id);
-  }
-
-  void _showPixResumeSnackBar() {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: const Text('O Pix continua pendente. Retome para continuar.'),
-        action: SnackBarAction(
-          label: 'Retomar Pix',
-          onPressed: () => unawaited(_restorePendingPixRide()),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _loadMercadoPagoPaymentConfig() async {
-    final service = context.read<ServiceProvider>();
-    try {
-      final config = await service.getMercadoPagoPaymentConfig();
-      final pagBankConfig = config['gateway'] == 'PAGBANK'
-          ? await service.getPagBankCheckoutConfig()
-          : null;
+      final pricing = await context.read<ServiceProvider>().getRidePricingConfig();
       if (!mounted) return;
       setState(() {
-        _mercadoPagoReady =
-            config['enabled'] == true && config['gateway'] == 'MERCADOPAGO';
-        _pagBankReady = pagBankConfig?['pagBankEnabled'] == true;
-        _rideFarePocCents = config['rideFarePocCents'] is num
-            ? (config['rideFarePocCents'] as num).toInt()
+        _rideFarePocCents = pricing['rideFarePocCents'] is num
+            ? (pricing['rideFarePocCents'] as num).toInt()
             : 0;
-        _syncPaymentMethodSelection();
       });
     } catch (error) {
       if (!mounted) return;
-      setState(() {
-        _mercadoPagoReady = false;
-        _pagBankReady = false;
-        _rideFarePocCents = 0;
-        _syncPaymentMethodSelection();
-      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(error.toString().replaceFirst('Exception: ', '')),
@@ -533,100 +321,20 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   }
 
   List<RideOption> _paymentMethods() {
-    final block = _blockOfType('payment_selector');
-    final configuredMethods = block == null
-        ? const <RideOption>[
-            RideOption(
-              key: 'PIX',
-              label: 'Pix',
-              icon: 'pix',
-              color: Color(0xFF1565C0),
-            ),
-            RideOption(
-              key: 'CARD',
-              label: 'Cartão de crédito com motorista',
-              icon: 'credit_card',
-              color: Color(0xFF1565C0),
-            ),
-            RideOption(
-              key: 'CASH',
-              label: 'Dinheiro direto com motorista',
-              icon: 'payments',
-              color: Color(0xFF2E7D32),
-            ),
-          ]
-        : RideOption.listFrom(block.props, 'methods');
-    final methods = <String, RideOption>{};
-    for (final method in configuredMethods) {
-      if (method.key == 'CARD' ||
-          method.key == 'MP_CHECKOUT' ||
-          method.key == 'PAGBANK_CARD') {
-        if (_mercadoPagoReady) {
-          methods.putIfAbsent(
-            'MP_CHECKOUT',
-            () => const RideOption(
-              key: 'MP_CHECKOUT',
-              label: 'Cartão Mercado Pago (checkout após a corrida)',
-              icon: 'credit_card',
-              color: Color(0xFF1565C0),
-            ),
-          );
-        }
-        if (_pagBankReady) {
-          methods.putIfAbsent(
-            'PAGBANK_CARD',
-            () => const RideOption(
-              key: 'PAGBANK_CARD',
-              label: 'Cartão PagBank (após a corrida)',
-              icon: 'credit_card',
-              color: Color(0xFF1565C0),
-            ),
-          );
-        }
-      } else if (method.key == 'PIX' || method.key == 'PAGBANK_PIX') {
-        if (_mercadoPagoReady) {
-          methods.putIfAbsent(
-            'PIX',
-            () => const RideOption(
-              key: 'PIX',
-              label: 'Pix pelo Mercado Pago (após a corrida)',
-              icon: 'pix',
-              color: Color(0xFF1565C0),
-            ),
-          );
-        } else if (_pagBankReady) {
-          methods.putIfAbsent(
-            'PAGBANK_PIX',
-            () => const RideOption(
-              key: 'PAGBANK_PIX',
-              label: 'Pix PagBank (após a corrida)',
-              icon: 'pix',
-              color: Color(0xFF1565C0),
-            ),
-          );
-        }
-      } else if (method.key == 'CASH') {
-        methods.putIfAbsent(
-          'CASH',
-          () => RideOption(
-            key: 'CASH',
-            label: 'Dinheiro direto com motorista',
-            icon: method.icon,
-            color: method.color,
-          ),
-        );
-      }
-    }
-    methods.putIfAbsent(
-      'CASH',
-      () => const RideOption(
+    return const [
+      RideOption(
+        key: 'CARD',
+        label: 'Cartão de crédito Stripe',
+        icon: 'credit_card',
+        color: Color(0xFF1565C0),
+      ),
+      RideOption(
         key: 'CASH',
         label: 'Dinheiro direto com motorista',
         icon: 'payments',
         color: Color(0xFF2E7D32),
       ),
-    );
-    return methods.values.toList();
+    ];
   }
 
   void _syncPaymentMethodSelection() {
@@ -694,7 +402,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _compassSubscription?.cancel();
     _gravitySubscription?.cancel();
     _layoutService.dispose();
@@ -2746,20 +2453,12 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
                 ? 'carro'
                 : _categoryCtrl.text;
             final base = _estimateFor(category)?.price ?? 0.0;
-            final direct = base * .975;
-            // Multiplicadores por método; a lista e a ordem vêm do servidor.
-            const factors = {
-              'DIRECT': .975,
-              'PIX': 1.025,
-              'CARD': 1.05,
-              'CASH': 1.0,
-            };
+            const factors = {'CARD': 1.0, 'CASH': 1.0};
             const labels = {
-              'DIRECT': 'Direto',
-              'PIX': 'Pix',
-              'CARD': 'Cartão de crédito com motorista',
+              'CARD': 'Cartão de crédito Stripe',
               'CASH': 'Dinheiro direto com motorista',
             };
+            final direct = base;
             final methods = _paymentMethods();
             if (methods.isEmpty) {
               return const Text('Nenhuma forma de pagamento disponível.');
@@ -2968,29 +2667,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
           (_trackingRequestId != id && _requeuedRequestId != id) ||
           request == null) {
         return;
-      }
-      if (request.status == 'COMPLETED' &&
-          const {
-            'CARD',
-            'PIX',
-            'MP_CHECKOUT',
-          }.contains(request.paymentMethod) &&
-          request.paymentStatus != 'PAID') {
-        await services.refreshMercadoPagoPaymentStatus(id);
-        if (!mounted) return;
-        request = await services.refreshService(id) ?? request;
-        if (!mounted) return;
-      }
-      if (request.status == 'COMPLETED' &&
-          const {
-            'PAGBANK_PIX',
-            'PAGBANK_CARD',
-          }.contains(request.paymentMethod) &&
-          request.paymentStatus != 'PAID') {
-        await services.getPagBankRidePaymentStatus(id);
-        if (!mounted) return;
-        request = await services.refreshService(id) ?? request;
-        if (!mounted) return;
       }
       if (returningToForm) {
         if (['PENDING', 'OFFERED'].contains(request.status) &&
@@ -3334,75 +3010,11 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
                   ],
                   if (request.status == 'COMPLETED' &&
                       request.paymentStatus != 'PAID' &&
-                      request.paymentMethod == 'PIX') ...[
+                      request.paymentMethod != 'CASH') ...[
                     const SizedBox(height: 14),
-                    FilledButton.icon(
-                      onPressed: () => _payRideWithPix(request),
-                      icon: const Icon(Icons.pix_rounded),
-                      label: const Text('Gerar QR Code Pix para pagar'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: BrandColors.success,
-                        foregroundColor: BrandColors.ink,
-                        minimumSize: const Size.fromHeight(52),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
                     Text(
-                      'Gere o Pix para pagar o valor final da corrida.',
+                      'Esta forma de pagamento não está mais disponível. Entre em contato com o suporte para regularizar a corrida.',
                       style: TextStyle(color: BrandColors.muted),
-                    ),
-                  ],
-                  if (request.status == 'COMPLETED' &&
-                      request.paymentStatus != 'PAID' &&
-                      request.paymentMethod == 'MP_CHECKOUT') ...[
-                    const SizedBox(height: 14),
-                    FilledButton.icon(
-                      onPressed: _mercadoPagoCardPaymentProcessing
-                          ? null
-                          : () => _payRideWithMercadoPagoCard(request),
-                      icon: const Icon(Icons.credit_card_rounded),
-                      label: Text(
-                        _mercadoPagoCardPaymentProcessing
-                            ? 'Processando pagamento...'
-                            : request.paymentStatus == 'FAILED'
-                            ? 'Tentar pagar com cartão novamente'
-                            : 'Pagar R\$ ${request.finalAmount.toStringAsFixed(2).replaceAll('.', ',')} com cartão',
-                      ),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(52),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Pague o valor final no app, sem sair para o Mercado Pago.',
-                      style: TextStyle(color: BrandColors.muted),
-                    ),
-                  ],
-                  if (const {'ARRIVED', 'COMPLETED'}.contains(request.status) &&
-                      request.paymentStatus != 'PAID' &&
-                      request.paymentMethod == 'CARD') ...[
-                    const SizedBox(height: 14),
-                    Material(
-                      color: Colors.transparent,
-                      child: ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const PaymentMachineIcon(
-                          color: BrandColors.primary,
-                          size: 32,
-                        ),
-                        title: const Text(
-                          'Pague na Máquina do Motorista',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        subtitle: Text(
-                          request.status == 'COMPLETED'
-                              ? 'Peça ao motorista para concluir a cobrança na máquina.'
-                              : 'Pague na maquininha do motorista. A viagem começa depois da aprovação.',
-                        ),
-                      ),
                     ),
                   ],
                   const SizedBox(height: 16),
@@ -3457,17 +3069,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
       'ride.cancel': (_) async {
         if (request != null) {
           await _cancelTracking(request.id, status: request.status);
-        }
-      },
-      'ride.pay': (_) async {
-        if (request != null && request.status == 'ARRIVED') {
-          if (request.paymentMethod != 'MP_CHECKOUT') {
-            await _payRideWithPix(request);
-          }
-        } else if (request != null &&
-            request.status == 'COMPLETED' &&
-            request.paymentMethod == 'MP_CHECKOUT') {
-          await _payRideWithMercadoPagoCard(request);
         }
       },
       'ride.review': (_) async {
@@ -3625,34 +3226,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     ).showSnackBar(const SnackBar(content: Text('Avaliação ignorada.')));
   }
 
-  Future<void> _payRideWithPix(ServiceRequest request) async {
-    try {
-      final services = context.read<ServiceProvider>();
-      final checkout = await services.createMercadoPagoPix(request.id);
-      if (!mounted) return;
-      final code = checkout['qrCode'] as String?;
-      if (code == null || code.isEmpty) {
-        throw Exception('O Mercado Pago não retornou o código Pix');
-      }
-      await showDialog<void>(
-        context: context,
-        builder: (_) => PixPaymentDialog(
-          qrCodeBase64: checkout['qrCodeBase64'] as String?,
-          qrCodeText: code,
-          amount:
-              (checkout['amount'] as num?)?.toDouble() ?? request.finalAmount,
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-        ),
-      );
-    }
-  }
-
   Future<void> _changeActiveRidePaymentMethod(
     ServiceRequest request,
     String method,
@@ -3703,53 +3276,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     });
   }
 
-  Future<void> _payRideWithMercadoPagoCard(ServiceRequest request) async {
-    if (_mercadoPagoCardPaymentProcessing) return;
-    setState(() => _mercadoPagoCardPaymentProcessing = true);
-    try {
-      final service = context.read<ServiceProvider>();
-      final config = await service.getMercadoPagoRideCardConfig(request.id);
-      if (!mounted) return;
-      final tokenizedCard = await showDialog<Map<String, dynamic>>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => MercadoPagoCardEntryDialog(
-          publicKey: config['publicKey'] as String,
-          forPayment: true,
-        ),
-      );
-      if (tokenizedCard == null || !mounted) return;
-      final result = await service.payRideWithMercadoPagoCard(
-        serviceId: request.id,
-        tokenizedCard: tokenizedCard,
-      );
-      final paymentStatus = result['paymentStatus'] as String? ?? 'PENDING';
-      await service.refreshMercadoPagoPaymentStatus(request.id);
-      await service.refreshService(request.id);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            paymentStatus == 'PAID'
-                ? 'Pagamento confirmado pelo Mercado Pago.'
-                : paymentStatus == 'FAILED'
-                ? 'O Mercado Pago recusou o pagamento. Confira os dados ou tente outro cartão.'
-                : 'Pagamento em análise pelo Mercado Pago.',
-          ),
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _mercadoPagoCardPaymentProcessing = false);
-    }
-  }
-
   Future<void> _submit(ServiceProvider service) async {
     var origin = _origin;
     var destination = _destination;
@@ -3772,6 +3298,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
       return;
     }
 
+    ServiceRequest? requestAwaitingCardAuthorization;
+    var cardUiConfirmed = false;
+    var cancellationAttempted = false;
     try {
       _requestIdempotencyKey ??=
           'ride:${DateTime.now().microsecondsSinceEpoch}';
@@ -3781,7 +3310,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
       final destAddress = _tripAddress(
         destination.formattedAddress ?? _destCtrl.text,
       );
-      final request = await service.createService(
+      var request = await service.createService(
         title: _titleCtrl.text.trim(),
         category: _categoryCtrl.text.trim(),
         originAddress: originAddress,
@@ -3793,18 +3322,76 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
         paymentMethod: _paymentMethod,
         idempotencyKey: _requestIdempotencyKey,
       );
+      if (_paymentMethod == 'CARD') {
+        requestAwaitingCardAuthorization = request;
+        final clientSecret = request.paymentIntentClientSecret;
+        if (request.status == 'PAYMENT_AUTHORIZING' &&
+            clientSecret != null &&
+            clientSecret.isNotEmpty) {
+          if (kIsWeb) {
+            final publishableKey = await service.getStripePublishableKey();
+            if (!mounted) return;
+            final confirmed = await showStripeIntentElementDialog(
+              context,
+              publishableKey: publishableKey,
+              clientSecret: clientSecret,
+              setupIntent: false,
+            );
+            if (!confirmed) {
+              cancellationAttempted = true;
+              await service.updateStatus(
+                request.id,
+                'CANCELLED',
+                reason: 'Autorização do cartão cancelada pelo passageiro',
+              );
+              _requestIdempotencyKey = null;
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Pagamento cancelado; a corrida não foi solicitada.'),
+                  ),
+                );
+              }
+              return;
+            }
+          } else {
+            await service.presentStripePaymentSheet(clientSecret);
+          }
+          cardUiConfirmed = true;
+          request = await service.authorizeRidePayment(request.id);
+        }
+        if (request.status == 'PAYMENT_AUTHORIZING' ||
+            request.paymentStatus != 'AUTHORIZED') {
+          throw StateError(
+            'A Stripe ainda não confirmou o cartão. A corrida não foi enviada aos motoristas.',
+          );
+        }
+      }
       _requestIdempotencyKey = null;
       if (mounted) _startTracking(request.id);
     } catch (error) {
-      if (error is CardPreauthorizationFailure) {
-        _requestIdempotencyKey = null;
-        if (mounted) context.push('/client/ride/${error.serviceId}');
-        return;
+      _requestIdempotencyKey = null;
+      var message = error.toString();
+      if (requestAwaitingCardAuthorization != null &&
+          !cardUiConfirmed &&
+          !cancellationAttempted) {
+        try {
+          await service.updateStatus(
+            requestAwaitingCardAuthorization.id,
+            'CANCELLED',
+            reason: 'Autorização do cartão não concluída',
+          );
+        } catch (cancellationError) {
+          message =
+              '$message. Não foi possível cancelar a solicitação pendente: $cancellationError';
+        }
       }
       if (mounted) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text(error.toString())));
+        ).showSnackBar(
+          SnackBar(content: Text(message.replaceFirst('Exception: ', ''))),
+        );
       }
     }
   }

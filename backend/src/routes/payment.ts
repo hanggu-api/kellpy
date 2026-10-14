@@ -31,6 +31,7 @@ import { checkoutSchema, parseBody } from "../lib/validation";
 import logger from "../lib/logger";
 
 const router = Router();
+const stripeOffSessionConsentVersion = "ride-auto-charge-v1";
 const dateOfBirthSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -930,6 +931,10 @@ function stripeCardSummary(card: Stripe.PaymentMethod, isDefault: boolean) {
   };
 }
 
+const offSessionConsentSchema = z
+  .object({ enabled: z.boolean() })
+  .strict();
+
 function toAmount(value: unknown): number {
   const amount = typeof value === "number" ? value : Number(String(value ?? 0));
   return Number.isFinite(amount) ? amount : 0;
@@ -974,8 +979,12 @@ router.get(
         stripeOffSessionConsentAt: true,
       },
     });
-    if (!user?.stripeCustomerId || !user.stripeOffSessionConsentAt) {
-      res.json({ cards: [], defaultPaymentMethodId: null });
+    if (!user?.stripeCustomerId) {
+      res.json({
+        cards: [],
+        defaultPaymentMethodId: null,
+        offSessionConsent: Boolean(user?.stripeOffSessionConsentAt),
+      });
       return;
     }
 
@@ -990,7 +999,11 @@ router.get(
       }),
     ]);
     if (customer.deleted) {
-      res.json({ cards: [], defaultPaymentMethodId: null });
+      res.json({
+        cards: [],
+        defaultPaymentMethodId: null,
+        offSessionConsent: Boolean(user.stripeOffSessionConsentAt),
+      });
       return;
     }
     const customerDefault = customer.invoice_settings.default_payment_method;
@@ -1012,7 +1025,48 @@ router.get(
           stripeCardSummary(card, card.id === defaultPaymentMethodId),
         ),
       defaultPaymentMethodId,
+      offSessionConsent: Boolean(user.stripeOffSessionConsentAt),
     });
+  }),
+);
+
+router.get(
+  "/cards/off-session-consent",
+  requireAuth,
+  requireRole("CLIENT"),
+  asyncHandler(async (req, res) => {
+    const user = await prisma.user.findUnique({
+      where: { id: req.auth!.userId },
+      select: { stripeOffSessionConsentAt: true },
+    });
+    res.json({ enabled: Boolean(user?.stripeOffSessionConsentAt) });
+  }),
+);
+
+router.post(
+  "/cards/off-session-consent",
+  requireAuth,
+  requireRole("CLIENT"),
+  asyncHandler(async (req, res) => {
+    const parsed = offSessionConsentSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: "Preferência de cobrança inválida" });
+      return;
+    }
+    const enabled = parsed.data.enabled;
+    await prisma.user.update({
+      where: { id: req.auth!.userId },
+      data: enabled
+        ? {
+            stripeOffSessionConsentAt: new Date(),
+            stripeOffSessionConsentVersion: stripeOffSessionConsentVersion,
+          }
+        : {
+            stripeOffSessionConsentAt: null,
+            stripeOffSessionConsentVersion: null,
+          },
+    });
+    res.json({ enabled });
   }),
 );
 
@@ -1025,33 +1079,32 @@ router.post(
       res.status(503).json({ error: "Stripe não está configurado" });
       return;
     }
-    if (req.body?.consent !== true) {
-      res
-        .status(400)
-        .json({
-          error:
-            "Confirme a autorização para armazenar o cartão e realizar cobranças de corridas.",
-        });
-      return;
-    }
-
     const userId = req.auth!.userId;
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { stripeOffSessionConsentAt: true },
+    });
+    const hasOffSessionConsent = Boolean(user?.stripeOffSessionConsentAt);
     const customerId = await ensureStripeCustomer(userId);
     const requestKey = req.header("Idempotency-Key")?.trim() || randomUUID();
     if (requestKey.length < 8 || requestKey.length > 100) {
       res.status(400).json({ error: "Idempotency-Key inválida" });
       return;
     }
-    const consentVersion = "ride-auto-charge-v1";
     const setupIntent = await getStripe().setupIntents.create(
       {
         customer: customerId,
-        usage: "off_session",
+        usage: hasOffSessionConsent ? "off_session" : "on_session",
         allowed_payment_method_types: ["card"],
         metadata: {
           user_id: userId,
           purpose: "saved_ride_card",
-          off_session_consent_version: consentVersion,
+          ...(hasOffSessionConsent
+            ? {
+                off_session_consent_version:
+                  stripeOffSessionConsentVersion,
+              }
+            : {}),
         },
       },
       { idempotencyKey: `card-setup:${userId}:${requestKey}` },
@@ -1061,13 +1114,6 @@ router.post(
         "Stripe não retornou a sessão segura para cadastrar o cartão",
       );
     }
-    await prisma.user.update({
-      where: { id: userId },
-      data: {
-        stripeOffSessionConsentAt: new Date(),
-        stripeOffSessionConsentVersion: consentVersion,
-      },
-    });
     res.json({ setupIntentClientSecret: setupIntent.client_secret });
   }),
 );
@@ -1407,15 +1453,6 @@ router.post(
         res.sendStatus(204);
         return;
       }
-      await prisma.user.update({
-        where: { id: userId },
-        data: {
-          stripeOffSessionConsentAt: new Date(),
-          stripeOffSessionConsentVersion:
-            setupIntent.metadata?.off_session_consent_version ??
-            "ride-auto-charge-v1",
-        },
-      });
       if (!user.stripeDefaultPaymentMethodId)
         await setDefaultStripeCard(userId, paymentMethodId);
       res.sendStatus(200);

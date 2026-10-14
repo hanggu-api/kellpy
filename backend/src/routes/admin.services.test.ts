@@ -13,7 +13,6 @@ const adminMock = vi.hoisted(() => ({
   review: { aggregate: vi.fn() },
   provider: { findUnique: vi.fn(), update: vi.fn() },
   demoPayout: { findMany: vi.fn() },
-  mercadoPagoPixPrepayment: { findMany: vi.fn(), updateMany: vi.fn() },
   user: { update: vi.fn() },
   $transaction: vi.fn(),
 }));
@@ -91,82 +90,6 @@ describe('admin simulated payout history', () => {
       take: 100,
       select: { id: true, amountCents: true, currency: true, createdAt: true },
     });
-  });
-});
-
-describe('admin Mercado Pago Pix settlements', () => {
-  it('lists the pending manual settlements with ride and party details', async () => {
-    const createdAt = new Date('2026-10-08T18:01:00.000Z');
-    adminMock.mercadoPagoPixPrepayment.findMany.mockResolvedValueOnce([{
-      id: 'pix-prepayment-1',
-      amount: '0.50',
-      currency: 'brl',
-      createdAt,
-      paidAt: createdAt,
-      serviceRequest: {
-        id: 'ride-1',
-        status: 'COMPLETED',
-        originAddress: 'Origem',
-        destAddress: 'Destino',
-      },
-      provider: { id: 'provider-1', user: { name: 'Motorista', email: 'driver@example.test' } },
-      client: { name: 'Passageiro', email: 'client@example.test' },
-    }]);
-
-    await withApi(async (url) => {
-      const response = await fetch(`${url}/mercadopago/pix-settlements`);
-
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
-        data: [{
-          id: 'pix-prepayment-1',
-          amount: 0.5,
-          currency: 'brl',
-          createdAt: createdAt.toISOString(),
-          paidAt: createdAt.toISOString(),
-          serviceRequest: {
-            id: 'ride-1',
-            status: 'COMPLETED',
-            originAddress: 'Origem',
-            destAddress: 'Destino',
-          },
-          provider: { id: 'provider-1', user: { name: 'Motorista', email: 'driver@example.test' } },
-          client: { name: 'Passageiro', email: 'client@example.test' },
-        }],
-        label: 'Repasse manual ao motorista; nenhuma transferência foi iniciada pela API.',
-      });
-    });
-    expect(adminMock.mercadoPagoPixPrepayment.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { status: 'SETTLEMENT_DUE' },
-      take: 100,
-    }));
-  });
-
-  it('records a manual settlement reference exactly once', async () => {
-    adminMock.mercadoPagoPixPrepayment.updateMany.mockResolvedValueOnce({ count: 1 });
-
-    await withApi(async (url) => {
-      const response = await fetch(`${url}/mercadopago/pix-settlements/pix-prepayment-1/settle`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reference: 'TED-2026-1008' }),
-      });
-
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
-        id: 'pix-prepayment-1',
-        status: 'SETTLED_MANUAL',
-        reference: 'TED-2026-1008',
-      });
-    });
-    expect(adminMock.mercadoPagoPixPrepayment.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'pix-prepayment-1', status: 'SETTLEMENT_DUE' },
-      data: expect.objectContaining({
-        status: 'SETTLED_MANUAL',
-        settlementReference: 'TED-2026-1008',
-        settlementActorId: 'operator-1',
-      }),
-    }));
   });
 });
 

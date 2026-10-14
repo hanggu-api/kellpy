@@ -63,7 +63,7 @@ const offer = {
     id: 'service-1',
     clientId: 'client-1',
     status: 'OFFERED',
-    paymentMethod: 'CARD',
+    paymentMethod: 'CASH',
     paymentStatus: 'AUTHORIZED',
   },
 };
@@ -134,7 +134,7 @@ describe('provider offer decline', () => {
 });
 
 describe('provider offer acceptance', () => {
-  it('does not let a provider accept a card ride without a configured Point terminal', async () => {
+  it('allows a provider to accept a cash ride before payment is collected', async () => {
     prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce({
       ...offer,
       serviceRequest: { ...offer.serviceRequest, paymentStatus: 'PENDING' },
@@ -142,17 +142,20 @@ describe('provider offer acceptance', () => {
     prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
       id: 'provider-record-1',
       locations: { lat: -7.1, lng: -48.2 },
-      mercadoPagoConnection: null,
     } as never);
+    prismaMock.tx.serviceRequest.count.mockResolvedValueOnce(0);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.tx.serviceOffer.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.tx.serviceOffer.update.mockResolvedValueOnce({} as never);
 
     await withApi(async (url) => {
       const response = await fetch(`${url}/offers/${offer.id}/accept-provider`, {
         method: 'POST',
       });
 
-      expect(response.status).toBe(409);
+      expect(response.status).toBe(200);
       expect(prismaMock.prisma.provider.findUnique).toHaveBeenCalled();
-      expect(prismaMock.tx.serviceRequest.count).not.toHaveBeenCalled();
+      expect(prismaMock.tx.serviceRequest.count).toHaveBeenCalled();
     });
   });
 
@@ -161,7 +164,6 @@ describe('provider offer acceptance', () => {
     prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
       id: 'provider-record-1',
       locations: { lat: -7.1, lng: -48.2 },
-      mercadoPagoConnection: { terminalId: 'point-terminal-1' },
     } as never);
     prismaMock.tx.serviceRequest.count.mockResolvedValueOnce(0);
     prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });

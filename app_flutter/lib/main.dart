@@ -24,8 +24,7 @@ import 'screens/client/wallet_screen.dart';
 import 'screens/client/notifications_screen.dart';
 import 'screens/provider/provider_home.dart';
 import 'screens/provider/provider_profile.dart';
-import 'screens/provider/mercado_pago_connect_screen.dart';
-import 'screens/provider/pagbank_connect_screen.dart';
+import 'screens/provider/connect_onboarding_screen.dart';
 import 'screens/client/food_screen.dart';
 import 'screens/client/pharmacy_screen.dart';
 import 'screens/verification/client_verification_screen.dart';
@@ -247,11 +246,7 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/provider/connect-onboarding',
-      builder: (context, state) => const MercadoPagoConnectScreen(),
-    ),
-    GoRoute(
-      path: '/provider/pagbank-connect',
-      builder: (context, state) => const PagBankConnectScreen(),
+      builder: (context, state) => const ConnectOnboardingScreen(),
     ),
     GoRoute(
       path: '/provider/profile',

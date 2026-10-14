@@ -33,11 +33,8 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
   final _vehicleForm = VehicleFormValues();
   late final ProviderApi _api;
   String? _error;
-  String? _paymentGateway;
-  String? _paymentGatewayError;
   String _serverTitle = 'Perfil e veículo';
   bool _loading = true, _saving = false;
-  bool _paymentGatewayLoading = true;
   bool _uploadingAvatar = false;
   final ImagePicker _avatarPicker = ImagePicker();
   bool _editingVehicle = true;
@@ -51,81 +48,6 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
     final auth = context.read<AuthProvider>();
     _api = widget.api ?? ProviderApi(token: () => auth.token);
     _load();
-    _loadPaymentGateway();
-  }
-
-  Future<void> _loadPaymentGateway() async {
-    if (mounted) {
-      setState(() {
-        _paymentGatewayLoading = true;
-        _paymentGatewayError = null;
-      });
-    }
-    try {
-      final gateway = await _api.getOnlinePaymentGateway();
-      if (mounted) {
-        setState(() {
-          _paymentGateway = gateway;
-          _paymentGatewayLoading = false;
-        });
-      }
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _paymentGatewayError = error.toString().replaceFirst(
-            'Exception: ',
-            '',
-          );
-          _paymentGatewayLoading = false;
-        });
-      }
-    }
-  }
-
-  void _openPaymentSetup() {
-    final path = _paymentGateway == 'PAGBANK'
-        ? '/provider/pagbank-connect'
-        : '/provider/connect-onboarding';
-    context.push(path);
-  }
-
-  Widget _paymentSetupAction() {
-    if (_paymentGatewayLoading) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(12),
-          child: CircularProgressIndicator(),
-        ),
-      );
-    }
-    if (_paymentGatewayError != null || _paymentGateway == null) {
-      return Column(
-        children: [
-          Text(
-            _paymentGatewayError ?? 'Gateway de pagamento indisponível.',
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: _loadPaymentGateway,
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('Tentar novamente'),
-          ),
-        ],
-      );
-    }
-    final providerName = _paymentGateway == 'PAGBANK'
-        ? 'PagBank'
-        : 'Mercado Pago';
-    return SizedBox(
-      width: double.infinity,
-      height: 52,
-      child: FilledButton.icon(
-        onPressed: _openPaymentSetup,
-        icon: const Icon(Icons.account_balance_outlined),
-        label: Text('Configurar recebimentos $providerName'),
-      ),
-    );
   }
 
   /// Montadores dos blocos genéricos. Os valores (controladores, validação) são
@@ -552,7 +474,17 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
                 ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
-                  child: _paymentSetupAction(),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 52,
+                    child: FilledButton.icon(
+                      onPressed: () => context.push(
+                        '/provider/connect-onboarding',
+                      ),
+                      icon: const Icon(Icons.account_balance_outlined),
+                      label: const Text('Configurar recebimentos Stripe'),
+                    ),
+                  ),
                 ),
                 const AccountDeletionButton(),
               ],
