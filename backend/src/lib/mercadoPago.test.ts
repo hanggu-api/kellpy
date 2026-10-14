@@ -54,6 +54,27 @@ describe("mercadoPagoRequest", () => {
     });
   });
 
+  it("labels Mercado Pago account identity failures for driver diagnostics", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json(
+          { error: "unauthorized" },
+          { status: 401 },
+        ),
+      ),
+    );
+
+    await expect(
+      mercadoPagoRequest("/users/me", "seller-access-token"),
+    ).rejects.toMatchObject({
+      diagnostic: {
+        operation: "account_identity",
+        status: 401,
+      },
+    });
+  });
+
   it("captures request metadata and the complete sanitized upstream error body", async () => {
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) =>

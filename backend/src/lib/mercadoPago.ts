@@ -128,6 +128,7 @@ function mercadoPagoErrorDetails(
 function mercadoPagoOperation(path: string, method: string): string {
   const pathname = new URL(path, API_BASE_URL).pathname;
   const normalizedMethod = method.toUpperCase();
+  if (pathname === "/users/me") return "account_identity";
   if (pathname.endsWith("/v1/customers/search")) return "customer_search";
   if (pathname.endsWith("/v1/customers")) return "customer_create";
   if (/\/v1\/customers\/[^/]+\/cards$/.test(pathname)) {

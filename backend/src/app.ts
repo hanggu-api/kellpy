@@ -128,12 +128,19 @@ app.use((err: Error, req: express.Request, res: express.Response, _next: express
   }
   if (err instanceof MercadoPagoApiError) {
     const credentialsRejected = err.status === 401 || err.status === 403;
+    const operation = err.diagnostic.operation;
+    const credentialsError =
+      operation === 'oauth_token_exchange'
+        ? 'O Mercado Pago recusou a autorização OAuth do motorista. Confira o Client ID, Client Secret, URI de callback registrada e ambiente da aplicação.'
+        : operation === 'account_identity'
+          ? 'O token da conta Mercado Pago conectada foi recusado. Reconecte a conta do motorista no ambiente configurado.'
+          : 'O Mercado Pago recusou as credenciais ou a permissão desta operação. Confira as credenciais e o ambiente configurado.';
     res.status(502).json({
       code: credentialsRejected
         ? 'MERCADOPAGO_CREDENTIALS_REJECTED'
         : 'MERCADOPAGO_UPSTREAM_ERROR',
       error: credentialsRejected
-        ? 'O Mercado Pago recusou as credenciais para esta operação. Confira se a Public Key e o Access Token são da mesma aplicação e do mesmo ambiente.'
+        ? credentialsError
         : `Não foi possível concluir a operação no Mercado Pago (HTTP ${err.status}).`,
       requestId: req.header('x-request-id') ?? res.getHeader('x-request-id'),
     });

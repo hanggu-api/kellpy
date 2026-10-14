@@ -213,6 +213,7 @@ type OAuthTokenResponse = {
   user_id?: number | string;
   public_key?: string;
   expires_in?: number;
+  error?: string;
 };
 
 type MercadoPagoUserIdentity = {
@@ -350,9 +351,19 @@ async function exchangeOAuthToken(
     .json()
     .catch(() => null)) as OAuthTokenResponse | null;
   if (!response.ok || !result || typeof result !== "object") {
+    const code =
+      typeof result?.error === "string" &&
+      /^[A-Za-z0-9_.-]{1,80}$/.test(result.error)
+        ? result.error
+        : undefined;
     throw new MercadoPagoApiError(
       `Mercado Pago OAuth respondeu com HTTP ${response.status}`,
       response.status,
+      {
+        operation: "oauth_token_exchange",
+        status: response.status,
+        ...(code ? { code } : {}),
+      },
     );
   }
   return result;
@@ -1144,7 +1155,15 @@ oauthRouter.get(
       });
     } catch (error) {
       logger.warn("Mercado Pago OAuth authorization-code exchange failed", {
+        operation:
+          error instanceof MercadoPagoApiError
+            ? error.diagnostic.operation
+            : undefined,
         status: error instanceof MercadoPagoApiError ? error.status : undefined,
+        upstreamCode:
+          error instanceof MercadoPagoApiError
+            ? error.diagnostic.code
+            : undefined,
       });
       throw error;
     }
