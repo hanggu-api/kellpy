@@ -188,18 +188,15 @@ it("recreates a missing sandbox customer before listing saved cards", async () =
 
   expect(externalRequests.map((request) => request.method)).toEqual([
     "GET",
-    "GET",
     "POST",
     "GET",
   ]);
-  expect(externalRequests[1].body).toEqual(null);
-  expect(externalRequests[2].body).toMatchObject({
-    email: expect.stringMatching(/^test_payer_\d{1,10}@testuser\.com$/),
+  expect(externalRequests[0].body).toEqual(null);
+  expect(externalRequests[1].body).toEqual({
     first_name: "Maria",
     last_name: "Silva",
-    metadata: { flowai_user_id: authState.userId },
   });
-  expect(externalRequests[3].url).toContain(
+  expect(externalRequests[2].url).toContain(
     "/v1/customers/replacement-test-customer-id/cards",
   );
   expect(prismaMock.mercadoPagoCustomer.update).toHaveBeenCalledWith({
@@ -309,7 +306,6 @@ it("creates or reuses the passenger customer and stores only a Mercado Pago toke
   });
 
   expect(externalRequests.map((request) => request.method)).toEqual([
-    "GET",
     "POST",
     "POST",
   ]);
@@ -318,20 +314,14 @@ it("creates or reuses the passenger customer and stores only a Mercado Pago toke
       request.authorization?.startsWith("Bearer "),
     ),
   ).toBe(true);
-  const sandboxCustomerEmail = new URL(externalRequests[0].url).searchParams.get(
-    "email",
-  );
-  expect(sandboxCustomerEmail).toMatch(/^test_payer_\d{1,10}@testuser\.com$/);
-  expect(externalRequests[1].body).toEqual({
-    email: sandboxCustomerEmail,
+  expect(externalRequests[0].body).toEqual({
     first_name: "Maria",
     last_name: "Silva",
-    metadata: { flowai_user_id: authState.userId },
   });
   expect(JSON.stringify(externalRequests)).not.toContain(
     "passageiro@example.test",
   );
-  expect(externalRequests[2].body).toEqual({
+  expect(externalRequests[1].body).toEqual({
     token: "mp-single-use-card-token",
   });
   expect(JSON.stringify(externalRequests)).not.toContain("4242424242424242");
@@ -417,15 +407,14 @@ it.each([
 
   expect(externalRequests.map((request) => request.method)).toEqual([
     "POST",
-    "GET",
     "POST",
     "POST",
   ]);
-  expect(externalRequests[2].body).toMatchObject({
-    email: expect.stringMatching(/^test_payer_\d{1,10}@testuser\.com$/),
-    metadata: { flowai_user_id: authState.userId },
+  expect(externalRequests[1].body).toEqual({
+    first_name: "Maria",
+    last_name: "Silva",
   });
-  expect(externalRequests[3].url).toContain(
+  expect(externalRequests[2].url).toContain(
     "/v1/customers/replacement-test-customer-id/cards",
   );
   expect(prismaMock.mercadoPagoCustomer.update).toHaveBeenCalledWith({
@@ -492,13 +481,11 @@ it("reports rejected platform credentials without replacing the stored customer"
         upstreamCode: "300",
         upstreamMessage:
           "unauthorized — Unauthorized use of live credentials for [número redigido] [email redigido] token=[redigido]",
-        sandboxCustomerEmail: expect.stringMatching(
-          /^test_payer_\d{1,10}@testuser\.com$/,
-        ),
         upstreamRequest: {
-          endpoint: "/v1/customers",
+          authorizationScheme: "Bearer",
+          contentType: "application/json",
           method: "POST",
-          bodyFields: ["email", "first_name", "last_name", "metadata"],
+          bodyKeys: ["first_name", "last_name"],
         },
         upstreamResponse:
           '{"error":"unauthorized","message":"Unauthorized use of live credentials for [número redigido] [email redigido] token=[redigido]","cause":[{"code":300,"description":"Access denied"}]}',
@@ -517,7 +504,7 @@ it("reports rejected platform credentials without replacing the stored customer"
         method: "POST",
         authorizationScheme: "Bearer",
         contentType: "application/json",
-        bodyKeys: ["email", "first_name", "last_name", "metadata"],
+        bodyKeys: ["first_name", "last_name"],
       },
       upstreamMessage:
         "unauthorized — Unauthorized use of live credentials for [número redigido] [email redigido] token=[redigido]",
@@ -616,6 +603,13 @@ it("reports rejected platform credentials when removing a saved card", async () 
         upstreamRequestId: "mp-delete-card-456",
         upstreamCode: "unauthorized",
         upstreamMessage: "unauthorized — Unauthorized use of live credentials",
+        upstreamRequest: {
+          authorizationScheme: "Bearer",
+          contentType: "application/json",
+          method: "DELETE",
+        },
+        upstreamResponse:
+          '{"error":"unauthorized","message":"Unauthorized use of live credentials"}',
       },
     });
   });

@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 # Deploy do backend VeloDireto para a VPS via git pull + docker compose.
-# Uso: bash tools/deploy_vps.sh [host] [usuario]
+# Uso: bash tools/deploy_vps.sh [host] [usuario] [branch]
 # Ex:  bash tools/deploy_vps.sh 104.251.211.12 root
+# Ex:  bash tools/deploy_vps.sh 104.251.211.12 root feat/stripe-only-payments-20261007
 # Seguro: faz backup do .env e do PostgreSQL antes das migrations, usa
 # --ff-only (nunca sobrescreve), e valida healthcheck no final.
 set -euo pipefail
 
 HOST="${1:-104.251.211.12}"
 USER_SSH="${2:-root}"
+BRANCH="${3:-master}"
 DIR="/opt/flowai-backend"
 COMPOSE="docker compose -f deploy/vps/docker-compose.yml"
+
+if [[ ! "${BRANCH}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+  echo "Branch Git invalida: ${BRANCH}" >&2
+  exit 2
+fi
 
 echo "=== Deploy Flowai -> ${USER_SSH}@${HOST}:${DIR} ==="
 
@@ -24,7 +31,7 @@ if ssh -o ConnectTimeout=15 "${USER_SSH}@${HOST}" "test -d '${DIR}/.git'"; then
     set -euo pipefail
     cd ${DIR}
     git fetch origin
-    git pull --ff-only origin master
+    git pull --ff-only origin '${BRANCH}'
     ${COMPOSE} build
     mkdir -p backups
     chmod 700 backups

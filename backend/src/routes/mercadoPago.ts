@@ -88,19 +88,9 @@ function mercadoPagoCardStorageStatus(): MercadoPagoCardStorageStatus {
   return { enabled: true, publicKey, reason: null };
 }
 
-function mercadoPagoSandboxCustomerEmail(userId: string): string {
-  const suffix =
-    BigInt(`0x${createHash("sha256").update(userId).digest("hex").slice(0, 12)}`) %
-    10_000_000_000n;
-  return `test_payer_${suffix}@testuser.com`;
-}
-
 function respondToMercadoPagoCredentialRejection(
   res: Response,
   error: unknown,
-  attempt?: {
-    sandboxCustomerEmail?: string;
-  },
 ): boolean {
   if (!(error instanceof MercadoPagoApiError)) return false;
 
@@ -120,9 +110,6 @@ function respondToMercadoPagoCredentialRejection(
     upstreamCode: error.diagnostic.code,
     upstreamMessage: error.diagnostic.message,
     upstreamResponseBody: error.diagnostic.responseBody,
-    ...(attempt?.sandboxCustomerEmail
-      ? { sandboxCustomerEmail: attempt.sandboxCustomerEmail }
-      : {}),
   });
   res.status(502).json({
     code:
@@ -145,17 +132,10 @@ function respondToMercadoPagoCredentialRejection(
       ...(error.diagnostic.message
         ? { upstreamMessage: error.diagnostic.message }
         : {}),
-      ...(attempt?.sandboxCustomerEmail
-        ? {
-            sandboxCustomerEmail: attempt.sandboxCustomerEmail,
-            upstreamRequest: {
-              endpoint: "/v1/customers",
-              method: "POST",
-              bodyFields: ["email", "first_name", "last_name", "metadata"],
-            },
-          }
+      ...(error.diagnostic.request
+        ? { upstreamRequest: error.diagnostic.request }
         : {}),
-      ...(attempt?.sandboxCustomerEmail && error.diagnostic.responseBody
+      ...(error.diagnostic.responseBody
         ? { upstreamResponse: error.diagnostic.responseBody }
         : {}),
     },
@@ -164,30 +144,34 @@ function respondToMercadoPagoCredentialRejection(
 }
 
 async function findOrCreateMercadoPagoCustomer(
-  email: string,
+  email: string | undefined,
   name: string,
   userId: string,
   accessToken: string,
 ): Promise<string | null> {
-  const existing = await mercadoPagoRequest<{
-    results?: Array<{
-      id?: string;
-      email?: string;
-      metadata?: Record<string, unknown>;
-    }>;
-  }>(
-    `/v1/customers/search?email=${encodeURIComponent(email)}&limit=10`,
-    accessToken,
-  );
+  const existing = email
+    ? await mercadoPagoRequest<{
+        results?: Array<{
+          id?: string;
+          email?: string;
+          metadata?: Record<string, unknown>;
+        }>;
+      }>(
+        `/v1/customers/search?email=${encodeURIComponent(email)}&limit=10`,
+        accessToken,
+      )
+    : { results: [] };
   const externalCustomer = existing.results?.find(
     (item) =>
+      email !== undefined &&
       typeof item.id === "string" &&
-      item.email?.trim().toLowerCase() === email &&
+      item.email?.trim().toLowerCase() === email.toLowerCase() &&
       item.metadata?.flowai_user_id === userId,
   );
   const emailAlreadyUsed = existing.results?.some(
     (item) =>
-      item.email?.trim().toLowerCase() === email &&
+      email !== undefined &&
+      item.email?.trim().toLowerCase() === email.toLowerCase() &&
       item.metadata?.flowai_user_id !== userId,
   );
   if (!externalCustomer && emailAlreadyUsed) return null;
@@ -198,10 +182,10 @@ async function findOrCreateMercadoPagoCustomer(
     (await mercadoPagoRequest<{ id?: string }>("/v1/customers", accessToken, {
       method: "POST",
       body: JSON.stringify({
-        email,
+        ...(email ? { email } : {}),
         ...(names[0] ? { first_name: names[0] } : {}),
         ...(names.length > 1 ? { last_name: names.slice(1).join(" ") } : {}),
-        metadata: { flowai_user_id: userId },
+        ...(email ? { metadata: { flowai_user_id: userId } } : {}),
       }),
     }));
   if (typeof created.id !== "string" || !created.id) {
@@ -1334,25 +1318,16 @@ router.get(
           where: { id: req.auth!.userId },
           select: { name: true },
         });
-        const sandboxEmail = mercadoPagoSandboxCustomerEmail(
-          req.auth!.userId,
-        );
         let replacementCustomerId: string | null;
         try {
           replacementCustomerId = await findOrCreateMercadoPagoCustomer(
-            sandboxEmail,
+            undefined,
             account?.name ?? "",
             req.auth!.userId,
             accessToken,
           );
         } catch (retryError) {
-          if (
-            respondToMercadoPagoCredentialRejection(res, retryError, {
-              sandboxCustomerEmail: sandboxEmail,
-            })
-          ) {
-            return;
-          }
+          if (respondToMercadoPagoCredentialRejection(res, retryError)) return;
           throw retryError;
         }
         if (!replacementCustomerId) {
@@ -1434,8 +1409,8 @@ router.post(
       });
       return;
     }
-    const email = config.mercadoPagoSandboxMode
-      ? mercadoPagoSandboxCustomerEmail(req.auth!.userId)
+    const customerEmail = config.mercadoPagoSandboxMode
+      ? undefined
       : accountEmail!;
     let customer = await prisma.mercadoPagoCustomer.findUnique({
       where: { userId: req.auth!.userId },
@@ -1446,21 +1421,13 @@ router.post(
       let externalCustomerId: string | null;
       try {
         externalCustomerId = await findOrCreateMercadoPagoCustomer(
-          email,
+          customerEmail,
           client?.name ?? "",
           req.auth!.userId,
           accessToken,
         );
       } catch (error) {
-        if (
-          respondToMercadoPagoCredentialRejection(res, error, {
-            sandboxCustomerEmail: config.mercadoPagoSandboxMode
-              ? email
-              : undefined,
-          })
-        ) {
-          return;
-        }
+        if (respondToMercadoPagoCredentialRejection(res, error)) return;
         throw error;
       }
       if (!externalCustomerId) {
@@ -1528,21 +1495,13 @@ router.post(
       let replacementCustomerId: string | null;
       try {
         replacementCustomerId = await findOrCreateMercadoPagoCustomer(
-          email,
+          customerEmail,
           client?.name ?? "",
           req.auth!.userId,
           accessToken,
         );
       } catch (retryError) {
-        if (
-          respondToMercadoPagoCredentialRejection(res, retryError, {
-            sandboxCustomerEmail: config.mercadoPagoSandboxMode
-              ? email
-              : undefined,
-          })
-        ) {
-          return;
-        }
+        if (respondToMercadoPagoCredentialRejection(res, retryError)) return;
         throw retryError;
       }
       if (!replacementCustomerId) {
