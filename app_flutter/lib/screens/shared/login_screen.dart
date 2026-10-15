@@ -75,9 +75,9 @@ class _LoginScreenState extends State<LoginScreen> {
                       // RepaintBoundary isola a pintura da imagem: as rebuilds dos
                       // campos nao repintam a foto.
                       Image.asset(
-                        'assets/login/embarque.avif',
+                        'assets/login/K.png',
                         fit: BoxFit.cover,
-                        // O asset nativo e' quadrado (740x740). Pedir mais que
+                        // O asset e' K.png (2000x2000, quadrado). Pedir mais que
                         // isso faria o Flutter interpolar para cima sem ganhar
                         // nitidez: decodifica na largura real da tela, com um
                         // piso para telas de alta densidade.
