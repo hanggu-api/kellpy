@@ -441,7 +441,7 @@ router.post(
         };
         const responsibilities = {
           fees_collector: "application" as const,
-          losses_collector: "application" as const,
+          losses_collector: "stripe" as const,
         };
         const include = [
           "configuration.recipient",
@@ -457,9 +457,8 @@ router.post(
             responsibilities,
             profile: { business_url: sandboxConnectDefaults.businessUrl },
           },
-          // Stripe must collect hosted requirements such as proof of liveness.
-          // An Express dashboard makes Stripe the requirements collector while
-          // the platform remains responsible for fees and losses.
+          // Express sandbox onboarding requires Stripe to collect hosted
+          // requirements and assume losses for the connected account.
           dashboard: "express" as const,
           metadata: { provider_id: provider.id, user_id: provider.userId },
           include,

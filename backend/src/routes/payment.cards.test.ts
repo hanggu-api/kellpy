@@ -452,6 +452,10 @@ describe("Stripe payments API", () => {
       expect.objectContaining({
         dashboard: "express",
         defaults: expect.objectContaining({
+          responsibilities: {
+            fees_collector: "application",
+            losses_collector: "stripe",
+          },
           profile: {
             business_url:
               "https://feat-ride-flow-investor-demo.velodireto-passageiro.pages.dev/",
@@ -723,6 +727,10 @@ describe("Stripe payments API", () => {
       "acct_existing_connect",
       expect.objectContaining({
         defaults: expect.objectContaining({
+          responsibilities: {
+            fees_collector: "application",
+            losses_collector: "stripe",
+          },
           profile: {
             business_url:
               "https://feat-ride-flow-investor-demo.velodireto-passageiro.pages.dev/",
