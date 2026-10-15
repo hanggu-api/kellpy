@@ -9,7 +9,9 @@ import 'place_group_config.dart';
 
 /// Pagina de FARMACIA (Parte 2): mesmo layout para Farmacia A e B,
 /// mudando so o banco (PlaceMenu por placeKey). Exibe o catalogo
-/// agrupado por categoria, com consulta de disponibilidade no WhatsApp.
+/// agrupado por categoria com 2 cards por linha (so a farmacia usa
+/// essa grade; Cardapio/Posto/Hotel continuam 1 por linha) e consulta
+/// de disponibilidade no WhatsApp.
 class PharmacyPlacePage extends StatelessWidget {
   final PlacePrediction prediction;
   final TokenProvider? tokenProvider;
@@ -63,8 +65,26 @@ class PharmacyPlacePage extends StatelessWidget {
                     fontWeight: FontWeight.w800,
                     color: PlaceDetailColors.ink)),
             const SizedBox(height: 10),
-            for (final item in group.value) ...[
-              _productCard(item, config, profile?.phone),
+            // 2 cards por linha. IntrinsicHeight estica os dois lados para
+            // a altura da linha, alinhando a base dos cards e o botao.
+            for (final row in _pairs(group.value)) ...[
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final (j, item) in row.indexed)
+                      Expanded(
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                              left: j == 0 ? 0 : 5, right: j == 0 ? 5 : 0),
+                          child: _productCard(item, config, profile?.phone),
+                        ),
+                      ),
+                    // Linha com card impar: vaga mantem o card na metade.
+                    if (row.length == 1) const Expanded(child: SizedBox()),
+                  ],
+                ),
+              ),
               const SizedBox(height: 10),
             ],
           ],
@@ -82,6 +102,12 @@ class PharmacyPlacePage extends StatelessWidget {
     }
     return groups.entries.toList();
   }
+
+  /// Fatia os itens em linhas de 2 cards (a ultima linha pode ter 1).
+  static List<List<PlaceCatalogItem>> _pairs(List<PlaceCatalogItem> items) => [
+        for (var i = 0; i < items.length; i += 2)
+          items.sublist(i, i + 2 < items.length ? i + 2 : items.length),
+      ];
 
   Widget _productCard(
       PlaceCatalogItem item, PlaceGroupConfig config, String? phone) {
@@ -112,36 +138,74 @@ class PharmacyPlacePage extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.all(14),
+            // Card de meia tela: padding e fontes menores que na coluna
+            // unica, sem esconder nome, preco ou botao.
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+            // spaceBetween: quando a linha estica o card para a altura do
+            // par, os textos colam na foto e o botao vai para a base.
+            // Sem Spacer/flex aqui: o passe intrinsico do IntrinsicHeight
+            // mede o card com altura ilimitada e um flex quebraria o layout.
             child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(item.name,
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w800)),
-                if (item.description.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(item.description,
-                      style: const TextStyle(
-                          fontSize: 13, color: PlaceDetailColors.muted)),
-                ],
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(item.name,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            height: 1.25)),
+                    if (item.description.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(item.description,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 12, color: PlaceDetailColors.muted)),
+                    ],
+                    const SizedBox(height: 6),
+                    if (item.price.isNotEmpty)
+                      Text(item.price,
+                          style: const TextStyle(
+                              fontSize: 17, fontWeight: FontWeight.w900)),
+                  ],
+                ),
                 const SizedBox(height: 8),
-                if (item.price.isNotEmpty)
-                  Text(item.price,
-                      style: const TextStyle(
-                          fontSize: 18, fontWeight: FontWeight.w900)),
-                const SizedBox(height: 10),
                 SizedBox(
                   width: double.infinity,
-                  child: ElevatedButton.icon(
+                  child: ElevatedButton(
                     onPressed: phone?.isNotEmpty == true
                         ? () => launchUrl(
                             Uri.parse(
                                 'https://wa.me/${phone!.replaceAll(RegExp(r'[^0-9]'), '')}?text=${Uri.encodeComponent('Ola! Quero consultar disponibilidade de ${item.name}')}'),
                             mode: LaunchMode.externalApplication)
                         : null,
-                    icon: const FaIcon(FontAwesomeIcons.whatsapp, size: 16),
-                    label: Text(config.itemAction),
+                    style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 8)),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const FaIcon(FontAwesomeIcons.whatsapp, size: 14),
+                        const SizedBox(width: 6),
+                        // Flexible: em card estreito o rotulo quebra em
+                        // 2 linhas em vez de estourar o botao.
+                        Flexible(
+                          child: Text(config.itemAction,
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700)),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
