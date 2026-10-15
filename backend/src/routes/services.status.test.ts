@@ -551,6 +551,24 @@ describe('service cancellation', () => {
       expect(body[0]).toHaveProperty('startPin', '1234');
     });
   });
+  it('exposes the boarding PIN to the owning client after card authorization and driver arrival', async () => {
+    prismaMock.prisma.serviceRequest.findMany.mockResolvedValueOnce([
+      {
+        ...service,
+        status: 'ARRIVED',
+        providerId: 'provider-1',
+        paymentMethod: 'CARD',
+        paymentStatus: 'AUTHORIZED',
+        startPin: '1234',
+      },
+    ]);
+    await withApi(async (url) => {
+      const response = await fetch(url);
+      expect(response.status).toBe(200);
+      const body = await response.json() as Record<string, unknown>[];
+      expect(body[0]).toHaveProperty('startPin', '1234');
+    });
+  });
   it('does not expose the boarding PIN before the driver arrives', async () => {
     prismaMock.prisma.serviceRequest.findMany.mockResolvedValueOnce([
       {
@@ -829,12 +847,12 @@ describe('service cancellation', () => {
     );
   });
 
-  it('captures an authorized card payment from the ride outbox after completion', async () => {
+  it('captures an authorized card payment and completes the ride only after payment', async () => {
     const completedRide = {
       ...service,
       id: 'completed-card-ride',
       clientId: 'client-1',
-      status: 'COMPLETED',
+      status: 'IN_PROGRESS',
       paymentMethod: 'CARD',
       paymentStatus: 'AUTHORIZED',
       finalAmount: 10,
@@ -888,6 +906,16 @@ describe('service cancellation', () => {
       expect.objectContaining({
         where: { id: 'completed-card-ride', paymentStatus: { not: 'PAID' } },
         data: expect.objectContaining({ paymentStatus: 'PAID' }),
+      }),
+    );
+    expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: 'completed-card-ride',
+          status: 'IN_PROGRESS',
+          paymentStatus: 'PAID',
+        },
+        data: expect.objectContaining({ status: 'COMPLETED' }),
       }),
     );
     expect(prismaMock.prisma.serviceOutboxEvent.update).toHaveBeenCalledWith(
@@ -976,7 +1004,7 @@ describe('service cancellation', () => {
 });
 
 describe('ride telemetry collection', () => {
-  it('refuses to start a ride before payment is confirmed even with the correct PIN', async () => {
+  it('refuses to start a card ride before payment is authorized even with the correct PIN', async () => {
     const unpaidRide = {
       ...service,
       status: 'ARRIVED',
@@ -1003,6 +1031,52 @@ describe('ride telemetry collection', () => {
 
     expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
     expect(prismaMock.tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('starts an authorized card ride with the correct boarding PIN', async () => {
+    const arrivedRide = {
+      ...service,
+      status: 'ARRIVED',
+      paymentMethod: 'CARD',
+      paymentStatus: 'AUTHORIZED',
+      providerId: 'provider-1',
+      startPin: '1234',
+      finalAmount: 10,
+    };
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique
+      .mockResolvedValueOnce(arrivedRide as never)
+      .mockResolvedValueOnce({
+        ...arrivedRide,
+        status: 'IN_PROGRESS',
+        offers: [],
+        negotiations: [],
+        fareAdjustments: [],
+      } as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      userId: 'driver-user-1',
+      vehicleType: 'carro',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValueOnce(null as never);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'IN_PROGRESS', pin: '1234' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ status: 'IN_PROGRESS' });
+    });
+
+    expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'IN_PROGRESS' }),
+      }),
+    );
   });
 
   it(
@@ -2014,7 +2088,11 @@ describe('service creation idempotency', () => {
       expect(response.status).toBe(200);
       expect(prismaMock.prisma.serviceRequest.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'service-direct-cash', paymentStatus: 'PENDING' },
+          where: {
+            id: 'service-direct-cash',
+            status: { in: ['IN_PROGRESS', 'COMPLETED'] },
+            paymentStatus: 'PENDING',
+          },
           data: expect.objectContaining({
             paymentMethod: 'DIRECT',
             paymentStatus: 'PAID',
@@ -2054,12 +2132,141 @@ describe('service creation idempotency', () => {
 
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({
-        error: 'O dinheiro só pode ser confirmado após a conclusão da corrida',
+        error: 'O dinheiro só pode ser confirmado durante ou após a corrida',
+      });
+    });
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.tx.paymentTransaction.upsert).not.toHaveBeenCalled();
+  });
+
+  it('does not complete an in-progress cash ride before payment is confirmed', async () => {
+    const unpaidRide = {
+      ...service,
+      status: 'IN_PROGRESS',
+      providerId: 'provider-1',
+      paymentMethod: 'CASH',
+      paymentStatus: 'PENDING',
+      offers: [],
+      negotiations: [],
+      fareAdjustments: [],
+    };
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(
+      unpaidRide as never,
+    );
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      userId: 'driver-user-1',
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: 'PAYMENT_REQUIRED_BEFORE_COMPLETE',
       });
     });
 
     expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
-    expect(prismaMock.tx.paymentTransaction.upsert).not.toHaveBeenCalled();
+  });
+
+  it('keeps an authorized card ride in progress while scheduling capture', async () => {
+    const authorizedRide = {
+      ...service,
+      status: 'IN_PROGRESS',
+      providerId: 'provider-1',
+      paymentMethod: 'CARD',
+      paymentStatus: 'AUTHORIZED',
+      offers: [],
+      negotiations: [],
+      fareAdjustments: [],
+    };
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(
+      authorizedRide as never,
+    );
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      userId: 'driver-user-1',
+    } as never);
+    prismaMock.prisma.paymentTransaction.findUnique.mockResolvedValueOnce({
+      externalId: 'pi_authorized',
+      status: 'AUTHORIZED',
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      });
+
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        status: 'IN_PROGRESS',
+        paymentStatus: 'AUTHORIZED',
+        code: 'CARD_PAYMENT_PROCESSING',
+      });
+    });
+
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceOutboxEvent.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { eventKey: 'RIDE_CARD_CAPTURE:service-1' },
+      }),
+    );
+  });
+
+  it('confirms cash during an in-progress ride before completion', async () => {
+    const cashRide = {
+      ...service,
+      id: 'service-in-progress-cash',
+      status: 'IN_PROGRESS',
+      paymentMethod: 'CASH',
+      paymentStatus: 'PENDING',
+      finalAmount: 10,
+      providerId: 'provider-1',
+      offers: [],
+      negotiations: [],
+      fareAdjustments: [],
+      provider: { user: { id: 'driver-user-1' }, services: [], locations: null },
+    };
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique
+      .mockResolvedValueOnce(cashRide as never)
+      .mockResolvedValueOnce({ ...cashRide, paymentStatus: 'PAID' } as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      userId: 'driver-user-1',
+    } as never);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({
+      count: 1,
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-in-progress-cash/payment`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ method: 'CASH', cashTendered: 10 }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: 'service-in-progress-cash',
+            status: { in: ['IN_PROGRESS', 'COMPLETED'] },
+            paymentStatus: 'PENDING',
+          },
+          data: expect.objectContaining({ paymentStatus: 'PAID' }),
+        }),
+      );
+    });
   });
 
   it('confirms cash payment after a completed ride when the amount was not paid yet', async () => {
@@ -2103,7 +2310,7 @@ describe('service creation idempotency', () => {
         expect.objectContaining({
           where: {
             id: 'service-completed-cash',
-            status: 'COMPLETED',
+            status: { in: ['IN_PROGRESS', 'COMPLETED'] },
             paymentStatus: 'PENDING',
           },
           data: expect.objectContaining({

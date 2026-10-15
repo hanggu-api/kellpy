@@ -398,7 +398,7 @@ async function processRideCardPaymentEvent(
   });
   if (!authorization?.externalId) return;
   if (eventType === 'RIDE_CARD_CAPTURE') {
-    if (service.status !== 'COMPLETED' || authorization.status === 'PAID') return;
+    if (!['IN_PROGRESS', 'COMPLETED'].includes(service.status) || authorization.status === 'PAID') return;
     if (!['AUTHORIZED', 'PENDING'].includes(authorization.status)) {
       throw new Error(`Não é possível capturar autorização no estado ${authorization.status}`);
     }
@@ -516,6 +516,7 @@ async function processRideCardPaymentEvent(
     : balanceIntent?.status === 'processing'
       ? 'PENDING'
       : unpaidBalanceCents > 0 ? 'FAILED' : 'PAID';
+  let rideCompleted = false;
   await prisma.$transaction(async (tx) => {
     const current = await (tx as any).paymentTransaction.findUnique({
       where: { idempotencyKey: `ride:${service.id}:authorization` },
@@ -543,6 +544,29 @@ async function processRideCardPaymentEvent(
         ...(ridePaymentStatus === 'PAID' ? { paidAt: new Date() } : {}),
       } as any,
     });
+    if (isCapture && ridePaymentStatus === 'PAID' && service.status === 'IN_PROGRESS') {
+      const completed = await tx.serviceRequest.updateMany({
+        where: { id: service.id, status: 'IN_PROGRESS', paymentStatus: 'PAID' },
+        data: { status: 'COMPLETED' },
+      });
+      if (completed.count === 1) {
+        rideCompleted = true;
+        await closeOpenRouteIncident(tx, service.id, new Date());
+        await tx.auditLog.create({
+          data: {
+            id: randomUUID(),
+            action: 'RIDE_STATUS_COMPLETED',
+            entityType: 'ServiceRequest',
+            entityId: service.id,
+            metadata: {
+              from: 'IN_PROGRESS',
+              to: 'COMPLETED',
+              paymentConfirmed: true,
+            },
+          },
+        });
+      }
+    }
     if (isCapture && finalStatus === 'PAID') {
       if (balanceIntent?.status === 'processing') {
         await tx.serviceRequest.updateMany({
@@ -556,17 +580,24 @@ async function processRideCardPaymentEvent(
       await restoreCarriedRideBalances(tx, service);
     }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  if (nextStatus === 'PAID') {
+  if (isCapture) {
     liveHub.sendToService(service.id, 'service:payment', { serviceId: service.id, paymentStatus: ridePaymentStatus });
     liveHub.sendToUser(service.clientId, 'service:payment', { serviceId: service.id, paymentStatus: ridePaymentStatus });
+  }
+  if (rideCompleted) {
+    liveHub.sendToService(service.id, 'service:status', { serviceId: service.id, status: 'COMPLETED' });
+    liveHub.sendToUser(service.clientId, 'service:status', { serviceId: service.id, status: 'COMPLETED' });
+  }
+  if (
+    isCapture &&
+    ridePaymentStatus === 'PAID' &&
+    (rideCompleted || service.status === 'COMPLETED')
+  ) {
     const finalFare = dec(service.finalAmount) ?? 0;
-    const deferred = unpaidBalanceCents / 100;
     const amountText = finalFare.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
     sendPushToUser(service.clientId, {
       title: 'Corrida finalizada',
-      body: deferred > 0
-        ? `${amountText} foi cobrado no cartão; ${deferred.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} ficou pendente.`
-        : `Valor final ${amountText} cobrado automaticamente no cartão salvo.`,
+      body: `Valor final ${amountText} cobrado automaticamente no cartão salvo.`,
       data: { serviceId: service.id, status: 'COMPLETED', type: 'RIDE_CARD_PAYMENT' },
     }).catch((error) => logger.warn('Falha ao enviar confirmação de cobrança da corrida:', error));
   }
@@ -630,6 +661,7 @@ function serializeRequest(s: any, includeSensitive = false, offerProviderId?: st
   const canViewStartPin = includeSensitive && Boolean(s.startPin) &&
     s.status === 'ARRIVED' && (
       s.paymentStatus === 'PAID' ||
+      (s.paymentMethod === 'CARD' && s.paymentStatus === 'AUTHORIZED') ||
       (
         s.paymentMethod === 'CASH' &&
         s.providerId != null
@@ -642,7 +674,7 @@ function serializeRequest(s: any, includeSensitive = false, offerProviderId?: st
   );
   return {
     ...requestFields,
-    // O passageiro só recebe o PIN quando o motorista confirma a chegada.
+    // O passageiro recebe o PIN na chegada após pagamento confirmado ou cartão autorizado.
     startPin: canViewStartPin ? String(s.startPin) : undefined,
     waitingFee: dec(s.waitingFee),
     baseFare: dec(s.baseFare) ?? dec(s.suggestedPrice),
@@ -2440,6 +2472,41 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     return;
   }
 
+  if (data.status === 'COMPLETED' && svc.paymentStatus !== 'PAID') {
+    if (svc.paymentMethod !== 'CARD' || !['AUTHORIZED', 'PENDING'].includes(svc.paymentStatus)) {
+      res.status(409).json({
+        code: 'PAYMENT_REQUIRED_BEFORE_COMPLETE',
+        error: 'Confirme o pagamento antes de concluir a corrida.',
+      });
+      return;
+    }
+
+    const authorization = await prisma.paymentTransaction.findUnique({
+      where: { idempotencyKey: `ride:${svc.id}:authorization` },
+    });
+    if (
+      !authorization?.externalId ||
+      !['AUTHORIZED', 'PENDING'].includes(authorization.status)
+    ) {
+      res.status(409).json({
+        code: 'CARD_PAYMENT_NOT_READY',
+        error: 'A autorização do cartão ainda não está disponível para captura.',
+      });
+      return;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await enqueueRideCardEvent(tx, svc.id, 'RIDE_CARD_CAPTURE', new Date());
+    });
+    processDispatchOutbox().catch((error) => logger.warn('Card payment outbox failed:', error));
+    res.status(202).json({
+      ...serializeRequest(svc, true),
+      code: 'CARD_PAYMENT_PROCESSING',
+      message: 'O pagamento está sendo confirmado. A corrida será concluída após a confirmação.',
+    });
+    return;
+  }
+
   if (data.status === 'IN_PROGRESS') {
     if (req.auth!.role !== 'PROVIDER' || !data.pin) {
       res.status(400).json({ error: 'Informe o PIN de embarque de 4 dígitos' });
@@ -2447,11 +2514,12 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     }
     if (
       svc.paymentStatus !== 'PAID' &&
+      !(svc.paymentMethod === 'CARD' && svc.paymentStatus === 'AUTHORIZED') &&
       svc.paymentMethod !== 'CASH'
     ) {
       res.status(409).json({
         code: 'PAYMENT_REQUIRED_BEFORE_START',
-        error: 'Confirme o pagamento da corrida antes de iniciar a viagem.',
+        error: 'Autorize o pagamento da corrida antes de iniciar a viagem.',
       });
       return;
     }
@@ -2634,8 +2702,6 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
         if (svc.paymentMethod === 'CARD') {
           await enqueueRideCardEvent(tx, svc.id, 'RIDE_CARD_RELEASE', now);
         }
-      } else if (data.status === 'COMPLETED' && svc.paymentMethod === 'CARD') {
-        await enqueueRideCardEvent(tx, svc.id, 'RIDE_CARD_CAPTURE', now);
       }
       if (data.status === 'CANCELLED' && req.auth!.role === 'CLIENT' && fee > 0) {
         await tx.user.update({
@@ -2945,7 +3011,7 @@ router.post('/:id/cancel', asyncHandler(async (req, res) => {
   ));
 }));
 
-// O motorista confirma o dinheiro recebido somente após a conclusão da corrida.
+// O motorista confirma o recebimento antes de concluir a corrida.
 router.post('/:id/payment', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
   const parsed = parseBody(paymentSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
@@ -2969,24 +3035,32 @@ router.post('/:id/payment', requireRole('PROVIDER'), asyncHandler(async (req, re
   if (
     parsed.data.method === 'CASH' &&
     svc.paymentMethod === 'CASH' &&
-    svc.status !== 'COMPLETED'
+    !['IN_PROGRESS', 'COMPLETED'].includes(svc.status)
   ) {
-    res.status(409).json({ error: 'O dinheiro só pode ser confirmado após a conclusão da corrida' });
+    res.status(409).json({ error: 'O dinheiro só pode ser confirmado durante ou após a corrida' });
     return;
   }
   if (
     parsed.data.method === 'DIRECT' &&
-    (svc.paymentMethod !== 'DIRECT' || svc.status !== 'COMPLETED')
+    (svc.paymentMethod !== 'DIRECT' || !['IN_PROGRESS', 'COMPLETED'].includes(svc.status))
   ) {
-    res.status(409).json({ error: 'A confirmação direta legada só é permitida após a conclusão' });
+    res.status(409).json({ error: 'A confirmação direta só é permitida durante ou após a corrida' });
     return;
   }
 
   if (parsed.data.method === 'DIRECT') {
-    await prisma.serviceRequest.updateMany({
-      where: { id: svc.id, paymentStatus: 'PENDING' },
+    const updated = await prisma.serviceRequest.updateMany({
+      where: {
+        id: svc.id,
+        status: { in: ['IN_PROGRESS', 'COMPLETED'] },
+        paymentStatus: 'PENDING',
+      },
       data: { paymentMethod: 'DIRECT', paymentStatus: 'PAID', paidAt: new Date() },
     });
+    if (updated.count !== 1) {
+      res.status(409).json({ error: 'O pagamento já foi confirmado ou a corrida mudou de estado' });
+      return;
+    }
     const current = await prisma.serviceRequest.findUnique({
       where: { id: svc.id },
       include: { offers: true, negotiations: true },
@@ -3028,7 +3102,7 @@ router.post('/:id/payment', requireRole('PROVIDER'), asyncHandler(async (req, re
     const updated = await tx.serviceRequest.updateMany({
       where: {
         id: svc.id,
-        status: 'COMPLETED',
+        status: { in: ['IN_PROGRESS', 'COMPLETED'] },
         paymentStatus: 'PENDING',
       },
       data: {
