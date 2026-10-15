@@ -2523,6 +2523,37 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
       });
       return;
     }
+    if (svc.paymentMethod === 'CARD') {
+      const authorization = await prisma.paymentTransaction.findUnique({
+        where: { idempotencyKey: `ride:${svc.id}:authorization` },
+      });
+      if (
+        !authorization?.externalId ||
+        authorization.status !== 'AUTHORIZED' ||
+        svc.paymentExternalId !== authorization.externalId
+      ) {
+        res.status(409).json({
+          code: 'CARD_AUTHORIZATION_NOT_ACTIVE',
+          error: 'A autorização do cartão não está mais ativa. Confirme o cartão novamente.',
+        });
+        return;
+      }
+      const intent = await getStripe().paymentIntents.retrieve(authorization.externalId);
+      if (
+        intent.status !== 'requires_capture' ||
+        intent.capture_method !== 'manual' ||
+        intent.metadata.service_id !== svc.id ||
+        intent.metadata.client_id !== svc.clientId ||
+        intent.metadata.purpose !== 'ride_authorization' ||
+        intent.amount !== toStripeCents(authorization.amount)
+      ) {
+        res.status(409).json({
+          code: 'CARD_AUTHORIZATION_NOT_ACTIVE',
+          error: 'A Stripe não confirmou uma autorização ativa para esta corrida.',
+        });
+        return;
+      }
+    }
     if (svc.startPin !== data.pin) {
       await recordPinAttempt({
         serviceId: svc.id,

@@ -1039,6 +1039,7 @@ describe('ride telemetry collection', () => {
       status: 'ARRIVED',
       paymentMethod: 'CARD',
       paymentStatus: 'AUTHORIZED',
+      paymentExternalId: 'pi_active_card_ride',
       providerId: 'provider-1',
       startPin: '1234',
       finalAmount: 10,
@@ -1059,6 +1060,27 @@ describe('ride telemetry collection', () => {
       vehicleType: 'carro',
     } as never);
     prismaMock.prisma.providerLocation.findFirst.mockResolvedValueOnce(null as never);
+    prismaMock.prisma.paymentTransaction.findUnique.mockResolvedValueOnce({
+      externalId: 'pi_active_card_ride',
+      status: 'AUTHORIZED',
+      amount: 10,
+    } as never);
+    stripeMock.toStripeCents.mockReturnValue(1000);
+    stripeMock.getStripe.mockReturnValueOnce({
+      paymentIntents: {
+        retrieve: vi.fn().mockResolvedValue({
+          id: 'pi_active_card_ride',
+          status: 'requires_capture',
+          capture_method: 'manual',
+          amount: 1000,
+          metadata: {
+            service_id: 'service-1',
+            client_id: 'client-1',
+            purpose: 'ride_authorization',
+          },
+        }),
+      },
+    } as never);
     prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
 
     await withApi(async (url) => {
@@ -1077,6 +1099,63 @@ describe('ride telemetry collection', () => {
         data: expect.objectContaining({ status: 'IN_PROGRESS' }),
       }),
     );
+  });
+
+  it('refuses to start a card ride if Stripe authorization has expired', async () => {
+    const arrivedRide = {
+      ...service,
+      status: 'ARRIVED',
+      paymentMethod: 'CARD',
+      paymentStatus: 'AUTHORIZED',
+      paymentExternalId: 'pi_expired_card_ride',
+      providerId: 'provider-1',
+      startPin: '1234',
+    };
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(
+      arrivedRide as never,
+    );
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      userId: 'driver-user-1',
+    } as never);
+    prismaMock.prisma.paymentTransaction.findUnique.mockResolvedValueOnce({
+      externalId: 'pi_expired_card_ride',
+      status: 'AUTHORIZED',
+      amount: 10,
+    } as never);
+    stripeMock.toStripeCents.mockReturnValue(1000);
+    stripeMock.getStripe.mockReturnValueOnce({
+      paymentIntents: {
+        retrieve: vi.fn().mockResolvedValue({
+          id: 'pi_expired_card_ride',
+          status: 'canceled',
+          capture_method: 'manual',
+          amount: 1000,
+          metadata: {
+            service_id: 'service-1',
+            client_id: 'client-1',
+            purpose: 'ride_authorization',
+          },
+        }),
+      },
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'IN_PROGRESS', pin: '1234' }),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: 'CARD_AUTHORIZATION_NOT_ACTIVE',
+      });
+    });
+
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.tx.auditLog.create).not.toHaveBeenCalled();
   });
 
   it(
