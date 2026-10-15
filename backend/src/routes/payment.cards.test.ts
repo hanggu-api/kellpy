@@ -13,6 +13,7 @@ const paymentMock = vi.hoisted(() => ({
     stripePublishableKey: "pk_test_example",
     stripeWebhookSecret: "whsec_test_example",
     stripePixEnabled: false,
+    stripeTransfersEnabled: false,
     stripePayoutsEnabled: false,
     stripeApplicationFeeCents: 50,
     stripeApplicationFeeCents: 50,
@@ -336,6 +337,7 @@ describe("Stripe payments API", () => {
         publishableKey: "pk_test_example",
         mode: "test",
         pixEnabled: false,
+        transfersEnabled: false,
         payoutsEnabled: false,
         applicationFeeCents: 50,
       });

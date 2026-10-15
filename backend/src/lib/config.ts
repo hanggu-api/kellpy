@@ -12,6 +12,10 @@ const stripeConnectDemoMode =
   process.env.STRIPE_CONNECT_DEMO_MODE?.trim().toLowerCase() === "true";
 const stripePixEnabled =
   process.env.STRIPE_PIX_ENABLED?.trim().toLowerCase() === "true";
+const stripeTransfersRequested =
+  process.env.STRIPE_TRANSFERS_ENABLED?.trim().toLowerCase() === "true";
+const stripeLiveTransfersEnabled =
+  process.env.STRIPE_LIVE_TRANSFERS_ENABLED?.trim().toLowerCase() === "true";
 const stripePayoutsRequested =
   process.env.STRIPE_PAYOUTS_ENABLED?.trim().toLowerCase() === "true";
 const stripeLivePayoutsEnabled =
@@ -29,6 +33,15 @@ const configuredRideFarePocCents = Number(
 );
 if (![0, 50].includes(configuredRideFarePocCents)) {
   throw new Error("RIDE_FARE_POC_CENTS deve ser 0 ou 50");
+}
+if (
+  stripeTransfersRequested &&
+  stripeSecretKey?.startsWith("sk_live_") &&
+  !stripeLiveTransfersEnabled
+) {
+  throw new Error(
+    "Transferências Stripe live exigem STRIPE_LIVE_TRANSFERS_ENABLED=true explicitamente",
+  );
 }
 if (
   stripePayoutsRequested &&
@@ -79,6 +92,10 @@ export const config = {
   stripeConnectDemoMode,
   rideFarePocCents: configuredRideFarePocCents,
   stripePixEnabled,
+  stripeTransfersEnabled:
+    stripeTransfersRequested &&
+    (stripeSecretKey?.startsWith("sk_test_") === true ||
+      stripeLiveTransfersEnabled),
   stripePayoutsEnabled:
     stripePayoutsRequested &&
     (stripeSecretKey?.startsWith("sk_test_") === true ||

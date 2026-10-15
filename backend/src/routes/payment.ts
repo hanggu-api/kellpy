@@ -266,6 +266,7 @@ router.get("/public-config", (_req, res) => {
         ? "live"
         : "unconfigured",
     pixEnabled: config.stripePixEnabled,
+    transfersEnabled: config.stripeTransfersEnabled,
     payoutsEnabled: config.stripePayoutsEnabled,
     applicationFeeCents: config.stripeApplicationFeeCents,
   });

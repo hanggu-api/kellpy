@@ -268,7 +268,7 @@ export async function createManagedRiskCardIntent(input: {
   chargeId: string;
   grossAmountCents: number;
 }): Promise<Stripe.Transfer | null> {
-    if (!config.stripePayoutsEnabled) return null;
+    if (!config.stripeTransfersEnabled) return null;
 
     const service = await prisma.serviceRequest.findUnique({
     where: { id: input.serviceId },

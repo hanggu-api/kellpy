@@ -81,6 +81,42 @@ describe("Stripe payout configuration", () => {
     expect(config.stripePayoutsEnabled).toBe(true);
   });
 
+  it("enables test Connect transfers independently from bank payouts", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_sandbox");
+    vi.stubEnv("STRIPE_TRANSFERS_ENABLED", "true");
+    vi.stubEnv("STRIPE_LIVE_TRANSFERS_ENABLED", "false");
+    vi.stubEnv("STRIPE_PAYOUTS_ENABLED", "false");
+
+    const { config } = await loadConfig();
+
+    expect(config.stripeTransfersEnabled).toBe(true);
+    expect(config.stripePayoutsEnabled).toBe(false);
+  });
+
+  it("requires explicit approval for live Connect transfers", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_live_production");
+    vi.stubEnv("STRIPE_TRANSFERS_ENABLED", "true");
+    vi.stubEnv("STRIPE_LIVE_TRANSFERS_ENABLED", "false");
+
+    await expect(loadConfig()).rejects.toThrow(
+      "Transferências Stripe live exigem STRIPE_LIVE_TRANSFERS_ENABLED=true explicitamente",
+    );
+  });
+
+  it("does not enable transfers when only bank payouts are enabled", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_sandbox");
+    vi.stubEnv("STRIPE_TRANSFERS_ENABLED", "false");
+    vi.stubEnv("STRIPE_PAYOUTS_ENABLED", "true");
+
+    const { config } = await loadConfig();
+
+    expect(config.stripeTransfersEnabled).toBe(false);
+    expect(config.stripePayoutsEnabled).toBe(true);
+  });
+
   it("refuses to start with payouts enabled on a live key without explicit live approval", async () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("STRIPE_SECRET_KEY", "sk_live_production");

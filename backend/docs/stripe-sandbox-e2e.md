@@ -15,7 +15,7 @@ O fluxo usa a API do backend e a API da Stripe em modo de teste, com cobranças 
 
 As cobranças de cartão são criadas na plataforma para que os recursos de avaliação antifraude da Stripe aplicáveis a cartão operem nesse contexto. A Stripe não garante que um pagamento seja legítimo nem assume automaticamente reembolsos, disputas ou perdas da plataforma. A disponibilidade e os controles antifraude de Pix devem ser confirmados separadamente com a Stripe; o Pix não é tratado como se tivesse as mesmas verificações de cartão.
 
-O backend retém a taxa da plataforma configurada e transfere o restante ao motorista após o pagamento e a conclusão da corrida. A tarifa de processamento da Stripe continua incidindo sobre o saldo da plataforma nesse modelo. A transferência Connect ao motorista não é o mesmo que um payout bancário: `STRIPE_PAYOUTS_ENABLED` continua desativado por padrão. Em produção, habilitar payouts também exige `STRIPE_LIVE_PAYOUTS_ENABLED=true`.
+O backend retém a taxa da plataforma configurada e transfere o restante ao motorista após o pagamento e a conclusão da corrida. A tarifa de processamento da Stripe continua incidindo sobre o saldo da plataforma nesse modelo. Ative a transferência Connect em sandbox com `STRIPE_TRANSFERS_ENABLED=true`. A transferência ao saldo Stripe do motorista não é o mesmo que um payout bancário: `STRIPE_PAYOUTS_ENABLED` continua desativado por padrão. Em produção, transferências exigem `STRIPE_LIVE_TRANSFERS_ENABLED=true` e payouts bancários também exigem `STRIPE_LIVE_PAYOUTS_ENABLED=true`.
 
 ## Executar localmente com a Stripe CLI
 
