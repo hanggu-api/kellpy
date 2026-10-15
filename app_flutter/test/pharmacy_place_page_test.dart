@@ -78,17 +78,19 @@ void main() {
             findsOneWidget,
           );
 
-          // Categorias na ordem do cardapio, com os itens dentro.
-          expect(find.text('Cuidados com a Pele'), findsOneWidget);
-          expect(find.text('Higiene e Beleza'), findsOneWidget);
+          // Categorias na ordem do cardapio: chip de atalho + titulo da
+          // secao (2 textos iguais por categoria).
+          expect(find.text('Cuidados com a Pele'), findsNWidgets(2));
+          expect(find.text('Higiene e Beleza'), findsNWidgets(2));
           expect(find.text('Parafina para Corpo Corpo Dourado 250g'),
               findsOneWidget);
           expect(find.text('Unidade 250g'), findsOneWidget);
           expect(find.text('R\$ 33,00'), findsOneWidget);
           expect(find.text('Escova Dental Kess Pro 10k 1un'), findsOneWidget);
 
-          // Cada produto vira um card com consulta no WhatsApp.
-          expect(find.text('Consultar disponibilidade'), findsNWidgets(3));
+          // Cada produto vira um card com consulta no WhatsApp (rotulo
+          // curto "Consultar" no card estreito do carrossel).
+          expect(find.text('Consultar'), findsNWidgets(3));
           // Placeholder da foto: capa + cards sem imagem (a imagem da rede
           // tambem cai no placeholder porque o teste bloqueia HTTP).
           expect(find.byIcon(Icons.medication_rounded), findsNWidgets(4));
@@ -144,6 +146,69 @@ void main() {
   );
 
   testWidgets(
+    '"Ver todos" abre a grade completa da categoria (2 por linha)',
+    (tester) async {
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            const MaterialApp(
+              home: PharmacyPlacePage(
+                prediction: prediction,
+                tokenProvider: _testToken,
+                onRideHere: _noop,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // 13 itens: carrossel mostra os destaques e o botao "Ver todos".
+          // (a lista horizontal e preguicosa: so os cards no viewport
+          // do teste existem na arvore.)
+          expect(find.text('Ver todos (13)'), findsOneWidget);
+          expect(find.text('Produto Destaque 1'), findsOneWidget);
+          expect(find.text('Produto Destaque 13'), findsNothing);
+          expect(find.text('Consultar'), findsWidgets);
+
+          // A secao fica abaixo da capa/perfil: rola ate os destaques.
+          await tester.drag(
+              find.byType(CustomScrollView), const Offset(0, -400));
+          await tester.pumpAndSettle();
+
+          // Abrir a grade: todos os itens com o rotulo completo.
+          await tester.tap(find.text('Ver todos (13)'));
+          await tester.pumpAndSettle();
+          expect(find.text('Ver menos'), findsOneWidget);
+          expect(find.text('Produto Destaque 13'), findsOneWidget);
+          expect(find.text('Consultar disponibilidade'), findsNWidgets(13));
+
+          // Fechar volta ao carrossel.
+          await tester.tap(find.text('Ver menos'));
+          await tester.pumpAndSettle();
+          expect(find.text('Ver todos (13)'), findsOneWidget);
+          expect(find.text('Produto Destaque 13'), findsNothing);
+        },
+        () => _mockPharmacyClient(
+          categories: [
+            {
+              'name': 'Higiene e Beleza',
+              'items': [
+                for (var i = 1; i <= 13; i++)
+                  {
+                    'name': 'Produto Destaque $i',
+                    'description': 'Unidade 1un',
+                    'price': 'R\$ 10,00',
+                    'priceOriginal': null,
+                    'imageUrl': null,
+                  },
+              ],
+            },
+          ],
+        ),
+      );
+    },
+  );
+
+  testWidgets(
     'keeps only the WhatsApp hint when the pharmacy has no catalog',
     (tester) async {
       await http.runWithClient(
@@ -164,7 +229,7 @@ void main() {
                 'Consulte remedios e produtos direto com a farmacia no WhatsApp.'),
             findsOneWidget,
           );
-          expect(find.text('Consultar disponibilidade'), findsNothing);
+          expect(find.text('Consultar'), findsNothing);
           expect(find.text('Cuidados com a Pele'), findsNothing);
           expect(find.byType(PlaceDetailScaffold), findsOneWidget);
         },
