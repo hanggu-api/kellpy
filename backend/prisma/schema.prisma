@@ -8,6 +8,76 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
+model MercadoPagoOAuthState {
+  id                    String   @id @default(uuid())
+  providerId            String
+  state                 String   @unique
+  codeVerifierEncrypted String   @db.Text
+  expiresAt             DateTime
+  createdAt             DateTime @default(now())
+  provider              Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@index([providerId, expiresAt])
+  @@index([expiresAt])
+}
+
+model MercadoPagoSandboxAttempt {
+  id                  String          @id @default(uuid())
+  providerId          String
+  serviceRequestId    String?
+  sellerAccountId     String
+  externalReference   String          @unique
+  preferenceId        String?         @unique
+  paymentId           String?         @unique
+  status              String          @default("CREATING_PREFERENCE")
+  statusDetail        String?
+  failureCode         String?
+  failureHttpStatus   Int?
+  amountCents         Int
+  marketplaceFeeCents Int
+  currencyId          String          @default("BRL")
+  paymentMethodId     String?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+  provider            Provider        @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  serviceRequest      ServiceRequest? @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
+
+  @@index([providerId, createdAt])
+  @@index([serviceRequestId, createdAt])
+}
+
+model MercadoPagoSandboxCustomer {
+  id               String                        @id @default(uuid())
+  clientId         String
+  providerId       String
+  sellerCustomerId String
+  createdAt        DateTime                      @default(now())
+  updatedAt        DateTime                      @updatedAt
+  client           User                          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  provider         Provider                      @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  cards            MercadoPagoSandboxSavedCard[]
+
+  @@unique([clientId, providerId])
+  @@unique([providerId, sellerCustomerId])
+  @@index([providerId, createdAt])
+}
+
+model MercadoPagoSandboxSavedCard {
+  id              String                     @id @default(uuid())
+  customerId      String
+  sellerCardId    String
+  paymentMethodId String
+  lastFourDigits  String
+  expirationMonth Int?
+  expirationYear  Int?
+  createdAt       DateTime                   @default(now())
+  updatedAt       DateTime                   @updatedAt
+  customer        MercadoPagoSandboxCustomer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, sellerCardId])
+  @@index([customerId, createdAt])
+}
+
 model AuditLog {
   id         String   @id @default(uuid())
   actorId    String?
@@ -600,6 +670,14 @@ model User {
 
   @@index([phone])
   @@index([role])
+}
+
+model MercadoPagoCustomer {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  externalCustomerId String   @unique
+  createdAt          DateTime @default(now())
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model VerificationAsset {

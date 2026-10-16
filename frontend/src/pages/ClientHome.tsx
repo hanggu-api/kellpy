@@ -63,6 +63,67 @@ export default function ClientHome() {
     }
   };
 
+  const handleCardRideRequest = async (
+    card: {
+      token: string;
+      payment_method_id: string;
+      payer?: { identification?: { number?: string } };
+    },
+    details?: { paymentTypeId?: string },
+  ) => {
+    if (creating) return;
+    if (details?.paymentTypeId !== 'credit_card') {
+      const invalidType = new Error('Corridas aceitam somente cartão de crédito.');
+      setError(invalidType.message);
+      throw invalidType;
+    }
+    setCreating(true);
+    setError(null);
+    const payload = {
+      title: 'Corrida Flowai',
+      category,
+      originAddress: origin.address,
+      originLat: origin.lat,
+      originLng: origin.lng,
+      destAddress: destination.address,
+      destLat: destination.lat,
+      destLng: destination.lng,
+      paymentMethod: 'CARD',
+    };
+    const fingerprint = JSON.stringify(payload);
+    if (rideRequestAttempt.current?.fingerprint !== fingerprint) {
+      rideRequestAttempt.current = { fingerprint, key: crypto.randomUUID() };
+    }
+    try {
+      const response = await api.post<{ id: string }>('/services', {
+        ...payload,
+        cardToken: card.token,
+        paymentMethodId: card.payment_method_id,
+        paymentMethodType: 'credit_card',
+        identificationNumber: card.payer?.identification?.number?.replace(/\D/g, ''),
+        installments: 1,
+      }, {
+        'Idempotency-Key': rideRequestAttempt.current.key,
+      });
+      rideRequestAttempt.current = null;
+      navigate(`/client/ride/${response.id}`);
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.details?.code === 'CARD_PREAUTHORIZATION_FAILED' &&
+        typeof err.details.serviceId === 'string'
+      ) {
+        rideRequestAttempt.current = null;
+        navigate(`/client/ride/${err.details.serviceId}/payment`);
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Não foi possível autorizar o cartão.');
+      throw err;
+    } finally {
+      setCreating(false);
+    }
+  };
+
   if (loading) return <div className="page-wrapper"><div className="loading">Carregando...</div></div>;
 
   return (
@@ -119,8 +180,8 @@ export default function ClientHome() {
           <div className="form-group">
             <label>Tipo de veículo</label>
             <div className="radio-group">
-              <label className="radio-option"><input type="radio" name="vehicle" value="carro" checked={category === 'carro'} onChange={(e) => setCategory(e.target.value)} /><span className="radio-content"><span className="radio-icon">🚗</span><span className="radio-label">Carro</span></span></label>
-              <label className="radio-option"><input type="radio" name="vehicle" value="moto" checked={category === 'moto'} onChange={(e) => setCategory(e.target.value)} /><span className="radio-content"><span className="radio-icon">🏍️</span><span className="radio-label">Moto</span></span></label>
+              <label className="radio-option"><input type="radio" name="vehicle" value="carro" checked={category === 'carro'} onChange={(e) => { setCardQuote(null); setCategory(e.target.value); }} /><span className="radio-content"><span className="radio-icon">🚗</span><span className="radio-label">Carro</span></span></label>
+              <label className="radio-option"><input type="radio" name="vehicle" value="moto" checked={category === 'moto'} onChange={(e) => { setCardQuote(null); setCategory(e.target.value); }} /><span className="radio-content"><span className="radio-icon">🏍️</span><span className="radio-label">Moto</span></span></label>
             </div>
           </div>
           <div className="payment-notice">

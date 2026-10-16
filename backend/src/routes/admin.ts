@@ -651,6 +651,34 @@ router.patch('/providers/:id/status', asyncHandler(async (req, res) => {
   res.json({ id: updated.id, active: updated.active, userId: provider.userId });
 }));
 
+/** Suspende ou reativa um prestador, derrubando as sessões ativas dele. */
+router.patch('/providers/:id/status', asyncHandler(async (req, res) => {
+  const active = req.body.active;
+  if (typeof active !== 'boolean') { res.status(400).json({ error: 'Campo active e obrigatório' }); return; }
+
+  const provider = await prisma.provider.findUnique({ where: { id: req.params.id } });
+  if (!provider) { res.status(404).json({ error: 'Prestador não encontrado' }); return; }
+
+  // Uma transação mantém usuário e prestador coerentes: não existe prestador ativo
+  // com a conta bloqueada, nem o contrário.
+  const [updated] = await prisma.$transaction([
+    prisma.provider.update({ where: { id: provider.id }, data: { active } }),
+    prisma.user.update({
+      where: { id: provider.userId },
+      data: active ? { active: true } : { active: false, sessionVersion: { increment: 1 } },
+    }),
+  ]);
+  await writeAuditLog({
+    actorId: req.auth!.userId,
+    action: active ? 'PROVIDER_ACTIVATED' : 'PROVIDER_SUSPENDED',
+    entityType: 'Provider',
+    entityId: updated.id,
+    metadata: { active, userId: provider.userId },
+    ip: req.ip,
+  });
+  res.json({ id: updated.id, active: updated.active, userId: provider.userId });
+}));
+
 // ── Serviços (com paginação) ─────────────────────────────────────────────────
 
 router.get('/services', asyncHandler(async (req, res) => {

@@ -234,6 +234,9 @@ class AuthService {
     await _request('DELETE', '/auth/me', {'password': password});
   }
 
+  Future<void> deleteAccount(String password) async {
+    await _request('DELETE', '/auth/me', {'password': password});
+  }
   Future<User> loginWithGoogle({
     required String googleId,
     required String email,

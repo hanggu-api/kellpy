@@ -121,6 +121,10 @@ export const savedCardSchema = z.object({
   token: z.string().min(8).max(500),
 });
 
+export const savedCardSchema = z.object({
+  token: z.string().min(8).max(500),
+});
+
 export const routeChangeSchema = z.object({
   destAddress: z.string().min(3).max(300),
   destLat: z.number().min(-90).max(90),

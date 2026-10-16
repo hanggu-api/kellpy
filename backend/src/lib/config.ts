@@ -136,6 +136,10 @@ if (isProduction && configuredOrigins.length === 0) {
   throw new Error("CORS_ORIGIN deve conter pelo menos uma origem em produção");
 }
 
+if (isProduction && configuredOrigins.length === 0) {
+  throw new Error('CORS_ORIGIN deve conter pelo menos uma origem em produção');
+}
+
 export const config = {
   isProduction,
   databaseUrl,

@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/provider_api.dart';
 import '../../models/home_layout.dart';
@@ -25,7 +26,8 @@ class ProviderProfileScreen extends StatefulWidget {
   State<ProviderProfileScreen> createState() => _ProviderProfileScreenState();
 }
 
-class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
+class _ProviderProfileScreenState extends State<ProviderProfileScreen>
+    with WidgetsBindingObserver {
   final _form = GlobalKey<FormState>();
   final _bio = TextEditingController();
   final _radius = TextEditingController();
@@ -45,9 +47,11 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final auth = context.read<AuthProvider>();
     _api = widget.api ?? ProviderApi(token: () => auth.token);
     _load();
+    _loadMercadoPagoStatus();
   }
 
   /// Montadores dos blocos genéricos. Os valores (controladores, validação) são

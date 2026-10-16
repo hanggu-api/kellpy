@@ -19,7 +19,6 @@ import 'screens/shared/register_screen.dart';
 import 'screens/shared/public_home_screen.dart';
 import 'screens/client/client_home.dart';
 import 'screens/client/client_profile.dart';
-import 'screens/client/ride_status.dart';
 import 'screens/client/ride_rating.dart';
 import 'screens/client/wallet_screen.dart';
 import 'screens/client/notifications_screen.dart';

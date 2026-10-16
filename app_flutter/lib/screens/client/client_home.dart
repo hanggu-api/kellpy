@@ -3231,6 +3231,34 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
               ),
             ],
             if (request.status == 'COMPLETED') ...[
+              if (request.paymentStatus != 'PAID' &&
+                  request.paymentMethod == 'PIX') ...[
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  onPressed: () => _payCompletedRideWithPix(request),
+                  icon: const Icon(Icons.pix_rounded),
+                  label: const Text('Pagar corrida com Pix'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: BrandColors.success,
+                    foregroundColor: BrandColors.ink,
+                    minimumSize: const Size.fromHeight(52),
+                  ),
+                ),
+              ],
+              if (request.paymentStatus != 'PAID' &&
+                  request.paymentMethod == 'CARD') ...[
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  onPressed: () => _payCompletedRideWithCard(request),
+                  icon: const Icon(Icons.credit_card_rounded),
+                  label: const Text('Pagar corrida com cartão'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: BrandColors.success,
+                    foregroundColor: BrandColors.ink,
+                    minimumSize: const Size.fromHeight(52),
+                  ),
+                ),
+              ],
               const SizedBox(height: 18),
               ElevatedButton.icon(
                 onPressed: () => context.push('/client/rating/${request.id}'),

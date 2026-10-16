@@ -3848,3 +3848,53 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     return 2 * earthRadiusKm * math.asin(math.sqrt(a));
   }
 }
+
+/// Diálogo do PIN de embarque.
+///
+/// O controller pertence ao ciclo de vida deste widget: só é descartado em
+/// [dispose], quando a árvore do diálogo já desmontou. Dispor o controller
+/// logo após `showDialog` retornar (enquanto a rota ainda anima a saída)
+/// derruba o app com `'_dependents.isEmpty': is not true`.
+class _StartPinDialog extends StatefulWidget {
+  const _StartPinDialog();
+
+  @override
+  State<_StartPinDialog> createState() => _StartPinDialogState();
+}
+
+class _StartPinDialogState extends State<_StartPinDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    backgroundColor: Colors.white,
+    surfaceTintColor: Colors.white,
+    title: const Text('PIN do embarque'),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      keyboardType: TextInputType.number,
+      maxLength: 4,
+      decoration: const InputDecoration(
+        labelText: 'Digite o PIN informado pelo passageiro',
+        hintText: '0000',
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancelar'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _controller.text.trim()),
+        child: const Text('Iniciar viagem'),
+      ),
+    ],
+  );
+}

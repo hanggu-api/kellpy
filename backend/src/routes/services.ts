@@ -1205,6 +1205,20 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   const parsed = parseBody(serviceRequestSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
   const { data } = parsed;
+  if (
+    data.paymentMethod === 'MERCADOPAGO_SANDBOX' &&
+    (!config.mercadoPagoSandboxMode ||
+      !config.mercadoPagoClientId ||
+      !config.mercadoPagoClientSecret ||
+      !config.mercadoPagoEncryptionKey ||
+      !config.mercadoPagoMarketplaceWebhookSecret ||
+      !config.mercadoPagoMarketplaceWebhookUrl)
+  ) {
+    res.status(503).json({
+      error: 'O pagamento Mercado Pago de teste não está habilitado',
+    });
+    return;
+  }
   const idempotencyKey = req.header('Idempotency-Key')?.trim() || null;
   if (idempotencyKey && (idempotencyKey.length < 8 || idempotencyKey.length > 100)) {
     res.status(400).json({ error: 'Idempotency-Key inválida' });
@@ -1260,6 +1274,82 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     res.status(200).json({
       ...serializeRequest(request, true),
       ...(paymentIntentClientSecret ? { paymentIntentClientSecret } : {}),
+      notifiedDrivers: await notifiedDriversFor(request),
+    });
+  };
+
+  const respondToExistingRequest = async (existingRequest: any) => {
+    let previous = existingRequest;
+    const payloadMatches = previous.title === data.title &&
+      (previous.description ?? null) === (data.description ?? null) &&
+      previous.category === data.category &&
+      previous.originAddress === data.originAddress &&
+      previous.originLat === data.originLat &&
+      previous.originLng === data.originLng &&
+      previous.destAddress === data.destAddress &&
+      previous.destLat === data.destLat &&
+      previous.destLng === data.destLng &&
+      previous.paymentMethod === data.paymentMethod;
+    if (!payloadMatches) {
+      res.status(409).json({
+        error: 'Idempotency-Key já usada para outra solicitação',
+        code: 'IDEMPOTENCY_KEY_REUSED',
+      });
+      return;
+    }
+
+    if (previous.status === 'PAYMENT_AUTHORIZING' && data.paymentMethod === 'CARD') {
+      if (previous.paymentStatus === 'FAILED') {
+        res.status(402).json({
+          code: 'CARD_PREAUTHORIZATION_FAILED',
+          error: 'O cartão não autorizou o valor estimado. Escolha outra forma de pagamento para continuar.',
+          serviceId: previous.id,
+        });
+        return;
+      }
+      const authorized = await authorizeRideCardPayment(previous, {
+        cardToken: data.cardToken!,
+        paymentMethodId: data.paymentMethodId!,
+        paymentMethodType: 'credit_card',
+        identificationNumber: data.identificationNumber,
+      });
+      if (!authorized) {
+        const latest = await prisma.serviceRequest.findUnique({
+          where: { id: previous.id },
+          select: { status: true },
+        });
+        if (latest?.status === 'CANCELLED') {
+          res.status(409).json({
+            code: 'RIDE_CANCELLED',
+            error: 'A corrida foi cancelada enquanto o cartão era validado.',
+          });
+        } else {
+          res.status(402).json({
+            code: 'CARD_PREAUTHORIZATION_FAILED',
+            error: 'O cartão não autorizou o valor estimado. A corrida não foi enviada aos motoristas.',
+            serviceId: previous.id,
+          });
+        }
+        return;
+      }
+      previous = await prisma.serviceRequest.findUnique({
+        where: { id: previous.id },
+        include: { offers: true, negotiations: true, fareAdjustments: true } as any,
+      }) ?? previous;
+    }
+
+    const stillDispatchable = ['PENDING', 'OFFERED'].includes(previous.status) &&
+      (previous.expiresAt == null || previous.expiresAt > new Date());
+    if (stillDispatchable) await dispatch(previous);
+    const current = stillDispatchable
+      ? await prisma.serviceRequest.findUnique({
+          where: { id: previous.id },
+          include: { offers: true, negotiations: true, fareAdjustments: true } as any,
+        })
+      : previous;
+    const request = current ?? previous;
+    res.status(200).json({
+      ...serializeRequest(request, true),
       notifiedDrivers: await notifiedDriversFor(request),
     });
   };
@@ -1556,7 +1646,6 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     });
     return;
   }
-
   await dispatch(service as any);
   processDispatchOutbox().catch((error) => logger.warn('Dispatch outbox failed:', error));
   liveHub.sendToService(service.id, 'service:created', { id: service.id, status: service.status });
@@ -2171,6 +2260,31 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
     include: { locations: true },
   });
   if (!provider) { res.status(404).json({ error: 'Perfil de prestador não encontrado' }); return; }
+  if (offer.serviceRequest.paymentMethod === 'MERCADOPAGO_SANDBOX') {
+    if (
+      !config.mercadoPagoSandboxMode ||
+      !provider.mercadoPagoAccountId ||
+      !provider.mercadoPagoCredentialsEncrypted
+    ) {
+      res.status(409).json({
+        code: 'MERCADOPAGO_TEST_SELLER_REQUIRED',
+        error:
+          'Conecte uma conta vendedora Mercado Pago de teste antes de aceitar esta corrida.',
+      });
+      return;
+    }
+    const credentials = decryptMercadoPagoSecret<{ expiresAt: string }>(
+      provider.mercadoPagoCredentialsEncrypted,
+    );
+    if (new Date(credentials.expiresAt).getTime() <= Date.now()) {
+      res.status(409).json({
+        code: 'MERCADOPAGO_TEST_SELLER_EXPIRED',
+        error:
+          'A autorização Mercado Pago de teste expirou. Reconecte a conta para aceitar esta corrida.',
+      });
+      return;
+    }
+  }
 
   const accepted = await prisma.$transaction(async (tx) => {
     const activeRide = await tx.serviceRequest.count({

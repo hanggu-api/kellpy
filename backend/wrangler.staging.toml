@@ -1,0 +1,29 @@
+name = "uber-backend-staging"
+main = "src/worker.ts"
+compatibility_date = "2026-09-24"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "uber-db-staging"
+database_id = "d9ac86c7-3949-4d99-961e-d5c46816ac92"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "ASSETS_BUCKET"
+bucket_name = "uber-assets-staging"
+
+[ai]
+binding = "AI"
+
+[[durable_objects.bindings]]
+name = "RIDE_ROOMS"
+class_name = "RideRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RideRoom"]
+
+[observability]
+enabled = true
+head_sampling_rate = 1
