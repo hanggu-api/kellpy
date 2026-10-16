@@ -12,6 +12,7 @@ const paymentMock = vi.hoisted(() => ({
     stripeSecretKey: "sk_test_example",
     stripePublishableKey: "pk_test_example",
     stripeWebhookSecret: "whsec_test_example",
+    stripeConnectWebhookSecret: "whsec_test_connect_example",
     stripePixEnabled: false,
     stripeTransfersEnabled: false,
     stripePayoutsEnabled: false,
@@ -37,10 +38,16 @@ const paymentMock = vi.hoisted(() => ({
   findDemoPayouts: vi.fn(),
   createDemoPayout: vi.fn(),
   findUser: vi.fn(),
-  ensureCustomer: vi.fn(),
+  ensureCustomer: vi.fn(async () => "cus_client_1"),
   setDefaultCard: vi.fn(),
   createFareBalanceIntent: vi.fn(),
   createTransfer: vi.fn(),
+  enqueueDeferredDriverPayout: vi.fn(),
+  processWaitingConnectPayouts: vi.fn(),
+  getWaitingConnectPayoutSummary: vi.fn(async () => ({
+    amountCents: 0,
+    count: 0,
+  })),
   processWaitingDriverPayouts: vi.fn(),
   updateDriverPayoutFromStripe: vi.fn(),
   stripe: {
@@ -130,6 +137,9 @@ vi.mock("../lib/stripe", () => ({
 }));
 vi.mock("../lib/stripePayout", () => ({
   enqueueDriverPayout: vi.fn(),
+  enqueueDeferredDriverPayout: paymentMock.enqueueDeferredDriverPayout,
+  getWaitingConnectPayoutSummary: paymentMock.getWaitingConnectPayoutSummary,
+  processWaitingConnectPayouts: paymentMock.processWaitingConnectPayouts,
   processWaitingDriverPayouts: paymentMock.processWaitingDriverPayouts,
   updateDriverPayoutFromStripe: paymentMock.updateDriverPayoutFromStripe,
 }));
@@ -231,6 +241,7 @@ afterEach(() => {
   paymentMock.userId = "client-1";
   paymentMock.authRole = "CLIENT";
   paymentMock.config.stripePixEnabled = false;
+  paymentMock.config.stripeTransfersEnabled = false;
   paymentMock.config.stripeSecretKey = "sk_test_example";
   paymentMock.config.stripeConnectDataEncryptionKey = "a".repeat(64);
   paymentMock.config.stripeSandboxConnectBusinessUrl =
@@ -240,6 +251,32 @@ afterEach(() => {
   paymentMock.config.stripeSandboxConnectMonthlyEstimatedRevenueCurrency =
     "brl";
   paymentMock.config.stripeConnectDemoMode = false;
+});
+
+describe("Stripe Connect browser return pages", () => {
+  it("offers a deep link back to onboarding after Stripe returns", async () => {
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/connect/return`);
+      const body = await response.text();
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("text/html");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(body).toContain("Verificacao Stripe atualizada");
+      expect(body).toContain('href="flowai:///provider/connect-onboarding"');
+    });
+  });
+
+  it("explains that an expired verification link must be recreated", async () => {
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/connect/refresh`);
+      const body = await response.text();
+
+      expect(response.status).toBe(200);
+      expect(body).toContain("Este link expirou");
+      expect(body).toContain('href="flowai:///provider/connect-onboarding"');
+    });
+  });
 });
 
 describe("Stripe payments API", () => {
@@ -433,7 +470,15 @@ describe("Stripe payments API", () => {
         connected: true,
         detailsSubmitted: false,
         transfersEnabled: false,
+        payoutsEnabled: false,
         requirementsDue: ["Documento de identidade"],
+        requirementsPastDue: [],
+        requirementsPendingVerification: [],
+        requirementsEventuallyDue: [],
+        requirementErrors: [],
+        disabledReason: null,
+        pendingConnectPayoutAmountCents: 0,
+        pendingConnectPayoutCount: 0,
       });
     });
 
@@ -459,11 +504,22 @@ describe("Stripe payments API", () => {
           profile: {
             business_url:
               "https://feat-ride-flow-investor-demo.velodireto-passageiro.pages.dev/",
+            product_description:
+              "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma VeloDireto.",
           },
         }),
         identity: expect.objectContaining({
           country: "BR",
           entity_type: "individual",
+          attestations: {
+            terms_of_service: {
+              account: expect.objectContaining({
+                date: expect.any(String),
+                ip: expect.any(String),
+                user_agent: expect.any(String),
+              }),
+            },
+          },
           business_details: {
             monthly_estimated_revenue: {
               amount: { value: 500000, currency: "brl" },
@@ -482,6 +538,7 @@ describe("Stripe payments API", () => {
           },
           merchant: {
             mcc: "4121",
+            support: { phone: "+5511999999999" },
             capabilities: { card_payments: { requested: true } },
           },
         }),
@@ -734,9 +791,20 @@ describe("Stripe payments API", () => {
           profile: {
             business_url:
               "https://feat-ride-flow-investor-demo.velodireto-passageiro.pages.dev/",
+            product_description:
+              "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma VeloDireto.",
           },
         }),
         identity: expect.objectContaining({
+          attestations: {
+            terms_of_service: {
+              account: expect.objectContaining({
+                date: expect.any(String),
+                ip: expect.any(String),
+                user_agent: expect.any(String),
+              }),
+            },
+          },
           business_details: {
             monthly_estimated_revenue: {
               amount: { value: 500000, currency: "brl" },
@@ -751,6 +819,7 @@ describe("Stripe payments API", () => {
           },
           merchant: {
             mcc: "4121",
+            support: { phone: "+5511999999999" },
             capabilities: { card_payments: { requested: true } },
           },
         }),
@@ -861,7 +930,16 @@ describe("Stripe payments API", () => {
         connected: true,
         detailsSubmitted: true,
         transfersEnabled: true,
+        payoutsEnabled: true,
         requirementsDue: [],
+        requirementsPastDue: [],
+        requirementsPendingVerification: [],
+        requirementsEventuallyDue: [],
+        requirementErrors: [],
+        disabledReason: null,
+        onboardingError: null,
+        pendingConnectPayoutAmountCents: 0,
+        pendingConnectPayoutCount: 0,
       });
     });
 
@@ -873,6 +951,43 @@ describe("Stripe payments API", () => {
       { apiVersion: "2026-09-30.preview" },
     );
     expect(paymentMock.stripe.accounts.retrieve).not.toHaveBeenCalled();
+  });
+
+  it("shows driver earnings waiting for Connect before an account exists", async () => {
+    paymentMock.userId = "provider-user-1";
+    paymentMock.authRole = "PROVIDER";
+    paymentMock.findProvider.mockResolvedValue({
+      id: "provider-1",
+      stripeAccountId: null,
+    });
+    paymentMock.getWaitingConnectPayoutSummary.mockResolvedValueOnce({
+      amountCents: 9_500,
+      count: 1,
+    });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/connect/status`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        connected: false,
+        detailsSubmitted: false,
+        transfersEnabled: false,
+        requirementsDue: [],
+        requirementsPastDue: [],
+        requirementsPendingVerification: [],
+        requirementsEventuallyDue: [],
+        requirementErrors: [],
+        disabledReason: null,
+        onboardingError: null,
+        pendingConnectPayoutAmountCents: 9_500,
+        pendingConnectPayoutCount: 1,
+      });
+    });
+
+    expect(paymentMock.getWaitingConnectPayoutSummary).toHaveBeenCalledWith(
+      "provider-1",
+    );
+    expect(paymentMock.stripe.v2.core.accounts.retrieve).not.toHaveBeenCalled();
   });
 
   it("serves the isolated demo state without querying Stripe", async () => {
@@ -912,6 +1027,8 @@ describe("Stripe payments API", () => {
             createdAt: verifiedAt.toISOString(),
           },
         ],
+        pendingConnectPayoutAmountCents: 0,
+        pendingConnectPayoutCount: 0,
       });
     });
 
@@ -1258,6 +1375,37 @@ describe("Stripe payments API", () => {
     });
   });
 
+  it("repairs a Stripe customer missing from the active Stripe environment", async () => {
+    paymentMock.findUser.mockResolvedValue({
+      stripeCustomerId: "cus_from_previous_environment",
+      stripeDefaultPaymentMethodId: "pm_from_previous_environment",
+      stripeOffSessionConsentAt: null,
+    });
+    paymentMock.ensureCustomer.mockResolvedValueOnce("cus_recreated");
+    paymentMock.stripe.customers.retrieve.mockResolvedValue({
+      deleted: false,
+      invoice_settings: { default_payment_method: null },
+    });
+    paymentMock.stripe.paymentMethods.list.mockResolvedValue({ data: [] });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/cards`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        cards: [],
+        defaultPaymentMethodId: null,
+        offSessionConsent: false,
+      });
+    });
+
+    expect(paymentMock.ensureCustomer).toHaveBeenCalledWith("client-1");
+    expect(paymentMock.stripe.paymentMethods.list).toHaveBeenCalledWith({
+      customer: "cus_recreated",
+      type: "card",
+      limit: 100,
+    });
+  });
+
   it("rejects Pix checkout while the Stripe Pix capability is disabled", async () => {
     paymentMock.findService.mockResolvedValue({
       id: "ride-1",
@@ -1397,6 +1545,124 @@ describe("Stripe payments API", () => {
     });
   });
 
+  it("validates Connect webhook signatures with the Connect endpoint secret", async () => {
+    paymentMock.stripe.webhooks.constructEvent.mockImplementation(
+      (_payload, _signature, secret) => {
+        if (secret !== "whsec_test_connect_example") {
+          throw new Error("signature mismatch");
+        }
+        return {
+          type: "account.updated",
+          account: "acct_driver_1",
+          data: {
+            object: {
+              id: "acct_driver_1",
+              capabilities: { transfers: "active" },
+            },
+          },
+        } as Stripe.Event;
+      },
+    );
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/webhooks/stripe`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "stripe-signature": "connect-valid",
+        },
+        body: JSON.stringify({
+          id: "evt_connect",
+          type: "account.updated",
+        }),
+      });
+      expect(response.status).toBe(200);
+    });
+
+    expect(paymentMock.stripe.webhooks.constructEvent).toHaveBeenNthCalledWith(
+      1,
+      expect.any(Buffer),
+      "connect-valid",
+      "whsec_test_example",
+    );
+    expect(paymentMock.stripe.webhooks.constructEvent).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Buffer),
+      "connect-valid",
+      "whsec_test_connect_example",
+    );
+    expect(paymentMock.processWaitingConnectPayouts).toHaveBeenCalledWith(
+      "acct_driver_1",
+      true,
+    );
+  });
+
+  it("keeps a completed ride payout pending while an existing Connect account is not transfer-ready", async () => {
+    paymentMock.config.stripeTransfersEnabled = true;
+    paymentMock.findTransaction.mockResolvedValue({
+      id: "transaction-1",
+      idempotencyKey: "ride:ride-1:checkout",
+      providerPayload: null,
+      serviceRequest: {
+        id: "ride-1",
+        clientId: "client-1",
+        status: "COMPLETED",
+        paymentStatus: "PENDING",
+        provider: { stripeAccountId: "acct_pending" },
+      },
+    });
+    paymentMock.stripe.webhooks.constructEvent.mockReturnValue({
+      type: "payment_intent.succeeded",
+      data: {
+        object: {
+          id: "pi_ride_1",
+          status: "succeeded",
+          amount_received: 10000,
+          currency: "brl",
+          latest_charge: "ch_ride_1",
+          metadata: {
+            service_id: "ride-1",
+            purpose: "ride_checkout",
+          },
+        },
+      },
+    });
+    paymentMock.stripe.v2.core.accounts.retrieve.mockResolvedValue({
+      configuration: {
+        recipient: {
+          capabilities: {
+            stripe_balance: { stripe_transfers: { status: "pending" } },
+          },
+        },
+      },
+    });
+    paymentMock.updateTransaction.mockResolvedValue({});
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/webhooks/stripe`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "stripe-signature": "valid",
+        },
+        body: JSON.stringify({
+          id: "evt_ride_payment",
+          type: "payment_intent.succeeded",
+        }),
+      });
+      expect(response.status).toBe(200);
+    });
+
+    expect(paymentMock.enqueueDeferredDriverPayout).toHaveBeenCalledWith({
+      paymentTransactionId: "transaction-1",
+      paymentIntentId: "pi_ride_1",
+      chargeId: "ch_ride_1",
+      amountCents: 9950,
+      currency: "brl",
+    });
+    expect(paymentMock.createTransfer).not.toHaveBeenCalled();
+  });
+
   it("retries waiting driver payouts for a connected account balance event", async () => {
     paymentMock.stripe.webhooks.constructEvent.mockReturnValue({
       type: "balance.available",
@@ -1419,6 +1685,40 @@ describe("Stripe payments API", () => {
 
     expect(paymentMock.processWaitingDriverPayouts).toHaveBeenCalledWith(
       "acct_driver_1",
+    );
+  });
+
+  it("retries deferred transfers when Stripe activates Connect transfers", async () => {
+    paymentMock.stripe.webhooks.constructEvent.mockReturnValue({
+      type: "account.updated",
+      account: "acct_driver_1",
+      data: {
+        object: {
+          id: "acct_driver_1",
+          capabilities: { transfers: "active" },
+        },
+      },
+    });
+    paymentMock.processWaitingConnectPayouts.mockResolvedValue(undefined);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/webhooks/stripe`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "stripe-signature": "valid",
+        },
+        body: JSON.stringify({
+          id: "evt_account_updated",
+          type: "account.updated",
+        }),
+      });
+      expect(response.status).toBe(200);
+    });
+
+    expect(paymentMock.processWaitingConnectPayouts).toHaveBeenCalledWith(
+      "acct_driver_1",
+      true,
     );
   });
 

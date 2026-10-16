@@ -53,6 +53,7 @@ describe('request validation', () => {
   it('accepts only transport categories for ride requests', () => {
     const base = {
       title: 'Viagem',
+      fareQuoteToken: 'signed-token',
       originAddress: 'Origem', originLat: -7.1, originLng: -48.2,
       destAddress: 'Destino', destLat: -7.2, destLng: -48.3,
       paymentMethod: 'CASH',
@@ -64,6 +65,7 @@ describe('request validation', () => {
   it('accepts cash rides and ignores legacy card data', () => {
     const cashRequest = {
       title: 'Viagem',
+      fareQuoteToken: 'signed-token',
       category: 'carro',
       originAddress: 'Origem',
       originLat: -7.1,
@@ -89,6 +91,7 @@ describe('request validation', () => {
   it('accepts Stripe card rides and rejects unsupported payment methods', () => {
     const base = {
       title: 'Viagem',
+      fareQuoteToken: 'signed-token',
       category: 'carro',
       originAddress: 'Origem',
       originLat: -7.1,
@@ -109,6 +112,7 @@ describe('request validation', () => {
   it('rejects legacy direct payments for new rides', () => {
     const result = parseBody(serviceRequestSchema, {
       title: 'Viagem',
+      fareQuoteToken: 'signed-token',
       category: 'carro',
       originAddress: 'Origem',
       originLat: -7.1,

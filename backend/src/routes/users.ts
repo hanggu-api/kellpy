@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
-import { requireAuth, requireRole } from '../lib/auth';
+import { requireAuth, requireRole, signToken } from '../lib/auth';
 import { userRateLimit } from '../lib/rateLimit';
 import { asyncHandler } from '../lib/asyncHandler';
 import { updateMeSchema, becomeProviderSchema, parseBody } from '../lib/validation';
+import {
+  createProviderWithConnectAccount,
+} from '../lib/providerOnboarding';
 
 const router = Router();
 router.use(requireAuth, userRateLimit);
@@ -69,21 +72,44 @@ router.post('/me/provider', requireRole('CLIENT'), asyncHandler(async (req, res)
   });
   if (existing) { res.status(409).json({ error: 'Voce ja e prestador' }); return; }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.user.update({
-      where: { id: req.auth!.userId },
-      data: { role: 'PROVIDER' },
-    });
-    await tx.provider.create({
-      data: {
-        userId: req.auth!.userId,
-        bio: data.bio,
-        serviceAreaRadiusKm: data.serviceAreaRadiusKm,
-      },
-    });
+  const user = await prisma.user.findUnique({
+    where: { id: req.auth!.userId },
+    select: { name: true, email: true, phone: true },
   });
+  if (!user) { res.status(404).json({ error: 'Usuario nao encontrado' }); return; }
 
-  res.status(201).json({ message: 'Perfil de prestador criado com sucesso' });
+  const result = await createProviderWithConnectAccount({
+    userId: req.auth!.userId,
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    bio: data.bio,
+    serviceAreaRadiusKm: data.serviceAreaRadiusKm ?? 20,
+    connectProfile: {
+      ...data.connectProfile,
+      address: {
+        ...data.connectProfile.address,
+        complement: data.connectProfile.address.complement ?? '',
+      },
+    },
+    ip: req.ip ?? '',
+    userAgent: req.get('user-agent'),
+  });
+  res.status(result.stripeConnected ? 201 : 202).json({
+    message: result.stripeConnected
+      ? 'Perfil de motorista criado; conclua a verificação Stripe no app.'
+      : 'Cadastro de motorista salvo; a configuração Stripe continua pendente.',
+    id: result.provider.id,
+    userId: result.provider.userId,
+    serviceAreaRadiusKm: result.provider.serviceAreaRadiusKm,
+    status: result.stripeConnected ? 'stripe_account_created' : 'stripe_pending',
+    stripeAccountCreated: result.stripeConnected,
+    onboardingError: result.stripeConnected
+      ? null
+      : { message: result.provider.stripeConnectLastErrorMessage },
+    token: signToken(req.auth!.userId, 'PROVIDER', req.auth!.sessionVersion),
+    role: 'PROVIDER',
+  });
 }));
 
 export default router;

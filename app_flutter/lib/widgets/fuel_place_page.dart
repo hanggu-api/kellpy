@@ -26,21 +26,23 @@ class FuelPlacePage extends StatelessWidget {
       group: PlaceGroup.fuel,
       tokenProvider: tokenProvider,
       onRideHere: onRideHere,
-      sectionBuilder: (profile, catalog, loading) {
+      sectionBuilder: (profile, catalog, loading, catalogLoadFailed) {
         final config = PlaceGroupConfig.of(PlaceGroup.fuel);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(config.catalogTitle,
-                style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w900,
-                    color: PlaceDetailColors.ink)),
+            Text(
+              config.catalogTitle,
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w900,
+                color: PlaceDetailColors.ink,
+              ),
+            ),
             const SizedBox(height: 8),
             const Text(
               'Consulte combustiveis, precos e servicos direto com o posto.',
-              style:
-                  TextStyle(fontSize: 13, color: PlaceDetailColors.muted),
+              style: TextStyle(fontSize: 13, color: PlaceDetailColors.muted),
             ),
           ],
         );

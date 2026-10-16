@@ -48,6 +48,114 @@ export async function enqueueDriverPayout(input: {
   await processWaitingDriverPayouts(input.stripeAccountId);
 }
 
+export async function enqueueDeferredDriverPayout(input: {
+  paymentTransactionId: string;
+  paymentIntentId: string;
+  chargeId: string;
+  amountCents: number;
+  currency: string;
+}): Promise<void> {
+  if (!config.stripeTransfersEnabled || input.amountCents <= 0) return;
+
+  await prisma.driverPayout.upsert({
+    where: { paymentTransactionId: input.paymentTransactionId },
+    update: {},
+    create: {
+      paymentTransactionId: input.paymentTransactionId,
+      stripeAccountId: null,
+      stripeChargeId: input.chargeId,
+      stripePaymentIntentId: input.paymentIntentId,
+      amountCents: input.amountCents,
+      currency: input.currency,
+      status: DriverPayoutStatus.WAITING_FOR_CONNECT,
+    },
+  });
+}
+
+export async function processWaitingConnectPayouts(
+  stripeAccountId: string,
+  transfersEnabled: boolean,
+): Promise<number> {
+  if (!config.stripeTransfersEnabled || !transfersEnabled) return 0;
+
+  const payouts = await prisma.driverPayout.findMany({
+    where: {
+      stripeAccountId: null,
+      status: DriverPayoutStatus.WAITING_FOR_CONNECT,
+      paymentTransaction: {
+        serviceRequest: {
+          provider: { stripeAccountId },
+        },
+      },
+    },
+    include: {
+      paymentTransaction: { select: { serviceRequestId: true } },
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+
+  let transferred = 0;
+  for (const payout of payouts) {
+    if (!payout.stripeChargeId) {
+      throw new Error(`Repasse pendente ${payout.id} não possui cobrança Stripe de origem`);
+    }
+    const serviceId = payout.paymentTransaction.serviceRequestId;
+    const transfer = await getStripe().transfers.create({
+      amount: payout.amountCents,
+      currency: payout.currency,
+      destination: stripeAccountId,
+      source_transaction: payout.stripeChargeId,
+      transfer_group: `ride_${serviceId}`,
+      metadata: {
+        service_id: serviceId,
+        ...(payout.stripePaymentIntentId
+          ? { payment_intent_id: payout.stripePaymentIntentId }
+          : {}),
+        deferred_connect: 'true',
+      },
+    }, {
+      idempotencyKey: `driver-transfer:${payout.paymentTransactionId}`,
+    });
+    const updated = await prisma.driverPayout.updateMany({
+      where: {
+        id: payout.id,
+        stripeAccountId: null,
+        status: DriverPayoutStatus.WAITING_FOR_CONNECT,
+      },
+      data: {
+        stripeAccountId,
+        stripeTransferId: transfer.id,
+        status: DriverPayoutStatus.WAITING_FOR_BALANCE,
+        lastError: null,
+      },
+    });
+    if (updated.count === 1) transferred += 1;
+  }
+
+  if (transferred > 0) await processWaitingDriverPayouts(stripeAccountId);
+  return transferred;
+}
+
+export async function getWaitingConnectPayoutSummary(providerId: string): Promise<{
+  amountCents: number;
+  count: number;
+}> {
+  const summary = await prisma.driverPayout.aggregate({
+    where: {
+      status: DriverPayoutStatus.WAITING_FOR_CONNECT,
+      paymentTransaction: {
+        serviceRequest: { providerId },
+      },
+    },
+    _sum: { amountCents: true },
+    _count: { _all: true },
+  });
+  return {
+    amountCents: summary._sum.amountCents ?? 0,
+    count: summary._count._all,
+  };
+}
+
 export async function processWaitingDriverPayouts(stripeAccountId: string): Promise<void> {
   if (!config.stripePayoutsEnabled) return;
 

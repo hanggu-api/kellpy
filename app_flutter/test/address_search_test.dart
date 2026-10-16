@@ -45,7 +45,7 @@ void main() {
         (widget) => widget is Image && widget.image is NetworkImage,
       ));
       expect((image.image as NetworkImage).url,
-          '${ApiConfig.baseUrl}/geo/places/menu/photo/smille_foods_profile.png');
+          '${ApiConfig.edgeApiBaseUrl}/geo/places/menu/photo/smille_foods_profile.png');
       await tester.pumpWidget(const SizedBox.shrink());
     }, () => MockClient((request) async {
       if (request.url.path.endsWith('/autocomplete')) {
@@ -55,6 +55,66 @@ void main() {
         }), 200);
       }
       return http.Response('{}', 200);
+    }));
+  });
+
+  testWidgets('busca a próxima página de estabelecimentos ao rolar', (tester) async {
+    final autocompleteRequests = <http.Request>[];
+    await http.runWithClient(() async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(
+        body: SingleChildScrollView(
+          child: AddressAutocompleteField(
+            label: 'Destino',
+            tokenProvider: () => 'test-token',
+          ),
+        ),
+      )));
+      await tester.enterText(find.byType(TextField), 'restaurantes');
+      await tester.pump(const Duration(milliseconds: 801));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Lugar 0'), findsOneWidget);
+      expect(find.text('Lugar 10'), findsNothing);
+      await tester.drag(find.byType(ListView).first, const Offset(0, -1200));
+      await tester.pumpAndSettle();
+
+      expect(autocompleteRequests, hasLength(2));
+      expect(autocompleteRequests.last.url.queryParameters['placeOffset'], '10');
+      expect(find.text('Lugar 10'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, () => MockClient((request) async {
+      if (!request.url.path.endsWith('/autocomplete')) {
+        return http.Response('{}', 200);
+      }
+      autocompleteRequests.add(request);
+      final offset = int.parse(request.url.queryParameters['placeOffset']!);
+      final start = offset == 0 ? 0 : 10;
+      return http.Response(
+        jsonEncode({
+          'predictions': List.generate(10, (index) {
+            final placeNumber = start + index;
+            return {
+              'place_id': 'catalog:place:$placeNumber',
+              'description': 'Lugar $placeNumber, Imperatriz',
+              'structured_formatting': {
+                'main_text': 'Lugar $placeNumber',
+                'secondary_text': 'Imperatriz',
+              },
+              'types': ['restaurant'],
+              'meta': {
+                'kind': 'place',
+                'lat': -5.53,
+                'lng': -47.47,
+              },
+            };
+          }),
+          'pagination': {
+            'placeOffset': offset,
+            'hasMorePlaces': offset == 0,
+          },
+        }),
+        200,
+      );
     }));
   });
 

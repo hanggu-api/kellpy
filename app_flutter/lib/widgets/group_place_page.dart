@@ -19,7 +19,9 @@ class GroupPlacePage extends StatefulWidget {
     PlaceProfileData? profile,
     List<PlaceCatalogItem> catalog,
     bool loading,
-  )? sectionBuilder;
+    bool catalogLoadFailed,
+  )?
+  sectionBuilder;
 
   const GroupPlacePage({
     super.key,
@@ -39,6 +41,7 @@ class _GroupPlacePageState extends State<GroupPlacePage> {
   PlaceProfileData? _profile;
   List<PlaceCatalogItem> _catalog = const [];
   bool _loading = true;
+  bool _catalogLoadFailed = false;
 
   @override
   void initState() {
@@ -82,18 +85,29 @@ class _GroupPlacePageState extends State<GroupPlacePage> {
           for (final cat in menu?.categories ?? const <PlaceMenuCategoryData>[])
             for (final item in cat.items)
               PlaceCatalogItem(
+                productKey: item.productKey,
                 name: item.name,
                 description: item.description,
-                image: item.imageUrl == null ? '' : '${ApiConfig.baseUrl}${item.imageUrl}',
+                image: item.imageUrl == null
+                    ? ''
+                    : '${ApiConfig.edgeApiBaseUrl}${item.imageUrl}',
                 price: item.price,
                 priceOriginal: item.priceOriginal,
                 category: cat.name,
+                priceCents: item.priceCents,
+                optionGroups: item.optionGroups,
               ),
         ];
+        _catalogLoadFailed = menu == null;
         _loading = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _catalogLoadFailed = true;
+          _loading = false;
+        });
+      }
     }
   }
 
@@ -118,11 +132,23 @@ class _GroupPlacePageState extends State<GroupPlacePage> {
           ? _profile!.directionsUrl
           : 'https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent(p.description)}',
       openingHours: _profile?.openingHours ?? const [],
-      groupSection: widget.sectionBuilder
-          ?.call(_profile, _catalog, _loading),
+      groupSection: widget.sectionBuilder?.call(
+        _profile,
+        _catalog,
+        _loading,
+        _catalogLoadFailed,
+      ),
+      storeKey:
+          widget.group == PlaceGroup.food || widget.group == PlaceGroup.pharmacy
+          ? (_profile?.placeId.isNotEmpty == true
+                ? _profile!.placeId
+                : widget.prediction.placeId)
+          : null,
       onRideHere: widget.onRideHere != null && loc != null
           ? () => widget.onRideHere!(loc.lat, loc.lng)
           : null,
+      showPlaceActions: widget.group == PlaceGroup.pharmacy,
+      showInfoCard: widget.group != PlaceGroup.pharmacy,
     );
   }
 }

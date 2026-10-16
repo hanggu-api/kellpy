@@ -1,0 +1,9 @@
+    name = "velodireto-store-autocomplete-staging"
+main = "src/index.ts"
+compatibility_date = "2026-10-16"
+workers_dev = true
+
+[vars]
+VPS_API_BASE_URL = "https://api-flowai.101service.com.br/api/v1"
+VPS_AUTOCOMPLETE_API_URL = "https://api-flowai.101service.com.br/api/v1/geo/internal/places/autocomplete"
+ALLOWED_ORIGINS = "http://localhost:3000,http://localhost:8080,http://127.0.0.1:3000,http://127.0.0.1:8080,https://velodireto-passageiro.pages.dev"

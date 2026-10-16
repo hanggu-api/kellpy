@@ -15,7 +15,7 @@ Documentação completa dos endpoints REST e WebSocket.
 | `PROVIDER` | Motorista — publica serviços, faz ofertas, executa corridas, confirma pagamento |
 | `ADMIN` | Painel de operações — métricas, moderação, verificação, auditoria |
 
-> Contas nascem sempre como `CLIENT`. A conversão para `PROVIDER` é feita em `POST /users/me/provider` ou `POST /providers/become`.
+> A conta base nasce como `CLIENT`. Ao solicitar cadastro de motorista, o perfil Connect e o papel `PROVIDER` são persistidos antes da chamada à Stripe. Se o Connect falhar ou ficar pendente, o motorista continua salvo como `PROVIDER`, sem poder ficar disponível para corridas até a Stripe liberar transferências e a verificação de identidade ser aprovada.
 
 ## Rate limiting
 
@@ -56,7 +56,7 @@ Respostas incluem os headers `RateLimit-Limit`, `RateLimit-Remaining` e, ao exce
 | Método | Rota | Auth | Descrição |
 |--------|------|------|-----------|
 | PATCH | `/users/me` | ✅ | Atualiza perfil próprio. Body: `{ name?, email?, phone? }` |
-| POST | `/users/me/provider` | ✅ CLIENT | Converte a conta em prestador. Body: `{ bio?, serviceAreaRadiusKm? }` |
+| POST | `/users/me/provider` | ✅ CLIENT | Cadastra o perfil e os dados Connect mínimos. Retorna `201` quando a conta Stripe é criada ou `202` com `status: "stripe_pending"`; em ambos os casos, a sessão passa a `PROVIDER`. |
 | DELETE | `/users/me` | ✅ | Desativa conta + perfil de prestador (se houver) |
 
 ---
@@ -69,7 +69,7 @@ Respostas incluem os headers `RateLimit-Limit`, `RateLimit-Remaining` e, ao exce
 | PUT | `/providers/me` | PROVIDER | Atualiza perfil. Body: `{ bio?, serviceAreaRadiusKm?, vehicleType?, vehicleModel?, vehicleColor?, vehiclePlate? }` |
 | GET | `/providers/history` | PROVIDER | Histórico de corridas do prestador (com preço combinado) |
 | GET | `/providers/earnings` | PROVIDER | Ganhos: `{ received, pending, completedTrips, method }` |
-| POST | `/providers/become` | CLIENT | Alternativa de conversão em prestador |
+| POST | `/providers/become` | CLIENT | Alternativa de cadastro de motorista; mantém o perfil como `PROVIDER` se a configuração Stripe ficar pendente. |
 | GET | `/providers/services` | PROVIDER | Serviços ativos publicados pelo prestador |
 | POST | `/providers/services` | PROVIDER | Publica serviço. Body: `{ title, category?, priceHint? }` |
 | PATCH | `/providers/availability` | PROVIDER | Liga/desliga o radar. Body: `{ available: boolean }` |
@@ -83,14 +83,15 @@ Respostas incluem os headers `RateLimit-Limit`, `RateLimit-Remaining` e, ao exce
 | Método | Rota | Auth | Descrição |
 |--------|------|------|-----------|
 | GET | `/services/pricing-config` | Público | Retorna a tarifa fixa de teste atual em centavos, sem detalhes de gateway. |
-| POST | `/services` | CLIENT | Cria solicitação. Body: `{ title, category?, originAddress, originLat, originLng, destAddress, destLat, destLng, paymentMethod: "CASH" \| "CARD" }`. `CASH` inicia a busca imediatamente; `CARD` só inicia depois da autorização Stripe. |
+| POST | `/services/quote` | CLIENT | Calcula e assina por 5 minutos a cotação para categoria, endereços, coordenadas e pagamento. Body: `{ category, originAddress, originLat, originLng, destAddress, destLat, destLng, paymentMethod }`. Retorna tarifa-base, saldos anteriores, total, distância/duração e `fareQuoteToken`. |
+| POST | `/services` | CLIENT | Cria solicitação com a cotação confirmada. Body: `{ title, category, originAddress, originLat, originLng, destAddress, destLat, destLng, paymentMethod: "CASH" \| "CARD", fareQuoteToken }`. O servidor rejeita token expirado, divergente ou com saldos alterados; usa a tarifa e a rota assinadas sem recalcular o valor. `CASH` inicia a busca imediatamente; `CARD` só inicia depois da autorização Stripe. |
 | GET | `/services` | ✅ | Lista por papel: CLIENT vê as próprias, PROVIDER vê PENDING/OFFERED, ADMIN tudo |
 | GET | `/services/:id` | ✅ | Detalhe (participantes e ADMIN) |
 | POST | `/services/:id/locations` | CLIENT dono ou PROVIDER atribuído | Sincroniza lote de 1–100 pontos `{ points: [{ id, lat, lng, capturedAt }] }`; IDs repetidos são ignorados e pontos fora da janela de 30 dias são rejeitados |
 | POST | `/services/offers/:offerId/accept-provider` | PROVIDER | Motorista aceita oferta do radar (transação serializável, 1 corrida ativa por prestador) |
 | POST | `/services/offers/:offerId/decline` | PROVIDER | Motorista recusa a oferta privada do radar |
-| POST | `/services/:id/route-change` | CLIENT dono da corrida | Altera destino durante `IN_PROGRESS`; o servidor calcula a diferença a partir do GPS recente do motorista e a registra como adicional auditável. Body: `{ destAddress, destLat, destLng }` |
-| POST | `/services/:id/stops` | CLIENT dono da corrida | Solicita uma parada durante `IN_PROGRESS`; o servidor cota somente o trajeto adicional e o registra no demonstrativo. Body: `{ destAddress, destLat, destLng }` |
+| POST | `/services/:id/route-change` | CLIENT dono da corrida | Altera e registra o destino durante `IN_PROGRESS`; não altera a tarifa confirmada. Body: `{ destAddress, destLat, destLng }` |
+| POST | `/services/:id/stops` | CLIENT dono da corrida | Registra uma parada durante `IN_PROGRESS`; não altera a tarifa confirmada. Body: `{ destAddress, destLat, destLng }` |
 | POST | `/services/:id/status` | ✅ participantes | Transição de status. Body: `{ status: ARRIVED\|IN_PROGRESS\|COMPLETED\|CANCELLED, reason? }` |
 | POST | `/services/:id/payment-authorization` | CLIENT dono da corrida | Confirma no backend uma autorização Stripe em `requires_capture`; somente então a corrida passa de `PAYMENT_AUTHORIZING` para `PENDING` e entra na busca por motorista. |
 | POST | `/services/:id/payment` | PROVIDER | Confirma pagamento em dinheiro. Body: `{ method: 'CASH' }` |
@@ -106,7 +107,7 @@ PAYMENT_AUTHORIZING → PENDING → OFFERED → ACCEPTED → ARRIVED → IN_PROG
 
 Uma corrida com cartão fica em `PAYMENT_AUTHORIZING` enquanto o passageiro confirma o PaymentIntent. Falha, cancelamento ou expiração impede o despacho e libera qualquer autorização pendente. Ao concluir, o backend captura até o valor autorizado; eventual diferença fica registrada como saldo pendente quando não puder ser cobrada automaticamente. A política de quem pode mudar cada status (`canChangeServiceStatus`) e a taxa de cancelamento (`cancellationFee`) vivem em `src/lib/serviceStatus.ts` e `src/lib/cancellationPolicy.ts`.
 
-Cada resposta de corrida contém `baseFare`, `routeDistanceM`, `routeDurationS`, `fareAdjustments[]` e `finalAmount`. A tarifa-base é imutável; apenas adicionais registrados pelo servidor compõem o total final.
+Cada resposta de corrida contém `baseFare`, `routeDistanceM`, `routeDurationS`, `fareAdjustments[]` e `finalAmount`. A tarifa confirmada e os saldos anteriores que fazem parte do total ficam fixos na criação. Espera, desvios, paradas e mudança de destino não aumentam o valor desta versão.
 
 O `startPin` é retornado somente ao passageiro da corrida depois que o motorista confirma a chegada (`ARRIVED`) e quando as regras de pagamento permitem iniciar o embarque. O PIN não é enviado ao motorista; ele o informa no app e o servidor valida o código antes de mudar a corrida para `IN_PROGRESS`.
 
@@ -124,8 +125,13 @@ Os apps capturam posição a cada 15 segundos enquanto a tela da corrida está a
 | POST | `/payments/cards/:cardId/default` | CLIENT dono do cartão | Seleciona o cartão padrão para autorizações e cobranças futuras. |
 | DELETE | `/payments/cards/:cardId` | CLIENT dono do cartão | Desvincula o cartão da conta Stripe do passageiro. |
 | POST | `/payments/checkout/:serviceId` | CLIENT dono da corrida | Após `COMPLETED`, permite retentar ou liquidar saldo pendente de corridas Stripe com cartão; Pix só se habilitado e disponível. |
-| POST | `/payments/connect/onboarding-link` | PROVIDER | Cria/reutiliza a conta Stripe Connect do motorista e retorna link de cadastro. |
-| GET | `/payments/connect/status` | PROVIDER | Informa se a conta Stripe está conectada e habilitada para receber transferências. |
+| POST | `/providers/become` | CLIENT | Body inclui `connectProfile: { cpf, address: { line1, number, complement?, city, state, postalCode }, consent: true }`. Persiste o perfil de motorista antes de criar a conta Connect mínima; retorna `201` quando a conta foi criada ou `202` com `status: "stripe_pending"` e mensagem acionável se a Stripe falhar. Ambos os resultados retornam sessão `PROVIDER`. |
+| POST | `/users/me/provider` | CLIENT | Alias compatível; persiste o perfil antes da chamada Connect e retorna `202` com estado pendente em falhas Stripe. |
+| GET | `/payments/connect/onboard` | PROVIDER | Retorna os dados Connect salvos e descriptografados somente para o próprio motorista; resposta sem cache. |
+| POST | `/payments/connect/onboard` | PROVIDER | Completa o perfil Stripe com data de nascimento, exposição política e dados bancários; CPF e endereço podem ser omitidos quando já foram salvos no cadastro. O perfil fica retido se a Stripe rejeitar algum dado e a resposta informa a correção necessária. |
+| GET | `/payments/connect/status` | PROVIDER | Informa conexão, liberação de transferências, requisitos atuais/atrasados/em análise/futuros e erros de validação em linguagem adequada ao motorista. |
+| GET | `/admin/providers/:id/connect-status` | ADMIN | Consulta sob demanda o estado atual da Stripe e mostra requisitos e metadados técnicos da última falha Connect. |
+| POST | `/payments/connect/verification-link` | PROVIDER | Retorna um link HTTPS hospedado pela Stripe somente quando a única pendência for prova de vida. |
 | POST | `/payments/webhooks/stripe` | Stripe + assinatura | Valida a assinatura do evento com o corpo original. Confirma cartões salvos, pré-autorizações e cobranças; transferências Connect e payouts bancários são controlados separadamente. |
 | POST | `/payments/pix/verify` | CLIENT dono da corrida | Consulta o estado persistido do pagamento. |
 
@@ -135,9 +141,11 @@ As rotas de cartão Stripe permitem salvar e gerenciar cartões na Carteira e us
 
 Os dados do cartão são inseridos no componente seguro Stripe, nunca no backend. Sem consentimento no perfil, o cartão é salvo para pagamentos que exigem confirmação do passageiro; com consentimento, o SetupIntent é configurado para uso fora de sessão. Revogar a autorização impede o backend de usar o cartão em cobranças automáticas, sem removê-lo da Carteira.
 
-Como o motorista só é conhecido depois do despacho, o backend cobra na conta da plataforma. Transferir valores ao saldo Stripe Connect do motorista é opcional e fica desativado por padrão; cadastro e aceite de corridas não exigem onboarding Connect. Quando habilitado, após a confirmação do pagamento de uma corrida concluída, a plataforma retém a taxa fixa configurada e transfere o restante à conta Connect. Isso não envia automaticamente o saldo para o banco do motorista.
+Como o motorista só é conhecido depois do despacho, o backend cobra o cartão na conta da plataforma. No cadastro de motorista, a plataforma cria uma conta Connect mínima com nome, e-mail, telefone, CPF e endereço, registra o aceite do contrato Stripe e guarda o perfil pessoal criptografado no backend. Dados bancários e informações adicionais ficam para a etapa de recebimentos. O app envia essa etapa à Stripe e, se ela exigir prova de vida, abre a página hospedada pela própria Stripe.
 
-Configure as variáveis Stripe no ambiente do backend: `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY` e `STRIPE_WEBHOOK_SECRET`. Pix fica desabilitado por padrão; habilite `STRIPE_PIX_ENABLED=true` somente depois de confirmar que Pix está disponível na conta Stripe. Transferências Connect ficam desabilitadas por padrão (`STRIPE_TRANSFERS_ENABLED=false`); para ativá-las em sandbox, habilite `STRIPE_TRANSFERS_ENABLED=true`. Com chave live também é exigido `STRIPE_LIVE_TRANSFERS_ENABLED=true`. Payouts bancários permanecem separados e desativados por padrão (`STRIPE_PAYOUTS_ENABLED=false`); ative essa flag somente se também quiser iniciar payouts para a conta bancária conectada. `STRIPE_LIVE_PAYOUTS_ENABLED=true` adicionalmente exige aprovação explícita para payouts com chave live. `STRIPE_APPLICATION_FEE_CENTS` usa 50 por padrão e só se aplica quando houver transferência. Registre no Stripe os eventos `setup_intent.succeeded`, `payment_intent.amount_capturable_updated`, `payment_intent.payment_failed`, `payment_intent.canceled` e `payment_intent.succeeded` em `/api/v1/payments/webhooks/stripe` para os ambientes de staging e produção.
+Transferências Connect permanecem desabilitadas por padrão (`STRIPE_TRANSFERS_ENABLED=false`). Se habilitadas, o pagamento confirmado continua na plataforma enquanto a conta Connect não estiver apta a receber transferências; os valores ficam na fila `WAITING_FOR_CONNECT` e só são transferidos quando a Stripe marcar a capacidade de transferências como ativa. A transferência é para o saldo Stripe do motorista e não significa payout automático ao banco; payouts bancários continuam controlados separadamente por `STRIPE_PAYOUTS_ENABLED`.
+
+Configure as variáveis Stripe no ambiente do backend: `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET` para eventos da plataforma e `STRIPE_CONNECT_WEBHOOK_SECRET` para eventos Connect. O backend valida os dois segredos de webhook. O onboarding Connect também exige `STRIPE_CONNECT_DATA_ENCRYPTION_KEY`, uma chave secreta de 32 bytes representada por 64 caracteres hexadecimais, para armazenar os dados pessoais criptografados; mantenha a mesma chave entre reinicializações e não a versione. Ao usar chave `sk_test_`, configure também `STRIPE_SANDBOX_CONNECT_BUSINESS_URL`, `STRIPE_SANDBOX_CONNECT_MCC`, `STRIPE_SANDBOX_CONNECT_MONTHLY_ESTIMATED_REVENUE_AMOUNT` e `STRIPE_SANDBOX_CONNECT_MONTHLY_ESTIMATED_REVENUE_CURRENCY` com valores válidos para sua configuração de teste Stripe. Pix fica desabilitado por padrão nos ambientes não produtivos; em produção, a configuração live exige `STRIPE_PIX_ENABLED=true`. Transferências Connect ficam desabilitadas por padrão (`STRIPE_TRANSFERS_ENABLED=false`); para ativá-las em sandbox, habilite `STRIPE_TRANSFERS_ENABLED=true`. Com chave live também é exigido `STRIPE_LIVE_TRANSFERS_ENABLED=true`. A produção exige chaves Stripe live, segredos de webhook de plataforma e Connect, URLs HTTPS de retorno e atualização do Connect e chave de criptografia válida; chaves de teste e modo demo são recusados. Payouts bancários permanecem separados e desativados por padrão (`STRIPE_PAYOUTS_ENABLED=false`); ative essa flag somente se também quiser iniciar payouts para a conta bancária conectada. `STRIPE_LIVE_PAYOUTS_ENABLED=true` adicionalmente exige aprovação explícita para payouts com chave live. `STRIPE_APPLICATION_FEE_CENTS` usa 50 por padrão e só se aplica quando houver transferência. Defina `RIDE_FARE_POC_CENTS=0` em produção para usar a tarifa calculada. Registre os eventos de pagamento no endpoint de plataforma e `account.updated` e os eventos de payouts no endpoint Connect live; ambos usam `/api/v1/payments/webhooks/stripe`.
 
 Antes de iniciar o backend, aplique as migrations aditivas `20261004120000_stripe_connect_account`, `20261004143000_stripe_saved_cards` e `20261004150000_stripe_off_session_consent` com `cd backend && npx prisma migrate deploy`. A chave secreta e o segredo de webhook ficam somente no backend; os clientes recebem apenas a chave publicável e o segredo de uso imediato do SetupIntent/PaymentIntent.
 

@@ -125,7 +125,7 @@ class PharmacyService {
     if (auth == null) return [];
     try {
       final resp = await _client.get(
-        Uri.parse('${ApiConfig.baseUrl}/pharmacies/nearby').replace(
+        Uri.parse('${ApiConfig.edgeApiBaseUrl}/pharmacies/nearby').replace(
           queryParameters: {
             'lat': '$lat',
             'lng': '$lng',
@@ -151,9 +151,9 @@ class PharmacyService {
     if (auth == null || q.trim().length < 2) return [];
     try {
       final resp = await _client.get(
-        Uri.parse('${ApiConfig.baseUrl}/pharmacies/medicines').replace(
-          queryParameters: {'q': q.trim()},
-        ),
+        Uri.parse(
+          '${ApiConfig.edgeApiBaseUrl}/pharmacies/medicines',
+        ).replace(queryParameters: {'q': q.trim()}),
         headers: auth,
       );
       if (resp.statusCode != 200) return [];
@@ -178,7 +178,7 @@ class PharmacyService {
     try {
       final resp = await _client.get(
         Uri.parse(
-          '${ApiConfig.baseUrl}/pharmacies/medicines/$medicineId/nearby',
+          '${ApiConfig.edgeApiBaseUrl}/pharmacies/medicines/$medicineId/nearby',
         ).replace(
           queryParameters: {
             'lat': '$lat',

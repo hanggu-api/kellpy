@@ -17,9 +17,9 @@ export const FARE_CONFIG = {
 };
 
 export const WAITING_FARE_POLICY = {
-  version: 'waiting-v1',
+  version: 'fixed-ride-fare-v1',
   freeMinutes: 2,
-  ratePerMinute: 0.1,
+  ratePerMinute: 0,
 } as const;
 
 export function calculateWaitingCharge(startedAt: Date, now = new Date()) {

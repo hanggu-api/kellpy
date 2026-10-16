@@ -99,29 +99,40 @@ class AuthProvider with ChangeNotifier {
     required String email,
     required String password,
     required String role,
+    Map<String, dynamic>? connectProfile,
   }) async {
     _loading = true;
     _error = null;
     notifyListeners();
     try {
-      _user = await _authService!.register(
+      _user ??= await _authService!.register(
         name: name,
         phone: phone,
         email: email,
         password: password,
       );
-      if (role == 'PROVIDER') {
-        await _authService!.becomeProvider();
-        _user = await _authService!.login(
-          identifier: email.isNotEmpty ? email : phone,
-          password: password,
+      if (role == 'PROVIDER' && _user?.role != 'PROVIDER') {
+        final profile = connectProfile;
+        if (profile == null) {
+          throw StateError('Os dados Connect do motorista são obrigatórios.');
+        }
+        await _authService!.becomeProvider(connectProfile: profile);
+        final current = _user!;
+        _user = User(
+          id: current.id,
+          name: current.name,
+          email: current.email,
+          phone: current.phone,
+          avatarUrl: current.avatarUrl,
+          role: 'PROVIDER',
+          active: current.active,
+          createdAt: current.createdAt,
         );
       }
       syncFcmToken();
       notifyListeners();
     } catch (e) {
-      await _authService?.logout();
-      _user = null;
+      if (_user == null) await _authService?.logout();
       _error = _message(e);
     } finally {
       _loading = false;

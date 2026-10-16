@@ -20,6 +20,29 @@ void main() {
     expect(label, isNot(contains(requirement)));
   });
 
+  test('explains pending Stripe Connect profile requirements', () {
+    expect(
+      stripeRequirementLabel('configuration.merchant.support.phone'),
+      'Confira o telefone de suporte cadastrado na sua conta Stripe.',
+    );
+    expect(
+      stripeRequirementLabel('defaults.profile.product_description'),
+      'Confira a descrição dos serviços prestados na sua conta Stripe.',
+    );
+    expect(
+      stripeRequirementLabel(
+        'identity.attestations.terms_of_service.account.date',
+      ),
+      'Aceite novamente os termos da Stripe para concluir o cadastro.',
+    );
+    expect(
+      stripeRequirementLabel(
+        'identity.attestations.terms_of_service.account.ip',
+      ),
+      'Aceite novamente os termos da Stripe usando uma conexão válida.',
+    );
+  });
+
   test('preserves a human-readable Stripe description', () {
     const description = 'Envie um documento de identificação válido.';
 

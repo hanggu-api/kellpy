@@ -12,6 +12,7 @@ import 'providers/auth_provider.dart';
 import 'providers/service_provider.dart';
 import 'services/push_service.dart';
 import 'services/route_recovery.dart';
+import 'services/store_cart.dart';
 import 'constants/api_config.dart';
 import 'screens/shared/login_screen.dart';
 import 'screens/shared/register_screen.dart';
@@ -30,6 +31,7 @@ import 'screens/client/pharmacy_screen.dart';
 import 'screens/verification/client_verification_screen.dart';
 import 'screens/verification/provider_verification_screen.dart';
 import 'utils/app_logger.dart';
+import 'utils/auth_route_policy.dart';
 import 'theme/brand_theme.dart';
 import 'widgets/app_splash_screen.dart';
 
@@ -142,6 +144,13 @@ final _router = GoRouter(
     final auth = context.read<AuthProvider>();
     final loc = state.uri.path;
     if (loc == '/') return null;
+    if (shouldKeepRegistrationOpen(
+      location: loc,
+      loading: auth.loading,
+      hasError: auth.error != null,
+    )) {
+      return null;
+    }
     final loggingIn = loc == '/login' || loc == '/register';
 
     final pendingRoute = await RouteRecoveryStorage.read();
@@ -292,6 +301,14 @@ class _AppRoot extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: globalAuthProvider),
+        ChangeNotifierProxyProvider<AuthProvider, StoreCart>(
+          create: (_) => StoreCart(),
+          update: (_, auth, cart) {
+            final current = cart ?? StoreCart();
+            current.synchronizeSession(auth.user?.id);
+            return current;
+          },
+        ),
         ChangeNotifierProxyProvider<AuthProvider, ServiceProvider>(
           create: (context) {
             final auth = context.read<AuthProvider>();

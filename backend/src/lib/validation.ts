@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isValidColor, isValidModelForBrand, isValidVehicleYear } from './vehicleCatalog';
+import { providerConnectRegistrationSchema } from './connectProfile';
 
 export const registerSchema = z.object({
   name: z.string().min(2).max(120),
@@ -28,6 +29,7 @@ export const updateMeSchema = z.object({
 export const becomeProviderSchema = z.object({
   bio: z.string().max(500).optional(),
   serviceAreaRadiusKm: z.number().min(1).max(500).default(20),
+  connectProfile: providerConnectRegistrationSchema,
 });
 
 export const providerProfileSchema = z.object({
@@ -65,12 +67,15 @@ export const serviceRequestSchema = z.object({
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
   paymentMethod: z.enum(['CASH', 'CARD']),
+  fareQuoteToken: z.string().min(1).max(32_768),
 });
 
 export const rideQuoteSchema = z.object({
   category: z.enum(['carro', 'moto']),
+  originAddress: z.string().min(3).max(300),
   originLat: z.number().min(-90).max(90),
   originLng: z.number().min(-180).max(180),
+  destAddress: z.string().min(3).max(300),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
   paymentMethod: z.enum(['CASH', 'CARD']),

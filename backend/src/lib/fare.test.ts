@@ -17,11 +17,11 @@ describe('calculateWaitingCharge', () => {
     });
   });
 
-  it('charges the configured rate after the free period', () => {
+  it('continues recording wait time without adding a charge', () => {
     expect(calculateWaitingCharge(new Date(now.getTime() - 180_000), now)).toEqual({
       waitingSeconds: 180,
       chargeableSeconds: 60,
-      fee: 0.1,
+      fee: 0,
     });
   });
 });

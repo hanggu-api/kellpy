@@ -8,23 +8,32 @@ O banco novo começa vazio. Antes de apontar uma instalação existente para est
 
 Push FCM fica desativado até instalar uma conta de serviço Firebase exclusiva do Flowai. Não reutilize credenciais do projeto 101service.
 
-## Subir na VPS
+## Deploy na VPS
+
+O diretório ativo `/opt/flowai-backend` mantém o `.env` e os backups de produção.
+O código versionado é mantido separadamente em `/opt/flowai-backend-source`,
+criado automaticamente pelo script de deploy. Assim, o checkout Git nunca é
+misturado aos arquivos locais da instalação ativa. O deploy monta um diretório
+temporário a partir do commit remoto escolhido e remove esse diretório ao final.
+
+Para publicar `master`:
 
 ```bash
-mkdir -p /opt/flowai-backend
-cd /opt/flowai-backend
-git clone SEU_REPOSITORIO .
-cp deploy/vps/.env.example deploy/vps/.env
-nano deploy/vps/.env
-
-docker compose -f deploy/vps/docker-compose.yml build
-docker compose -f deploy/vps/docker-compose.yml run --rm api \
-  npx prisma migrate deploy --schema=backend/prisma/schema.prisma
-docker compose -f deploy/vps/docker-compose.yml up -d
-curl http://127.0.0.1:3011/
+bash tools/deploy_vps.sh
 ```
 
-O `.env` deve existir apenas na VPS e nunca ser commitado. O volume do PostgreSQL permanece após reiniciar ou recriar os containers; faça backup regular antes de operações de manutenção.
+Para publicar outra branch remota:
+
+```bash
+bash tools/deploy_vps.sh 104.251.211.12 root nome-da-branch
+```
+
+O script aceita apenas código já enviado ao remoto; alterações locais sem commit
+não são incluídas. Antes de qualquer build, ele verifica que a branch contém os
+módulos Connect usados pela produção e aborta se estiver desatualizada. Antes
+das migrations, ele valida um backup do PostgreSQL e salva uma cópia protegida
+do `.env`. O volume do PostgreSQL permanece após reiniciar ou recriar os
+containers; faça backups regulares antes de operações de manutenção.
 
 ## Sandbox Stripe isolado
 

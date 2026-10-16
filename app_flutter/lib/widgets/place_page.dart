@@ -230,7 +230,7 @@ class _PlacePageState extends State<PlacePage>
           description: item.description,
           image: item.imageUrl == null
               ? ''
-              : '${ApiConfig.baseUrl}${item.imageUrl}',
+              : '${ApiConfig.edgeApiBaseUrl}${item.imageUrl}',
           price: item.price,
           priceOriginal: item.priceOriginal,
           category: cat.name,

@@ -9,10 +9,18 @@ class ApiConfig {
   static const String productionApiBaseUrl =
       'https://api-flowai.101service.com.br/api/v1';
   static const String productionWsUrl = 'wss://api-flowai.101service.com.br/ws';
+  static const String productionEdgeApiBaseUrl =
+      'https://velodireto-store-autocomplete.carrobomebarato.workers.dev/api/v1';
 
   static const String _apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
     defaultValue: productionApiBaseUrl,
+  );
+  static const String _edgeApiBaseUrl = String.fromEnvironment(
+    'EDGE_API_BASE_URL',
+  );
+  static const String _autocompleteApiBaseUrl = String.fromEnvironment(
+    'AUTOCOMPLETE_API_BASE_URL',
   );
   static const String _wsBaseUrl = String.fromEnvironment(
     'WS_BASE_URL',
@@ -20,13 +28,29 @@ class ApiConfig {
   );
 
   /// Builds can point to an isolated environment; production remains the default.
-  static bool get requireDatabaseLayouts =>
-      kReleaseMode || _forceDatabaseLayouts;
+  /// Debug builds render the bundled layout while the server layout loads,
+  /// so a missing/slow backend never leaves Home blank.
+  static bool get requireDatabaseLayouts => _forceDatabaseLayouts
+      ? true
+      : kReleaseMode && !_debugBypassDatabaseLayouts;
+
+  /// Debug-only bypass: `flutter run --dart-define=SDUI_DEBUG_BYPASS=true`
+  /// renders the bundled Home even in profile/release-like builds.
+  static const bool _debugBypassDatabaseLayouts = bool.fromEnvironment(
+    'SDUI_DEBUG_BYPASS',
+  );
 
   static String? _runtimeEnv(String name) =>
       dotenv.isInitialized ? dotenv.env[name] : null;
 
   static String get baseUrl => _apiBaseUrl;
+  static String get edgeApiBaseUrl {
+    if (_edgeApiBaseUrl.isNotEmpty) return _edgeApiBaseUrl;
+    if (_autocompleteApiBaseUrl.isNotEmpty) return _autocompleteApiBaseUrl;
+    return productionEdgeApiBaseUrl;
+  }
+
+  static String get autocompleteBaseUrl => edgeApiBaseUrl;
   static String get wsUrl => _wsBaseUrl;
 
   // ── Mapbox (obrigatório) ──

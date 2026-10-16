@@ -24,6 +24,9 @@ const prismaMock = vi.hoisted(() => ({
 }));
 
 vi.mock('../lib/prisma', () => ({ prisma: prismaMock.prisma }));
+vi.mock('../lib/stripeConnectAccount', () => ({
+  stripeAccountTransfersEnabled: vi.fn(async () => true),
+}));
 vi.mock('../lib/auth', () => ({
   requireAuth: (req: { auth?: unknown }, _res: unknown, next: () => void) => {
     req.auth = { userId: 'provider-user-1', role: 'PROVIDER' };
@@ -151,6 +154,7 @@ describe('driver location updates', () => {
       userId: 'provider-user-1',
       active: true,
       available: false,
+      stripeAccountId: 'acct_provider',
     } as never);
     prismaMock.prisma.verificationCase.findUnique.mockResolvedValue({
       status: 'APPROVED',

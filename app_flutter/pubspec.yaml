@@ -37,6 +37,7 @@ dependencies:
   flutter_stripe: ^13.1.0
   flutter_stripe_web: ^8.1.0
   webview_flutter: ^4.14.1
+  geocoding: ^5.0.0
 
 dev_dependencies:
   flutter_test:

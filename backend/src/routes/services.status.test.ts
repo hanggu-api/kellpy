@@ -4,6 +4,12 @@ import type { AddressInfo } from 'node:net';
 import type { AuthUser } from '../lib/auth';
 import { Prisma } from '@prisma/client';
 import { findNearbyProviders } from '../lib/geo';
+import { config } from '../lib/config';
+import { quoteRide } from '../lib/rideQuote';
+import {
+  createRideFareQuoteToken,
+  verifyRideFareQuoteToken,
+} from '../lib/rideFareQuoteToken';
 
 const prismaMock = vi.hoisted(() => {
   const tx = {
@@ -50,7 +56,10 @@ const prismaMock = vi.hoisted(() => {
   };
 });
 const wsMock = vi.hoisted(() => ({ sendToService: vi.fn(), sendToUser: vi.fn() }));
-const farePocConfigMock = vi.hoisted(() => ({ rideFarePocCents: 0 }));
+const farePocConfigMock = vi.hoisted(() => ({
+  rideFarePocCents: 0,
+  stripeTransfersEnabled: false,
+}));
 const stripeMock = vi.hoisted(() => ({
   createRideAuthorizationIntent: vi.fn(),
   createRideOnSessionAuthorizationIntent: vi.fn(),
@@ -81,6 +90,9 @@ vi.mock('../lib/geo', async (importOriginal) => ({
 }));
 vi.mock('../lib/ws', () => ({ liveHub: wsMock }));
 vi.mock('../lib/stripe', () => stripeMock);
+vi.mock('../lib/stripePayout', () => ({
+  enqueueDeferredDriverPayout: vi.fn(),
+}));
 vi.mock('../lib/fcm', () => ({ sendPushToUser: vi.fn(async () => undefined) }));
 vi.mock('../lib/rideQuote', () => ({
   quoteRide: vi.fn(async () => ({ baseFare: 10, distanceM: 1000, durationS: 180, source: 'test' })),
@@ -95,6 +107,9 @@ vi.mock('../lib/config', async (importOriginal) => {
       ...actual.config,
       get rideFarePocCents() {
         return farePocConfigMock.rideFarePocCents;
+      },
+      get stripeTransfersEnabled() {
+        return farePocConfigMock.stripeTransfersEnabled;
       },
       stripeSecretKey: 'sk_test_example',
       stripePixEnabled: true,
@@ -122,6 +137,62 @@ const service = {
   negotiations: [],
   provider: null,
 };
+
+function fareQuoteToken(
+  paymentMethod: 'CASH' | 'CARD' = 'CASH',
+  balances: { cancellationFee?: number; cardFareBalance?: number } = {},
+  expiresInMs = 5 * 60_000,
+) {
+  const issuedAt = Date.now();
+  const pendingCancellationFee = balances.cancellationFee ?? 0;
+  const pendingCardFareBalance = balances.cardFareBalance ?? 0;
+  const baseFare = farePocConfigMock.rideFarePocCents > 0
+    ? farePocConfigMock.rideFarePocCents / 100
+    : 10;
+  return createRideFareQuoteToken({
+    version: 1,
+    clientId: 'client-1',
+    category: 'carro',
+    originAddress: 'Origem',
+    originLat: -7.1,
+    originLng: -48.2,
+    destAddress: 'Destino',
+    destLat: -7.2,
+    destLng: -48.3,
+    paymentMethod,
+    baseFare,
+    pendingCancellationFee,
+    pendingCardFareBalance,
+    amount: farePocConfigMock.rideFarePocCents > 0
+      ? baseFare
+      : baseFare + pendingCancellationFee + pendingCardFareBalance,
+    distanceM: 1000,
+    durationS: 180,
+    routePolyline: 'encoded-route',
+    issuedAt,
+    expiresAt: issuedAt + expiresInMs,
+  }, config.jwtSecret);
+}
+
+function rideRequestBody(
+  paymentMethod: 'CASH' | 'CARD' = 'CASH',
+  balances: { cancellationFee?: number; cardFareBalance?: number } = {},
+  title = 'Viagem',
+  expiresInMs = 5 * 60_000,
+) {
+  return {
+    title,
+    category: 'carro',
+    originAddress: 'Origem',
+    originLat: -7.1,
+    originLng: -48.2,
+    destAddress: 'Destino',
+    destLat: -7.2,
+    destLng: -48.3,
+    paymentMethod,
+    fareQuoteToken: fareQuoteToken(paymentMethod, balances, expiresInMs),
+  };
+}
 
 async function withApi(run: (url: string) => Promise<void>) {
   const app = express();
@@ -162,6 +233,7 @@ afterEach(() => {
   prismaMock.auth.userId = 'client-1';
   prismaMock.auth.role = 'CLIENT';
   farePocConfigMock.rideFarePocCents = 0;
+  farePocConfigMock.stripeTransfersEnabled = false;
 });
 
 describe('service cancellation', () => {
@@ -317,6 +389,11 @@ describe('service cancellation', () => {
           }),
         }),
       );
+      const paymentChangeData =
+        prismaMock.tx.serviceRequest.updateMany.mock.calls[0][0].data;
+      expect(paymentChangeData).not.toHaveProperty('baseFare');
+      expect(paymentChangeData).not.toHaveProperty('suggestedPrice');
+      expect(paymentChangeData).not.toHaveProperty('finalAmount');
     },
   );
 
@@ -870,6 +947,7 @@ describe('service cancellation', () => {
       amount_received: 1000,
       latest_charge: null,
     });
+
     prismaMock.prisma.serviceOutboxEvent.findMany.mockResolvedValueOnce([
       event,
     ] as never);
@@ -928,6 +1006,71 @@ describe('service cancellation', () => {
         }),
       }),
     );
+  });
+
+  it('records the driver share for deferred transfer when Connect has not been set up', async () => {
+    const { enqueueDeferredDriverPayout } = await import('../lib/stripePayout');
+    farePocConfigMock.stripeTransfersEnabled = true;
+    const completedRide = {
+      ...service,
+      id: 'completed-card-ride-without-connect',
+      clientId: 'client-1',
+      status: 'IN_PROGRESS',
+      paymentMethod: 'CARD',
+      paymentStatus: 'AUTHORIZED',
+      finalAmount: 10,
+      provider: { stripeAccountId: null },
+    };
+    const event = {
+      id: 'capture-event-deferred-connect',
+      eventKey: 'RIDE_CARD_CAPTURE:completed-card-ride-without-connect',
+      serviceRequestId: completedRide.id,
+      type: 'RIDE_CARD_CAPTURE',
+      payload: null,
+    };
+    const capture = vi.fn().mockResolvedValue({
+      id: 'pi_deferred_connect',
+      status: 'succeeded',
+      amount_received: 1000,
+      currency: 'brl',
+      latest_charge: 'ch_deferred_connect',
+    });
+    prismaMock.prisma.serviceOutboxEvent.findMany.mockResolvedValueOnce([
+      event,
+    ] as never);
+    prismaMock.prisma.serviceOutboxEvent.updateMany.mockResolvedValueOnce({
+      count: 1,
+    } as never);
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(
+      completedRide as never,
+    );
+    prismaMock.prisma.paymentTransaction.findUnique.mockResolvedValueOnce({
+      id: 'authorization-transaction',
+      externalId: 'pi_deferred_connect',
+      status: 'AUTHORIZED',
+      amount: 10,
+    } as never);
+    prismaMock.tx.paymentTransaction.findUnique.mockResolvedValueOnce({
+      status: 'AUTHORIZED',
+    } as never);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValue({
+      count: 1,
+    } as never);
+    stripeMock.toStripeCents.mockReturnValue(1000);
+    stripeMock.getStripe.mockReturnValueOnce({
+      paymentIntents: { capture },
+    } as never);
+
+    await processDispatchOutbox();
+
+    expect(enqueueDeferredDriverPayout).toHaveBeenCalledWith({
+      paymentTransactionId: 'authorization-transaction',
+      paymentIntentId: 'pi_deferred_connect',
+      chargeId: 'ch_deferred_connect',
+      amountCents: 950,
+      currency: 'brl',
+    });
+    expect(stripeMock.createRideTransfer).not.toHaveBeenCalled();
   });
 
   it('does not report a status change as successful when its audit write fails', async () => {
@@ -1386,8 +1529,8 @@ describe('waiting fare refresh', () => {
   });
 });
 
-describe('waiting fare accounting', () => {
-  it('adds the server-calculated wait to the final amount when the driver enters the PIN', async () => {
+describe('fixed ride fare during waiting', () => {
+  it('records wait time without increasing the confirmed fare', async () => {
     const now = Date.now();
     const waitingStartedAt = new Date(now - 180_000);
     const arrivedRide = {
@@ -1405,7 +1548,7 @@ describe('waiting fare accounting', () => {
     prismaMock.auth.role = 'PROVIDER';
     prismaMock.prisma.serviceRequest.findUnique
       .mockResolvedValueOnce(arrivedRide as never)
-      .mockResolvedValueOnce({ ...arrivedRide, status: 'IN_PROGRESS', waitingSeconds: 180, waitingFee: 0.1, finalAmount: 20.1 } as never);
+      .mockResolvedValueOnce({ ...arrivedRide, status: 'IN_PROGRESS', waitingSeconds: 180, waitingFee: 0, finalAmount: 20 } as never);
     prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({ userId: 'provider-user-1', vehicleType: 'carro' } as never);
     prismaMock.prisma.providerLocation.findFirst.mockResolvedValueOnce(null as never);
     prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
@@ -1417,29 +1560,22 @@ describe('waiting fare accounting', () => {
         body: JSON.stringify({ status: 'IN_PROGRESS', pin: '1234' }),
       });
       expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ finalAmount: 20.1 });
+      expect(await response.json()).toMatchObject({ finalAmount: 20 });
     });
 
     expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         status: 'IN_PROGRESS',
         waitingSeconds: 180,
-        waitingFee: 0.1,
-        finalAmount: { increment: 0.1 },
+        waitingFee: 0,
       }),
     }));
-    expect(prismaMock.tx.fareAdjustment.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({
-        type: 'WAITING',
-        amount: 0.1,
-        metadata: expect.objectContaining({ ruleVersion: 'waiting-v1', freeMinutes: 2, ratePerMinute: 0.1 }),
-      }),
-    }));
+    expect(prismaMock.tx.fareAdjustment.create).not.toHaveBeenCalled();
     expect(prismaMock.tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         action: 'RIDE_STATUS_IN_PROGRESS',
         metadata: expect.objectContaining({
-          waitingPolicy: expect.objectContaining({ version: 'waiting-v1', waitingSeconds: 180, waitingFee: 0.1 }),
+          waitingPolicy: expect.objectContaining({ version: 'fixed-ride-fare-v1', waitingSeconds: 180, waitingFee: 0 }),
         }),
       }),
     }));
@@ -1485,6 +1621,9 @@ describe('route change concurrency', () => {
       },
       data: { endedAt: expect.any(Date) },
     });
+    const updateData = prismaMock.tx.serviceRequest.updateMany.mock.calls[0][0].data;
+    expect(updateData).not.toHaveProperty('finalAmount');
+    expect(prismaMock.tx.fareAdjustment.create).not.toHaveBeenCalled();
   });
 
   it('allows a current destination on the equator', async () => {
@@ -1564,6 +1703,43 @@ describe('route change concurrency', () => {
     expect(prismaMock.tx.rideStop.create).not.toHaveBeenCalled();
     expect(prismaMock.tx.auditLog.create).not.toHaveBeenCalled();
   });
+
+  it('records a stop without increasing the agreed ride fare', async () => {
+    const serviceInProgress = {
+      ...service,
+      status: 'IN_PROGRESS',
+      baseFare: 10,
+      finalAmount: 10,
+      destLat: -7.2,
+      destLng: -48.3,
+      provider: { locations: { lat: -7.15, lng: -48.25, updatedAt: new Date() } },
+    };
+    prismaMock.prisma.serviceRequest.findUnique
+      .mockResolvedValueOnce(serviceInProgress as never)
+      .mockResolvedValueOnce({
+        ...serviceInProgress,
+        fareAdjustments: [],
+        stops: [{ address: 'Parada', routeFee: 0 }],
+      } as never);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/stops`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ destAddress: 'Parada', destLat: -7.3, destLng: -48.4 }),
+      });
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({ finalAmount: 10 });
+    });
+
+    const updateData = prismaMock.tx.serviceRequest.updateMany.mock.calls[0][0].data;
+    expect(updateData).not.toHaveProperty('finalAmount');
+    expect(prismaMock.tx.rideStop.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ routeFee: 0 }),
+    });
+    expect(prismaMock.tx.fareAdjustment.create).not.toHaveBeenCalled();
+  });
 });
 
 describe('expired offer renewal', () => {
@@ -1629,6 +1805,37 @@ describe('expired offer renewal', () => {
 });
 
 describe('service creation idempotency', () => {
+  it('rejects expired quotes and quotes for a different route', async () => {
+    await withApi(async (url) => {
+      const expired = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(rideRequestBody('CASH', {}, 'Viagem', -1000)),
+      });
+      expect(expired.status).toBe(409);
+      expect(await expired.json()).toMatchObject({
+        code: 'RIDE_QUOTE_EXPIRED_OR_INVALID',
+      });
+
+      const mismatchedBody = {
+        ...rideRequestBody(),
+        destAddress: 'Outro destino',
+      };
+      const mismatched = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(mismatchedBody),
+      });
+      expect(mismatched.status).toBe(409);
+      expect(await mismatched.json()).toMatchObject({
+        code: 'RIDE_QUOTE_EXPIRED_OR_INVALID',
+      });
+    });
+
+    expect(prismaMock.prisma.user.findUnique).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceRequest.create).not.toHaveBeenCalled();
+  });
+
   it('creates the ride and its audit entry in one transaction', async () => {
     const created = {
       ...service,
@@ -1654,21 +1861,23 @@ describe('service creation idempotency', () => {
           'content-type': 'application/json',
           'Idempotency-Key': 'ride:create-key',
         },
-        body: JSON.stringify({
-          title: 'Viagem',
-          category: 'carro',
-          originAddress: 'Origem',
-          originLat: -7.1,
-          originLng: -48.2,
-          destAddress: 'Destino',
-          destLat: -7.2,
-          destLng: -48.3,
-          paymentMethod: 'CASH',
-        }),
+        body: JSON.stringify(rideRequestBody()),
       });
 
       expect(response.status).toBe(201);
-      expect(prismaMock.tx.serviceRequest.create).toHaveBeenCalledTimes(1);
+      expect(prismaMock.tx.serviceRequest.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            baseFare: 10,
+            suggestedPrice: 10,
+            finalAmount: 10,
+            plannedRoutePolyline: 'encoded-route',
+            routeDistanceM: 1000,
+            routeDurationS: 180,
+          }),
+        }),
+      );
+      expect(quoteRide).not.toHaveBeenCalled();
       expect(prismaMock.tx.auditLog.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           action: 'RIDE_CREATED',
@@ -1733,17 +1942,7 @@ describe('service creation idempotency', () => {
               'content-type': 'application/json',
               'Idempotency-Key': 'ride:card-create',
             },
-            body: JSON.stringify({
-              title: 'Viagem',
-              category: 'carro',
-              originAddress: 'Origem',
-              originLat: -7.1,
-              originLng: -48.2,
-              destAddress: 'Destino',
-              destLat: -7.2,
-              destLng: -48.3,
-              paymentMethod: 'CARD',
-            }),
+            body: JSON.stringify(rideRequestBody('CARD')),
           });
 
           expect(response.status).toBe(201);
@@ -1843,17 +2042,7 @@ describe('service creation idempotency', () => {
               'content-type': 'application/json',
               'Idempotency-Key': 'ride:card-off-session',
             },
-            body: JSON.stringify({
-              title: 'Viagem',
-              category: 'carro',
-              originAddress: 'Origem',
-              originLat: -7.1,
-              originLng: -48.2,
-              destAddress: 'Destino',
-              destLat: -7.2,
-              destLng: -48.3,
-              paymentMethod: 'CARD',
-            }),
+            body: JSON.stringify(rideRequestBody('CARD')),
           });
 
           expect(response.status).toBe(201);
@@ -1964,6 +2153,30 @@ describe('service creation idempotency', () => {
         );
       });
 
+  it('rejects a quote when a pending balance changed after it was issued', async () => {
+    prismaMock.prisma.user.findUnique.mockResolvedValueOnce({
+      pendingCancellationFee: 0,
+      pendingCardFareBalance: 3.25,
+      email: 'passenger@example.com',
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(rideRequestBody()),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: 'PENDING_RIDE_BALANCE_CHANGED',
+      });
+    });
+
+    expect(prismaMock.tx.user.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceRequest.create).not.toHaveBeenCalled();
+  });
+
   it('does not create a ride when a pending balance changes before it is claimed', async () => {
     prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(null);
     prismaMock.prisma.user.findUnique.mockResolvedValueOnce({
@@ -1980,17 +2193,7 @@ describe('service creation idempotency', () => {
           'content-type': 'application/json',
           'Idempotency-Key': 'ride:balance-race',
         },
-        body: JSON.stringify({
-          title: 'Viagem',
-          category: 'carro',
-          originAddress: 'Origem',
-          originLat: -7.1,
-          originLng: -48.2,
-          destAddress: 'Destino',
-          destLat: -7.2,
-          destLng: -48.3,
-          paymentMethod: 'CASH',
-        }),
+        body: JSON.stringify(rideRequestBody('CASH', { cardFareBalance: 3.25 })),
       });
 
       expect(response.status).toBe(409);
@@ -2030,17 +2233,7 @@ describe('service creation idempotency', () => {
           'content-type': 'application/json',
           'Idempotency-Key': 'ride:retry-key',
         },
-        body: JSON.stringify({
-          title: 'Viagem',
-          category: 'carro',
-          originAddress: 'Origem',
-          originLat: -7.1,
-          originLng: -48.2,
-          destAddress: 'Destino',
-          destLat: -7.2,
-          destLng: -48.3,
-          paymentMethod: 'CASH',
-        }),
+        body: JSON.stringify(rideRequestBody()),
       });
 
       expect(response.status).toBe(200);
@@ -2065,17 +2258,7 @@ describe('service creation idempotency', () => {
           'content-type': 'application/json',
           'Idempotency-Key': 'ride:retry-key',
         },
-        body: JSON.stringify({
-          title: 'Viagem editada',
-          category: 'carro',
-          originAddress: 'Origem',
-          originLat: -7.1,
-          originLng: -48.2,
-          destAddress: 'Destino',
-          destLat: -7.2,
-          destLng: -48.3,
-          paymentMethod: 'CASH',
-        }),
+        body: JSON.stringify(rideRequestBody('CASH', {}, 'Viagem editada')),
       });
 
       expect(response.status).toBe(409);
@@ -2115,17 +2298,7 @@ describe('service creation idempotency', () => {
           'content-type': 'application/json',
           'Idempotency-Key': 'ride:collision-key',
         },
-        body: JSON.stringify({
-          title: 'Viagem',
-          category: 'carro',
-          originAddress: 'Origem',
-          originLat: -7.1,
-          originLng: -48.2,
-          destAddress: 'Destino',
-          destLat: -7.2,
-          destLng: -48.3,
-          paymentMethod: 'CASH',
-        }),
+        body: JSON.stringify(rideRequestBody()),
       });
 
       expect(response.status).toBe(200);
@@ -2425,8 +2598,10 @@ describe('ride quote', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           category: 'carro',
+          originAddress: 'Origem',
           originLat: -7.1,
           originLng: -48.2,
+          destAddress: 'Destino',
           destLat: -7.2,
           destLng: -48.3,
           paymentMethod: 'CASH',
@@ -2434,13 +2609,26 @@ describe('ride quote', () => {
       });
 
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
+      const quote = await response.json();
+      expect(quote).toMatchObject({
         baseFare: 10,
         pendingCancellationFee: 2,
         pendingCardFareBalance: 3.25,
         amount: 15.25,
         distanceM: 1000,
         durationS: 180,
+      });
+      expect(quote.fareQuoteToken).toEqual(expect.any(String));
+      expect(
+        verifyRideFareQuoteToken(quote.fareQuoteToken, config.jwtSecret),
+      ).toMatchObject({
+        clientId: 'client-1',
+        originAddress: 'Origem',
+        destAddress: 'Destino',
+        baseFare: 10,
+        amount: 15.25,
+        pendingCancellationFee: 2,
+        pendingCardFareBalance: 3.25,
       });
     });
   });
@@ -2458,8 +2646,10 @@ describe('ride quote', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           category: 'carro',
+          originAddress: 'Origem',
           originLat: -7.1,
           originLng: -48.2,
+          destAddress: 'Destino',
           destLat: -7.2,
           destLng: -48.3,
           paymentMethod: 'CASH',
@@ -2467,7 +2657,8 @@ describe('ride quote', () => {
       });
 
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
+      const quote = await response.json();
+      expect(quote).toMatchObject({
         baseFare: 0.5,
         pendingCancellationFee: 2,
         pendingCardFareBalance: 3.25,
@@ -2475,6 +2666,7 @@ describe('ride quote', () => {
         distanceM: 1000,
         durationS: 180,
       });
+      expect(quote.fareQuoteToken).toEqual(expect.any(String));
     });
   });
 });
@@ -2514,17 +2706,13 @@ describe('ride fare POC creation', () => {
           'content-type': 'application/json',
           'Idempotency-Key': 'ride:poc-key',
         },
-        body: JSON.stringify({
-          title: 'Viagem de teste',
-          category: 'carro',
-          originAddress: 'Origem',
-          originLat: -7.1,
-          originLng: -48.2,
-          destAddress: 'Destino',
-          destLat: -7.2,
-          destLng: -48.3,
-          paymentMethod: 'CASH',
-        }),
+        body: JSON.stringify(
+          rideRequestBody(
+            'CASH',
+            { cancellationFee: 2, cardFareBalance: 3.25 },
+            'Viagem de teste',
+          ),
+        ),
       });
 
       expect(response.status).toBe(201);

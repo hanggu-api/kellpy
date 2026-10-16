@@ -23,7 +23,12 @@ import {
 import { findNearbyProviders, haversineKm, h3CellFor, normalizeVehicleCategory } from '../lib/geo';
 import { liveHub } from '../lib/ws';
 import { quoteRide } from '../lib/rideQuote';
-import { calculateFareForDistance, calculateWaitingCharge, WAITING_FARE_POLICY } from '../lib/fare';
+import { calculateWaitingCharge, WAITING_FARE_POLICY } from '../lib/fare';
+import {
+  createRideFareQuoteToken,
+  RIDE_FARE_QUOTE_TTL_MS,
+  verifyRideFareQuoteToken,
+} from '../lib/rideFareQuoteToken';
 import { canTransitionServiceStatus, serviceStatusError } from '../lib/serviceStatus';
 import { canChangeServiceStatus } from '../lib/servicePolicy';
 import { cancellationFee, driverCompensation } from '../lib/cancellationPolicy';
@@ -40,6 +45,7 @@ import {
   getStripe,
   toStripeCents,
 } from '../lib/stripe';
+import { enqueueDeferredDriverPayout } from '../lib/stripePayout';
 import { distanceToPolylineMeters } from '../lib/rideTelemetry';
 import logger from '../lib/logger';
 
@@ -73,11 +79,6 @@ function dec(v: unknown): number | null {
     }
   }
   return null;
-}
-
-function isRideFarePoc(baseFare: unknown): boolean {
-  return config.rideFarePocCents > 0 &&
-    dec(baseFare) === config.rideFarePocCents / 100;
 }
 
 async function restoreCarriedRideBalances(tx: any, service: {
@@ -389,6 +390,7 @@ async function processRideCardPaymentEvent(
     paymentMethod: string;
     paymentStatus: string;
     finalAmount: unknown;
+    provider?: { stripeAccountId: string | null } | null;
   },
   eventType: string,
 ): Promise<void> {
@@ -422,16 +424,44 @@ async function processRideCardPaymentEvent(
       }, { idempotencyKey: `ride:${service.id}:authorization-cancel` });
   const nextStatus = isCapture && paymentIntent.status === 'succeeded' ? 'PAID' : 'FAILED';
   let transfer: Stripe.Transfer | null = null;
+  let deferredPayout: {
+    paymentTransactionId: string;
+    paymentIntentId: string;
+    chargeId: string;
+    amountCents: number;
+    currency: string;
+  } | null = null;
   const chargeId = typeof paymentIntent.latest_charge === 'string'
     ? paymentIntent.latest_charge
     : paymentIntent.latest_charge?.id;
   if (nextStatus === 'PAID' && chargeId) {
-    transfer = await createRideTransfer({
-      serviceId: service.id,
-      paymentIntentId: paymentIntent.id,
-      chargeId,
-      grossAmountCents: paymentIntent.amount_received,
-    });
+    if (
+      config.stripeTransfersEnabled &&
+      service.provider &&
+      !service.provider.stripeAccountId
+    ) {
+      deferredPayout = {
+        paymentTransactionId: authorization.id,
+        paymentIntentId: paymentIntent.id,
+        chargeId,
+        amountCents: Math.max(
+          0,
+          paymentIntent.amount_received -
+            Math.min(
+              paymentIntent.amount_received,
+              config.stripeApplicationFeeCents,
+            ),
+        ),
+        currency: paymentIntent.currency,
+      };
+    } else {
+      transfer = await createRideTransfer({
+        serviceId: service.id,
+        paymentIntentId: paymentIntent.id,
+        chargeId,
+        grossAmountCents: paymentIntent.amount_received,
+      });
+    }
   }
   let balanceIntent: Stripe.PaymentIntent | null = null;
   let balanceErrorCode: string | null = null;
@@ -478,13 +508,41 @@ async function processRideCardPaymentEvent(
         : balanceIntent.latest_charge?.id ?? null;
     }
     let balanceTransfer: Stripe.Transfer | null = null;
+    let deferredBalancePayout: {
+      paymentTransactionId: string;
+      paymentIntentId: string;
+      chargeId: string;
+      amountCents: number;
+      currency: string;
+    } | null = null;
     if (balancePaid && balanceIntent && balanceChargeId) {
-      balanceTransfer = await createRideTransfer({
-        serviceId: service.id,
-        paymentIntentId: balanceIntent.id,
-        chargeId: balanceChargeId,
-        grossAmountCents: balanceIntent.amount_received,
-      });
+      if (
+        config.stripeTransfersEnabled &&
+        service.provider &&
+        !service.provider.stripeAccountId
+      ) {
+        deferredBalancePayout = {
+          paymentTransactionId: balanceTransaction.id,
+          paymentIntentId: balanceIntent.id,
+          chargeId: balanceChargeId,
+          amountCents: Math.max(
+            0,
+            balanceIntent.amount_received -
+              Math.min(
+                balanceIntent.amount_received,
+                config.stripeApplicationFeeCents,
+              ),
+          ),
+          currency: balanceIntent.currency,
+        };
+      } else {
+        balanceTransfer = await createRideTransfer({
+          serviceId: service.id,
+          paymentIntentId: balanceIntent.id,
+          chargeId: balanceChargeId,
+          grossAmountCents: balanceIntent.amount_received,
+        });
+      }
     }
     await (prisma as any).paymentTransaction.update({
       where: { idempotencyKey: balanceKey },
@@ -501,6 +559,9 @@ async function processRideCardPaymentEvent(
         } as Prisma.InputJsonValue,
       },
     });
+    if (deferredBalancePayout) {
+      await enqueueDeferredDriverPayout(deferredBalancePayout);
+    }
     if (balanceIntent?.status === 'processing') {
       balanceErrorCode = null;
     } else if (!balancePaid) {
@@ -580,6 +641,9 @@ async function processRideCardPaymentEvent(
       await restoreCarriedRideBalances(tx, service);
     }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  if (deferredPayout) {
+    await enqueueDeferredDriverPayout(deferredPayout);
+  }
   if (isCapture) {
     liveHub.sendToService(service.id, 'service:payment', { serviceId: service.id, paymentStatus: ridePaymentStatus });
     liveHub.sendToUser(service.clientId, 'service:payment', { serviceId: service.id, paymentStatus: ridePaymentStatus });
@@ -957,7 +1021,12 @@ export async function processDispatchOutbox(): Promise<void> {
     try {
       const request = await prisma.serviceRequest.findUnique({
         where: { id: event.serviceRequestId },
-        include: { offers: true, negotiations: true, fareAdjustments: true } as any,
+        include: {
+          offers: true,
+          negotiations: true,
+          fareAdjustments: true,
+          provider: { select: { stripeAccountId: true } },
+        } as any,
       });
       const payload = event.payload && typeof event.payload === 'object'
         ? event.payload as Record<string, unknown>
@@ -1102,15 +1171,32 @@ router.post('/quote', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   const baseFare = config.rideFarePocCents > 0
     ? config.rideFarePocCents / 100
     : Math.round(quote.baseFare * ridePaymentMultiplier(parsed.data.paymentMethod) * 100) / 100;
+  const amount = config.rideFarePocCents > 0
+    ? baseFare
+    : baseFare + pendingCancellationFee + pendingCardFareBalance;
+  const issuedAt = Date.now();
+  const fareQuoteToken = createRideFareQuoteToken({
+    version: 1,
+    clientId: req.auth!.userId,
+    ...parsed.data,
+    baseFare,
+    pendingCancellationFee,
+    pendingCardFareBalance,
+    amount,
+    distanceM: quote.distanceM,
+    durationS: quote.durationS,
+    routePolyline: quote.routePolyline ?? null,
+    issuedAt,
+    expiresAt: issuedAt + RIDE_FARE_QUOTE_TTL_MS,
+  }, config.jwtSecret);
   res.json({
     baseFare,
     pendingCancellationFee,
     pendingCardFareBalance,
-    amount: config.rideFarePocCents > 0
-      ? baseFare
-      : baseFare + pendingCancellationFee + pendingCardFareBalance,
+    amount,
     distanceM: quote.distanceM,
     durationS: quote.durationS,
+    fareQuoteToken,
   });
 }));
 
@@ -1189,6 +1275,25 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     }
   }
 
+  const fareQuote = verifyRideFareQuoteToken(data.fareQuoteToken, config.jwtSecret);
+  const quoteMatchesRequest = fareQuote != null &&
+    fareQuote.clientId === req.auth!.userId &&
+    fareQuote.category === data.category &&
+    fareQuote.originAddress === data.originAddress &&
+    fareQuote.originLat === data.originLat &&
+    fareQuote.originLng === data.originLng &&
+    fareQuote.destAddress === data.destAddress &&
+    fareQuote.destLat === data.destLat &&
+    fareQuote.destLng === data.destLng &&
+    fareQuote.paymentMethod === data.paymentMethod;
+  if (!quoteMatchesRequest || !fareQuote) {
+    res.status(409).json({
+      code: 'RIDE_QUOTE_EXPIRED_OR_INVALID',
+      error: 'A cotação expirou ou não corresponde à corrida. Atualize o valor antes de solicitar.',
+    });
+    return;
+  }
+
   const client = await prisma.user.findUnique({
     where: { id: req.auth!.userId },
     select: {
@@ -1203,17 +1308,23 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   });
   const pendingCancellationFee = dec(client?.pendingCancellationFee) ?? 0;
   const pendingCardFareBalance = dec(client?.pendingCardFareBalance) ?? 0;
-  const quote = await quoteRide({ ...data, category: data.category ?? 'transporte' });
+  const sameMoney = (left: number, right: number) => Math.round(left * 100) === Math.round(right * 100);
+  if (
+    !sameMoney(pendingCancellationFee, fareQuote.pendingCancellationFee) ||
+    !sameMoney(pendingCardFareBalance, fareQuote.pendingCardFareBalance)
+  ) {
+    res.status(409).json({
+      code: 'PENDING_RIDE_BALANCE_CHANGED',
+      error: 'O saldo pendente foi atualizado. Atualize o valor e tente novamente.',
+    });
+    return;
+  }
   const farePocEnabled = config.rideFarePocCents > 0;
-  const adjustedFare = farePocEnabled
-    ? config.rideFarePocCents / 100
-    : Math.round(quote.baseFare * ridePaymentMultiplier(data.paymentMethod) * 100) / 100;
+  const adjustedFare = fareQuote.baseFare;
   const totalSuggestedPrice = farePocEnabled
     ? adjustedFare
-    : adjustedFare + pendingCancellationFee;
-  const totalFinalAmount = farePocEnabled
-    ? adjustedFare
-    : totalSuggestedPrice + pendingCardFareBalance;
+    : adjustedFare + fareQuote.pendingCancellationFee;
+  const totalFinalAmount = fareQuote.amount;
   if (data.paymentMethod === 'CARD' && toStripeCents(totalFinalAmount) < 50) {
     res.status(409).json({
       code: 'RIDE_FARE_TOO_LOW_FOR_CARD',
@@ -1254,11 +1365,11 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
           suggestedPrice: totalSuggestedPrice,
           baseFare: adjustedFare,
           finalAmount: totalFinalAmount,
-          plannedRoutePolyline: quote.routePolyline,
+          plannedRoutePolyline: fareQuote.routePolyline,
           carriedCardFareBalance: farePocEnabled ? 0 : pendingCardFareBalance,
           carriedCancellationFee: farePocEnabled ? 0 : pendingCancellationFee,
-          routeDistanceM: quote.distanceM,
-          routeDurationS: quote.durationS,
+          routeDistanceM: fareQuote.distanceM,
+          routeDurationS: fareQuote.durationS,
           expiresAt: new Date(Date.now() + REQUEST_TTL_MS),
           paymentMethod: data.paymentMethod,
           paymentGateway: data.paymentMethod === 'CARD' ? 'STRIPE' : null,
@@ -1286,7 +1397,7 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
             action: 'CANCELLATION_FEE_APPLIED_TO_NEXT_RIDE',
             entityType: 'ServiceRequest',
             entityId: created.id,
-            metadata: { pendingCancellationFee, quotedFare: quote.baseFare, totalSuggestedPrice } as Prisma.InputJsonValue,
+            metadata: { pendingCancellationFee, quotedFare: fareQuote.baseFare, totalSuggestedPrice } as Prisma.InputJsonValue,
             ip: req.ip,
           },
         });
@@ -1298,7 +1409,7 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
           action: 'RIDE_CREATED',
           entityType: 'ServiceRequest',
           entityId: created.id,
-          metadata: { category: data.category, quoteSource: quote.source, baseFare: quote.baseFare } as Prisma.InputJsonValue,
+          metadata: { category: data.category, baseFare: fareQuote.baseFare } as Prisma.InputJsonValue,
           ip: req.ip,
         },
       });
@@ -1652,7 +1763,8 @@ router.get('/:id', asyncHandler(async (req, res) => {
   if (!(await canAccess(req.auth!, svc))) { res.status(403).json({ error: 'Acesso negado' }); return; }
   const now = new Date();
   if (svc.status === 'ARRIVED' && svc.waitingStartedAt) {
-    const { waitingSeconds, fee: waitingFee } = calculateWaitingCharge(svc.waitingStartedAt, now);
+    const { waitingSeconds } = calculateWaitingCharge(svc.waitingStartedAt, now);
+    const waitingFee = 0;
     if (waitingSeconds !== svc.waitingSeconds || waitingFee !== dec(svc.waitingFee)) {
       const updated = await prisma.serviceRequest.updateMany({
         where: { id: svc.id, status: 'ARRIVED', waitingStartedAt: svc.waitingStartedAt },
@@ -1802,36 +1914,6 @@ router.post('/:id/payment-method', requireRole('CLIENT'), asyncHandler(async (re
     service.providerId == null &&
     ['PAYMENT_AUTHORIZING', 'PENDING', 'OFFERED'].includes(service.status);
 
-  let adjustedFare: number | undefined;
-  let suggestedPrice: number | undefined;
-  let finalAmount: number | undefined;
-  if (requeueBeforeAssignment) {
-    const adjustedFareBeforeChange = dec(service.baseFare);
-    if (adjustedFareBeforeChange == null ||
-        !Number.isFinite(adjustedFareBeforeChange) ||
-        adjustedFareBeforeChange <= 0) {
-      res.status(409).json({
-        code: 'RIDE_FARE_UNAVAILABLE',
-        error: 'Não foi possível recalcular o valor da corrida para a nova forma de pagamento.',
-      });
-      return;
-    }
-    const farePocEnabled = isRideFarePoc(service.baseFare);
-    const originalFare =
-      adjustedFareBeforeChange / ridePaymentMultiplier(service.paymentMethod);
-    adjustedFare = farePocEnabled
-      ? config.rideFarePocCents / 100
-      : Math.round(
-          originalFare * ridePaymentMultiplier(selectedMethod) * 100,
-        ) / 100;
-    suggestedPrice = farePocEnabled
-      ? adjustedFare
-      : adjustedFare + (dec(service.carriedCancellationFee) ?? 0);
-    finalAmount = farePocEnabled
-      ? adjustedFare
-      : suggestedPrice + (dec(service.carriedCardFareBalance) ?? 0);
-  }
-
   const pendingPaymentAttempts = await prisma.paymentTransaction.findMany({
     where: {
       serviceRequestId: service.id,
@@ -1906,12 +1988,7 @@ router.post('/:id/payment-method', requireRole('CLIENT'), asyncHandler(async (re
         paymentStatus: 'PENDING',
         paymentExternalId: null,
         ...(requeueBeforeAssignment
-          ? {
-              baseFare: adjustedFare,
-              suggestedPrice,
-              finalAmount,
-              expiresAt: new Date(now.getTime() + REQUEST_TTL_MS),
-            }
+          ? { expiresAt: new Date(now.getTime() + REQUEST_TTL_MS) }
           : {}),
       },
     });
@@ -2298,36 +2375,18 @@ router.post('/:id/stops', requireRole('CLIENT'), asyncHandler(async (req, res) =
   if (!location || Date.now() - location.updatedAt.getTime() > LOCATION_FRESHNESS_MS) {
     res.status(409).json({ error: 'A localização atual do motorista é necessária para cotar a parada' }); return;
   }
-  const current = { originLat: location.lat, originLng: location.lng, category: service.category };
-  const [direct, toStop, toDestination] = await Promise.all([
-    quoteRide({ ...current, destLat: service.destLat, destLng: service.destLng }),
-    quoteRide({ ...current, destLat: stop.destLat, destLng: stop.destLng }),
-    quoteRide({ originLat: stop.destLat, originLng: stop.destLng, destLat: service.destLat, destLng: service.destLng, category: service.category }),
-  ]);
-  const viaStopFare = calculateFareForDistance((toStop.distanceM + toDestination.distanceM) / 1000, service.category).fare;
-  const directFare = calculateFareForDistance(direct.distanceM / 1000, service.category).fare;
-  const routeFee = isRideFarePoc(service.baseFare)
-    ? 0
-    : Math.max(0, Math.round((viaStopFare - directFare) * 100) / 100);
+  const routeFee = 0;
   const now = new Date();
   const updatedCount = await prisma.$transaction(async (tx) => {
     const result = await tx.serviceRequest.updateMany({
       where: { id: service.id, status: 'IN_PROGRESS' },
       data: {
-        finalAmount: { increment: routeFee },
         plannedRoutePolyline: null,
       } as any,
     });
     if (result.count !== 1) return 0;
     await closeOpenRouteIncident(tx, service.id, now);
     await (tx as any).rideStop.create({ data: { serviceRequestId: service.id, address: stop.destAddress, lat: stop.destLat, lng: stop.destLng, routeFee } });
-    if (routeFee > 0) {
-      await (tx as any).fareAdjustment.create({ data: {
-        serviceRequestId: service.id, type: 'STOP', amount: routeFee,
-        reason: 'Parada solicitada pelo passageiro', startedAt: now,
-        metadata: { stop: { address: stop.destAddress, lat: stop.destLat, lng: stop.destLng }, directRoute: direct, routeViaStop: { toStop, toDestination } },
-      } });
-    }
     await tx.auditLog.create({
       data: {
         id: randomUUID(),
@@ -2374,13 +2433,7 @@ router.post('/:id/route-change', requireRole('CLIENT'), asyncHandler(async (req,
     return;
   }
   const current = { originLat: location.lat, originLng: location.lng, category: service.category };
-  const [previousQuote, nextQuote] = await Promise.all([
-    quoteRide({ ...current, destLat: service.destLat, destLng: service.destLng }),
-    quoteRide({ ...current, ...routeChange }),
-  ]);
-  const additional = isRideFarePoc(service.baseFare)
-    ? 0
-    : Math.max(0, Math.round((nextQuote.baseFare - previousQuote.baseFare) * 100) / 100);
+  const nextQuote = await quoteRide({ ...current, ...routeChange });
   const now = new Date();
   const updatedCount = await prisma.$transaction(async (tx) => {
     const result = await tx.serviceRequest.updateMany({
@@ -2390,28 +2443,10 @@ router.post('/:id/route-change', requireRole('CLIENT'), asyncHandler(async (req,
         destLat: routeChange.destLat,
         destLng: routeChange.destLng,
         plannedRoutePolyline: nextQuote.routePolyline,
-        ...(additional > 0 ? { finalAmount: { increment: additional } } : {}),
       } as any,
     });
     if (result.count !== 1) return 0;
     await closeOpenRouteIncident(tx, service.id, now);
-    if (additional > 0) {
-      await (tx as any).fareAdjustment.create({
-        data: {
-          serviceRequestId: service.id,
-          type: 'ROUTE_CHANGE',
-          amount: additional,
-          reason: 'Mudança de destino solicitada pelo passageiro',
-          createdAt: now,
-          metadata: {
-            previousDestination: { address: service.destAddress, lat: service.destLat, lng: service.destLng },
-            requestedDestination: routeChange,
-            previousRoute: previousQuote,
-            newRoute: nextQuote,
-          },
-        },
-      });
-    }
     await tx.auditLog.create({
       data: {
         id: randomUUID(),
@@ -2419,7 +2454,7 @@ router.post('/:id/route-change', requireRole('CLIENT'), asyncHandler(async (req,
         action: 'RIDE_ROUTE_CHANGED',
         entityType: 'ServiceRequest',
         entityId: service.id,
-        metadata: { additional, previousDestination: service.destAddress, requestedDestination: routeChange.destAddress },
+        metadata: { previousDestination: service.destAddress, requestedDestination: routeChange.destAddress },
         ip: req.ip,
       },
     });
@@ -2633,11 +2668,7 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     ? calculateWaitingCharge(svc.waitingStartedAt, now)
     : null;
   const waitingSeconds = waitingCharge?.waitingSeconds ?? null;
-  const waitingFee = waitingCharge == null
-    ? null
-    : isRideFarePoc(svc.baseFare)
-      ? 0
-      : waitingCharge.fee;
+  const waitingFee = waitingCharge == null ? null : 0;
   // Compensation is only due when the passenger cancels after five minutes
   // waiting at pickup. A provider cancellation never creates compensation.
   const compensation = data.status === 'CANCELLED' && req.auth!.role === 'CLIENT' && svc.providerId != null
@@ -2688,7 +2719,6 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
               waitingChargedAt: waitingFee != null && waitingFee > 0 ? now : null,
               waitingSeconds,
               waitingFee,
-              ...(waitingFee != null && waitingFee > 0 ? { finalAmount: { increment: waitingFee } } : {}),
             }
           : {}),
         ...(data.status === 'CANCELLED' && !providerRequeue
@@ -2703,24 +2733,6 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
           : {}),
       } as any,
     });
-    if (result.count === 1 && data.status === 'IN_PROGRESS' && waitingFee != null && waitingFee > 0) {
-      await (tx as any).fareAdjustment.create({
-        data: {
-          serviceRequestId: svc.id,
-          type: 'WAITING',
-          amount: waitingFee,
-          reason: 'Tempo de espera após a franquia',
-          startedAt: svc.waitingFreeUntil ?? svc.waitingStartedAt,
-          endedAt: now,
-          metadata: {
-            waitingSeconds,
-            ruleVersion: WAITING_FARE_POLICY.version,
-            freeMinutes: WAITING_FARE_POLICY.freeMinutes,
-            ratePerMinute: WAITING_FARE_POLICY.ratePerMinute,
-          },
-        },
-      });
-    }
     if (result.count === 1 && (data.status === 'CANCELLED' || providerRequeue)) {
       await tx.serviceOffer.updateMany({
         where: { serviceRequestId: svc.id, status: 'PENDING' },

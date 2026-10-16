@@ -11,6 +11,10 @@ import { FARE_CONFIG } from '../lib/fare';
 import { writeAuditLog } from '../lib/audit';
 import { sendPushToUser } from '../lib/fcm';
 import logger from '../lib/logger';
+import {
+  createProviderWithConnectAccount,
+} from '../lib/providerOnboarding';
+import { stripeAccountTransfersEnabled } from '../lib/stripeConnectAccount';
 
 const router = Router();
 router.use(requireAuth, userRateLimit);
@@ -18,10 +22,45 @@ router.use(requireAuth, userRateLimit);
 function omitConnectSecrets<T extends {
   stripeConnectProfileEncrypted: string | null;
   stripeConnectTermsAcceptedAt: Date | null;
-}>(provider: T): Omit<T, 'stripeConnectProfileEncrypted' | 'stripeConnectTermsAcceptedAt'> {
-  const { stripeConnectProfileEncrypted: _encryptedProfile, stripeConnectTermsAcceptedAt: _termsAcceptedAt, ...safeProvider } = provider;
+  stripeConnectLastErrorCode: string | null;
+  stripeConnectLastErrorType: string | null;
+  stripeConnectLastErrorParam: string | null;
+  stripeConnectLastErrorStatus: number | null;
+  stripeConnectLastErrorRequestId: string | null;
+  stripeConnectLastErrorMessage: string | null;
+  stripeConnectLastErrorAt: Date | null;
+}>(provider: T): Omit<T,
+  | 'stripeConnectProfileEncrypted'
+  | 'stripeConnectTermsAcceptedAt'
+  | 'stripeConnectLastErrorCode'
+  | 'stripeConnectLastErrorType'
+  | 'stripeConnectLastErrorParam'
+  | 'stripeConnectLastErrorStatus'
+  | 'stripeConnectLastErrorRequestId'
+  | 'stripeConnectLastErrorMessage'
+  | 'stripeConnectLastErrorAt'
+> {
+  const {
+    stripeConnectProfileEncrypted: _encryptedProfile,
+    stripeConnectTermsAcceptedAt: _termsAcceptedAt,
+    stripeConnectLastErrorCode: _errorCode,
+    stripeConnectLastErrorType: _errorType,
+    stripeConnectLastErrorParam: _errorParam,
+    stripeConnectLastErrorStatus: _errorStatus,
+    stripeConnectLastErrorRequestId: _errorRequestId,
+    stripeConnectLastErrorMessage: _errorMessage,
+    stripeConnectLastErrorAt: _errorAt,
+    ...safeProvider
+  } = provider;
   void _encryptedProfile;
   void _termsAcceptedAt;
+  void _errorCode;
+  void _errorType;
+  void _errorParam;
+  void _errorStatus;
+  void _errorRequestId;
+  void _errorMessage;
+  void _errorAt;
   return safeProvider;
 }
 
@@ -31,10 +70,8 @@ router.get('/me', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
     include: { services: { where: { active: true } }, locations: true, user: { select: { avatarUrl: true } } },
   });
   if (!provider) { res.status(404).json({ error: 'Prestador não encontrado' }); return; }
-  const { user, stripeConnectProfileEncrypted: _encrypted, stripeConnectTermsAcceptedAt: _terms, ...rest } = provider;
-  void _encrypted;
-  void _terms;
-  res.json({ ...rest, avatarUrl: user.avatarUrl ?? null });
+  const { user, ...providerData } = provider;
+  res.json({ ...omitConnectSecrets(providerData), avatarUrl: user.avatarUrl ?? null });
 }));
 
 // Histórico próprio: inclui ofertas aceitas para usar o preço combinado.
@@ -162,33 +199,62 @@ router.post('/become', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   const parsed = parseBody(becomeProviderSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
   const { data } = parsed;
-
-  const newProvider = await prisma.$transaction(async (tx) => {
-    const provider = await tx.provider.create({
-      data: {
-        user: { connect: { id: req.auth!.userId } },
-        bio: data.bio,
-        serviceAreaRadiusKm: data.serviceAreaRadiusKm,
-      },
-    });
-    await tx.user.update({
-      where: { id: req.auth!.userId },
-      data: { role: 'PROVIDER' },
-    });
-    return provider;
+  const user = await prisma.user.findUnique({
+    where: { id: req.auth!.userId },
+    select: { name: true, email: true, phone: true },
   });
+  if (!user) { res.status(404).json({ error: 'Usuario nao encontrado' }); return; }
+
+  let result;
+  try {
+    result = await createProviderWithConnectAccount({
+      userId: req.auth!.userId,
+      name: user.name,
+      email: user.email,
+      phone: user.phone,
+      bio: data.bio,
+      serviceAreaRadiusKm: data.serviceAreaRadiusKm ?? 20,
+      connectProfile: {
+        ...data.connectProfile,
+        address: {
+          ...data.connectProfile.address,
+          complement: data.connectProfile.address.complement ?? '',
+        },
+      },
+      ip: req.ip ?? '',
+      userAgent: req.get('user-agent'),
+    });
+  } catch (error) {
+    logger.error('Provider profile creation failed', {
+      userId: req.auth!.userId,
+      error: error instanceof Error ? error.message : 'Unknown error',
+    });
+    throw error;
+  }
   await writeAuditLog({
     actorId: req.auth!.userId,
-    action: 'PROVIDER_PROFILE_CREATED',
+    action: result.stripeConnected
+      ? 'PROVIDER_PROFILE_CREATED'
+      : 'PROVIDER_PROFILE_CREATED_STRIPE_PENDING',
     entityType: 'Provider',
-    entityId: newProvider.id,
-    metadata: { serviceAreaRadiusKm: newProvider.serviceAreaRadiusKm },
+    entityId: result.provider.id,
+    metadata: {
+      serviceAreaRadiusKm: result.provider.serviceAreaRadiusKm,
+      stripeConnected: result.stripeConnected,
+    },
     ip: req.ip,
   });
-  res.status(201).json({
-    id: newProvider.id,
-    userId: newProvider.userId,
-    serviceAreaRadiusKm: newProvider.serviceAreaRadiusKm,
+  res.status(result.stripeConnected ? 201 : 202).json({
+    id: result.provider.id,
+    userId: result.provider.userId,
+    serviceAreaRadiusKm: result.provider.serviceAreaRadiusKm,
+    status: result.stripeConnected ? 'stripe_account_created' : 'stripe_pending',
+    stripeAccountCreated: result.stripeConnected,
+    onboardingError: result.stripeConnected
+      ? null
+      : {
+          message: result.provider.stripeConnectLastErrorMessage,
+        },
     token: signToken(req.auth!.userId, 'PROVIDER', req.auth!.sessionVersion),
     role: 'PROVIDER',
   });
@@ -278,6 +344,21 @@ router.patch('/availability', requireRole('PROVIDER'), asyncHandler(async (req, 
         data: { available: false },
       });
       res.status(403).json({ error: 'Verificação de identidade precisa estar aprovada' });
+      return;
+    }
+
+    if (
+      !provider.stripeAccountId ||
+      !(await stripeAccountTransfersEnabled(provider.stripeAccountId))
+    ) {
+      await prisma.provider.updateMany({
+        where: { id: provider.id, available: true },
+        data: { available: false },
+      });
+      res.status(403).json({
+        error: 'A Stripe ainda não liberou as transferências. Conclua as pendências na tela de recebimentos.',
+        code: 'stripe_transfers_pending',
+      });
       return;
     }
   }

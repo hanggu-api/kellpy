@@ -93,6 +93,53 @@ describe('admin simulated payout history', () => {
   });
 });
 
+describe('admin Connect onboarding diagnosis', () => {
+  it('shows retained onboarding failure details without exposing them in the provider list', async () => {
+    const occurredAt = new Date('2026-10-16T20:00:00.000Z');
+    adminMock.provider.findUnique.mockResolvedValueOnce({
+      id: 'provider-1',
+      stripeAccountId: null,
+      stripeConnectLastErrorCode: 'parameter_invalid',
+      stripeConnectLastErrorType: 'StripeInvalidRequestError',
+      stripeConnectLastErrorParam: 'identity.individual.phone',
+      stripeConnectLastErrorStatus: 400,
+      stripeConnectLastErrorRequestId: 'req_connect_invalid',
+      stripeConnectLastErrorMessage: 'Confira o telefone com DDD.',
+      stripeConnectLastErrorAt: occurredAt,
+    });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/providers/provider-1/connect-status`);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        stripeStatus: {
+          connected: false,
+          detailsSubmitted: false,
+          transfersEnabled: false,
+          payoutsEnabled: false,
+          requirementsDue: [],
+          requirementsPastDue: [],
+          requirementsPendingVerification: [],
+          requirementsEventuallyDue: [],
+          requirementErrors: [],
+          disabledReason: null,
+        },
+        stripeAccountId: null,
+        lastError: {
+          code: 'parameter_invalid',
+          type: 'StripeInvalidRequestError',
+          param: 'identity.individual.phone',
+          status: 400,
+          requestId: 'req_connect_invalid',
+          message: 'Confira o telefone com DDD.',
+          occurredAt: occurredAt.toISOString(),
+        },
+      });
+    });
+  });
+});
+
 describe('admin service deletion', () => {
   it('permanently removes the ride references and refreshes the provider rating atomically', async () => {
     adminMock.serviceRequest.findUnique.mockResolvedValueOnce({

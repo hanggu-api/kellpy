@@ -4,17 +4,20 @@ import Stripe from 'stripe';
 const payoutMock = vi.hoisted(() => ({
   enabled: false,
   upsert: vi.fn(),
+  aggregate: vi.fn(),
   findMany: vi.fn(),
   update: vi.fn(),
   updateMany: vi.fn(),
   retrieveBalance: vi.fn(),
   create: vi.fn(),
+  createTransfer: vi.fn(),
   loggerInfo: vi.fn(),
 }));
 
 vi.mock('@prisma/client', () => ({
   DriverPayoutStatus: {
     WAITING_FOR_BALANCE: 'WAITING_FOR_BALANCE',
+    WAITING_FOR_CONNECT: 'WAITING_FOR_CONNECT',
     PENDING: 'PENDING',
     IN_TRANSIT: 'IN_TRANSIT',
     PAID: 'PAID',
@@ -26,6 +29,7 @@ vi.mock('./prisma', () => ({
   prisma: {
     driverPayout: {
       upsert: payoutMock.upsert,
+      aggregate: payoutMock.aggregate,
       findMany: payoutMock.findMany,
       update: payoutMock.update,
       updateMany: payoutMock.updateMany,
@@ -33,18 +37,25 @@ vi.mock('./prisma', () => ({
   },
 }));
 vi.mock('./config', () => ({
-  config: { get stripePayoutsEnabled() { return payoutMock.enabled; } },
+  config: {
+    get stripePayoutsEnabled() { return payoutMock.enabled; },
+    get stripeTransfersEnabled() { return payoutMock.enabled; },
+  },
 }));
 vi.mock('./stripe', () => ({
   getStripe: () => ({
     balance: { retrieve: payoutMock.retrieveBalance },
     payouts: { create: payoutMock.create },
+    transfers: { create: payoutMock.createTransfer },
   }),
 }));
 vi.mock('./logger', () => ({ default: { info: payoutMock.loggerInfo } }));
 
 import {
+  enqueueDeferredDriverPayout,
   enqueueDriverPayout,
+  getWaitingConnectPayoutSummary,
+  processWaitingConnectPayouts,
   processWaitingDriverPayouts,
   updateDriverPayoutFromStripe,
 } from './stripePayout';
@@ -96,6 +107,97 @@ describe('Stripe driver payouts', () => {
     expect(payoutMock.update).toHaveBeenCalledWith({
       where: { id: 'payout-row-1' },
       data: { stripePayoutId: 'po_1', status: 'PENDING', lastError: null },
+    });
+  });
+
+  it('records a paid ride for later transfer when the provider has no Connect account yet', async () => {
+    payoutMock.enabled = true;
+    payoutMock.upsert.mockResolvedValue({});
+
+    await enqueueDeferredDriverPayout({
+      paymentTransactionId: 'transaction-deferred',
+      paymentIntentId: 'pi_deferred',
+      chargeId: 'ch_deferred',
+      amountCents: 9_500,
+      currency: 'brl',
+    });
+
+    expect(payoutMock.upsert).toHaveBeenCalledWith({
+      where: { paymentTransactionId: 'transaction-deferred' },
+      update: {},
+      create: {
+        paymentTransactionId: 'transaction-deferred',
+        stripeAccountId: null,
+        stripeChargeId: 'ch_deferred',
+        stripePaymentIntentId: 'pi_deferred',
+        amountCents: 9_500,
+        currency: 'brl',
+        status: 'WAITING_FOR_CONNECT',
+      },
+    });
+  });
+
+  it('transfers deferred ride funds only after Connect transfers are enabled', async () => {
+    payoutMock.enabled = true;
+    payoutMock.findMany.mockResolvedValueOnce([{
+      id: 'payout-deferred',
+      paymentTransactionId: 'transaction-deferred',
+      stripeChargeId: 'ch_deferred',
+      stripePaymentIntentId: 'pi_deferred',
+      amountCents: 9_500,
+      currency: 'brl',
+      paymentTransaction: { serviceRequestId: 'ride-deferred' },
+    }]).mockResolvedValueOnce([]);
+    payoutMock.updateMany.mockResolvedValue({ count: 1 });
+    payoutMock.createTransfer.mockResolvedValue({ id: 'tr_deferred' } as Stripe.Transfer);
+
+    const transferred = await processWaitingConnectPayouts('acct_driver_1', true);
+
+    expect(transferred).toBe(1);
+    expect(payoutMock.createTransfer).toHaveBeenCalledWith({
+      amount: 9_500,
+      currency: 'brl',
+      destination: 'acct_driver_1',
+      source_transaction: 'ch_deferred',
+      transfer_group: 'ride_ride-deferred',
+      metadata: {
+        service_id: 'ride-deferred',
+        payment_intent_id: 'pi_deferred',
+        deferred_connect: 'true',
+      },
+    }, { idempotencyKey: 'driver-transfer:transaction-deferred' });
+    expect(payoutMock.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'payout-deferred',
+        stripeAccountId: null,
+        status: 'WAITING_FOR_CONNECT',
+      },
+      data: {
+        stripeAccountId: 'acct_driver_1',
+        stripeTransferId: 'tr_deferred',
+        status: 'WAITING_FOR_BALANCE',
+        lastError: null,
+      },
+    });
+  });
+
+  it('summarizes only the driver earnings waiting for Connect', async () => {
+    payoutMock.aggregate.mockResolvedValue({
+      _sum: { amountCents: 12_000 },
+      _count: { _all: 2 },
+    });
+
+    await expect(getWaitingConnectPayoutSummary('provider-1')).resolves.toEqual({
+      amountCents: 12_000,
+      count: 2,
+    });
+    expect(payoutMock.aggregate).toHaveBeenCalledWith({
+      where: {
+        status: 'WAITING_FOR_CONNECT',
+        paymentTransaction: { serviceRequest: { providerId: 'provider-1' } },
+      },
+      _sum: { amountCents: true },
+      _count: { _all: true },
     });
   });
 

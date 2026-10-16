@@ -11,6 +11,17 @@ import '../../services/provider_api.dart';
 import '../../theme/brand_theme.dart';
 import '../../utils/stripe_requirement_label.dart';
 
+List<String> _stringValues(Object? value) => value is List
+    ? value.whereType<String>().toList(growable: false)
+    : const [];
+
+List<Map<String, dynamic>> _mapValues(Object? value) => value is List
+    ? value
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList(growable: false)
+    : const [];
+
 class ConnectOnboardingScreen extends StatefulWidget {
   const ConnectOnboardingScreen({super.key, this.api});
 
@@ -32,6 +43,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
   final _city = TextEditingController();
   final _state = TextEditingController();
   final _postalCode = TextEditingController();
+  final _contactPhone = TextEditingController();
   final _bankCode = TextEditingController();
   final _branch = TextEditingController();
   final _accountNumber = TextEditingController();
@@ -52,11 +64,18 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
   String? _profileLoadError;
   String? _statusLoadError;
   String? _error;
+  String? _onboardingError;
   List<String> _requirementsDue = const [];
+  List<String> _requirementsPastDue = const [];
+  List<String> _requirementsPendingVerification = const [];
+  List<String> _requirementsEventuallyDue = const [];
+  List<Map<String, dynamic>> _requirementErrors = const [];
   bool _connected = false;
   bool _transfersEnabled = false;
   bool _demoMode = false;
   bool _demoFaceVerified = false;
+  int _pendingConnectPayoutAmountCents = 0;
+  int _pendingConnectPayoutCount = 0;
   List<Map<String, dynamic>> _demoPayouts = const [];
 
   bool get _requiresHostedLiveness =>
@@ -69,6 +88,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
     super.initState();
     final auth = context.read<AuthProvider>();
     _api = widget.api ?? ProviderApi(token: () => auth.token);
+    _contactPhone.text = auth.user?.phone ?? '';
     _location = LocationProvider();
     _maps = MapsService(tokenProvider: () => auth.token);
     _loadStripeStatus();
@@ -88,6 +108,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
     _city.dispose();
     _state.dispose();
     _postalCode.dispose();
+    _contactPhone.dispose();
     _bankCode.dispose();
     _branch.dispose();
     _accountNumber.dispose();
@@ -98,6 +119,34 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
 
   String _dateString(DateTime date) =>
       '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+  Widget _requirementSection(String title, List<String> requirements) {
+    if (requirements.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(
+              fontWeight: FontWeight.w700,
+              color: BrandColors.ink,
+            ),
+          ),
+          const SizedBox(height: 6),
+          for (final requirement in requirements)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                '• ${stripeRequirementLabel(requirement)}',
+                style: const TextStyle(color: BrandColors.muted),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _loadSavedProfile() async {
     if (mounted) {
@@ -170,17 +219,30 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
       setState(() {
         _demoMode = result['demoMode'] == true;
         _demoFaceVerified = result['faceVerified'] == true;
-        _demoPayouts = (result['simulatedPayouts'] as List<dynamic>? ??
-                const [])
-            .whereType<Map>()
-            .map((item) => Map<String, dynamic>.from(item))
-            .toList(growable: false);
+        _demoPayouts =
+            (result['simulatedPayouts'] as List<dynamic>? ?? const [])
+                .whereType<Map>()
+                .map((item) => Map<String, dynamic>.from(item))
+                .toList(growable: false);
         _connected = result['connected'] == true;
         _transfersEnabled = result['transfersEnabled'] == true;
-        _requirementsDue =
-            (result['requirementsDue'] as List<dynamic>? ?? const [])
-                .whereType<String>()
-                .toList(growable: false);
+        _requirementsDue = _stringValues(result['requirementsDue']);
+        _requirementsPastDue = _stringValues(result['requirementsPastDue']);
+        _requirementsPendingVerification = _stringValues(
+          result['requirementsPendingVerification'],
+        );
+        _requirementsEventuallyDue = _stringValues(
+          result['requirementsEventuallyDue'],
+        );
+        _requirementErrors = _mapValues(result['requirementErrors']);
+        final onboardingError = result['onboardingError'];
+        _onboardingError = onboardingError is Map
+            ? onboardingError['message'] as String?
+            : null;
+        _pendingConnectPayoutAmountCents =
+            (result['pendingConnectPayoutAmountCents'] as num?)?.toInt() ?? 0;
+        _pendingConnectPayoutCount =
+            (result['pendingConnectPayoutCount'] as num?)?.toInt() ?? 0;
         _statusLoadError = null;
       });
       if (!_demoMode) await _loadSavedProfile();
@@ -222,6 +284,28 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
 
   String? _required(String? value, String label) =>
       (value?.trim().isEmpty ?? true) ? 'Informe $label' : null;
+
+  String? _validateBrazilianPhone(String? value) {
+    final raw = (value ?? '').trim();
+    var digits = raw.replaceAll(RegExp(r'\D'), '');
+    final international = raw.startsWith('+') || digits.startsWith('00');
+    if (digits.startsWith('00')) digits = digits.substring(2);
+    if (international) {
+      if (!digits.startsWith('55')) {
+        return 'Informe um telefone brasileiro completo com DDD.';
+      }
+      digits = digits.substring(2);
+    } else if (digits.startsWith('55') &&
+        (digits.length == 12 || digits.length == 13)) {
+      digits = digits.substring(2);
+    }
+    final localNumber = digits;
+    if (!RegExp(r'^[1-9]\d{9,10}$').hasMatch(localNumber) ||
+        int.parse(localNumber.substring(0, 2)) < 11) {
+      return 'Informe um telefone brasileiro completo com DDD.';
+    }
+    return null;
+  }
 
   String? _digits(
     String? value,
@@ -313,13 +397,29 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
       );
       return;
     }
+    final auth = context.read<AuthProvider>();
+    final currentUser = auth.user;
+    if (currentUser == null) {
+      setState(() => _error = 'Sua sessão expirou. Entre novamente para continuar.');
+      return;
+    }
 
     setState(() {
       _submitting = true;
       _error = null;
       _requirementsDue = const [];
+      _requirementsPastDue = const [];
+      _requirementsPendingVerification = const [];
+      _requirementsEventuallyDue = const [];
+      _requirementErrors = const [];
     });
     try {
+      if (_contactPhone.text.trim() != currentUser.phone) {
+        await auth.updateProfile(
+          name: currentUser.name,
+          phone: _contactPhone.text.trim(),
+        );
+      }
       final result = await _api.request('POST', '/payments/connect/onboard', {
         'givenName': _givenName.text.trim(),
         'surname': _surname.text.trim(),
@@ -351,10 +451,20 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
       setState(() {
         _connected = result['connected'] == true;
         _transfersEnabled = result['transfersEnabled'] == true;
-        _requirementsDue =
-            (result['requirementsDue'] as List<dynamic>? ?? const [])
-                .whereType<String>()
-                .toList(growable: false);
+        _requirementsDue = _stringValues(result['requirementsDue']);
+        _requirementsPastDue = _stringValues(result['requirementsPastDue']);
+        _requirementsPendingVerification = _stringValues(
+          result['requirementsPendingVerification'],
+        );
+        _requirementsEventuallyDue = _stringValues(
+          result['requirementsEventuallyDue'],
+        );
+        _requirementErrors = _mapValues(result['requirementErrors']);
+        _onboardingError = null;
+        _pendingConnectPayoutAmountCents =
+            (result['pendingConnectPayoutAmountCents'] as num?)?.toInt() ?? 0;
+        _pendingConnectPayoutCount =
+            (result['pendingConnectPayoutCount'] as num?)?.toInt() ?? 0;
         _statusLoadError = null;
       });
     } catch (error) {
@@ -437,13 +547,14 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
 
   Future<void> _simulateDemoPayout() async {
     if (_submitting || !_demoFaceVerified) return;
-    final amount =
-        double.tryParse(
-          _demoPayoutAmount.text.trim().replaceAll('.', '').replaceAll(',', '.'),
-        );
+    final amount = double.tryParse(
+      _demoPayoutAmount.text.trim().replaceAll('.', '').replaceAll(',', '.'),
+    );
     final amountCents = amount == null ? 0 : (amount * 100).round();
     if (amountCents < 100 || amountCents > 5000000) {
-      setState(() => _error = 'Informe um valor entre R\$ 1,00 e R\$ 50.000,00.');
+      setState(
+        () => _error = 'Informe um valor entre R\$ 1,00 e R\$ 50.000,00.',
+      );
       return;
     }
     setState(() {
@@ -603,9 +714,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         onPressed: _submitting ? null : _simulateDemoPayout,
                         icon: const Icon(Icons.account_balance_wallet_outlined),
                         label: Text(
-                          _submitting
-                              ? 'Registrando...'
-                              : 'Simular repasse',
+                          _submitting ? 'Registrando...' : 'Simular repasse',
                         ),
                       ),
                     ],
@@ -735,10 +844,26 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                       ),
                       const SizedBox(height: 12),
                     ],
+                    if (_pendingConnectPayoutCount > 0) ...[
+                      _StatusCard(
+                        icon: Icons.account_balance_wallet_outlined,
+                        message:
+                            'Você tem ${_pendingConnectPayoutCount == 1 ? '1 corrida' : '$_pendingConnectPayoutCount corridas'} com R\$ ${(_pendingConnectPayoutAmountCents / 100).toStringAsFixed(2).replaceAll('.', ',')} aguardando a configuração da conta de recebimento Stripe.',
+                      ),
+                      const SizedBox(height: 16),
+                    ],
                     if (_error != null) ...[
                       _StatusCard(
                         icon: Icons.error_outline_rounded,
                         message: _error!,
+                        isError: true,
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    if (_onboardingError != null) ...[
+                      _StatusCard(
+                        icon: Icons.error_outline_rounded,
+                        message: _onboardingError!,
                         isError: true,
                       ),
                       const SizedBox(height: 16),
@@ -767,6 +892,37 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                             padding: const EdgeInsets.only(bottom: 4),
                             child: Text(
                               '• ${stripeRequirementLabel(requirement)}',
+                              style: const TextStyle(color: BrandColors.muted),
+                            ),
+                          ),
+                      ],
+                      _requirementSection(
+                        'Pendências atrasadas',
+                        _requirementsPastDue,
+                      ),
+                      _requirementSection(
+                        'Informações em análise pela Stripe',
+                        _requirementsPendingVerification,
+                      ),
+                      _requirementSection(
+                        'Informações solicitadas para uma etapa futura',
+                        _requirementsEventuallyDue,
+                      ),
+                      if (_requirementErrors.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        const Text(
+                          'A Stripe encontrou estes problemas:',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: BrandColors.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        for (final error in _requirementErrors)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              '• ${stripeRequirementLabel(error['requirement'] as String? ?? '')} ${error['reason'] ?? ''}',
                               style: const TextStyle(color: BrandColors.muted),
                             ),
                           ),
@@ -803,6 +959,13 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                       ),
                       const SizedBox(height: 24),
                     ],
+                    const _SectionHeading('Contato para a conta Stripe'),
+                    _field(
+                      _contactPhone,
+                      'Telefone com DDD',
+                      keyboardType: TextInputType.phone,
+                      validator: _validateBrazilianPhone,
+                    ),
                     const _SectionHeading('Identidade'),
                     _field(
                       _givenName,

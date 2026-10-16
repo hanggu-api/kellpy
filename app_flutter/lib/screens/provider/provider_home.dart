@@ -928,7 +928,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     return 0;
   }
 
-  Future<void> _collectCompletedPayment(
+  Future<void> _collectRidePayment(
     Map<String, dynamic> trip,
     String method,
   ) async {
@@ -1712,13 +1712,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
   String get _topBarLabel {
     final activeTrip = _activeTrip;
-    // Rótulos vêm do bloco availability_toggle quando o layout define.
-    final toggle = _blockOfType('availability_toggle');
-    final offlineLabel =
-        toggle?.textOr('VOCÊ ESTÁ OFFLINE', 'offlineLabel') ??
-        'VOCÊ ESTÁ OFFLINE';
-    final onlineLabel =
-        toggle?.textOr('VOCÊ ESTÁ ONLINE', 'onlineLabel') ?? 'VOCÊ ESTÁ ONLINE';
+    const offlineLabel = 'Ficar online';
+    const onlineLabel = 'Estamos on-line';
     if (activeTrip == null) {
       return _available ? onlineLabel : offlineLabel;
     }
@@ -1981,10 +1976,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     );
   }
 
-  /// Rodapé flutuante do motorista em estilo Uber: caixa branca em cápsula
-  /// (100% arredondado) com sombra suave e sem borda preta. O item ativo ganha
-  /// um círculo preto com o ícone branco e o rótulo fica oculto; os inativos
-  /// exibem o ícone e o rótulo em cinza.
+  /// Navegação inferior flutuante em cápsula com destaque preto para a aba ativa.
   Widget _floatingNavBar() {
     const icons = [
       Icons.radar,
@@ -1995,7 +1987,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     const labels = ['Radar', 'Carteira', 'Atividade', 'Ajustes'];
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(999),
@@ -2020,42 +2012,45 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 },
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOut,
-                        width: 34,
-                        height: 34,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: selected ? Colors.black : Colors.transparent,
-                          shape: BoxShape.circle,
+                  child: Semantics(
+                    button: true,
+                    selected: selected,
+                    label: labels[index],
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOut,
+                          width: 48,
+                          height: 48,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: selected ? Colors.black : Colors.transparent,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            icons[index],
+                            size: 22,
+                            color: selected ? Colors.white : BrandColors.muted,
+                          ),
                         ),
-                        child: Icon(
-                          icons[index],
-                          size: 20,
-                          color: selected ? Colors.white : BrandColors.muted,
+                        const SizedBox(height: 2),
+                        Text(
+                          labels[index],
+                          maxLines: 1,
+                          overflow: TextOverflow.clip,
+                          softWrap: false,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                            color: selected ? Colors.black : BrandColors.muted,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 1),
-                      // O rótulo do item ativo fica oculto (mantemos o espaço
-                      // para o círculo preto continuar alinhado aos demais).
-                      Text(
-                        labels[index],
-                        maxLines: 1,
-                        overflow: TextOverflow.clip,
-                        softWrap: false,
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: selected
-                              ? Colors.transparent
-                              : BrandColors.muted,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -2081,6 +2076,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
   // Home (Radar) - Fullscreen Map with floating controls
   Widget _buildRadarMapView() {
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final availablePanelHeight =
+        (MediaQuery.sizeOf(context).height - keyboardInset - 32)
+            .clamp(0.0, double.infinity)
+            .toDouble();
     final defaultPoint =
         _position ?? const LatLng(-5.526, -47.477); // Imperatriz MA default
     final banner = _blockOfType('banner');
@@ -2317,11 +2317,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         Positioned(
           left: 16,
           right: 16,
-          bottom: 16,
+          bottom: keyboardInset + 16,
           child: ConstrainedBox(
             constraints: BoxConstraints(
               maxHeight:
-                  MediaQuery.sizeOf(context).height *
+                  availablePanelHeight *
                   (_activeTrip != null || _acceptedOffers.isNotEmpty
                       ? .62
                       : .42),
@@ -3386,13 +3386,24 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                   ),
                 ),
               const SizedBox(height: 8),
-              if (canAdvance)
+              if (status == 'IN_PROGRESS' &&
+                  paymentPending &&
+                  driverCollectsPayment)
+                _criticalSwipe(
+                  key: ValueKey('confirm-payment-${trip['id']}'),
+                  label: 'Deslize após receber o pagamento',
+                  onConfirmed: () =>
+                      unawaited(_collectRidePayment(trip, paymentMethod)),
+                )
+              else if (canAdvance)
                 if (status == 'ARRIVED')
                   _startTripPinEntry(trip)
                 else
                   _criticalSwipe(
                     key: ValueKey('trip-card-step-${trip['id']}-$next'),
-                    label: 'Deslize para ${label.toLowerCase()}',
+                    label: paymentPending && paymentMethod == 'CARD'
+                        ? 'Deslize para confirmar pagamento'
+                        : 'Deslize para ${label.toLowerCase()}',
                     onConfirmed: () => _advanceActiveTrip(trip),
                   ),
               if ([
@@ -3421,7 +3432,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 key: ValueKey('confirm-payment-${trip['id']}'),
                 label: 'Deslize após receber o pagamento',
                 onConfirmed: () =>
-                    unawaited(_collectCompletedPayment(trip, paymentMethod)),
+                    unawaited(_collectRidePayment(trip, paymentMethod)),
               ),
           ],
         ),

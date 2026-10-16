@@ -163,6 +163,7 @@ class ServiceProvider with ChangeNotifier {
     required double destLat,
     required double destLng,
     required String paymentMethod,
+    required String fareQuoteToken,
     String? idempotencyKey,
   }) async {
     final generation = _sessionGeneration;
@@ -188,6 +189,7 @@ class ServiceProvider with ChangeNotifier {
         'destLat': destLat,
         'destLng': destLng,
         'paymentMethod': paymentMethod,
+        'fareQuoteToken': fareQuoteToken,
       };
       final resp = await _client
           .post(
@@ -348,8 +350,10 @@ class ServiceProvider with ChangeNotifier {
 
   Future<Map<String, dynamic>> quoteService({
     required String category,
+    required String originAddress,
     required double originLat,
     required double originLng,
+    required String destAddress,
     required double destLat,
     required double destLng,
     required String paymentMethod,
@@ -360,8 +364,10 @@ class ServiceProvider with ChangeNotifier {
           headers: _headers,
           body: jsonEncode({
             'category': category,
+            'originAddress': originAddress,
             'originLat': originLat,
             'originLng': originLng,
+            'destAddress': destAddress,
             'destLat': destLat,
             'destLng': destLng,
             'paymentMethod': paymentMethod,

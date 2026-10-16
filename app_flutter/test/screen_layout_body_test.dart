@@ -62,6 +62,57 @@ void main() {
     expect(submitted?['phone'], '5551234567');
   });
 
+  testWidgets('hides configured fields omitted by the native screen', (tester) async {
+    final client = MockClient((_) async => http.Response(jsonEncode({
+      'key': 'register',
+      'title': 'Cadastro',
+      'version': 1,
+      'source': 'db',
+      'blocks': [
+        {
+          'id': 'role',
+          'type': 'select',
+          'order': 10,
+          'title': 'Papel',
+          'props': {
+            'name': 'role',
+            'label': 'Quero usar como',
+            'required': true,
+            'options': [
+              {'key': 'CLIENT', 'label': 'Cliente'},
+              {'key': 'PROVIDER', 'label': 'Motorista'},
+            ],
+          },
+          'visibleWhen': {},
+        },
+        {
+          'id': 'email',
+          'type': 'field',
+          'order': 20,
+          'title': 'E-mail',
+          'props': {'name': 'email', 'label': 'E-mail'},
+          'visibleWhen': {},
+        },
+      ],
+    }), 200));
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ScreenLayoutBody(
+          screenKey: 'register',
+          tokenProvider: () => null,
+          client: client,
+          hiddenFields: const {'role'},
+          child: const SizedBox.shrink(),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Quero usar como'), findsNothing);
+    expect(find.text('E-mail'), findsOneWidget);
+  });
+
   testWidgets('does not enable an action absent from the screen allowlist', (tester) async {
     final client = MockClient((_) async => http.Response(jsonEncode({
       'key': 'client_profile',

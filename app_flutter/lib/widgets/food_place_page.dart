@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../services/maps_service.dart';
 import 'group_place_page.dart';
 import 'place_detail_scaffold.dart';
 import 'place_group_config.dart';
+import 'storefront_pages.dart';
 
 /// Página de COMIDA (Parte 2): restaurante, lanchonete, padaria e outros
 /// que vendem comida. Mesmo layout para todos, mudando só o banco
@@ -29,45 +28,81 @@ class FoodPlacePage extends StatelessWidget {
       group: PlaceGroup.food,
       tokenProvider: tokenProvider,
       onRideHere: onRideHere,
-      sectionBuilder: (profile, catalog, loading) =>
-          _menuSection(profile, catalog, loading),
+      sectionBuilder: (profile, catalog, loading, catalogLoadFailed) =>
+          _menuSection(context, profile, catalog, loading, catalogLoadFailed),
     );
   }
 
   Widget _menuSection(
-      PlaceProfileData? profile, List<PlaceCatalogItem> catalog, bool loading) {
+    BuildContext context,
+    PlaceProfileData? profile,
+    List<PlaceCatalogItem> catalog,
+    bool loading,
+    bool catalogLoadFailed,
+  ) {
     if (loading) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (catalog.isEmpty) return const SizedBox.shrink();
+    if (catalogLoadFailed) {
+      return const PlaceCatalogEmptyState(
+        icon: Icons.cloud_off_rounded,
+        title: 'Não foi possível carregar o cardápio',
+        message: 'Verifique sua conexão e tente novamente mais tarde.',
+      );
+    }
+    if (catalog.isEmpty) {
+      return const PlaceCatalogEmptyState(
+        icon: Icons.restaurant_menu_rounded,
+        title: 'Cardápio ainda não disponível',
+        message:
+            'Este estabelecimento ainda não cadastrou produtos para consulta pelo app.',
+      );
+    }
+    final storeKey = profile?.placeId.isNotEmpty == true
+        ? profile!.placeId
+        : prediction.placeId;
+    final storeName = profile?.name.isNotEmpty == true
+        ? profile!.name
+        : (prediction.mainText ?? prediction.description);
+    final storePhone = profile?.social.whatsapp ?? profile?.phone;
     final config = PlaceGroupConfig.of(PlaceGroup.food);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(config.catalogTitle,
-            style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w900,
-                color: PlaceDetailColors.ink)),
+        Text(
+          config.catalogTitle,
+          style: const TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w900,
+            color: PlaceDetailColors.ink,
+          ),
+        ),
         const SizedBox(height: 12),
         for (final item in catalog) ...[
-          _dishCard(item, profile?.phone),
+          _dishCard(context, item, storeKey, storeName, storePhone),
           const SizedBox(height: 10),
         ],
       ],
     );
   }
 
-  Widget _dishCard(PlaceCatalogItem item, String? phone) {
+  Widget _dishCard(
+    BuildContext context,
+    PlaceCatalogItem item,
+    String storeKey,
+    String storeName,
+    String? storePhone,
+  ) {
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(18),
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withValues(alpha: 0.05),
-              blurRadius: 14,
-              offset: const Offset(0, 4))
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
         ],
       ),
       child: Column(
@@ -75,15 +110,17 @@ class FoodPlacePage extends StatelessWidget {
         children: [
           if (item.image.isNotEmpty)
             ClipRRect(
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(18)),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(18),
+              ),
               child: AspectRatio(
                 aspectRatio: 1.2,
-                child: Image.network(item.image,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => const Icon(
-                        Icons.restaurant_menu_rounded,
-                        size: 48)),
+                child: Image.network(
+                  item.image,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) =>
+                      const Icon(Icons.restaurant_menu_rounded, size: 48),
+                ),
               ),
             ),
           Padding(
@@ -91,32 +128,46 @@ class FoodPlacePage extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(item.name,
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w800)),
+                Text(
+                  item.name,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
                 if (item.description.isNotEmpty) ...[
                   const SizedBox(height: 4),
-                  Text(item.description,
-                      style: const TextStyle(
-                          fontSize: 13, color: PlaceDetailColors.muted)),
+                  Text(
+                    item.description,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: PlaceDetailColors.muted,
+                    ),
+                  ),
                 ],
                 const SizedBox(height: 8),
-                Text(item.price,
-                    style: const TextStyle(
-                        fontSize: 18, fontWeight: FontWeight.w900)),
+                Text(
+                  item.price,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
                 const SizedBox(height: 10),
                 SizedBox(
                   width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: phone?.isNotEmpty == true
-                        ? () => launchUrl(
-                            Uri.parse(
-                                'https://wa.me/${phone!.replaceAll(RegExp(r'[^0-9]'), '')}?text=${Uri.encodeComponent('Ola! Quero pedir ${item.name}')}'),
-                            mode: LaunchMode.externalApplication)
-                        : null,
-                    icon:
-                        const FaIcon(FontAwesomeIcons.whatsapp, size: 16),
-                    label: const Text('Pedir'),
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => StoreProductPage(
+                          product: item,
+                          storeKey: storeKey,
+                          storeName: storeName,
+                          storePhone: storePhone,
+                        ),
+                      ),
+                    ),
+                    child: const Text('Adicionar à sacola'),
                   ),
                 ),
               ],

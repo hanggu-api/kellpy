@@ -26,21 +26,23 @@ class HotelPlacePage extends StatelessWidget {
       group: PlaceGroup.hotel,
       tokenProvider: tokenProvider,
       onRideHere: onRideHere,
-      sectionBuilder: (profile, catalog, loading) {
+      sectionBuilder: (profile, catalog, loading, catalogLoadFailed) {
         final config = PlaceGroupConfig.of(PlaceGroup.hotel);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(config.catalogTitle,
-                style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w900,
-                    color: PlaceDetailColors.ink)),
+            Text(
+              config.catalogTitle,
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w900,
+                color: PlaceDetailColors.ink,
+              ),
+            ),
             const SizedBox(height: 8),
             const Text(
               'Consulte quartos, valores e disponibilidade direto com o hotel.',
-              style:
-                  TextStyle(fontSize: 13, color: PlaceDetailColors.muted),
+              style: TextStyle(fontSize: 13, color: PlaceDetailColors.muted),
             ),
           ],
         );

@@ -11,7 +11,7 @@ export type ScreenDefinition = {
 
 export const SCREEN_REGISTRY = [
   { key: 'login', title: 'Entrar na sua conta', audience: 'PUBLIC', publicRead: true, actions: ['auth.login', 'auth.login.google', 'auth.login.apple', 'navigation.register'] },
-  { key: 'register', title: 'Cadastro', audience: 'PUBLIC', publicRead: true, actions: ['auth.register', 'navigation.login'] },
+  { key: 'register', title: 'Cadastro', audience: 'PUBLIC', publicRead: true, actions: ['auth.register', 'navigation.login'], nativeContentRequired: true },
   { key: 'client_profile', title: 'Perfil do passageiro', audience: 'CLIENT', publicRead: false, actions: ['client.profile.update', 'client.password.change', 'client.support.create', 'auth.logout', 'navigation.client.home', 'navigation.client.history', 'navigation.client.notifications'] },
   { key: 'client_history', title: 'Histórico do passageiro', audience: 'CLIENT', publicRead: false, actions: ['navigation.client.home'] },
   { key: 'client_verification', title: 'Verificação do passageiro', audience: 'CLIENT', publicRead: false, actions: ['verification.client.start_liveness', 'navigation.client.home'] },

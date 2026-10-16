@@ -68,7 +68,11 @@ enum PlacePredictionKind { address, place, product, service }
 /// Mesmo layout por grupo, mudando só os dados do banco.
 enum PlaceGroup { food, pharmacy, fuel, hotel, generic }
 
-PlaceGroup placeGroupFromJson(dynamic value, {List<String> types = const [], String? category}) {
+PlaceGroup placeGroupFromJson(
+  dynamic value, {
+  List<String> types = const [],
+  String? category,
+}) {
   switch (value) {
     case 'food':
       return PlaceGroup.food;
@@ -84,7 +88,7 @@ PlaceGroup placeGroupFromJson(dynamic value, {List<String> types = const [], Str
       break;
   }
   // Fallback local (backend antigo sem `group`): mesma regra do backend.
-  final hay = [...types, if (category != null) category].join(' ').toLowerCase();
+  final hay = [...types, ?category].join(' ').toLowerCase();
   if (hay.contains('pharmac') ||
       hay.contains('farmacia') ||
       hay.contains('farmácia') ||
@@ -203,7 +207,9 @@ class PlacePrediction {
       'service' => PlacePredictionKind.service,
       _ => PlacePredictionKind.address,
     };
-    final rawTypes = (json['types'] as List? ?? const []).whereType<String>().toList();
+    final rawTypes = (json['types'] as List? ?? const [])
+        .whereType<String>()
+        .toList();
     return PlacePrediction(
       placeId: json['place_id'] as String,
       description: json['description'] as String,
@@ -474,7 +480,10 @@ class PlaceProfileData {
     if (profileImage != null && profileImage.isNotEmpty) {
       if (Uri.tryParse(profileImage)?.hasScheme ?? false) return profileImage;
       final separator = profileImage.startsWith('/') ? '' : '/';
-      return '${ApiConfig.baseUrl}$separator$profileImage';
+      final baseUrl = profileImage.startsWith('/geo/places/menu/photo/')
+          ? ApiConfig.edgeApiBaseUrl
+          : ApiConfig.baseUrl;
+      return '$baseUrl$separator$profileImage';
     }
     return photos.isNotEmpty ? photos.first : streetViewUrl;
   }
@@ -494,29 +503,96 @@ class PlaceProfileData {
 
 /// Item do cardápio de um estabelecimento (place page / marketplace).
 class PlaceMenuItemData {
+  final String productKey;
   final String name;
   final String description;
   final String price;
+  final int? priceCents;
   final String? priceOriginal;
+  final List<PlaceMenuOptionGroupData> optionGroups;
 
   /// Caminho relativo à base da API (ex.: /geo/places/menu/photo/x.jpg).
   final String? imageUrl;
 
   const PlaceMenuItemData({
+    this.productKey = '',
     required this.name,
     required this.price,
+    this.priceCents,
     this.description = '',
     this.priceOriginal,
+    this.optionGroups = const [],
     this.imageUrl,
   });
 
   factory PlaceMenuItemData.fromJson(Map<String, dynamic> json) =>
       PlaceMenuItemData(
+        productKey: json['productKey'] as String? ?? '',
         name: json['name'] as String? ?? '',
         description: json['description'] as String? ?? '',
         price: json['price'] as String? ?? '',
+        priceCents: (json['priceCents'] as num?)?.toInt(),
         priceOriginal: json['priceOriginal'] as String?,
+        optionGroups: (json['optionGroups'] as List? ?? const [])
+            .whereType<Map>()
+            .map(
+              (group) => PlaceMenuOptionGroupData.fromJson(
+                Map<String, dynamic>.from(group),
+              ),
+            )
+            .toList(),
         imageUrl: json['imageUrl'] as String?,
+      );
+}
+
+class PlaceMenuOptionGroupData {
+  final String id;
+  final String name;
+  final bool required;
+  final int maxSelections;
+  final List<PlaceMenuOptionData> options;
+
+  const PlaceMenuOptionGroupData({
+    required this.id,
+    required this.name,
+    required this.required,
+    required this.maxSelections,
+    required this.options,
+  });
+
+  factory PlaceMenuOptionGroupData.fromJson(
+    Map<String, dynamic> json,
+  ) => PlaceMenuOptionGroupData(
+    id: json['id'] as String? ?? '',
+    name: json['name'] as String? ?? '',
+    required: json['required'] as bool? ?? false,
+    maxSelections: (json['maxSelections'] as num?)?.toInt() ?? 1,
+    options: (json['options'] as List? ?? const [])
+        .whereType<Map>()
+        .map(
+          (option) =>
+              PlaceMenuOptionData.fromJson(Map<String, dynamic>.from(option)),
+        )
+        .toList(),
+  );
+}
+
+class PlaceMenuOptionData {
+  final String id;
+  final String name;
+  final int priceCents;
+
+  const PlaceMenuOptionData({
+    required this.id,
+    required this.name,
+    required this.priceCents,
+  });
+
+  factory PlaceMenuOptionData.fromJson(Map<String, dynamic> json) =>
+      PlaceMenuOptionData(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        priceCents: (json['priceCents'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -723,6 +799,12 @@ class MapsService {
   /// Última resposta NLP do backend (salva para o widget consumir após searchPlaces).
   Map<String, dynamic>? _lastNlp;
   Map<String, dynamic>? get lastNlp => _lastNlp;
+  bool _lastHasMorePlaces = false;
+  bool get lastHasMorePlaces => _lastHasMorePlaces;
+  int _lastPlaceOffset = 0;
+  int get lastPlaceOffset => _lastPlaceOffset;
+  int _lastPlaceCount = 0;
+  int get lastPlaceCount => _lastPlaceCount;
 
   String _sessionForSearch() {
     if (_searchSession == null ||
@@ -807,8 +889,14 @@ class MapsService {
     double? biasLat,
     double? biasLng,
     double radiusMeters = defaultSearchRadiusMeters,
+    int placeOffset = 0,
   }) async {
-    if (input.trim().length < 3) return [];
+    if (input.trim().length < 3) {
+      _lastHasMorePlaces = false;
+      _lastPlaceOffset = 0;
+      _lastPlaceCount = 0;
+      return [];
+    }
     // Usa Imperatriz como fallback quando não há localização real disponível,
     // garantindo que resultados sempre sejam relevantes para a cidade.
     final effectiveLat = biasLat ?? _imperiatrizLat;
@@ -820,6 +908,7 @@ class MapsService {
       biasLat: effectiveLat,
       biasLng: effectiveLng,
       radiusMeters: radiusMeters,
+      placeOffset: placeOffset,
     );
   }
 
@@ -857,7 +946,7 @@ class MapsService {
       if (lng != null) 'lng': '$lng',
     };
     final uri = Uri.parse(
-      '${ApiConfig.baseUrl}/geo/places/profile',
+      '${ApiConfig.edgeApiBaseUrl}/geo/places/profile',
     ).replace(queryParameters: params);
     try {
       final response = await _client
@@ -894,7 +983,7 @@ class MapsService {
       if (lng != null) 'lng': '$lng',
     };
     final uri = Uri.parse(
-      '${ApiConfig.baseUrl}/geo/places/menu',
+      '${ApiConfig.edgeApiBaseUrl}/geo/places/menu',
     ).replace(queryParameters: params);
     try {
       final response = await _client
@@ -958,9 +1047,16 @@ class MapsService {
     double? biasLat,
     double? biasLng,
     double radiusMeters = defaultSearchRadiusMeters,
+    int placeOffset = 0,
   }) async {
+    _lastHasMorePlaces = false;
+    _lastPlaceOffset = placeOffset;
+    _lastPlaceCount = 0;
     final token = tokenProvider?.call();
-    if (token == null || token.isEmpty) return [];
+    if (token == null || token.isEmpty) {
+      _lastPlaceOffset = 0;
+      return [];
+    }
     // Garante que bias e radius são sempre enviados — sem isso o backend
     // retorna resultados de qualquer lugar do Brasil.
     final lat = biasLat ?? _imperiatrizLat;
@@ -972,7 +1068,9 @@ class MapsService {
 
     try {
       final response = await _client.get(
-        Uri.parse('${ApiConfig.baseUrl}/geo/places/autocomplete').replace(
+        Uri.parse(
+          '${ApiConfig.autocompleteBaseUrl}/geo/places/autocomplete',
+        ).replace(
           queryParameters: {
             'input': input,
             'sessionToken': session,
@@ -981,6 +1079,7 @@ class MapsService {
             'lat': '$lat',
             'lng': '$lng',
             'radius': '${radiusMeters.round()}',
+            'placeOffset': '$placeOffset',
           },
         ),
         headers: {'Authorization': 'Bearer $token'},
@@ -994,6 +1093,12 @@ class MapsService {
         return [];
       }
       final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final rawPagination = data['pagination'];
+      final pagination = rawPagination is Map
+          ? Map<String, dynamic>.from(rawPagination)
+          : null;
+      _lastHasMorePlaces = pagination?['hasMorePlaces'] as bool? ?? false;
+      _lastPlaceOffset = (pagination?['placeOffset'] as num?)?.toInt() ?? 0;
       final provider = data['provider'] as String? ?? 'desconhecido';
       final isCatalog = provider == 'catalog';
       final providerLabel = isCatalog
@@ -1036,10 +1141,15 @@ class MapsService {
               },
             };
           }).toList();
-      final predictions = predictionsJson
+      final allPredictions = predictionsJson
           .map((item) => PlacePrediction.fromJson(item as Map<String, dynamic>))
-          .take(10)
           .toList();
+      _lastPlaceCount = allPredictions
+          .where((prediction) => prediction.kind == PlacePredictionKind.place)
+          .length;
+      final predictions = pagination == null
+          ? allPredictions.take(10).toList()
+          : allPredictions;
 
       final nlpKind = _lastNlp?['kind'] ?? 'desconhecido';
       final nlpCategory = _lastNlp?['category'] ?? '-';
@@ -1058,6 +1168,7 @@ class MapsService {
         'Falha na busca para "$input" (${sw.elapsedMilliseconds}ms): $error',
       );
       _lastNlp = null;
+      _lastHasMorePlaces = false;
       return [];
     }
   }
@@ -1070,7 +1181,7 @@ class MapsService {
     if (token?.isEmpty ?? true) return null;
     try {
       final response = await _client.get(
-        Uri.parse('${ApiConfig.baseUrl}/geo/places/details').replace(
+        Uri.parse('${ApiConfig.edgeApiBaseUrl}/geo/places/details').replace(
           queryParameters: {
             'placeId': placeId,
             if (sessionToken != null && sessionToken.isNotEmpty)

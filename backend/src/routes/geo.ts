@@ -3,7 +3,8 @@ import { osmPlaceDetails, overpassPOISearch } from '../lib/osm';
 import { googleConfigured, googlePlaceDetails } from '../lib/google_places';
 import logger from '../lib/logger';
 
-import { Router } from 'express';
+import { timingSafeEqual } from 'crypto';
+import { Request, Response, Router } from 'express';
 import { requireAuth, optionalAuth } from '../lib/auth';
 import { asyncHandler } from '../lib/asyncHandler';
 import { prisma } from '../lib/prisma';
@@ -24,6 +25,82 @@ const STREETVIEW_TIMEOUT_MS = 8000;
 function validCoordinates(lat: number, lng: number): boolean {
   return Number.isFinite(lat) && Number.isFinite(lng)
     && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+
+function requireAutocompleteWorker(req: Request, res: Response, next: () => void): void {
+  const expected = process.env.AUTOCOMPLETE_WORKER_SECRET?.trim();
+  if (!expected) {
+    res.status(503).json({ error: 'Busca indisponível no momento.' });
+    return;
+  }
+
+  const receivedBytes = Buffer.from(req.get('x-autocomplete-worker-secret') ?? '');
+  const expectedBytes = Buffer.from(expected);
+  if (expectedBytes.length !== receivedBytes.length ||
+      !timingSafeEqual(expectedBytes, receivedBytes)) {
+    res.status(403).json({ error: 'Acesso negado.' });
+    return;
+  }
+
+  next();
+}
+
+async function autocomplete(
+  req: Request,
+  res: Response,
+  paginatePlaces = false,
+): Promise<void> {
+  res.set('Cache-Control', 'no-store');
+  const input = String(req.query.input ?? '').trim();
+  if (input.length < 3) { res.json({ predictions: [] }); return; }
+  if (input.length > 160) { res.status(400).json({ error: 'Texto de busca muito longo' }); return; }
+  const lat = req.query.lat === undefined ? -5.5266 : Number(req.query.lat);
+  const lng = req.query.lng === undefined ? -47.4777 : Number(req.query.lng);
+  const radius = Number(req.query.radius ?? 50000);
+  if (req.query.lat === '' || req.query.lng === '' ||
+      (req.query.lat === undefined) !== (req.query.lng === undefined) ||
+      !validCoordinates(lat, lng) || !Number.isFinite(radius) || radius <= 0 || radius > 50000) {
+    res.status(400).json({ error: 'Coordenadas ou raio de busca inválidos' }); return;
+  }
+  const session = String(req.query.sessionToken ?? '');
+  if (session && !validSearchSession(session)) {
+    res.status(400).json({ error: 'Sessão de busca inválida' }); return;
+  }
+  const placeOffset = Number(req.query.placeOffset ?? 0);
+  if (!Number.isSafeInteger(placeOffset) || placeOffset < 0 || placeOffset > 1000) {
+    res.status(400).json({ error: 'Página de resultados inválida' });
+    return;
+  }
+  try {
+    const result = await smartSearch(input, { lat, lng, radius }, req.auth!.userId, session || undefined);
+    if (!paginatePlaces) {
+      res.json(result);
+      return;
+    }
+
+    const addresses = result.predictions
+      .filter((prediction) => prediction.meta.kind === 'address')
+      .slice(0, 5);
+    const products = result.predictions
+      .filter((prediction) => prediction.meta.kind === 'product' || prediction.meta.kind === 'service')
+      .slice(0, 4);
+    const places = result.predictions.filter((prediction) => prediction.meta.kind === 'place');
+    const pageSize = 10;
+    const placePage = places.slice(placeOffset, placeOffset + pageSize);
+    res.json({
+      ...result,
+      predictions: [...addresses, ...products, ...placePage],
+      pagination: {
+        placeOffset,
+        placeLimit: pageSize,
+        hasMorePlaces: placeOffset + placePage.length < places.length,
+      },
+    });
+  } catch (error) {
+    logger.warn('Busca contextual falhou', { error: error instanceof Error ? error.message : 'unknown' });
+    res.status(error instanceof SearchUpstreamError && !googleConfigured() ? 503 : 502)
+      .json({ error: 'Busca indisponível no momento. Tente novamente.' });
+  }
 }
 
 router.get('/providers/nearby', requireAuth, asyncHandler(async (req, res) => {
@@ -59,32 +136,14 @@ router.get('/providers/nearby', requireAuth, asyncHandler(async (req, res) => {
   res.json(result.sort((a, b) => a.distanceKm - b.distanceKm));
 }));
 
-router.get('/places/autocomplete', optionalAuth, asyncHandler(async (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  const input = String(req.query.input ?? '').trim();
-  if (input.length < 3) { res.json({ predictions: [] }); return; }
-  if (input.length > 160) { res.status(400).json({ error: 'Texto de busca muito longo' }); return; }
-  const lat = req.query.lat === undefined ? -5.5266 : Number(req.query.lat);
-  const lng = req.query.lng === undefined ? -47.4777 : Number(req.query.lng);
-  const radius = Number(req.query.radius ?? 50000);
-  if (req.query.lat === '' || req.query.lng === '' ||
-      (req.query.lat === undefined) !== (req.query.lng === undefined) ||
-      !validCoordinates(lat, lng) || !Number.isFinite(radius) || radius <= 0 || radius > 50000) {
-    res.status(400).json({ error: 'Coordenadas ou raio de busca inválidos' }); return;
-  }
-  const session = String(req.query.sessionToken ?? '');
-  if (session && !validSearchSession(session)) {
-    res.status(400).json({ error: 'Sessão de busca inválida' }); return;
-  }
-  try {
-    res.json(await smartSearch(input, { lat, lng, radius }, req.auth!.userId, session || undefined));
-  } catch (error) {
-    console.error('smartSearch error details:', error);
-    logger.warn('Busca contextual falhou', { error: error instanceof Error ? error.message : 'unknown' });
-    res.status(error instanceof SearchUpstreamError && !googleConfigured() ? 503 : 502)
-      .json({ error: 'Busca indisponível no momento. Tente novamente.' });
-  }
-}));
+router.get(
+  '/internal/places/autocomplete',
+  requireAutocompleteWorker,
+  requireAuth,
+  asyncHandler((req, res) => autocomplete(req, res, true)),
+);
+
+router.get('/places/autocomplete', optionalAuth, asyncHandler((req, res) => autocomplete(req, res)));
 
 router.post('/places/select', requireAuth, asyncHandler(async (req, res) => {
   const { searchId, placeId } = req.body ?? {};
@@ -399,11 +458,14 @@ router.get('/places/menu', requireAuth, asyncHandler(async (req, res) => {
     categories: menu.categories.map((c) => ({
       name: c.name,
       items: c.items.map((i) => ({
+        productKey: i.productKey,
         name: i.name,
         description: i.description,
         price: i.price,
+        priceCents: i.priceCents,
         priceOriginal: i.priceOriginal,
-        imageUrl: i.imageFile ? menuPhotoUrl(i.imageFile) : null,
+        imageUrl: i.imageUrl,
+        optionGroups: i.optionGroups,
       })),
     })),
   });

@@ -24,7 +24,6 @@ import '../../widgets/block_renderer.dart';
 import '../../widgets/osm_map.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/payment_method_info.dart';
-import '../../widgets/ride_payment_method_selector.dart';
 import '../../widgets/stripe_intent_element.dart';
 import '../../utils/address_format.dart';
 import '../../utils/geo_distance.dart';
@@ -148,7 +147,8 @@ class ClientHomeScreen extends StatefulWidget {
   State<ClientHomeScreen> createState() => _ClientHomeScreenState();
 }
 
-class _ClientHomeScreenState extends State<ClientHomeScreen> {
+class _ClientHomeScreenState extends State<ClientHomeScreen>
+    with TickerProviderStateMixin {
   static const double _maxDirectTripDistanceKm = 100;
 
   final _titleCtrl = TextEditingController(text: 'Corrida VeloDireto');
@@ -158,8 +158,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   final _originCtrl = TextEditingController();
   final _destCtrl = TextEditingController();
   String _paymentMethod = 'CASH';
-  int _rideFarePocCents = 0;
-  String? _changingActiveRidePaymentMethod;
 
   final _originLatCtrl = TextEditingController();
   final _originLngCtrl = TextEditingController();
@@ -181,10 +179,16 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   final ScrollController _pageScrollController = ScrollController();
   final GlobalKey _destinationHomeKey = GlobalKey();
   FareEstimate? _fareEstimate;
+  final Map<String, Map<String, dynamic>> _rideFareQuotes = {};
+  final Map<String, String> _rideFareQuoteErrors = {};
+  int _fareQuoteGeneration = 0;
+  bool _fareQuoteLoading = false;
 
   int? _selectedRide;
   bool _destinationSearchOpen = false;
+  bool _destinationPanelOpen = false;
   bool _editingLocations = false;
+  late AnimationController _panelController;
   final int _notificationsUnread = 3;
   double _mapRotation = 0;
   double _currentCompassHeading = 0;
@@ -200,6 +204,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   Timer? _trackingTimer;
   Timer? _passengerLocationTimer;
   String? _trackingRequestId;
+  String? _ratingRouteOpenedForServiceId;
   String? _requeuedRequestId;
   bool _trackingHadDriver = false;
   bool _trackingMapManuallyMoved = false;
@@ -254,10 +259,13 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       const Duration(seconds: 5),
       (_) => _refreshNearbyDrivers(),
     );
+    _panelController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _useCurrentLocation();
       _loadLayout();
-      unawaited(_loadRidePricingConfig());
       _startCompassTracking();
       context
           .read<ServiceProvider>()
@@ -272,25 +280,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
           })
           .catchError((_) {});
     });
-  }
-
-  Future<void> _loadRidePricingConfig() async {
-    try {
-      final pricing = await context.read<ServiceProvider>().getRidePricingConfig();
-      if (!mounted) return;
-      setState(() {
-        _rideFarePocCents = pricing['rideFarePocCents'] is num
-            ? (pricing['rideFarePocCents'] as num).toInt()
-            : 0;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-        ),
-      );
-    }
   }
 
   Future<void> _loadLayout() async {
@@ -422,6 +411,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     _pageScrollController.dispose();
     _mapController.dispose();
     _pickupMapController.dispose();
+    _panelController.dispose();
     _nearbyDriversTimer?.cancel();
     _trackingTimer?.cancel();
     _passengerLocationTimer?.cancel();
@@ -439,7 +429,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     setState(() {
       _destination = loc;
       _destinationSearchOpen = false;
+      _destinationPanelOpen = false;
     });
+    _panelController.reverse();
     await _updateRoute();
   }
 
@@ -458,8 +450,10 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       _selectedRide = null;
       _categoryCtrl.text = '';
       _destinationSearchOpen = false;
+      _destinationPanelOpen = false;
       _pickingDestinationOnMap = false;
     });
+    _panelController.reverse();
     final origin = _origin;
     if (origin != null) {
       _moveCamera(LatLng(origin.lat, origin.lng), 15);
@@ -471,8 +465,10 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _destinationSearchOpen = false;
+      _destinationPanelOpen = false;
       _pickingDestinationOnMap = true;
     });
+    _panelController.reverse();
   }
 
   void _showNotifications() => context.push('/client/notifications');
@@ -495,6 +491,14 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   }
 
   Future<void> _updateRoute() async {
+    _fareQuoteGeneration++;
+    if (mounted) {
+      setState(() {
+        _rideFareQuotes.clear();
+        _rideFareQuoteErrors.clear();
+        _fareQuoteLoading = false;
+      });
+    }
     final origin = _origin;
     final destination = _destination;
     if (origin == null || destination == null) return;
@@ -530,6 +534,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         route: points,
       );
     });
+    unawaited(_refreshRideFareQuotes());
     _fitRouteOnMap();
     await _animateRouteCamera();
   }
@@ -818,14 +823,31 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         context.go('/client/home');
       });
     }
+    if (trackingRequest?.status == 'COMPLETED' &&
+        currentUri.path == '/client/home' &&
+        currentUri.queryParameters['ratingDone'] != '1' &&
+        _ratingRouteOpenedForServiceId != trackingRequest!.id) {
+      final completedServiceId = trackingRequest.id;
+      _ratingRouteOpenedForServiceId = completedServiceId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _trackingRequestId != completedServiceId) return;
+        final uri = GoRouter.of(
+          context,
+        ).routerDelegate.currentConfiguration.uri;
+        if (uri.path == '/client/home' &&
+            uri.queryParameters['ratingDone'] != '1') {
+          context.go('/client/rating/$completedServiceId');
+        }
+      });
+    }
     final selectedIndex = switch (currentLocation) {
-      '/client/history' => 1,
-      '/client/profile' => 2,
+      '/client/profile' => 1,
       _ => 0,
     };
     final showBottomNavigation =
         currentLocation == '/client/home' &&
         !_destinationSearchOpen &&
+        !_destinationPanelOpen &&
         !_pickingDestinationOnMap &&
         !tracking &&
         _destination == null;
@@ -836,153 +858,188 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         children: [
           SafeArea(
             bottom: false,
-            child: SingleChildScrollView(
-              controller: _pageScrollController,
-              padding: const EdgeInsets.only(bottom: 24),
-              child: Column(
-                crossAxisAlignment: tracking
-                    ? CrossAxisAlignment.stretch
-                    : CrossAxisAlignment.center,
-                children: [
-                  if (!_destinationSearchOpen || tracking) _buildMap(),
-                  if (tracking && trackingRequest?.status == 'ARRIVED')
-                    _pickupPhotoBelowMap(trackingRequest!),
-                  if (_destinationSearchOpen && !tracking)
-                    _buildDestinationSearch()
-                  else if (!tracking)
-                    Container(
-                      decoration: const BoxDecoration(
-                        color: BrandColors.surface,
-                        borderRadius: BorderRadius.vertical(
-                          top: Radius.circular(28),
+            child: _destinationPanelOpen && !tracking
+                ? Column(
+                    children: [
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 300),
+                        curve: Curves.easeOutCubic,
+                        height: MediaQuery.sizeOf(context).height * 0.22,
+                        child: _buildMap(),
+                      ),
+                      Expanded(
+                        child: SlideTransition(
+                          position:
+                              Tween<Offset>(
+                                begin: const Offset(0, 1),
+                                end: Offset.zero,
+                              ).animate(
+                                CurvedAnimation(
+                                  parent: _panelController,
+                                  curve: Curves.easeOutCubic,
+                                ),
+                              ),
+                          child: _buildDestinationPanel(),
                         ),
                       ),
-                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (_layout.blocks.isNotEmpty)
-                            BlockRenderer(
-                              layout: _layout,
-                              builders: _homeBlockBuilders,
-                              hasDestination: _destination != null,
-                            )
-                          else ...[
-                            _buildRouteSummary(),
-                            const SizedBox(height: 16),
-                            if (_destination != null && !_editingLocations) ...[
-                              const SizedBox(height: 4),
-                              _buildRideOptions(),
-                              const SizedBox(height: 4),
-                              if (_selectedRide != null)
-                                _buildPaymentMethodSelector(),
-                            ],
-                          ],
-                          if (_destination != null && !_editingLocations) ...[
-                            if (service.error != null) ...[
-                              const SizedBox(height: 14),
-                              Text(
-                                service.error!,
-                                style: const TextStyle(
-                                  color: BrandColors.error,
-                                ),
+                    ],
+                  )
+                : SingleChildScrollView(
+                    controller: _pageScrollController,
+                    padding: const EdgeInsets.only(bottom: 24),
+                    child: Column(
+                      crossAxisAlignment: tracking
+                          ? CrossAxisAlignment.stretch
+                          : CrossAxisAlignment.center,
+                      children: [
+                        if (!_destinationSearchOpen || tracking) _buildMap(),
+                        if (tracking && trackingRequest?.status == 'ARRIVED')
+                          _pickupPhotoBelowMap(trackingRequest!),
+                        if (_destinationSearchOpen && !tracking)
+                          _buildDestinationSearch()
+                        else if (!tracking && !_destinationPanelOpen)
+                          Container(
+                            decoration: const BoxDecoration(
+                              color: BrandColors.surface,
+                              borderRadius: BorderRadius.vertical(
+                                top: Radius.circular(28),
                               ),
-                            ],
-                            if (_requeuedRequestId != null) ...[
-                              const SizedBox(height: 8),
-                              const Row(
-                                children: [
-                                  Icon(
-                                    Icons.radar_rounded,
-                                    color: BrandColors.primary,
-                                  ),
-                                  SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      'Seu pedido continua ativo. Buscando outro motorista.',
-                                      style: TextStyle(
-                                        color: BrandColors.ink,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
+                            ),
+                            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (_layout.blocks.isNotEmpty)
+                                  BlockRenderer(
+                                    layout: _layout,
+                                    builders: _homeBlockBuilders,
+                                    hasDestination: _destination != null,
+                                  )
+                                else ...[
+                                  _buildRouteSummary(),
+                                  const SizedBox(height: 16),
+                                  if (_destination != null &&
+                                      !_editingLocations) ...[
+                                    const SizedBox(height: 4),
+                                    _buildRideOptions(),
+                                    const SizedBox(height: 4),
+                                    if (_selectedRide != null)
+                                      _buildPaymentMethodSelector(),
+                                  ],
                                 ],
-                              ),
-                            ],
-                            const SizedBox(height: 12),
-                            _requeuedRequestId != null
-                                ? ElevatedButton.icon(
-                                    onPressed: null,
-                                    icon: const Icon(Icons.radar_rounded),
-                                    label: const Text(
-                                      'Buscando outro motorista',
-                                    ),
-                                  )
-                                : service.loading
-                                ? const Center(
-                                    child: CircularProgressIndicator(),
-                                  )
-                                : ElevatedButton.icon(
-                                    onPressed:
-                                        _selectedRide == null ||
-                                            (_blockOfType('payment_selector') !=
-                                                    null &&
-                                                _paymentMethods().isEmpty)
-                                        ? null
-                                        : () => _submit(service),
-                                    icon: const Icon(
-                                      Icons.arrow_forward_rounded,
-                                    ),
-                                    label: Text(
-                                      'Procurar motorista de ${_categoryCtrl.text == 'moto' ? 'moto' : 'carro'}',
-                                    ),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: BrandColors.primary,
-                                      foregroundColor: Colors.white,
-                                      disabledBackgroundColor: const Color(
-                                        0xFFD8E2F4,
-                                      ),
-                                      disabledForegroundColor:
-                                          BrandColors.muted,
-                                      minimumSize: const Size.fromHeight(56),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(18),
+                                if (_destination != null &&
+                                    !_editingLocations) ...[
+                                  if (service.error != null) ...[
+                                    const SizedBox(height: 14),
+                                    Text(
+                                      service.error!,
+                                      style: const TextStyle(
+                                        color: BrandColors.error,
                                       ),
                                     ),
-                                  ),
-                            if (_destination != null) ...[
-                              const SizedBox(height: 12),
-                              TextButton.icon(
-                                onPressed: service.loading
-                                    ? null
-                                    : _requeuedRequestId != null
-                                    ? () => _cancelTracking(_requeuedRequestId!)
-                                    : _cancelRideSelection,
-                                icon: const Icon(Icons.close_rounded),
-                                label: Text(
+                                  ],
+                                  if (_requeuedRequestId != null) ...[
+                                    const SizedBox(height: 8),
+                                    const Row(
+                                      children: [
+                                        Icon(
+                                          Icons.radar_rounded,
+                                          color: BrandColors.primary,
+                                        ),
+                                        SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            'Seu pedido continua ativo. Buscando outro motorista.',
+                                            style: TextStyle(
+                                              color: BrandColors.ink,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                  const SizedBox(height: 12),
                                   _requeuedRequestId != null
-                                      ? 'Cancelar pedido'
-                                      : 'Cancelar viagem',
-                                ),
-                                style: TextButton.styleFrom(
-                                  foregroundColor: BrandColors.error,
-                                  backgroundColor: Colors.transparent,
-                                  minimumSize: const Size.fromHeight(40),
-                                  padding: EdgeInsets.zero,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ],
-                      ),
-                    )
-                  else
-                    _trackingLayout(trackingRequest),
-                ],
-              ),
-            ),
+                                      ? ElevatedButton.icon(
+                                          onPressed: null,
+                                          icon: const Icon(Icons.radar_rounded),
+                                          label: const Text(
+                                            'Buscando outro motorista',
+                                          ),
+                                        )
+                                      : service.loading
+                                      ? const Center(
+                                          child: CircularProgressIndicator(),
+                                        )
+                                      : ElevatedButton.icon(
+                                          onPressed:
+                                              _selectedRide == null ||
+                                                  (_blockOfType(
+                                                            'payment_selector',
+                                                          ) !=
+                                                          null &&
+                                                      _paymentMethods().isEmpty)
+                                              ? null
+                                              : () => _submit(service),
+                                          icon: const Icon(
+                                            Icons.arrow_forward_rounded,
+                                          ),
+                                          label: Text(
+                                            'Procurar motorista de ${_categoryCtrl.text == 'moto' ? 'moto' : 'carro'}',
+                                          ),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor:
+                                                BrandColors.primary,
+                                            foregroundColor: Colors.white,
+                                            disabledBackgroundColor:
+                                                const Color(0xFFD8E2F4),
+                                            disabledForegroundColor:
+                                                BrandColors.muted,
+                                            minimumSize: const Size.fromHeight(
+                                              56,
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(18),
+                                            ),
+                                          ),
+                                        ),
+                                  if (_destination != null) ...[
+                                    const SizedBox(height: 12),
+                                    TextButton.icon(
+                                      onPressed: service.loading
+                                          ? null
+                                          : _requeuedRequestId != null
+                                          ? () => _cancelTracking(
+                                              _requeuedRequestId!,
+                                            )
+                                          : _cancelRideSelection,
+                                      icon: const Icon(Icons.close_rounded),
+                                      label: Text(
+                                        _requeuedRequestId != null
+                                            ? 'Cancelar pedido'
+                                            : 'Cancelar viagem',
+                                      ),
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: BrandColors.error,
+                                        backgroundColor: Colors.transparent,
+                                        minimumSize: const Size.fromHeight(40),
+                                        padding: EdgeInsets.zero,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ],
+                            ),
+                          )
+                        else if (tracking)
+                          _trackingLayout(trackingRequest),
+                      ],
+                    ),
+                  ),
           ),
-          if (!_destinationSearchOpen && !tracking)
+          if (!_destinationSearchOpen && !_destinationPanelOpen && !tracking)
             Positioned(
               top: 12,
               right: 16,
@@ -1046,88 +1103,88 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     );
   }
 
-  /// Rodapé flutuante do passageiro em estilo Uber: caixa branca em cápsula
-  /// (100% arredondado) com sombra suave e sem borda preta. O item ativo ganha
-  /// um círculo preto com o ícone branco e o rótulo fica oculto; os inativos
-  /// exibem o ícone e o rótulo em cinza.
+  /// Menu compacto do passageiro, centralizado e com as abas Início e Conta.
   Widget _floatingNavBar(int selectedIndex) {
-    const icons = [
-      Icons.home_outlined,
-      Icons.receipt_long_outlined,
-      Icons.person_outline,
-    ];
-    const activeIcons = [Icons.home, Icons.receipt_long, Icons.person];
-    const labels = ['Início', 'Atividade', 'Conta'];
-    const routes = ['/client/home', '/client/history', '/client/profile'];
+    const icons = [Icons.home_outlined, Icons.person_outline];
+    const activeIcons = [Icons.home, Icons.person];
+    const labels = ['Início', 'Conta'];
+    const routes = ['/client/home', '/client/profile'];
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(999),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x1F000000),
-            blurRadius: 24,
-            offset: Offset(0, 10),
-          ),
-        ],
-      ),
-      child: Row(
-        children: List.generate(labels.length, (index) {
-          final selected = selectedIndex == index;
-          return Expanded(
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () {
-                  if (!selected) context.go(routes[index]);
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOut,
-                        width: 34,
-                        height: 34,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: selected ? Colors.black : Colors.transparent,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          selected ? activeIcons[index] : icons[index],
-                          size: 20,
-                          color: selected ? Colors.white : BrandColors.muted,
-                        ),
-                      ),
-                      const SizedBox(height: 1),
-                      // O rótulo do item ativo fica oculto (mantemos o espaço
-                      // para o círculo preto continuar alinhado aos demais).
-                      Text(
-                        labels[index],
-                        maxLines: 1,
-                        overflow: TextOverflow.clip,
-                        softWrap: false,
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: selected
-                              ? Colors.transparent
-                              : BrandColors.muted,
-                        ),
-                      ),
-                    ],
-                  ),
+    return SizedBox(
+      height: 60,
+      child: Center(
+        child: SizedBox(
+          width: 220,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(999),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x1F000000),
+                  blurRadius: 24,
+                  offset: Offset(0, 10),
                 ),
-              ),
+              ],
             ),
-          );
-        }),
+            child: Row(
+              children: List.generate(labels.length, (index) {
+                final selected = selectedIndex == index;
+                return Expanded(
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () {
+                        if (!selected) context.go(routes[index]);
+                      },
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOut,
+                            width: 34,
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? Colors.black
+                                  : Colors.transparent,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              selected ? activeIcons[index] : icons[index],
+                              size: 20,
+                              color: selected
+                                  ? Colors.white
+                                  : BrandColors.muted,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            labels[index],
+                            maxLines: 1,
+                            overflow: TextOverflow.clip,
+                            softWrap: false,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: selected
+                                  ? Colors.transparent
+                                  : BrandColors.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1203,15 +1260,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     final trackedDriver = trackedRequest?.assignedDriver;
     final origin = _origin;
     final currentLocation = _currentLatLng;
-    final driverDistanceMeters =
-        trackedDriver?.lat != null &&
-            trackedDriver?.lng != null &&
-            currentLocation != null
-        ? distanceBetweenMeters(
-            currentLocation,
-            LatLng(trackedDriver!.lat!, trackedDriver.lng!),
-          )
-        : null;
     final originMatchesCurrentLocation =
         origin != null &&
         currentLocation != null &&
@@ -1326,68 +1374,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                 myLocation: _currentLatLng,
               ),
             ),
-            if (_destination == null)
-              Positioned(
-                top: 16,
-                left: 16,
-                right: 16,
-                child: Row(
-                  children: [
-                    _mapHeaderButton(
-                      icon: Icons.menu_rounded,
-                      tooltip: 'Perfil',
-                      onPressed: () => context.push('/client/profile'),
-                    ),
-                    const SizedBox(width: 8),
-                    const Spacer(),
-                    Container(
-                      constraints: BoxConstraints(
-                        maxWidth: MediaQuery.sizeOf(context).width - 96,
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 13,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: .96),
-                        borderRadius: BorderRadius.circular(18),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x18000000),
-                            blurRadius: 12,
-                            offset: Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.directions_car_rounded,
-                            size: 16,
-                            color: Color(0xFF14532D),
-                          ),
-                          const SizedBox(width: 5),
-                          Flexible(
-                            child: Text(
-                              driverDistanceMeters == null
-                                  ? 'Sua localização'
-                                  : 'Motorista a ${formatDistanceMeters(driverDistanceMeters)} de você',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            if (_destination == null)
+
+            if (_destination == null && !_destinationPanelOpen)
               Positioned(
                 right: 16,
                 bottom: 76,
@@ -1421,7 +1409,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                   ),
                 ),
               ),
-            if (_destination == null)
+            if (_destination == null && !_destinationPanelOpen)
               Positioned(
                 right: 16,
                 bottom: 80,
@@ -1441,7 +1429,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                   ),
                 ),
               ),
-            if (_destination == null)
+            if (_destination == null && !_destinationPanelOpen)
               Positioned(
                 right: 16,
                 bottom: 16,
@@ -1830,28 +1818,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     });
   }
 
-  Widget _mapHeaderButton({
-    required IconData icon,
-    required VoidCallback onPressed,
-    String? tooltip,
-  }) => Tooltip(
-    message: tooltip ?? '',
-    child: Material(
-      color: Colors.white.withValues(alpha: .96),
-      borderRadius: BorderRadius.circular(18),
-      elevation: 1,
-      child: InkWell(
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(18),
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: Icon(icon, color: BrandColors.ink, size: 21),
-        ),
-      ),
-    ),
-  );
-
   Widget _buildRouteSummary({
     LayoutBlock? destinationBlock,
     LayoutBlock? routeBlock,
@@ -1940,6 +1906,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   Widget _destinationField({
     bool autofocus = false,
     String hint = ' Seviço Produto ou destino   rua, número ou local',
+    VoidCallback? onTap,
+    bool openSearchOnTap = true,
   }) => AddressAutocompleteField(
     label: '',
     hint: hint,
@@ -1948,12 +1916,147 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     tokenProvider: () => context.read<AuthProvider>().token,
     biasLat: _currentLatLng?.latitude,
     biasLng: _currentLatLng?.longitude,
-    onTap: () => setState(() => _destinationSearchOpen = true),
+    onTap: onTap ?? (openSearchOnTap ? _openDestinationPanel : null),
     onChanged: (_) {
       if (mounted) setState(() {});
     },
     onLocateOnMap: _startMapDestinationPicker,
     onPlaceSelected: _onDestinationSelected,
+  );
+
+  void _openDestinationPanel() {
+    if (!mounted || _destinationPanelOpen) return;
+    setState(() {
+      _destinationSearchOpen = false;
+      _destinationPanelOpen = true;
+    });
+    _panelController.forward(from: 0);
+  }
+
+  void _closeDestinationPanel() {
+    if (!mounted || !_destinationPanelOpen) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(
+      _panelController.reverse().then((_) {
+        if (!mounted) return;
+        setState(() => _destinationPanelOpen = false);
+      }),
+    );
+  }
+
+  Widget _buildDestinationPanel() => Container(
+    decoration: const BoxDecoration(
+      color: BrandColors.surface,
+      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      boxShadow: [
+        BoxShadow(
+          color: Color(0x1A000000),
+          blurRadius: 20,
+          offset: Offset(0, -4),
+        ),
+      ],
+    ),
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              IconButton(
+                onPressed: _closeDestinationPanel,
+                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 28),
+                tooltip: 'Fechar',
+              ),
+              const Expanded(
+                child: Text(
+                  'Para onde vamos?',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w900,
+                    color: BrandColors.ink,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: _destinationField(
+              hint: 'Digite o destino',
+              autofocus: true,
+              openSearchOnTap: false,
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: _destCtrl.text.trim().length < 3
+                ? Padding(
+                    key: const ValueKey('destination-shortcuts'),
+                    padding: const EdgeInsets.only(top: 14),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        const gap = 10.0;
+                        final cardWidth = (constraints.maxWidth - gap * 2) / 3;
+                        return Wrap(
+                          spacing: gap,
+                          runSpacing: gap,
+                          children: [
+                            _placeShortcut(
+                              Icons.local_pharmacy_rounded,
+                              'Farmácias',
+                              'farmácia',
+                              width: cardWidth,
+                            ),
+                            _placeShortcut(
+                              Icons.local_hospital_rounded,
+                              'Hospitais',
+                              'hospital',
+                              width: cardWidth,
+                            ),
+                            _placeShortcut(
+                              Icons.local_grocery_store_rounded,
+                              'Mercados',
+                              'supermercado',
+                              width: cardWidth,
+                            ),
+                            _placeShortcut(
+                              Icons.restaurant_rounded,
+                              'Restaurantes',
+                              'restaurante',
+                              width: cardWidth,
+                            ),
+                            _placeShortcut(
+                              Icons.storefront_rounded,
+                              'Comércios',
+                              'comércio',
+                              width: cardWidth,
+                            ),
+                            _placeShortcut(
+                              Icons.local_gas_station_rounded,
+                              'Postos',
+                              'posto',
+                              width: cardWidth,
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  )
+                : const SizedBox.shrink(
+                    key: ValueKey('destination-shortcuts-hidden'),
+                  ),
+          ),
+        ],
+      ),
+    ),
   );
 
   Widget _buildDestinationSearch() => Container(
@@ -1982,7 +2085,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
           ],
         ),
         const SizedBox(height: 12),
-        _destinationField(autofocus: true),
+        _destinationField(autofocus: true, openSearchOnTap: false),
         if (_destCtrl.text.trim().length < 3) ...[
           Wrap(
             spacing: 10,
@@ -2033,7 +2136,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     borderRadius: BorderRadius.circular(16),
     onTap: () {
       _destCtrl.text = searchTerm;
-      setState(() => _destinationSearchOpen = true);
+      _openDestinationPanel();
     },
     child: Container(
       width: width,
@@ -2415,21 +2518,88 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
   }
 
   String _fareLabel(String category) {
-    final estimate = _estimateFor(category);
-    if (estimate == null) return 'Preço após rota';
-    return 'R\$ ${estimate.price.toStringAsFixed(2).replaceAll('.', ',')}';
+    final key = _fareQuoteKey(category, _paymentMethod);
+    final quote = _rideFareQuotes[key];
+    final amount = (quote?['amount'] as num?)?.toDouble();
+    if (amount != null) return _formatFare(amount);
+    if (_rideFareQuoteErrors.containsKey(key)) return 'Falha na cotação';
+    if (_fareQuoteLoading) return 'Calculando valor';
+    return 'Preço indisponível';
   }
 
-  FareEstimate? _estimateFor(String category) {
+  String _fareQuoteKey(String category, String paymentMethod) =>
+      '$category:$paymentMethod';
+
+  String _formatFare(double value) =>
+      'R\$ ${value.toStringAsFixed(2).replaceAll('.', ',')}';
+
+  Future<void> _refreshRideFareQuotes({ServiceProvider? provider}) async {
     final origin = _origin;
     final destination = _destination;
-    if (origin == null || destination == null) return null;
-    return FareCalculator.calculate(
-      origin: origin,
-      destination: destination,
-      category: category,
-      route: _route,
+    if (origin == null || destination == null) {
+      _fareQuoteGeneration++;
+      if (mounted) {
+        setState(() {
+          _rideFareQuotes.clear();
+          _rideFareQuoteErrors.clear();
+          _fareQuoteLoading = false;
+        });
+      }
+      return;
+    }
+    final service = provider ?? context.read<ServiceProvider>();
+    final optionsBlock = _blockOfType('ride_options');
+    final categories =
+        (optionsBlock == null
+                ? const ['carro', 'moto']
+                : _rideOptions().map((option) => option.key).toList())
+            .toSet();
+    if (_categoryCtrl.text.isNotEmpty) categories.add(_categoryCtrl.text);
+    final methods = _paymentMethods().map((method) => method.key).toSet();
+    if (_paymentMethod.isNotEmpty) methods.add(_paymentMethod);
+    final generation = ++_fareQuoteGeneration;
+    final originAddress = _tripAddress(
+      origin.formattedAddress ?? _originCtrl.text,
     );
+    final destAddress = _tripAddress(
+      destination.formattedAddress ?? _destCtrl.text,
+    );
+    setState(() {
+      _fareQuoteLoading = true;
+      _rideFareQuotes.clear();
+      _rideFareQuoteErrors.clear();
+    });
+    final quotes = <String, Map<String, dynamic>>{};
+    final errors = <String, String>{};
+    final requests = <Future<void>>[];
+    for (final category in categories) {
+      for (final method in methods) {
+        final key = _fareQuoteKey(category, method);
+        requests.add(() async {
+          try {
+            quotes[key] = await service.quoteService(
+              category: category,
+              originAddress: originAddress,
+              originLat: origin.lat,
+              originLng: origin.lng,
+              destAddress: destAddress,
+              destLat: destination.lat,
+              destLng: destination.lng,
+              paymentMethod: method,
+            );
+          } catch (error) {
+            errors[key] = error.toString();
+          }
+        }());
+      }
+    }
+    await Future.wait(requests);
+    if (!mounted || generation != _fareQuoteGeneration) return;
+    setState(() {
+      _rideFareQuotes.addAll(quotes);
+      _rideFareQuoteErrors.addAll(errors);
+      _fareQuoteLoading = false;
+    });
   }
 
   Widget _buildPaymentMethodSelector({String? title}) => Container(
@@ -2452,13 +2622,10 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             final category = _categoryCtrl.text.isEmpty
                 ? 'carro'
                 : _categoryCtrl.text;
-            final base = _estimateFor(category)?.price ?? 0.0;
-            const factors = {'CARD': 1.0, 'CASH': 1.0};
             const labels = {
               'CARD': 'Cartão de crédito Stripe',
               'CASH': 'Dinheiro direto com motorista',
             };
-            final direct = base;
             final methods = _paymentMethods();
             if (methods.isEmpty) {
               return const Text('Nenhuma forma de pagamento disponível.');
@@ -2477,12 +2644,35 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
                               ? methods[index].key
                               : methods[index].label),
                       icon: RideOption.paymentIcon(methods[index].icon),
-                      amount: _rideFarePocCents > 0
-                          ? _rideFarePocCents / 100
-                          : base * (factors[methods[index].key] ?? 1.0),
-                      directAmount: _rideFarePocCents > 0
-                          ? _rideFarePocCents / 100
-                          : direct,
+                      amount:
+                          (_rideFareQuotes[_fareQuoteKey(
+                                    category,
+                                    methods[index].key,
+                                  )]?['amount']
+                                  as num?)
+                              ?.toDouble(),
+                      directAmount:
+                          (_rideFareQuotes[_fareQuoteKey(
+                                    category,
+                                    methods[index].key,
+                                  )]?['baseFare']
+                                  as num?)
+                              ?.toDouble(),
+                      pendingAmount:
+                          ((_rideFareQuotes[_fareQuoteKey(
+                                        category,
+                                        methods[index].key,
+                                      )]?['pendingCancellationFee']
+                                      as num?)
+                                  ?.toDouble() ??
+                              0) +
+                          ((_rideFareQuotes[_fareQuoteKey(
+                                        category,
+                                        methods[index].key,
+                                      )]?['pendingCardFareBalance']
+                                      as num?)
+                                  ?.toDouble() ??
+                              0),
                     ),
                   ],
                 ],
@@ -2498,16 +2688,29 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     required String value,
     required String label,
     required IconData icon,
-    required double amount,
-    required double directAmount,
+    required double? amount,
+    required double? directAmount,
+    required double pendingAmount,
   }) {
     final selected = _paymentMethod == value;
-    final difference = amount - directAmount;
-    final differenceLabel = difference.abs() < .005
-        ? 'Menor valor'
-        : difference > 0
-        ? '+ R\$ ${difference.toStringAsFixed(2).replaceAll('.', ',')}'
-        : '- R\$ ${difference.abs().toStringAsFixed(2).replaceAll('.', ',')}';
+    final quoteKey = _fareQuoteKey(
+      _categoryCtrl.text.isEmpty ? 'carro' : _categoryCtrl.text,
+      value,
+    );
+    final difference = amount == null || directAmount == null
+        ? null
+        : amount - directAmount;
+    final differenceLabel = difference == null
+        ? _rideFareQuoteErrors.containsKey(quoteKey)
+              ? 'Falha na cotação'
+              : _fareQuoteLoading
+              ? 'Calculando...'
+              : 'Valor indisponível'
+        : pendingAmount > 0.005
+        ? difference > 0.005
+              ? 'Saldo anterior incluído'
+              : 'Saldo anterior não incluído'
+        : 'Tarifa fixa';
     final cardColor = selected ? Colors.black : Colors.white;
     final foregroundColor = selected ? Colors.white : Colors.black;
     return InkWell(
@@ -2542,7 +2745,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
               ),
             ),
             Text(
-              'R\$ ${amount.toStringAsFixed(2).replaceAll('.', ',')}',
+              amount == null ? '—' : _formatFare(amount),
               style: TextStyle(
                 color: foregroundColor,
                 fontSize: 14,
@@ -2565,6 +2768,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
 
   Future<void> _changePaymentMethod(String method) async {
     setState(() => _paymentMethod = method);
+    await _refreshRideFareQuotes();
   }
 
   ServiceRequest? _findRequest(List<ServiceRequest> requests, String id) {
@@ -2840,16 +3044,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
             ),
             const SizedBox(height: 10),
             PaymentMethodInfo(method: request.paymentMethod),
-            if (request.paymentStatus != 'PAID' &&
-                request.status != 'CANCELLED') ...[
-              const SizedBox(height: 12),
-              RidePaymentMethodSelector(
-                selectedMethod: request.paymentMethod,
-                busy: _changingActiveRidePaymentMethod != null,
-                onChanged: (method) =>
-                    _changeActiveRidePaymentMethod(request, method),
-              ),
-            ],
             if (request.canShowStartPin) ...[
               const SizedBox(height: 8),
               Container(
@@ -3226,56 +3420,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
     ).showSnackBar(const SnackBar(content: Text('Avaliação ignorada.')));
   }
 
-  Future<void> _changeActiveRidePaymentMethod(
-    ServiceRequest request,
-    String method,
-  ) async {
-    if (_changingActiveRidePaymentMethod != null) return;
-    setState(() => _changingActiveRidePaymentMethod = method);
-    _scrollTrackingPageToBottom();
-    try {
-      await context.read<ServiceProvider>().changeRidePaymentMethod(
-        request.id,
-        method,
-      );
-      if (!mounted) return;
-      final label = switch (method) {
-        'CARD' => 'cartão na maquininha',
-        'PIX' => 'Pix',
-        _ => 'dinheiro',
-      };
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Pagamento alterado para $label. A corrida continua com o mesmo motorista.',
-          ),
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _changingActiveRidePaymentMethod = null);
-    }
-  }
-
-  void _scrollTrackingPageToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_pageScrollController.hasClients) return;
-      unawaited(
-        _pageScrollController.animateTo(
-          _pageScrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 450),
-          curve: Curves.easeOut,
-        ),
-      );
-    });
-  }
-
   Future<void> _submit(ServiceProvider service) async {
     var origin = _origin;
     var destination = _destination;
@@ -3310,6 +3454,26 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
       final destAddress = _tripAddress(
         destination.formattedAddress ?? _destCtrl.text,
       );
+      final quote = await service.quoteService(
+        category: _categoryCtrl.text.trim(),
+        originAddress: originAddress,
+        originLat: origin.lat,
+        originLng: origin.lng,
+        destAddress: destAddress,
+        destLat: destination.lat,
+        destLng: destination.lng,
+        paymentMethod: _paymentMethod,
+      );
+      final fareQuoteToken = quote['fareQuoteToken'];
+      if (fareQuoteToken is! String || fareQuoteToken.isEmpty) {
+        throw const FormatException('A cotação não retornou um token válido.');
+      }
+      if (!mounted) return;
+      final confirmed = await _confirmRideFareQuote(quote);
+      if (!mounted || !confirmed) {
+        _requestIdempotencyKey = null;
+        return;
+      }
       var request = await service.createService(
         title: _titleCtrl.text.trim(),
         category: _categoryCtrl.text.trim(),
@@ -3320,6 +3484,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         destLat: destination.lat,
         destLng: destination.lng,
         paymentMethod: _paymentMethod,
+        fareQuoteToken: fareQuoteToken,
         idempotencyKey: _requestIdempotencyKey,
       );
       if (_paymentMethod == 'CARD') {
@@ -3348,10 +3513,13 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
-                    content: Text('Pagamento cancelado; a corrida não foi solicitada.'),
+                    content: Text(
+                      'Pagamento cancelado; a corrida não foi solicitada.',
+                    ),
                   ),
                 );
               }
+              _requestIdempotencyKey = null;
               return;
             }
           } else {
@@ -3387,14 +3555,88 @@ class _ClientHomeScreenState extends State<ClientHomeScreen> {
         }
       }
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(
+        ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(message.replaceFirst('Exception: ', ''))),
         );
       }
     }
   }
+
+  Future<bool> _confirmRideFareQuote(Map<String, dynamic> quote) async {
+    final baseFare = (quote['baseFare'] as num?)?.toDouble();
+    final amount = (quote['amount'] as num?)?.toDouble();
+    if (baseFare == null || amount == null) {
+      throw const FormatException('A cotação retornou um valor inválido.');
+    }
+    final cancellationFee =
+        (quote['pendingCancellationFee'] as num?)?.toDouble() ?? 0;
+    final cardBalance =
+        (quote['pendingCardFareBalance'] as num?)?.toDouble() ?? 0;
+    final previousBalance = cancellationFee + cardBalance;
+    final balancesIncluded = (amount - baseFare) > 0.005;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Confirme o valor da corrida'),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _fareSummaryLine('Tarifa fixa da viagem', _formatFare(baseFare)),
+            if (cancellationFee > 0)
+              _fareSummaryLine(
+                'Saldo anterior de cancelamento',
+                _formatFare(cancellationFee),
+              ),
+            if (cardBalance > 0)
+              _fareSummaryLine(
+                'Saldo anterior de corrida no cartão',
+                _formatFare(cardBalance),
+              ),
+            if (previousBalance > 0 && !balancesIncluded)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                  'Os saldos anteriores não estão incluídos neste total.',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+            const Divider(height: 20),
+            _fareSummaryLine('Total desta solicitação', _formatFare(amount)),
+            const SizedBox(height: 10),
+            const Text(
+              'Depois de confirmar, desvios, paradas, mudanças de destino e tempo de espera não aumentam a tarifa.',
+              style: TextStyle(fontSize: 12),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Voltar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Confirmar valor'),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
+  }
+
+  Widget _fareSummaryLine(String label, String amount) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 3),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: Text(label)),
+        const SizedBox(width: 8),
+        Text(amount, style: const TextStyle(fontWeight: FontWeight.w700)),
+      ],
+    ),
+  );
 
   PlaceLocation? _manualLocation(
     TextEditingController lat,

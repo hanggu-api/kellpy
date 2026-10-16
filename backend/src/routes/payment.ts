@@ -10,6 +10,12 @@ import {
   decryptConnectProfile,
   encryptConnectProfile,
 } from "../lib/connectProfileEncryption";
+import {
+  getStripeConnectAccountStatus,
+  normalizeBrazilianPhone,
+  stripeAccountTransfersEnabled,
+  stripeConnectUserMessage,
+} from "../lib/stripeConnectAccount";
 import { STRIPE_CONNECT_DOCUMENT_CONSENT_VERSION } from "../lib/connectProfileConsent";
 import { prisma } from "../lib/prisma";
 import {
@@ -23,6 +29,9 @@ import {
 } from "../lib/stripe";
 import {
   enqueueDriverPayout,
+  enqueueDeferredDriverPayout,
+  getWaitingConnectPayoutSummary,
+  processWaitingConnectPayouts,
   processWaitingDriverPayouts,
   updateDriverPayoutFromStripe,
 } from "../lib/stripePayout";
@@ -32,6 +41,26 @@ import logger from "../lib/logger";
 
 const router = Router();
 const stripeOffSessionConsentVersion = "ride-auto-charge-v1";
+const connectAppDeepLink = "flowai:///provider/connect-onboarding";
+
+function sendConnectReturnPage(
+  res: import("express").Response,
+  isRefresh: boolean,
+) {
+  const heading = isRefresh
+    ? "Continue a verificacao Stripe"
+    : "Verificacao Stripe atualizada";
+  const message = isRefresh
+    ? "Este link expirou. Volte ao VeloDireto e gere um novo link para continuar."
+    : "Volte ao VeloDireto para consultar o status da sua conta e dos repasses.";
+  res
+    .set("Cache-Control", "no-store")
+    .type("html")
+    .send(
+      `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading} - VeloDireto</title><body><main><h1>${heading}</h1><p>${message}</p><a href="${connectAppDeepLink}">Voltar ao app VeloDireto</a></main></body></html>`,
+    );
+}
+
 const dateOfBirthSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -96,10 +125,31 @@ const connectProfileSchema = z
     consent: z.literal(true),
   })
   .strict();
+const connectOnboardRequestSchema = connectProfileSchema
+  .partial({
+    givenName: true,
+    surname: true,
+    cpf: true,
+    address: true,
+  })
+  .extend({
+    dateOfBirth: dateOfBirthSchema,
+    politicalExposure: z.enum(["none", "existing"]),
+    bank: connectProfileSchema.shape.bank,
+    consent: z.literal(true),
+  })
+  .strict();
 
 type ConnectProfile = z.infer<typeof connectProfileSchema> & {
   bankIdempotencyKey: string;
   stripeDocumentConsentVersion: string;
+};
+type SavedConnectProfile = Partial<ConnectProfile> & {
+  givenName: string;
+  surname: string;
+  cpf: string;
+  address: ConnectProfile["address"];
+  consent: true;
 };
 const stripeV2ApiOptions = { apiVersion: "2026-09-30.preview" as const };
 
@@ -256,6 +306,31 @@ function redactStripeMessage(
     );
 }
 
+async function saveConnectOnboardingError(
+  providerId: string,
+  error: {
+    code: string;
+    type?: string;
+    param?: string;
+    status?: number;
+    requestId?: string;
+    message: string;
+  },
+) {
+  await prisma.provider.update({
+    where: { id: providerId },
+    data: {
+      stripeConnectLastErrorCode: error.code,
+      stripeConnectLastErrorType: error.type ?? null,
+      stripeConnectLastErrorParam: error.param ?? null,
+      stripeConnectLastErrorStatus: error.status ?? null,
+      stripeConnectLastErrorRequestId: error.requestId ?? null,
+      stripeConnectLastErrorMessage: error.message,
+      stripeConnectLastErrorAt: new Date(),
+    },
+  });
+}
+
 router.get("/public-config", (_req, res) => {
   res.json({
     provider: "stripe",
@@ -291,7 +366,7 @@ router.get(
     }
 
     const savedProfile = provider.stripeConnectProfileEncrypted
-      ? decryptConnectProfile<ConnectProfile>(
+      ? decryptConnectProfile<SavedConnectProfile>(
           provider.stripeConnectProfileEncrypted,
         )
       : null;
@@ -317,7 +392,7 @@ router.post(
   requireAuth,
   requireRole("PROVIDER"),
   asyncHandler(async (req, res) => {
-    const parsed = connectProfileSchema.safeParse(req.body);
+    const parsed = connectOnboardRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res
         .status(400)
@@ -374,30 +449,48 @@ router.post(
     }
 
     const previousProfile = provider.stripeConnectProfileEncrypted
-      ? decryptConnectProfile<ConnectProfile>(
+      ? decryptConnectProfile<SavedConnectProfile>(
           provider.stripeConnectProfileEncrypted,
         )
       : null;
-    const profileData = parsed.data;
+    const mergedProfile = connectProfileSchema.safeParse({
+      ...(previousProfile
+        ? {
+            givenName: previousProfile.givenName,
+            surname: previousProfile.surname,
+            dateOfBirth: previousProfile.dateOfBirth,
+            politicalExposure: previousProfile.politicalExposure,
+            cpf: previousProfile.cpf,
+            address: previousProfile.address,
+            bank: previousProfile.bank,
+            consent: previousProfile.consent,
+          }
+        : {}),
+      ...parsed.data,
+      address: parsed.data.address ?? previousProfile?.address,
+    });
+    if (!mergedProfile.success) {
+      res.status(400).json({
+        error:
+          mergedProfile.error.issues[0]?.message ??
+          "Dados de identidade salvos incompletos; confira seus dados no cadastro.",
+      });
+      return;
+    }
+    const profileData = mergedProfile.data;
     const sameBankDetails =
       previousProfile &&
       JSON.stringify(previousProfile.bank) === JSON.stringify(profileData.bank);
     const profile: ConnectProfile = {
       ...profileData,
-      bankIdempotencyKey: sameBankDetails
-        ? previousProfile.bankIdempotencyKey
-        : randomUUID(),
+      bankIdempotencyKey:
+        sameBankDetails && previousProfile?.bankIdempotencyKey
+          ? previousProfile.bankIdempotencyKey
+          : randomUUID(),
       stripeDocumentConsentVersion: STRIPE_CONNECT_DOCUMENT_CONSENT_VERSION,
     };
     const acceptedAt = new Date();
-    const identity = connectIdentity(
-      profile,
-      provider.user.email,
-      provider.user.phone,
-      acceptedAt,
-      requesterIp,
-      req.get("user-agent"),
-    );
+    const phone = normalizeBrazilianPhone(provider.user.phone ?? '');
     await prisma.provider.update({
       where: { id: provider.id },
       data: {
@@ -405,6 +498,26 @@ router.post(
         stripeConnectTermsAcceptedAt: acceptedAt,
       },
     });
+    if (!phone) {
+      const message =
+        'Confira o telefone cadastrado com DDD antes de concluir a conta Stripe.';
+      await saveConnectOnboardingError(provider.id, {
+        code: 'invalid_phone',
+        param: 'contact_phone',
+        status: 400,
+        message,
+      });
+      res.status(400).json({ error: message, code: 'invalid_phone', pending: true });
+      return;
+    }
+    const identity = connectIdentity(
+      profile,
+      provider.user.email,
+      phone,
+      acceptedAt,
+      requesterIp,
+      req.get("user-agent"),
+    );
 
     const stripe = getStripe();
     try {
@@ -415,9 +528,8 @@ router.post(
             "A configuração de onboarding Connect sandbox não foi validada",
           );
         }
-        const sandboxIdentity = { ...identity, attestations: undefined };
         const sandboxIdentityWithBusinessDetails = {
-          ...sandboxIdentity,
+          ...identity,
           business_details: {
             monthly_estimated_revenue: {
               amount: {
@@ -436,6 +548,7 @@ router.post(
           },
           merchant: {
             mcc: sandboxConnectDefaults.mcc,
+            support: { phone },
             capabilities: { card_payments: { requested: true } },
           },
         };
@@ -450,12 +563,16 @@ router.post(
         ] as Stripe.V2.Core.AccountCreateParams["include"];
         const accountParams: Stripe.V2.Core.AccountCreateParams = {
           contact_email: provider.user.email ?? undefined,
-          contact_phone: provider.user.phone ?? undefined,
+          contact_phone: phone,
           identity: sandboxIdentityWithBusinessDetails,
           configuration,
           defaults: {
             responsibilities,
-            profile: { business_url: sandboxConnectDefaults.businessUrl },
+            profile: {
+              business_url: sandboxConnectDefaults.businessUrl,
+              product_description:
+                "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma VeloDireto.",
+            },
           },
           // Express sandbox onboarding requires Stripe to collect hosted
           // requirements and assume losses for the connected account.
@@ -465,12 +582,16 @@ router.post(
         };
         const accountUpdateParams: Stripe.V2.Core.AccountUpdateParams = {
           contact_email: provider.user.email ?? undefined,
-          contact_phone: provider.user.phone ?? undefined,
+          contact_phone: phone,
           identity: sandboxIdentityWithBusinessDetails,
           configuration,
           defaults: {
             responsibilities,
-            profile: { business_url: sandboxConnectDefaults.businessUrl },
+            profile: {
+              business_url: sandboxConnectDefaults.businessUrl,
+              product_description:
+                "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma VeloDireto.",
+            },
           },
           dashboard: "express",
           metadata: { provider_id: provider.id, user_id: provider.userId },
@@ -496,7 +617,7 @@ router.post(
             first_name: profile.givenName,
             last_name: profile.surname,
             email: provider.user.email ?? undefined,
-            phone: provider.user.phone ?? undefined,
+            phone,
             dob: {
               day: Number(profile.dateOfBirth.slice(8, 10)),
               month: Number(profile.dateOfBirth.slice(5, 7)),
@@ -547,7 +668,16 @@ router.post(
       if (!provider.stripeAccountId) {
         await prisma.provider.update({
           where: { id: provider.id },
-          data: { stripeAccountId: accountId },
+          data: {
+            stripeAccountId: accountId,
+            stripeConnectLastErrorCode: null,
+            stripeConnectLastErrorType: null,
+            stripeConnectLastErrorParam: null,
+            stripeConnectLastErrorStatus: null,
+            stripeConnectLastErrorRequestId: null,
+            stripeConnectLastErrorMessage: null,
+            stripeConnectLastErrorAt: null,
+          },
         });
       }
       await stripe.accounts.createExternalAccount(
@@ -560,33 +690,28 @@ router.post(
           idempotencyKey: `provider:${provider.id}:bank:${profile.bankIdempotencyKey}`,
         },
       );
+      await prisma.provider.update({
+        where: { id: provider.id },
+        data: {
+          stripeConnectLastErrorCode: null,
+          stripeConnectLastErrorType: null,
+          stripeConnectLastErrorParam: null,
+          stripeConnectLastErrorStatus: null,
+          stripeConnectLastErrorRequestId: null,
+          stripeConnectLastErrorMessage: null,
+          stripeConnectLastErrorAt: null,
+        },
+      });
 
-      if (useAccountsV2) {
-        const account = await stripe.v2.core.accounts.retrieve(
-          accountId,
-          {
-            include: ["configuration.recipient", "identity", "requirements"],
-          },
-          stripeV2ApiOptions,
-        );
-        const requirementsDue = dueRequirements(account);
-        const transferStatus =
-          account.configuration?.recipient?.capabilities?.stripe_balance
-            ?.stripe_transfers?.status;
-        res.json({
-          connected: true,
-          detailsSubmitted: requirementsDue.length === 0,
-          transfersEnabled: transferStatus === "active",
-          requirementsDue,
-        });
-        return;
+      const connectStatus = await getStripeConnectAccountStatus(accountId);
+      if (connectStatus.transfersEnabled) {
+        await processWaitingConnectPayouts(accountId, true);
       }
-      const account = await stripe.accounts.retrieve(accountId);
+      const pending = await getWaitingConnectPayoutSummary(provider.id);
       res.json({
-        connected: true,
-        detailsSubmitted: account.details_submitted,
-        transfersEnabled: account.capabilities?.transfers === "active",
-        requirementsDue: account.requirements?.currently_due ?? [],
+        ...connectStatus,
+        pendingConnectPayoutAmountCents: pending.amountCents,
+        pendingConnectPayoutCount: pending.count,
       });
     } catch (error) {
       if (error instanceof Stripe.errors.StripeError) {
@@ -605,10 +730,19 @@ router.post(
           ),
           requestId: error.requestId,
         });
+        const userMessage = stripeConnectUserMessage(error.param);
+        await saveConnectOnboardingError(provider.id, {
+          code: error.code ?? 'stripe_connect_error',
+          type: error.type,
+          param: error.param,
+          status: error.statusCode,
+          requestId: error.requestId,
+          message: userMessage,
+        });
         res.status(502).json({
-          error:
-            "A Stripe não conseguiu concluir o cadastro com esses dados. Confira as informações e tente novamente.",
+          error: userMessage,
           code: error.code ?? "stripe_connect_error",
+          pending: true,
         });
         return;
       }
@@ -713,6 +847,14 @@ router.post(
     });
   }),
 );
+
+router.get("/connect/return", (_req, res) => {
+  sendConnectReturnPage(res, false);
+});
+
+router.get("/connect/refresh", (_req, res) => {
+  sendConnectReturnPage(res, true);
+});
 
 router.post(
   "/connect/verification-link",
@@ -869,53 +1011,78 @@ router.get(
         faceVerified: provider?.demoFaceVerifiedAt != null,
         requirementsDue: [],
         simulatedPayouts,
+        pendingConnectPayoutAmountCents: 0,
+        pendingConnectPayoutCount: 0,
       });
       return;
     }
 
     const provider = await prisma.provider.findUnique({
       where: { userId: req.auth!.userId },
-      select: { stripeAccountId: true },
+      select: {
+        id: true,
+        stripeAccountId: true,
+        stripeConnectLastErrorMessage: true,
+        stripeConnectLastErrorAt: true,
+      },
     });
-    if (!provider?.stripeAccountId) {
+    if (!provider) {
       res.json({
         connected: false,
         detailsSubmitted: false,
         transfersEnabled: false,
+        requirementsDue: [],
+        requirementsPastDue: [],
+        requirementsPendingVerification: [],
+        requirementsEventuallyDue: [],
+        requirementErrors: [],
+        disabledReason: null,
+        onboardingError: null,
+        pendingConnectPayoutAmountCents: 0,
+        pendingConnectPayoutCount: 0,
       });
       return;
     }
-    const stripe = getStripe();
-    if (config.stripeSecretKey?.startsWith("sk_test_")) {
-      const account = await stripe.v2.core.accounts.retrieve(
-        provider.stripeAccountId,
-        {
-          include: ["configuration.recipient", "requirements"],
-        },
-        { apiVersion: "2026-09-30.preview" },
-      );
-      const transferStatus =
-        account.configuration?.recipient?.capabilities?.stripe_balance
-          ?.stripe_transfers?.status;
-      const requirementsDue =
-        account.requirements?.entries
-          ?.filter((entry) => entry.awaiting_action_from === "user")
-          .map((entry) => entry.description) ?? [];
+    if (!provider.stripeAccountId) {
+      const pending = await getWaitingConnectPayoutSummary(provider.id);
       res.json({
-        connected: true,
-        detailsSubmitted: requirementsDue.length === 0,
-        transfersEnabled: transferStatus === "active",
-        requirementsDue,
+        connected: false,
+        detailsSubmitted: false,
+        transfersEnabled: false,
+        requirementsDue: [],
+        requirementsPastDue: [],
+        requirementsPendingVerification: [],
+        requirementsEventuallyDue: [],
+        requirementErrors: [],
+        disabledReason: null,
+        onboardingError: provider.stripeConnectLastErrorMessage
+          ? {
+              message: provider.stripeConnectLastErrorMessage,
+              occurredAt: provider.stripeConnectLastErrorAt,
+            }
+          : null,
+        pendingConnectPayoutAmountCents: pending.amountCents,
+        pendingConnectPayoutCount: pending.count,
       });
       return;
     }
-    const account = await stripe.accounts.retrieve(provider.stripeAccountId);
+    const connectStatus = await getStripeConnectAccountStatus(
+      provider.stripeAccountId,
+    );
+    if (connectStatus.transfersEnabled) {
+      await processWaitingConnectPayouts(provider.stripeAccountId, true);
+    }
+    const pending = await getWaitingConnectPayoutSummary(provider.id);
     res.json({
-      connected: true,
-      detailsSubmitted: account.details_submitted,
-      transfersEnabled: account.capabilities?.transfers === "active",
-      payoutsEnabled: account.payouts_enabled,
-      requirementsDue: account.requirements?.currently_due ?? [],
+      ...connectStatus,
+      onboardingError: provider.stripeConnectLastErrorMessage
+        ? {
+            message: provider.stripeConnectLastErrorMessage,
+            occurredAt: provider.stripeConnectLastErrorAt,
+          }
+        : null,
+      pendingConnectPayoutAmountCents: pending.amountCents,
+      pendingConnectPayoutCount: pending.count,
     });
   }),
 );
@@ -989,7 +1156,7 @@ router.get(
     }
 
     const stripe = getStripe();
-    const customerId = user.stripeCustomerId;
+    const customerId = await ensureStripeCustomer(req.auth!.userId);
     const [customer, cards] = await Promise.all([
       stripe.customers.retrieve(customerId),
       stripe.paymentMethods.list({
@@ -1415,16 +1582,22 @@ router.post(
       return;
     }
 
-    let event: Stripe.Event;
-    try {
-      event = getStripe().webhooks.constructEvent(
-        rawBody,
-        signature,
-        config.stripeWebhookSecret,
-      );
-    } catch (error) {
+    let event: Stripe.Event | undefined;
+    const webhookSecrets = [
+      config.stripeWebhookSecret,
+      config.stripeConnectWebhookSecret,
+    ].filter((secret): secret is string => Boolean(secret));
+    for (const secret of webhookSecrets) {
+      try {
+        event = getStripe().webhooks.constructEvent(rawBody, signature, secret);
+        break;
+      } catch {
+        continue;
+      }
+    }
+    if (!event) {
       logger.warn("Webhook Stripe rejeitado por assinatura inválida", {
-        error: error instanceof Error ? error.message : String(error),
+        event: "signature_verification_failed",
       });
       res.status(401).json({ error: "Assinatura inválida" });
       return;
@@ -1456,6 +1629,19 @@ router.post(
       if (!user.stripeDefaultPaymentMethodId)
         await setDefaultStripeCard(userId, paymentMethodId);
       res.sendStatus(200);
+      return;
+    }
+
+    if (event.type === "account.updated") {
+      if (event.account) {
+        const account = event.data.object as Stripe.Account;
+        if (account.capabilities?.transfers === "active") {
+          await processWaitingConnectPayouts(event.account, true);
+        }
+        res.sendStatus(200);
+      } else {
+        res.sendStatus(204);
+      }
       return;
     }
 
@@ -1683,6 +1869,11 @@ router.post(
             : "PENDING"
           : "PAID";
       let transfer: Stripe.Transfer | null = null;
+      let deferredPayout: {
+        chargeId: string;
+        amountCents: number;
+        currency: string;
+      } | null = null;
       if (
         !managedRisk &&
         service.status === "COMPLETED" &&
@@ -1692,12 +1883,34 @@ router.post(
           typeof intent.latest_charge === "string"
             ? intent.latest_charge
             : intent.latest_charge.id;
-        transfer = await createRideTransfer({
-          serviceId: service.id,
-          paymentIntentId: intent.id,
-          chargeId,
-          grossAmountCents: intent.amount_received,
-        });
+        if (config.stripeTransfersEnabled && !service.provider) {
+          throw new Error(
+            `Corrida concluída ${service.id} não possui motorista para receber o repasse`,
+          );
+        }
+        const stripeAccountId = service.provider?.stripeAccountId;
+        const transfersEnabled =
+          stripeAccountId && config.stripeTransfersEnabled
+            ? await stripeAccountTransfersEnabled(stripeAccountId)
+            : false;
+        if (config.stripeTransfersEnabled && service.provider && !transfersEnabled) {
+          const platformFeeCents = Math.min(
+            intent.amount_received,
+            config.stripeApplicationFeeCents,
+          );
+          deferredPayout = {
+            chargeId,
+            amountCents: intent.amount_received - platformFeeCents,
+            currency: intent.currency,
+          };
+        } else if (transfersEnabled) {
+          transfer = await createRideTransfer({
+            serviceId: service.id,
+            paymentIntentId: intent.id,
+            chargeId,
+            grossAmountCents: intent.amount_received,
+          });
+        }
       }
       const directPayoutAmountCents =
         managedRisk && service.status === "COMPLETED"
@@ -1784,6 +1997,14 @@ router.post(
           paymentTransactionId: transaction.id,
           stripeAccountId,
           transfer,
+        });
+      } else if (deferredPayout) {
+        await enqueueDeferredDriverPayout({
+          paymentTransactionId: transaction.id,
+          paymentIntentId: intent.id,
+          chargeId: deferredPayout.chargeId,
+          amountCents: deferredPayout.amountCents,
+          currency: deferredPayout.currency,
         });
       } else if (
         managedRisk &&

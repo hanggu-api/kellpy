@@ -76,13 +76,17 @@ class AuthService {
       try {
         decoded = jsonDecode(response.body);
       } on FormatException {
-        decoded = {'error': 'Resposta HTTP não JSON (${response.body.length} bytes)'};
+        decoded = {
+          'error': 'Resposta HTTP não JSON (${response.body.length} bytes)',
+        };
       }
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       if (path == '/auth/login') {
         final details = decoded is Map ? decoded : const <String, dynamic>{};
-        final code = details['code'] is String ? details['code'] as String : 'NO_ERROR_CODE';
+        final code = details['code'] is String
+            ? details['code'] as String
+            : 'NO_ERROR_CODE';
         final requestId = details['requestId'] is String
             ? details['requestId'] as String
             : 'unavailable';
@@ -189,8 +193,31 @@ class AuthService {
     await _request('PATCH', '/users/me', {'fcmToken': null});
   }
 
-  Future<void> becomeProvider() async {
-    await _request('POST', '/providers/become');
+  Future<void> becomeProvider({
+    required Map<String, dynamic> connectProfile,
+  }) async {
+    final data = await _request('POST', '/providers/become', {
+      'connectProfile': connectProfile,
+    });
+    if (data['token'] is String) {
+      await _prefs.setString(_tokenKey, data['token'] as String);
+    }
+    if (data['role'] == 'PROVIDER') {
+      final currentUser = user;
+      if (currentUser != null) {
+        final providerUser = User(
+          id: currentUser.id,
+          name: currentUser.name,
+          email: currentUser.email,
+          phone: currentUser.phone,
+          avatarUrl: currentUser.avatarUrl,
+          role: 'PROVIDER',
+          active: currentUser.active,
+          createdAt: currentUser.createdAt,
+        );
+        await _prefs.setString('auth_user', jsonEncode(providerUser.toJson()));
+      }
+    }
   }
 
   Future<void> changePassword({
@@ -206,6 +233,7 @@ class AuthService {
   Future<void> deleteAccount(String password) async {
     await _request('DELETE', '/auth/me', {'password': password});
   }
+
   Future<User> loginWithGoogle({
     required String googleId,
     required String email,

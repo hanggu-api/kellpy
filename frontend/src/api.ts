@@ -159,11 +159,37 @@ export interface AdminUser {
 export interface AdminProvider {
   id: string;
   available: boolean;
+  stripeAccountId: string | null;
   ratingAvg: number | null;
   lat: number | null;
   lng: number | null;
   user: { id: string; name: string; email: string | null; phone: string | null; active: boolean };
   _count: { requests: number; reviews: number; demoPayouts: number };
+}
+
+export interface AdminProviderConnectStatus {
+  stripeAccountId: string | null;
+  stripeStatus: {
+    connected: boolean;
+    detailsSubmitted: boolean;
+    transfersEnabled: boolean;
+    payoutsEnabled: boolean;
+    requirementsDue: string[];
+    requirementsPastDue: string[];
+    requirementsPendingVerification: string[];
+    requirementsEventuallyDue: string[];
+    requirementErrors: { requirement: string; reason: string; code: string }[];
+    disabledReason: string | null;
+  };
+  lastError: {
+    code: string;
+    type: string | null;
+    param: string | null;
+    status: number | null;
+    requestId: string | null;
+    message: string | null;
+    occurredAt: string | null;
+  } | null;
 }
 
 export interface AdminDemoPayout {

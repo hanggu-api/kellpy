@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../services/maps_service.dart';
 import 'group_place_page.dart';
 import 'place_detail_scaffold.dart';
 import 'place_group_config.dart';
+import 'storefront_pages.dart';
 
 /// Pagina de FARMACIA (Parte 2), no estilo do app do Drogasil: o catalogo
 /// e agrupado por conteudo e cada categoria vira um CARROSSEL horizontal
@@ -34,15 +33,15 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
   /// ordem de extracao da pagina como ordem de destaque.
   static const int _carouselLimit = 12;
 
-  /// Rotulo curto do botao no card estreito do carrossel (152px nao
-  /// comporta "Consultar disponibilidade").
-  static const String _shortAction = 'Consultar';
+  /// Rotulo curto no card do carrossel.
+  static const String _shortAction = 'Adicionar';
 
   /// Categorias abertas na grade completa ("Ver todos").
   final Set<String> _expanded = <String>{};
 
   /// Ancora de rolagem por categoria (atalhos do topo).
   final Map<String, GlobalKey> _sectionKeys = <String, GlobalKey>{};
+  String _searchQuery = '';
 
   @override
   Widget build(BuildContext context) {
@@ -51,38 +50,100 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
       group: PlaceGroup.pharmacy,
       tokenProvider: widget.tokenProvider,
       onRideHere: widget.onRideHere,
-      sectionBuilder: (profile, catalog, loading) =>
-          _productsSection(profile, catalog, loading),
+      sectionBuilder: (profile, catalog, loading, catalogLoadFailed) =>
+          _productsSection(profile, catalog, loading, catalogLoadFailed),
     );
   }
 
   Widget _productsSection(
-      PlaceProfileData? profile, List<PlaceCatalogItem> catalog, bool loading) {
+    PlaceProfileData? profile,
+    List<PlaceCatalogItem> catalog,
+    bool loading,
+    bool catalogLoadFailed,
+  ) {
     if (loading) {
       return const Center(child: CircularProgressIndicator());
     }
+    if (catalogLoadFailed) {
+      return const PlaceCatalogEmptyState(
+        icon: Icons.cloud_off_rounded,
+        title: 'Não foi possível carregar os produtos',
+        message: 'Verifique sua conexão e tente novamente mais tarde.',
+      );
+    }
+    if (catalog.isEmpty) {
+      return const PlaceCatalogEmptyState(
+        icon: Icons.medication_rounded,
+        title: 'Produtos ainda não disponíveis',
+        message:
+            'Esta farmácia ainda não cadastrou produtos para consulta pelo app.',
+      );
+    }
     final config = PlaceGroupConfig.of(PlaceGroup.pharmacy);
+    final storeKey = profile?.placeId.isNotEmpty == true
+        ? profile!.placeId
+        : widget.prediction.placeId;
+    final storeName = profile?.name.isNotEmpty == true
+        ? profile!.name
+        : (widget.prediction.mainText ?? widget.prediction.description);
+    final storePhone = profile?.social.whatsapp ?? profile?.phone;
     final categories = _byCategory(catalog);
+    final query = _normalizeSearchText(_searchQuery.trim());
+    final matches = query.isEmpty
+        ? const <PlaceCatalogItem>[]
+        : catalog.where((item) {
+            final searchable = _normalizeSearchText(
+              '${item.name} ${item.description}',
+            );
+            return searchable.contains(query);
+          }).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(config.catalogTitle,
-            style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w900,
-                color: PlaceDetailColors.ink)),
-        const SizedBox(height: 8),
-        const Text(
-          'Consulte remedios e produtos direto com a farmacia no WhatsApp.',
-          style:
-              TextStyle(fontSize: 13, color: PlaceDetailColors.muted),
+        TextField(
+          onChanged: (value) => setState(() => _searchQuery = value),
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            hintText: 'Buscar produtos',
+            prefixIcon: const Icon(Icons.search_rounded),
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(vertical: 12),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: Color(0xFFDDDEE2)),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: Color(0xFFDDDEE2)),
+            ),
+          ),
         ),
-        if (catalog.isNotEmpty) ...[
+        if (query.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          if (matches.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 18),
+              child: Text(
+                'Nenhum produto encontrado.',
+                style: TextStyle(color: PlaceDetailColors.muted),
+              ),
+            )
+          else
+            _grid(matches, config, storeKey, storeName, storePhone),
+        ] else if (catalog.isNotEmpty) ...[
           const SizedBox(height: 14),
           _categoryShortcuts(categories),
           const SizedBox(height: 18),
           for (final (i, group) in categories.indexed) ...[
-            _categorySection(group.key, group.value, config, profile?.phone),
+            _categorySection(
+              group.key,
+              group.value,
+              config,
+              storeKey,
+              storeName,
+              storePhone,
+            ),
             if (i < categories.length - 1) const SizedBox(height: 22),
           ],
         ],
@@ -90,20 +151,32 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
     );
   }
 
-  /// Atalhos no topo (estilo app do Drogasil): chips que pulam ate a
-  /// secao da categoria na propria pagina.
+  String _normalizeSearchText(String value) => value
+      .toLowerCase()
+      .replaceAll(RegExp('[áàâãä]'), 'a')
+      .replaceAll(RegExp('[éèêë]'), 'e')
+      .replaceAll(RegExp('[íìîï]'), 'i')
+      .replaceAll(RegExp('[óòôõö]'), 'o')
+      .replaceAll(RegExp('[úùûü]'), 'u')
+      .replaceAll('ç', 'c');
+
+  /// Atalhos de categoria com miniatura circular e rótulo.
   Widget _categoryShortcuts(
-      List<MapEntry<String, List<PlaceCatalogItem>>> categories) {
+    List<MapEntry<String, List<PlaceCatalogItem>>> categories,
+  ) {
     return SizedBox(
-      height: 38,
+      height: 90,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: categories.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        separatorBuilder: (_, _) => const SizedBox(width: 12),
         itemBuilder: (context, i) {
           final name = categories[i].key;
+          final image = categories[i].value.first.image;
           final key = _sectionKeys.putIfAbsent(
-              name, () => GlobalKey(debugLabel: name));
+            name,
+            () => GlobalKey(debugLabel: name),
+          );
           return InkWell(
             onTap: () {
               final ctx = key.currentContext;
@@ -115,20 +188,49 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                 );
               }
             },
-            borderRadius: BorderRadius.circular(19),
-            child: Container(
-              alignment: Alignment.center,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(19),
-                border: Border.all(color: const Color(0xFFDDDEE2), width: 1.2),
+            borderRadius: BorderRadius.circular(12),
+            child: SizedBox(
+              width: 88,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  CircleAvatar(
+                    radius: 25,
+                    backgroundColor: PlaceDetailColors.greenLight,
+                    child: ClipOval(
+                      child: image.isEmpty
+                          ? Icon(
+                              PlaceGroupConfig.of(PlaceGroup.pharmacy).itemIcon,
+                              color: PlaceDetailColors.greenDark,
+                            )
+                          : Image.network(
+                              image,
+                              width: 50,
+                              height: 50,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => Icon(
+                                PlaceGroupConfig.of(
+                                  PlaceGroup.pharmacy,
+                                ).itemIcon,
+                                color: PlaceDetailColors.greenDark,
+                              ),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: PlaceDetailColors.ink,
+                    ),
+                  ),
+                ],
               ),
-              child: Text(name,
-                  style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: PlaceDetailColors.ink)),
             ),
           );
         },
@@ -138,10 +240,18 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
 
   /// Uma secao de categoria: titulo + carrossel de destaques (padrao
   /// Drogasil) ou, apos "Ver todos", a grade completa de 2 por linha.
-  Widget _categorySection(String name, List<PlaceCatalogItem> items,
-      PlaceGroupConfig config, String? phone) {
-    final key =
-        _sectionKeys.putIfAbsent(name, () => GlobalKey(debugLabel: name));
+  Widget _categorySection(
+    String name,
+    List<PlaceCatalogItem> items,
+    PlaceGroupConfig config,
+    String storeKey,
+    String storeName,
+    String? phone,
+  ) {
+    final key = _sectionKeys.putIfAbsent(
+      name,
+      () => GlobalKey(debugLabel: name),
+    );
     final expanded = _expanded.contains(name);
     return Column(
       key: key,
@@ -150,11 +260,14 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
         Row(
           children: [
             Expanded(
-              child: Text(name,
-                  style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: PlaceDetailColors.ink)),
+              child: Text(
+                name,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: PlaceDetailColors.ink,
+                ),
+              ),
             ),
             if (items.length > _carouselLimit)
               TextButton(
@@ -166,31 +279,38 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                   }
                 }),
                 style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    minimumSize: const Size(0, 32)),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                ),
                 child: Text(
-                    expanded ? 'Ver menos' : 'Ver todos (${items.length})',
-                    style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        color: PlaceDetailColors.ink)),
+                  expanded ? 'Ver menos' : 'Ver todos (${items.length})',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: PlaceDetailColors.ink,
+                  ),
+                ),
               ),
           ],
         ),
         const SizedBox(height: 8),
         if (expanded)
-          _grid(items, config, phone)
+          _grid(items, config, storeKey, storeName, phone)
         else
-          _carousel(items, config, phone),
+          _carousel(items, config, storeKey, storeName, phone),
       ],
     );
   }
 
   /// Carrossel horizontal com os destaques da categoria (padrao Drogasil).
   Widget _carousel(
-      List<PlaceCatalogItem> items, PlaceGroupConfig config, String? phone) {
-    final count =
-        items.length > _carouselLimit ? _carouselLimit : items.length;
+    List<PlaceCatalogItem> items,
+    PlaceGroupConfig config,
+    String storeKey,
+    String storeName,
+    String? phone,
+  ) {
+    final count = items.length > _carouselLimit ? _carouselLimit : items.length;
     return SizedBox(
       // Altura fixa: a lista horizontal precisa de limite vertical.
       height: 270,
@@ -201,7 +321,7 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
           padding: EdgeInsets.only(left: i == 0 ? 0 : 10),
           child: SizedBox(
             width: 152,
-            child: _carouselCard(items[i], config, phone),
+            child: _carouselCard(items[i], config, storeKey, storeName, phone),
           ),
         ),
       ),
@@ -212,7 +332,12 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
   /// ListView preguicosa: categorias com centenas de itens constroem so
   /// as linhas visiveis.
   Widget _grid(
-      List<PlaceCatalogItem> items, PlaceGroupConfig config, String? phone) {
+    List<PlaceCatalogItem> items,
+    PlaceGroupConfig config,
+    String storeKey,
+    String storeName,
+    String? phone,
+  ) {
     final rows = _pairs(items);
     return ListView.builder(
       shrinkWrap: true,
@@ -232,8 +357,16 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                   Expanded(
                     child: Padding(
                       padding: EdgeInsets.only(
-                          left: j == 0 ? 0 : 5, right: j == 0 ? 5 : 0),
-                      child: _productCard(item, config, phone),
+                        left: j == 0 ? 0 : 5,
+                        right: j == 0 ? 5 : 0,
+                      ),
+                      child: _productCard(
+                        item,
+                        config,
+                        storeKey,
+                        storeName,
+                        phone,
+                      ),
                     ),
                   ),
                 // Linha com card impar: vaga mantem o card na metade.
@@ -248,7 +381,8 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
 
   /// Mantem a ordem das categorias do cardapio agrupando os itens.
   static List<MapEntry<String, List<PlaceCatalogItem>>> _byCategory(
-      List<PlaceCatalogItem> catalog) {
+    List<PlaceCatalogItem> catalog,
+  ) {
     final groups = <String, List<PlaceCatalogItem>>{};
     for (final item in catalog) {
       groups.putIfAbsent(item.category, () => []).add(item);
@@ -258,35 +392,42 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
 
   /// Fatia os itens em linhas de 2 cards (a ultima linha pode ter 1).
   static List<List<PlaceCatalogItem>> _pairs(List<PlaceCatalogItem> items) => [
-        for (var i = 0; i < items.length; i += 2)
-          items.sublist(i, i + 2 < items.length ? i + 2 : items.length),
-      ];
+    for (var i = 0; i < items.length; i += 2)
+      items.sublist(i, i + 2 < items.length ? i + 2 : items.length),
+  ];
 
   Widget _productCard(
-      PlaceCatalogItem item, PlaceGroupConfig config, String? phone) {
+    PlaceCatalogItem item,
+    PlaceGroupConfig config,
+    String storeKey,
+    String storeName,
+    String? phone,
+  ) {
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(18),
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withValues(alpha: 0.05),
-              blurRadius: 14,
-              offset: const Offset(0, 4))
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ClipRRect(
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(18)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
             child: AspectRatio(
               aspectRatio: config.imageAspectRatio,
               child: item.image.isNotEmpty
-                  ? Image.network(item.image,
+                  ? Image.network(
+                      item.image,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => _noImage(config))
+                      errorBuilder: (_, _, _) => _noImage(config),
+                    )
                   : _noImage(config),
             ),
           ),
@@ -306,56 +447,69 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(item.name,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                            height: 1.25)),
+                    Text(
+                      item.name,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        height: 1.25,
+                      ),
+                    ),
                     if (item.description.isNotEmpty) ...[
                       const SizedBox(height: 3),
-                      Text(item.description,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 12, color: PlaceDetailColors.muted)),
+                      Text(
+                        item.description,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: PlaceDetailColors.muted,
+                        ),
+                      ),
                     ],
                     const SizedBox(height: 6),
                     if (item.price.isNotEmpty)
-                      Text(item.price,
-                          style: const TextStyle(
-                              fontSize: 17, fontWeight: FontWeight.w900)),
+                      Text(
+                        item.price,
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
-                    onPressed: phone?.isNotEmpty == true
-                        ? () => launchUrl(
-                            Uri.parse(
-                                'https://wa.me/${phone!.replaceAll(RegExp(r'[^0-9]'), '')}?text=${Uri.encodeComponent('Ola! Quero consultar disponibilidade de ${item.name}')}'),
-                            mode: LaunchMode.externalApplication)
-                        : null,
+                    onPressed: () =>
+                        _openProduct(context, item, storeKey, storeName, phone),
                     style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 8)),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 8,
+                      ),
+                    ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const FaIcon(FontAwesomeIcons.whatsapp, size: 14),
+                        const Icon(Icons.add_shopping_cart_rounded, size: 16),
                         const SizedBox(width: 6),
                         // Flexible: em card estreito o rotulo quebra em
                         // 2 linhas em vez de estourar o botao.
                         Flexible(
-                          child: Text(config.itemAction,
-                              textAlign: TextAlign.center,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700)),
+                          child: Text(
+                            config.itemAction,
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -372,30 +526,37 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
   /// Card estreito do carrossel: foto, nome em 2 linhas, preco e botao
   /// compacto ("Consultar") — 152px nao comporta o rotulo completo.
   Widget _carouselCard(
-      PlaceCatalogItem item, PlaceGroupConfig config, String? phone) {
+    PlaceCatalogItem item,
+    PlaceGroupConfig config,
+    String storeKey,
+    String storeName,
+    String? phone,
+  ) {
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(18),
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withValues(alpha: 0.05),
-              blurRadius: 14,
-              offset: const Offset(0, 4))
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ClipRRect(
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(18)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
             child: AspectRatio(
               aspectRatio: config.imageAspectRatio,
               child: item.image.isNotEmpty
-                  ? Image.network(item.image,
+                  ? Image.network(
+                      item.image,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => _noImage(config))
+                      errorBuilder: (_, _, _) => _noImage(config),
+                    )
                   : _noImage(config),
             ),
           ),
@@ -404,50 +565,64 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(item.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        height: 1.2)),
+                Text(
+                  item.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    height: 1.2,
+                  ),
+                ),
                 if (item.description.isNotEmpty) ...[
                   const SizedBox(height: 3),
-                  Text(item.description,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 11, color: PlaceDetailColors.muted)),
+                  Text(
+                    item.description,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: PlaceDetailColors.muted,
+                    ),
+                  ),
                 ],
                 const SizedBox(height: 6),
                 if (item.price.isNotEmpty)
-                  Text(item.price,
-                      style: const TextStyle(
-                          fontSize: 15, fontWeight: FontWeight.w900)),
+                  Text(
+                    item.price,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
-                    onPressed: phone?.isNotEmpty == true
-                        ? () => launchUrl(
-                            Uri.parse(
-                                'https://wa.me/${phone!.replaceAll(RegExp(r'[^0-9]'), '')}?text=${Uri.encodeComponent('Ola! Quero consultar disponibilidade de ${item.name}')}'),
-                            mode: LaunchMode.externalApplication)
-                        : null,
+                    onPressed: () =>
+                        _openProduct(context, item, storeKey, storeName, phone),
                     style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 7)),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 7,
+                      ),
+                    ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const FaIcon(FontAwesomeIcons.whatsapp, size: 12),
+                        const Icon(Icons.add_shopping_cart_rounded, size: 14),
                         const SizedBox(width: 4),
                         const Flexible(
-                          child: Text(_shortAction,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  fontSize: 11, fontWeight: FontWeight.w700)),
+                          child: Text(
+                            _shortAction,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -462,10 +637,27 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
   }
 
   Widget _noImage(PlaceGroupConfig config) => Container(
-        color: PlaceDetailColors.greenLight,
-        alignment: Alignment.center,
-        child: Icon(config.itemIcon,
-            size: 44, color: PlaceDetailColors.greenDark),
-      );
-}
+    color: PlaceDetailColors.greenLight,
+    alignment: Alignment.center,
+    child: Icon(config.itemIcon, size: 44, color: PlaceDetailColors.greenDark),
+  );
 
+  void _openProduct(
+    BuildContext context,
+    PlaceCatalogItem item,
+    String storeKey,
+    String storeName,
+    String? storePhone,
+  ) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => StoreProductPage(
+          product: item,
+          storeKey: storeKey,
+          storeName: storeName,
+          storePhone: storePhone,
+        ),
+      ),
+    );
+  }
+}

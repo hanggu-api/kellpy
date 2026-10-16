@@ -80,6 +80,57 @@ it('HTTP autocomplete preserva endereço numerado, coordenadas e consulta origin
   }
 });
 
+it('rota de autocomplete do Worker exige segredo de serviço', async () => {
+  vi.stubEnv('AUTOCOMPLETE_WORKER_SECRET', 'test-worker-secret');
+  const app = express();
+  app.use('/geo', router);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const url = `http://127.0.0.1:${port}/geo/internal/places/autocomplete?input=rua%20teste`;
+    const rejected = await fetch(url, {
+      headers: { 'x-autocomplete-worker-secret': 'wrong-secret' },
+    });
+    expect(rejected.status).toBe(403);
+
+    const accepted = await fetch(url, {
+      headers: {
+        Authorization: 'Bearer test-user-token',
+        'x-autocomplete-worker-secret': 'test-worker-secret',
+      },
+    });
+    expect(accepted.status).toBe(200);
+    expect((await accepted.json()).predictions).toHaveLength(1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    );
+  }
+});
+
+it('rota de autocomplete do Worker falha fechada sem segredo configurado', async () => {
+  vi.stubEnv('AUTOCOMPLETE_WORKER_SECRET', '');
+  const app = express();
+  app.use('/geo', router);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const response = await fetch(
+      `http://127.0.0.1:${port}/geo/internal/places/autocomplete?input=rua%20teste`,
+      { headers: { 'x-autocomplete-worker-secret': 'test-worker-secret' } },
+    );
+    expect(response.status).toBe(503);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    );
+  }
+});
+
 it('HTTP reverse geocoding returns editable address components', async () => {
   const app = express();
   app.use('/geo', router);

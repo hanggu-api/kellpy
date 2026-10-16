@@ -10,17 +10,14 @@ import '../../utils/avatar_image.dart';
 
 /// Formulário reutilizável de avaliação de viagem.
 ///
-/// Pode ser usado tanto como tela cheia ([RideRatingScreen]) quanto como
-/// conteúdo de um modal/dialog dentro da [RideStatusScreen] — quando a
-/// viagem termina o modal de avaliação aparece automaticamente.
+/// Usado na tela cheia ([RideRatingScreen]) quando a viagem termina.
 class RideRatingForm extends StatefulWidget {
   final String serviceId;
   final bool forPassenger;
   final AssignedDriver? assignedDriver;
 
   /// Callback chamado após a avaliação ser enviada com sucesso.
-  /// Quem chamar é responsável por fechar o modal (se aplicável) e/ou
-  /// navegar para outra rota.
+  /// Quem chamar é responsável por navegar para outra rota.
   final VoidCallback? onRatingSubmitted;
 
   const RideRatingForm({
@@ -415,7 +412,8 @@ class _RideRatingScreenState extends State<RideRatingScreen> {
             );
             if (context.mounted) context.go('/client/home?ratingDone=1');
           },
-          'navigation.client.home': (_) async => context.go('/client/home'),
+          'navigation.client.home': (_) async =>
+              context.go('/client/home?ratingDone=1'),
         },
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
@@ -446,6 +444,11 @@ class _RideRatingScreenState extends State<RideRatingScreen> {
                 assignedDriver: _assignedDriver,
                 onRatingSubmitted: () =>
                     context.go('/client/home?ratingDone=1'),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: () => context.go('/client/home?ratingDone=1'),
+                child: const Text('Pular avaliação'),
               ),
             ],
           ),

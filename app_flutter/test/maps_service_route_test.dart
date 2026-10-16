@@ -80,11 +80,86 @@ void main() {
     },
   );
 
+  test(
+    'sends the requested establishment offset and parses pagination',
+    () async {
+      final service = MapsService(
+        tokenProvider: () => 'test-token',
+        client: MockClient((request) async {
+          expect(request.url.path, '/api/v1/geo/places/autocomplete');
+          expect(
+            request.url.origin,
+            Uri.parse(ApiConfig.edgeApiBaseUrl).origin,
+          );
+          expect(request.url.queryParameters['placeOffset'], '10');
+          return http.Response(
+            jsonEncode({
+              'predictions': [
+                {
+                  'place_id': 'catalog:place:11',
+                  'description': 'Estabelecimento 11',
+                  'meta': {'kind': 'place'},
+                },
+              ],
+              'pagination': {'placeOffset': 10, 'hasMorePlaces': true},
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(service.dispose);
+
+      final results = await service.searchPlaces(
+        'restaurante',
+        placeOffset: 10,
+      );
+
+      expect(results, hasLength(1));
+      expect(service.lastPlaceOffset, 10);
+      expect(service.lastPlaceCount, 1);
+      expect(service.lastHasMorePlaces, isTrue);
+    },
+  );
+
+  test('failed autocomplete page clears stale pagination metadata', () async {
+    var statusCode = 200;
+    final service = MapsService(
+      tokenProvider: () => 'test-token',
+      client: MockClient((_) async {
+        if (statusCode != 200) return http.Response('{}', statusCode);
+        return http.Response(
+          jsonEncode({
+            'predictions': [
+              {
+                'place_id': 'catalog:place:1',
+                'description': 'Estabelecimento 1',
+                'meta': {'kind': 'place'},
+              },
+            ],
+            'pagination': {'placeOffset': 0, 'hasMorePlaces': true},
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+
+    await service.searchPlaces('restaurante');
+    expect(service.lastHasMorePlaces, isTrue);
+    statusCode = 503;
+    await service.searchPlaces('restaurante', placeOffset: 1);
+
+    expect(service.lastHasMorePlaces, isFalse);
+    expect(service.lastPlaceOffset, 1);
+    expect(service.lastPlaceCount, 0);
+  });
+
   test('loads a place menu and parses its items and image paths', () async {
     final service = MapsService(
       tokenProvider: () => 'test-token',
       client: MockClient((request) async {
         expect(request.url.path, '/api/v1/geo/places/menu');
+        expect(request.url.origin, Uri.parse(ApiConfig.edgeApiBaseUrl).origin);
         expect(request.url.queryParameters, {
           'placeId': 'catalog:place:place-1',
           'name': 'Restaurante de teste',
@@ -102,11 +177,24 @@ void main() {
                 'name': 'Lanches',
                 'items': [
                   {
+                    'productKey': '0:0',
                     'name': 'X-tudo',
                     'description': 'Pão, carne e queijo',
                     'price': 'R\$ 25,00',
+                    'priceCents': 2500,
                     'priceOriginal': 'R\$ 30,00',
                     'imageUrl': '/geo/places/menu/photo/x-tudo.jpg',
+                    'optionGroups': [
+                      {
+                        'id': '0:0:0',
+                        'name': 'Adicionais',
+                        'required': false,
+                        'maxSelections': 1,
+                        'options': [
+                          {'id': '0:0:0:0', 'name': 'Bacon', 'priceCents': 300},
+                        ],
+                      },
+                    ],
                   },
                 ],
               },
@@ -128,9 +216,24 @@ void main() {
     expect(menu, isNotNull);
     expect(menu!.sourceLabel, 'Cardápio atualizado em 10/10/2026');
     expect(menu.itemCount, 1);
+    expect(menu.categories.single.items.single.productKey, '0:0');
+    expect(menu.categories.single.items.single.priceCents, 2500);
     expect(
       menu.categories.single.items.single.description,
       'Pão, carne e queijo',
+    );
+    expect(
+      menu
+          .categories
+          .single
+          .items
+          .single
+          .optionGroups
+          .single
+          .options
+          .single
+          .priceCents,
+      300,
     );
     expect(
       menu.categories.single.items.single.imageUrl,
@@ -143,6 +246,7 @@ void main() {
       tokenProvider: () => 'test-token',
       client: MockClient((request) async {
         expect(request.url.path, '/api/v1/geo/places/profile');
+        expect(request.url.origin, Uri.parse(ApiConfig.edgeApiBaseUrl).origin);
         return http.Response(
           jsonEncode({
             'placeId': 'osm:restaurant-1',
@@ -166,7 +270,7 @@ void main() {
 
     expect(
       profile?.coverUrl,
-      '${ApiConfig.baseUrl}/geo/places/menu/photo/smille_foods_profile.png',
+      '${ApiConfig.edgeApiBaseUrl}/geo/places/menu/photo/smille_foods_profile.png',
     );
   });
 

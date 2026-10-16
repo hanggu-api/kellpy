@@ -70,12 +70,10 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
   List<PlacePrediction> _products =
       const []; // produtos/serviços (kind=product|service)
 
-  // Paginação da lista de estabelecimentos (rolagem infinita): guardamos a
-  // lista completa do backend em _allPlaces e exibimos só _visibleCount,
-  // aumentando o contador conforme o usuário rola a tela até o fim.
-  static const int _pageSize = 10;
-  List<PlacePrediction> _allPlaces = const [];
-  int _visibleCount = _pageSize;
+  // Próximas páginas de estabelecimentos só são buscadas perto do fim da lista.
+  int _nextPlaceOffset = 0;
+  bool _hasMorePlaces = false;
+  bool _loadingMorePlaces = false;
 
   // Informações NLP vindas do backend
   String? _nlpKind;
@@ -124,8 +122,13 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
   void _scheduleAnalysis(String query) {
     if (_selectionLocked) return;
     _debounce?.cancel();
-    _querySeq++;
     final normalized = query.trim().toLowerCase();
+    if (normalized == _lastQuery &&
+        (_options.isNotEmpty || _places.isNotEmpty || _products.isNotEmpty)) {
+      return;
+    }
+
+    _querySeq++;
     if (normalized.length < 3) {
       if (mounted &&
           (_options.isNotEmpty ||
@@ -136,6 +139,9 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
           _options = const [];
           _places = const [];
           _products = const [];
+          _nextPlaceOffset = 0;
+          _hasMorePlaces = false;
+          _loadingMorePlaces = false;
           _nlpKind = null;
           _nlpCategory = null;
           _loading = false;
@@ -144,11 +150,9 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
       return;
     }
 
-    if (normalized == _lastQuery &&
-        (_options.isNotEmpty || _places.isNotEmpty || _products.isNotEmpty)) {
-      return;
-    }
-
+    _hasMorePlaces = false;
+    _loadingMorePlaces = false;
+    _nextPlaceOffset = 0;
     if (mounted) setState(() => _loading = true);
     _debounce = Timer(const Duration(milliseconds: 350), () async {
       final seq = ++_querySeq;
@@ -171,6 +175,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
         biasLat: widget.biasLat,
         biasLng: widget.biasLng,
         radiusMeters: MapsService.defaultSearchRadiusMeters,
+        placeOffset: 0,
       );
       if (!mounted || seq != _querySeq || _selectionLocked) return;
 
@@ -179,7 +184,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
           .where((p) => p.kind == PlacePredictionKind.address)
           .take(5)
           .toList(growable: false);
-      final allPlaces = allResults
+      final places = allResults
           .where((p) => p.kind == PlacePredictionKind.place)
           .toList(growable: false);
       final prods = allResults
@@ -193,10 +198,10 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
 
       // Fallback: se o backend enviou resultados mas a filtragem estrita por kind não separou nenhum,
       // exibe os resultados na lista de estabelecimentos ou endereços para a tela nunca ficar em branco.
-      var placesFallback = allPlaces;
+      var placesFallback = places;
       if (allResults.isNotEmpty &&
           addresses.isEmpty &&
-          allPlaces.isEmpty &&
+          places.isEmpty &&
           prods.isEmpty) {
         placesFallback = allResults.toList(growable: false);
       }
@@ -205,11 +210,10 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
       setState(() {
         _lastQuery = normalized;
         _options = addresses;
-        // Guarda a lista completa e exibe só a primeira página; a rolagem
-        // infinita (NotificationListener no build) vai aumentando _visibleCount.
-        _allPlaces = placesFallback;
-        _visibleCount = _pageSize;
-        _places = _allPlaces.take(_visibleCount).toList(growable: false);
+        _places = placesFallback;
+        _nextPlaceOffset = _maps.lastPlaceOffset + _maps.lastPlaceCount;
+        _hasMorePlaces = _maps.lastHasMorePlaces;
+        _loadingMorePlaces = false;
         _products = prods;
         _nlpKind = nlp?['kind'] as String?;
         _nlpCategory = nlp?['category'] as String?;
@@ -224,11 +228,57 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
       setState(() {
         _options = const [];
         _places = const [];
-        _allPlaces = const [];
-        _visibleCount = _pageSize;
+        _nextPlaceOffset = 0;
+        _hasMorePlaces = false;
+        _loadingMorePlaces = false;
         _products = const [];
         _loading = false;
       });
+    }
+  }
+
+  Future<void> _loadMorePlaces() async {
+    if (!_hasMorePlaces ||
+        _loadingMorePlaces ||
+        _loading ||
+        _selectionLocked ||
+        _lastQuery.isEmpty) {
+      return;
+    }
+
+    final sequence = _querySeq;
+    final query = _textCtrl.text;
+    final offset = _nextPlaceOffset;
+    setState(() => _loadingMorePlaces = true);
+
+    try {
+      final results = await _maps.searchPlaces(
+        query,
+        language: 'pt-BR',
+        biasLat: widget.biasLat,
+        biasLng: widget.biasLng,
+        radiusMeters: MapsService.defaultSearchRadiusMeters,
+        placeOffset: offset,
+      );
+      if (!mounted || sequence != _querySeq || _selectionLocked) return;
+
+      final placeIds = _places.map((place) => place.placeId).toSet();
+      final nextPlaces = results
+          .where(
+            (place) =>
+                place.kind == PlacePredictionKind.place &&
+                placeIds.add(place.placeId),
+          )
+          .toList(growable: false);
+      setState(() {
+        _places = [..._places, ...nextPlaces];
+        _nextPlaceOffset = _maps.lastPlaceOffset + _maps.lastPlaceCount;
+        _hasMorePlaces = _maps.lastHasMorePlaces;
+      });
+    } finally {
+      if (mounted && sequence == _querySeq) {
+        setState(() => _loadingMorePlaces = false);
+      }
     }
   }
 
@@ -243,6 +293,8 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
         _options = const [];
         _places = const [];
         _products = const [];
+        _hasMorePlaces = false;
+        _loadingMorePlaces = false;
         _loading = false;
         _resolving = true;
       });
@@ -356,6 +408,8 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
       _places = const [];
       _products = const [];
       _options = const [];
+      _hasMorePlaces = false;
+      _loadingMorePlaces = false;
     });
     LearningService.instance.registerSelection(
       query: _lastQuery,
@@ -472,23 +526,25 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
             items: _places,
             borderColor: const Color(0xFFBBDEFB),
             onTap: _onPlaceOrProductSelected,
+            onScrollNearEnd: _loadMorePlaces,
           ),
-          // Rodapé da rolagem infinita: mostra o progresso e convida a rolar
-          // para carregar o restante dos estabelecimentos dentro do raio.
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
-            child: Text(
-              _visibleCount < _allPlaces.length
-                  ? 'Exibindo $_visibleCount de ${_allPlaces.length} — '
-                      'role para ver mais'
-                  : 'Exibindo todos os ${_allPlaces.length} resultados',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: BrandColors.muted,
+          if (_loadingMorePlaces)
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            )
+          else if (_hasMorePlaces)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+              child: Text(
+                'Role para carregar mais estabelecimentos',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: BrandColors.muted,
+                ),
               ),
             ),
-          ),
           const SizedBox(height: 8),
         ],
 
@@ -626,38 +682,13 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
       ],
     );
 
-    // Rolagem infinita: detecta quando algum scroll da tela chega perto do
-    // fim e aumenta a quantidade de estabelecimentos exibidos (_visibleCount),
-    // de _pageSize em _pageSize, até mostrar todos dentro do raio de busca.
-    final scrollAware = NotificationListener<ScrollNotification>(
-      onNotification: (notification) {
-        if (notification is ScrollEndNotification) {
-          final metrics = notification.metrics;
-          final maxScroll = metrics.maxScrollExtent;
-          final current = metrics.pixels;
-          if (maxScroll > 0 &&
-              current >= (maxScroll - 300) &&
-              _visibleCount < _allPlaces.length) {
-            setState(() {
-              _visibleCount =
-                  (_visibleCount + _pageSize).clamp(0, _allPlaces.length);
-              _places =
-                  _allPlaces.take(_visibleCount).toList(growable: false);
-            });
-          }
-        }
-        return false;
-      },
-      child: content,
-    );
-
-    if (widget.validator == null) return scrollAware;
+    if (widget.validator == null) return content;
     return FormField<String>(
       validator: widget.validator,
       builder: (state) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          scrollAware,
+          content,
           if (state.hasError)
             Padding(
               padding: const EdgeInsets.only(top: 4, left: 12),
@@ -795,33 +826,58 @@ class _ResultList extends StatelessWidget {
   final List<PlacePrediction> items;
   final Color borderColor;
   final void Function(PlacePrediction) onTap;
+  final Future<void> Function()? onScrollNearEnd;
 
   const _ResultList({
     required this.items,
     required this.borderColor,
     required this.onTap,
+    this.onScrollNearEnd,
   });
 
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(14),
-    child: Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        border: Border.all(color: borderColor),
-        borderRadius: BorderRadius.circular(14),
+  Widget build(BuildContext context) {
+    final resultList = ListView.separated(
+      padding: EdgeInsets.zero,
+      shrinkWrap: true,
+      physics: onScrollNearEnd == null
+          ? const NeverScrollableScrollPhysics()
+          : null,
+      itemCount: items.length,
+      separatorBuilder: (_, _) => const Divider(height: 1, indent: 56),
+      itemBuilder: (context, i) =>
+          _PlaceCard(place: items[i], onTap: () => onTap(items[i])),
+    );
+    final results = onScrollNearEnd == null
+        ? resultList
+        : ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 430),
+            child: NotificationListener<ScrollNotification>(
+              onNotification: (notification) {
+                if ((notification is ScrollUpdateNotification ||
+                        notification is ScrollEndNotification) &&
+                    notification.metrics.axis == Axis.vertical &&
+                    notification.metrics.extentAfter <= 300) {
+                  unawaited(onScrollNearEnd?.call());
+                }
+                return false;
+              },
+              child: resultList,
+            ),
+          );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: borderColor),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: results,
       ),
-      child: ListView.separated(
-        padding: EdgeInsets.zero,
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: items.length,
-        separatorBuilder: (_, _) => const Divider(height: 1, indent: 56),
-        itemBuilder: (context, i) =>
-            _PlaceCard(place: items[i], onTap: () => onTap(items[i])),
-      ),
-    ),
-  );
+    );
+  }
 }
 
 /// Card individual de estabelecimento ou produto com status aberto/fechado.
@@ -839,7 +895,7 @@ class _PlaceCard extends StatelessWidget {
         name != 'smille foods') {
       return null;
     }
-    return '${ApiConfig.baseUrl}/geo/places/menu/photo/smille_foods_profile.png';
+    return '${ApiConfig.edgeApiBaseUrl}/geo/places/menu/photo/smille_foods_profile.png';
   }
 
   Widget _buildAvatar() {
@@ -903,9 +959,14 @@ class _PlaceCard extends StatelessWidget {
                       children: [
                         if (place.group != PlaceGroup.generic)
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
                             decoration: BoxDecoration(
-                              color: BrandColors.primary.withValues(alpha: 0.10),
+                              color: BrandColors.primary.withValues(
+                                alpha: 0.10,
+                              ),
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Text(
@@ -916,7 +977,11 @@ class _PlaceCard extends StatelessWidget {
                                 PlaceGroup.hotel => 'Hotel',
                                 PlaceGroup.generic => '',
                               },
-                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: BrandColors.primary),
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: BrandColors.primary,
+                              ),
                             ),
                           ),
                         if (place.distanceLabel.isNotEmpty) ...[

@@ -14,6 +14,10 @@ describe('screen registry', () => {
       .toEqual(['login', 'register']);
   });
 
+  it('keeps native registration fields and Stripe consent on the register screen', () => {
+    expect(screenDefinition('register')?.nativeContentRequired).toBe(true);
+  });
+
   it('accepts only per-screen action IDs from the registry', () => {
     expect(isAllowedScreenAction('provider_profile', 'provider.profile.save')).toBe(true);
     expect(isAllowedScreenAction('provider_profile', 'ride.create')).toBe(false);

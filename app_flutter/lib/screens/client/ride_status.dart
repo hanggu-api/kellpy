@@ -12,11 +12,9 @@ import 'package:go_router/go_router.dart';
 import '../../theme/brand_theme.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/maps_service.dart';
-import 'ride_rating.dart';
 import '../../constants/api_config.dart';
 import '../../widgets/notifying_driver_card.dart';
 import '../../widgets/payment_method_info.dart';
-import '../../widgets/ride_payment_method_selector.dart';
 import '../../utils/address_format.dart';
 import '../../utils/avatar_image.dart';
 import '../../utils/geo_distance.dart';
@@ -41,14 +39,13 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   bool _mapUserInteracted = false;
   bool _closeDriverZoomed = false;
 
-  /// Garante que o modal de avaliação apareça apenas uma vez por viagem.
+  /// Garante que a tela de avaliação apareça apenas uma vez por viagem.
   bool _ratingShown = false;
 
   /// Trava o processamento de fim de viagem para evitar avaliações duplicadas.
   bool _completionHandled = false;
   bool _driverCancellationShown = false;
   String? _driverCancellationReason;
-  String? _changingPaymentMethod;
   bool _rideNotFound = false;
   bool _wsDisposed = false;
 
@@ -75,8 +72,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
           context,
         ).showSnackBar(SnackBar(content: Text(message)));
         _refreshRide();
-        // Quando a viagem é concluída, o fluxo de pagamento é disparado. A
-        // avaliação só aparece depois que o pagamento é confirmado (PAID).
+        // A avaliação depende da conclusão da corrida, não do status do pagamento.
         if (status == 'COMPLETED') _onRideCompleted();
       }
     });
@@ -167,55 +163,6 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     _ws.dispose();
   }
 
-  Future<void> _changeRidePaymentMethod(
-    String method, {
-    required bool keepCurrentDriver,
-  }) async {
-    if (_changingPaymentMethod != null) return;
-    setState(() => _changingPaymentMethod = method);
-    _scrollTrackingPageToBottom();
-    try {
-      await context.read<ServiceProvider>().changeRidePaymentMethod(
-        widget.serviceId,
-        method,
-      );
-      if (!mounted) return;
-      const label = 'dinheiro';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            keepCurrentDriver
-                ? 'Pagamento alterado para $label. A corrida continua com o mesmo motorista.'
-                : 'Pagamento alterado para $label. Estamos procurando um motorista.',
-          ),
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(error.toString().replaceFirst('Exception: ', '')),
-          backgroundColor: BrandColors.error,
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _changingPaymentMethod = null);
-    }
-  }
-
-  void _scrollTrackingPageToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_pageScrollController.hasClients) return;
-      unawaited(
-        _pageScrollController.animateTo(
-          _pageScrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 450),
-          curve: Curves.easeOut,
-        ),
-      );
-    });
-  }
-
   Future<void> _onRideCompleted([ServiceRequest? known]) async {
     if (!mounted || _completionHandled) return;
     _completionHandled = true;
@@ -228,46 +175,13 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
       }
       if (!mounted || request == null) return;
 
-      if (request.paymentStatus != 'PAID') return;
-
       if (_ratingShown) return;
       _ratingShown = true;
-      await _showRatingModal(request);
+      GoRouter.of(context).go('/client/rating/${request.id}');
     } finally {
-      // Libera a trava para que o polling tente novamente a cada ciclo,
-      // caso o pagamento ainda não tenha sido confirmado.
+      // Libera a trava para que o polling possa tentar novamente após falhas.
       _completionHandled = false;
     }
-  }
-
-  /// Exibe o modal de avaliação do motorista de forma automática.
-  /// Só é chamado por [_onRideCompleted], isto é, com pagamento confirmado.
-  Future<void> _showRatingModal(ServiceRequest request) async {
-    if (!mounted) return;
-    await showDialog(
-      context: context,
-      barrierDismissible: true,
-      builder: (dialogContext) => AlertDialog(
-        content: SizedBox(
-          width: double.maxFinite,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.75,
-            ),
-            child: SingleChildScrollView(
-              child: RideRatingForm(
-                serviceId: widget.serviceId,
-                assignedDriver: request.assignedDriver,
-                onRatingSubmitted: () {
-                  Navigator.pop(dialogContext);
-                },
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    if (mounted) GoRouter.of(context).go('/client/home');
   }
 
   Future<void> _refreshDriverRoute(ServiceRequest request) async {
@@ -663,19 +577,6 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     const SizedBox(height: 10),
                     _startPinCard(request.startPin!),
                   ],
-                  if (request.paymentStatus != 'PAID' &&
-                      request.status != 'CANCELLED' &&
-                      request.paymentMethod != 'CASH') ...[
-                    const SizedBox(height: 12),
-                    RidePaymentMethodSelector(
-                      selectedMethod: request.paymentMethod,
-                      busy: _changingPaymentMethod != null,
-                      onChanged: (method) => _changeRidePaymentMethod(
-                        method,
-                        keepCurrentDriver: request.assignedDriver != null,
-                      ),
-                    ),
-                  ],
                   const SizedBox(height: 14),
                   _addressRow(
                     Icons.radio_button_checked,
@@ -721,7 +622,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                   if ((request.baseFare ?? request.suggestedPrice) != null) ...[
                     const SizedBox(height: 16),
                     Text(
-                      'Tarifa-base',
+                      'Tarifa fixa',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w800,
@@ -809,8 +710,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                   ),
                 ),
               ),
-            if (request.status == 'COMPLETED' &&
-                request.paymentStatus == 'PAID')
+            if (request.status == 'COMPLETED')
               FilledButton.icon(
                 onPressed: () => context.push('/client/rating/${request.id}'),
                 icon: const Icon(Icons.star_rounded),
@@ -921,10 +821,6 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   }
 
   Widget _waitingPanel(ServiceRequest request) {
-    final remaining = request.waitingFreeUntil == null
-        ? Duration.zero
-        : request.waitingFreeUntil!.difference(DateTime.now());
-    final freeSeconds = remaining.inSeconds.clamp(0, 120);
     final fee = request.waitingFee;
     return Container(
       width: double.infinity,
@@ -944,9 +840,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            freeSeconds > 0
-                ? 'Tempo gratuito restante: ${freeSeconds ~/ 60}:${(freeSeconds % 60).toString().padLeft(2, '0')}'
-                : 'A espera já começou a ser cobrada.',
+            fee > 0
+                ? 'Taxa de espera registrada: R\$ ${fee.toStringAsFixed(2)}'
+                : 'O tempo de espera é registrado, mas não altera a tarifa fixa.',
           ),
           if (fee > 0)
             Text(

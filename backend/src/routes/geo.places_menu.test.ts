@@ -27,6 +27,14 @@ const MENU = {
           price: 'R$ 26,90',
           priceOriginal: 'R$ 59,90',
           imageFile: 'smille_foods_202509212122_5786_i.jpg',
+          optionGroups: [
+            {
+              name: 'Bebida',
+              required: true,
+              maxSelections: 1,
+              options: [{ name: 'Guaraná 350ml', price: 'R$ 2,00' }],
+            },
+          ],
         }],
       },
     ],
@@ -84,8 +92,21 @@ it('resolve o cardápio pela placeKey exata e monta imageUrl relativa', async ()
     expect(data.categories[0].items[0]).toEqual(expect.objectContaining({
       name: 'Combo: Pastel + Guaraná Antarctica 350ml',
       price: 'R$ 26,90',
+      priceCents: 2690,
       priceOriginal: 'R$ 59,90',
+      productKey: '0:0',
       imageUrl: '/geo/places/menu/photo/smille_foods_202509212122_5786_i.jpg',
+      optionGroups: [
+        {
+          id: '0:0:0',
+          name: 'Bebida',
+          required: true,
+          maxSelections: 1,
+          options: [
+            { id: '0:0:0:0', name: 'Guaraná 350ml', priceCents: 200 },
+          ],
+        },
+      ],
     }));
   });
 });

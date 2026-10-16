@@ -381,7 +381,6 @@
       "payment:debit_cards": "yes",
       "payment:maestro": "yes",
       "payment:mastercard": "yes",
-      "payment:pagseguro": "yes",
       "payment:parcelado": "yes",
       "payment:sumup": "yes",
       "payment:transferencia": "yes",

@@ -11,11 +11,28 @@ import { nameSimilarity } from './place_profile';
 // do findLocalSocial: chave exata primeiro, e só então nome + proximidade.
 
 export interface PlaceMenuCategoryItem {
+  productKey: string;
   name: string;
   description: string;
   price: string;
+  priceCents: number | null;
   priceOriginal: string | null;
-  imageFile: string | null;
+  imageUrl: string | null;
+  optionGroups: PlaceMenuOptionGroup[];
+}
+
+export interface PlaceMenuOptionGroup {
+  id: string;
+  name: string;
+  required: boolean;
+  maxSelections: number;
+  options: PlaceMenuOption[];
+}
+
+export interface PlaceMenuOption {
+  id: string;
+  name: string;
+  priceCents: number;
 }
 
 export interface PlaceMenuCategory {
@@ -41,26 +58,80 @@ interface MenuPayload {
 function parseCategories(raw: unknown): PlaceMenuCategory[] {
   if (!Array.isArray(raw)) return [];
   const categories: PlaceMenuCategory[] = [];
-  for (const cat of raw) {
+  for (const [categoryIndex, cat] of raw.entries()) {
     if (!cat || typeof cat !== 'object') continue;
     const c = cat as { name?: unknown; items?: unknown };
     if (typeof c.name !== 'string' || !Array.isArray(c.items)) continue;
     const items: PlaceMenuCategoryItem[] = [];
-    for (const rawItem of c.items) {
+    for (const [itemIndex, rawItem] of c.items.entries()) {
       if (!rawItem || typeof rawItem !== 'object') continue;
       const it = rawItem as Record<string, unknown>;
       if (typeof it.name !== 'string') continue;
+      const price = typeof it.price === 'string' ? it.price : '';
       items.push({
+        productKey: `${categoryIndex}:${itemIndex}`,
         name: it.name,
         description: typeof it.description === 'string' ? it.description : '',
-        price: typeof it.price === 'string' ? it.price : '',
+        price,
+        priceCents: parsePriceCents(price),
         priceOriginal: typeof it.priceOriginal === 'string' && it.priceOriginal ? it.priceOriginal : null,
-        imageFile: typeof it.imageFile === 'string' && it.imageFile ? it.imageFile : null,
+        imageUrl: typeof it.imageFile === 'string' && it.imageFile ? menuPhotoUrl(it.imageFile) : null,
+        optionGroups: parseOptionGroups(it.optionGroups, categoryIndex, itemIndex),
       });
     }
     if (items.length > 0) categories.push({ name: c.name, items });
   }
   return categories;
+}
+
+function parsePriceCents(raw: string): number | null {
+  const normalized = raw.trim().replace(/^R\$\s*/i, '').replace(/\s/g, '');
+  if (!/^\d+(?:\.\d{3})*(?:,\d{1,2})?$/.test(normalized)) return null;
+  const cents = Number(normalized.replace(/\./g, '').replace(',', '.')) * 100;
+  return Number.isSafeInteger(Math.round(cents)) && cents > 0
+    ? Math.round(cents)
+    : null;
+}
+
+function parseOptionGroups(
+  raw: unknown,
+  categoryIndex: number,
+  itemIndex: number,
+): PlaceMenuOptionGroup[] {
+  if (!Array.isArray(raw)) return [];
+  const groups: PlaceMenuOptionGroup[] = [];
+  for (const [groupIndex, rawGroup] of raw.entries()) {
+    if (!rawGroup || typeof rawGroup !== 'object') continue;
+    const group = rawGroup as Record<string, unknown>;
+    if (typeof group.name !== 'string' || !Array.isArray(group.options)) continue;
+    const options: PlaceMenuOption[] = [];
+    for (const [optionIndex, rawOption] of group.options.entries()) {
+      if (!rawOption || typeof rawOption !== 'object') continue;
+      const option = rawOption as Record<string, unknown>;
+      if (typeof option.name !== 'string') continue;
+      const priceCents = parsePriceCents(
+        typeof option.price === 'string' ? option.price : 'R$ 0,00',
+      ) ?? 0;
+      options.push({
+        id: `${categoryIndex}:${itemIndex}:${groupIndex}:${optionIndex}`,
+        name: option.name,
+        priceCents,
+      });
+    }
+    if (options.length === 0) continue;
+    const maxSelections = typeof group.maxSelections === 'number' &&
+        Number.isInteger(group.maxSelections) && group.maxSelections > 0
+      ? Math.min(group.maxSelections, options.length)
+      : 1;
+    groups.push({
+      id: `${categoryIndex}:${itemIndex}:${groupIndex}`,
+      name: group.name,
+      required: group.required === true,
+      maxSelections,
+      options,
+    });
+  }
+  return groups;
 }
 
 /**

@@ -128,6 +128,7 @@ void main() {
         () => 'token',
         client: MockClient((req) async {
           expect(jsonDecode(req.body)['paymentMethod'], 'CASH');
+          expect(jsonDecode(req.body)['fareQuoteToken'], 'signed-fare-quote');
           expect(req.headers['idempotency-key'], 'ride:test-key');
           return http.Response(jsonEncode(ride('PENDING')), 200);
         }),
@@ -143,6 +144,7 @@ void main() {
         destLat: -7.2,
         destLng: -48.3,
         paymentMethod: 'CASH',
+        fareQuoteToken: 'signed-fare-quote',
         idempotencyKey: 'ride:test-key',
       );
       expect(result.id, 'ride-1');
@@ -157,6 +159,7 @@ void main() {
         () => 'token',
         client: MockClient((req) async {
           expect(jsonDecode(req.body)['paymentMethod'], 'CARD');
+          expect(jsonDecode(req.body)['fareQuoteToken'], 'signed-fare-quote');
           return http.Response(
             jsonEncode({
               ...ride('PAYMENT_AUTHORIZING'),
@@ -180,6 +183,7 @@ void main() {
         destLat: -7.2,
         destLng: -48.3,
         paymentMethod: 'CARD',
+        fareQuoteToken: 'signed-fare-quote',
         idempotencyKey: 'ride:card-test',
       );
 
@@ -196,7 +200,10 @@ void main() {
         () => 'token',
         client: MockClient((req) async {
           expect(req.method, 'POST');
-          expect(req.url.path, endsWith('/services/ride-1/payment-authorization'));
+          expect(
+            req.url.path,
+            endsWith('/services/ride-1/payment-authorization'),
+          );
           expect(req.headers.containsKey('authorization'), isTrue);
           return http.Response(
             jsonEncode({
@@ -279,7 +286,16 @@ void main() {
       () => 'token',
       client: MockClient((req) async {
         expect(req.url.path, endsWith('/services/quote'));
-        expect(jsonDecode(req.body)['paymentMethod'], 'CASH');
+        expect(jsonDecode(req.body), {
+          'category': 'carro',
+          'originAddress': 'Origem',
+          'originLat': -7.1,
+          'originLng': -48.2,
+          'destAddress': 'Destino',
+          'destLat': -7.2,
+          'destLng': -48.3,
+          'paymentMethod': 'CASH',
+        });
         return http.Response(jsonEncode({'amount': 15.75}), 200);
       }),
     );
@@ -287,8 +303,10 @@ void main() {
 
     final quote = await provider.quoteService(
       category: 'carro',
+      originAddress: 'Origem',
       originLat: -7.1,
       originLng: -48.2,
+      destAddress: 'Destino',
       destLat: -7.2,
       destLng: -48.3,
       paymentMethod: 'CASH',

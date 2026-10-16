@@ -18,22 +18,57 @@ export function toStripeCents(amount: unknown): number {
   return Math.round(value * 100);
 }
 
+function isMissingStripeCustomer(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'resource_missing' &&
+    'statusCode' in error &&
+    error.statusCode === 404
+  );
+}
+
 export async function ensureStripeCustomer(userId: string): Promise<string> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, email: true, name: true, stripeCustomerId: true },
+    select: {
+      id: true,
+      email: true,
+      name: true,
+      stripeCustomerId: true,
+      stripeDefaultPaymentMethodId: true,
+    },
   });
   if (!user) throw new Error('Passageiro não encontrado para configurar o cartão');
-  if (user.stripeCustomerId) return user.stripeCustomerId;
+  const stripe = getStripe();
+  const previousCustomerId = user.stripeCustomerId;
+  if (previousCustomerId) {
+    try {
+      const existingCustomer = await stripe.customers.retrieve(previousCustomerId);
+      if (!existingCustomer.deleted) return previousCustomerId;
+    } catch (error) {
+      if (!isMissingStripeCustomer(error)) throw error;
+    }
+  }
 
-  const customer = await getStripe().customers.create({
+  const customer = await stripe.customers.create({
     ...(user.email ? { email: user.email } : {}),
     name: user.name,
     metadata: { user_id: user.id },
-  }, { idempotencyKey: `user:${user.id}:stripe-customer` });
+  }, {
+    idempotencyKey: previousCustomerId
+      ? `user:${user.id}:stripe-customer:recovery:${previousCustomerId}`
+      : `user:${user.id}:stripe-customer`,
+  });
   await prisma.user.update({
     where: { id: user.id },
-    data: { stripeCustomerId: customer.id },
+    data: {
+      stripeCustomerId: customer.id,
+      ...(previousCustomerId
+        ? { stripeDefaultPaymentMethodId: null }
+        : {}),
+    },
   });
   return customer.id;
 }
@@ -54,9 +89,10 @@ export async function getDefaultStripeCard(userId: string): Promise<{
   if (!user?.stripeCustomerId || !user.stripeOffSessionConsentAt || !config.stripeSecretKey) return null;
 
   const stripe = getStripe();
+  const customerId = await ensureStripeCustomer(userId);
   const [customer, cards] = await Promise.all([
-    stripe.customers.retrieve(user.stripeCustomerId),
-    stripe.paymentMethods.list({ customer: user.stripeCustomerId, type: 'card', limit: 100 }),
+    stripe.customers.retrieve(customerId),
+    stripe.paymentMethods.list({ customer: customerId, type: 'card', limit: 100 }),
   ]);
   if (customer.deleted) return null;
 
@@ -67,7 +103,7 @@ export async function getDefaultStripeCard(userId: string): Promise<{
   if (!card?.card) return null;
 
   if (card.id !== preferredId) {
-    await stripe.customers.update(user.stripeCustomerId, {
+    await stripe.customers.update(customerId, {
       invoice_settings: { default_payment_method: card.id },
     });
     await prisma.user.update({
@@ -81,7 +117,7 @@ export async function getDefaultStripeCard(userId: string): Promise<{
     });
   }
 
-  return { customerId: user.stripeCustomerId, paymentMethodId: card.id, last4: card.card.last4 };
+  return { customerId, paymentMethodId: card.id, last4: card.card.last4 };
 }
 
 export async function setDefaultStripeCard(userId: string, paymentMethodId: string): Promise<void> {

@@ -25,6 +25,7 @@ class ScreenLayoutBody extends StatefulWidget {
     this.controllers = const {},
     this.validators = const {},
     this.builders = const {},
+    this.hiddenFields = const {},
     this.isAvailable = false,
     this.renderScreenTitle = true,
     this.expandNativeContent = true,
@@ -41,6 +42,7 @@ class ScreenLayoutBody extends StatefulWidget {
   final Map<String, TextEditingController> controllers;
   final Map<String, String? Function(String?)> validators;
   final Map<String, BlockBuilder> builders;
+  final Set<String> hiddenFields;
   final bool isAvailable;
   final bool renderScreenTitle;
   final bool expandNativeContent;
@@ -140,7 +142,9 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
 
   Widget _field(LayoutBlock block) {
     final name = block.props['name'];
-    if (name is! String || name.isEmpty) return const SizedBox.shrink();
+    if (name is! String || name.isEmpty || widget.hiddenFields.contains(name)) {
+      return const SizedBox.shrink();
+    }
     final initialValue =
         _values[name] ??
         (block.props['defaultValue'] is String ? block.props['defaultValue'] as String : '');
@@ -177,7 +181,9 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
 
   Widget _select(LayoutBlock block) {
     final name = block.props['name'];
-    if (name is! String) return const SizedBox.shrink();
+    if (name is! String || widget.hiddenFields.contains(name)) {
+      return const SizedBox.shrink();
+    }
     final options = RideOption.listFrom(block.props, 'options');
     if (options.isEmpty) return const SizedBox.shrink();
     final enabledOptions = options;

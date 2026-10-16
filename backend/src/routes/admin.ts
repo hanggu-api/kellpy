@@ -9,6 +9,7 @@ import { Prisma, Role, VerificationStatus, ServiceStatus, PaymentStatus } from '
 import { VerificationAssetType } from '@prisma/client';
 import { decodePolylineCoordinates, distanceBetweenCoordinatesMeters, secondsBetween } from '../lib/rideTelemetry';
 import { z } from 'zod';
+import { getStripeConnectAccountStatus } from '../lib/stripeConnectAccount';
 
 const router = Router();
 router.use(requireAuth, requireRole('ADMIN'), userRateLimit);
@@ -525,8 +526,70 @@ router.get('/providers', asyncHandler(async (req, res) => {
     prisma.provider.count({ where }),
   ]);
   res.json({
-    data: providers.map(({ stripeConnectProfileEncrypted: _encryptedProfile, stripeConnectTermsAcceptedAt: _termsAcceptedAt, ...provider }) => provider),
+    data: providers.map(({
+      stripeConnectProfileEncrypted: _encryptedProfile,
+      stripeConnectTermsAcceptedAt: _termsAcceptedAt,
+      stripeConnectLastErrorCode: _errorCode,
+      stripeConnectLastErrorType: _errorType,
+      stripeConnectLastErrorParam: _errorParam,
+      stripeConnectLastErrorStatus: _errorStatus,
+      stripeConnectLastErrorRequestId: _errorRequestId,
+      stripeConnectLastErrorMessage: _errorMessage,
+      stripeConnectLastErrorAt: _errorAt,
+      ...provider
+    }) => provider),
     pagination: { page, take, total, hasMore: skip + take < total },
+  });
+}));
+
+router.get('/providers/:id/connect-status', asyncHandler(async (req, res) => {
+  const provider = await prisma.provider.findUnique({
+    where: { id: req.params.id },
+    select: {
+      id: true,
+      stripeAccountId: true,
+      stripeConnectLastErrorCode: true,
+      stripeConnectLastErrorType: true,
+      stripeConnectLastErrorParam: true,
+      stripeConnectLastErrorStatus: true,
+      stripeConnectLastErrorRequestId: true,
+      stripeConnectLastErrorMessage: true,
+      stripeConnectLastErrorAt: true,
+    },
+  });
+  if (!provider) {
+    res.status(404).json({ error: 'Prestador não encontrado' });
+    return;
+  }
+
+  const stripeStatus = provider.stripeAccountId
+    ? await getStripeConnectAccountStatus(provider.stripeAccountId)
+    : null;
+  res.json({
+    stripeStatus: stripeStatus ?? {
+      connected: false,
+      detailsSubmitted: false,
+      transfersEnabled: false,
+      payoutsEnabled: false,
+      requirementsDue: [],
+      requirementsPastDue: [],
+      requirementsPendingVerification: [],
+      requirementsEventuallyDue: [],
+      requirementErrors: [],
+      disabledReason: null,
+    },
+    stripeAccountId: provider.stripeAccountId,
+    lastError: provider.stripeConnectLastErrorCode
+      ? {
+          code: provider.stripeConnectLastErrorCode,
+          type: provider.stripeConnectLastErrorType,
+          param: provider.stripeConnectLastErrorParam,
+          status: provider.stripeConnectLastErrorStatus,
+          requestId: provider.stripeConnectLastErrorRequestId,
+          message: provider.stripeConnectLastErrorMessage,
+          occurredAt: provider.stripeConnectLastErrorAt,
+        }
+      : null,
   });
 }));
 

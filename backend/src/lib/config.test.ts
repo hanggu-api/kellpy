@@ -5,6 +5,25 @@ async function loadConfig() {
   return import("./config");
 }
 
+function stubLiveProductionEnvironment() {
+  vi.stubEnv("NODE_ENV", "production");
+  vi.stubEnv("DATABASE_URL", "postgresql://localhost:5432/test");
+  vi.stubEnv("JWT_SECRET", "a".repeat(40));
+  vi.stubEnv("CORS_ORIGIN", "https://example.test");
+  vi.stubEnv("STRIPE_SECRET_KEY", "sk_live_production");
+  vi.stubEnv("STRIPE_PUBLISHABLE_KEY", "pk_live_production");
+  vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_live_webhook");
+  vi.stubEnv("STRIPE_CONNECT_WEBHOOK_SECRET", "whsec_live_connect_webhook");
+  vi.stubEnv("STRIPE_TRANSFERS_ENABLED", "true");
+  vi.stubEnv("STRIPE_LIVE_TRANSFERS_ENABLED", "true");
+  vi.stubEnv("STRIPE_PIX_ENABLED", "true");
+  vi.stubEnv("STRIPE_CONNECT_DATA_ENCRYPTION_KEY", "a".repeat(64));
+  vi.stubEnv("STRIPE_CONNECT_RETURN_URL", "https://example.test/connect/return");
+  vi.stubEnv("STRIPE_CONNECT_REFRESH_URL", "https://example.test/connect/refresh");
+  vi.stubEnv("STRIPE_CONNECT_DEMO_MODE", "false");
+  vi.stubEnv("RIDE_FARE_POC_CENTS", "");
+}
+
 afterEach(() => {
   vi.unstubAllEnvs();
 });
@@ -141,19 +160,19 @@ describe("Stripe payout configuration", () => {
 });
 
 describe("ride fare test configuration", () => {
-  it("enables the 50-cent ride POC by default only in production", async () => {
+  it("uses real calculated fares by default in production", async () => {
+    stubLiveProductionEnvironment();
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("DATABASE_URL", "postgresql://test:test@localhost:5432/test");
     vi.stubEnv("JWT_SECRET", "a".repeat(40));
     vi.stubEnv("CORS_ORIGIN", "https://example.test");
-    vi.stubEnv("RIDE_FARE_POC_CENTS", "");
-
     const { config } = await loadConfig();
 
-    expect(config.rideFarePocCents).toBe(50);
+    expect(config.rideFarePocCents).toBe(0);
   });
 
   it("allows the production fare POC to be switched off", async () => {
+    stubLiveProductionEnvironment();
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("DATABASE_URL", "postgresql://test:test@localhost:5432/test");
     vi.stubEnv("JWT_SECRET", "a".repeat(40));
@@ -174,4 +193,54 @@ describe("ride fare test configuration", () => {
     );
   });
 
+});
+
+describe("production Stripe configuration", () => {
+  it("accepts complete live credentials and enables Pix and Connect transfers", async () => {
+    stubLiveProductionEnvironment();
+
+    const { config } = await loadConfig();
+
+    expect(config.stripeSecretKey).toBe("sk_live_production");
+    expect(config.stripeTransfersEnabled).toBe(true);
+    expect(config.stripePixEnabled).toBe(true);
+    expect(config.stripePayoutsEnabled).toBe(false);
+    expect(config.stripeApplicationFeeCents).toBe(50);
+  });
+
+  it("rejects test credentials in production", async () => {
+    stubLiveProductionEnvironment();
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_sandbox");
+
+    await expect(loadConfig()).rejects.toThrow(
+      "Produção exige STRIPE_SECRET_KEY live (sk_live_)",
+    );
+  });
+
+  it("requires a webhook secret before production can start", async () => {
+    stubLiveProductionEnvironment();
+    vi.stubEnv("STRIPE_WEBHOOK_SECRET", "");
+
+    await expect(loadConfig()).rejects.toThrow(
+      "Produção exige STRIPE_WEBHOOK_SECRET live",
+    );
+  });
+
+  it("requires a separate Connect webhook secret in production", async () => {
+    stubLiveProductionEnvironment();
+    vi.stubEnv("STRIPE_CONNECT_WEBHOOK_SECRET", "");
+
+    await expect(loadConfig()).rejects.toThrow(
+      "Produção exige STRIPE_CONNECT_WEBHOOK_SECRET live",
+    );
+  });
+
+  it("rejects Connect demo mode in production", async () => {
+    stubLiveProductionEnvironment();
+    vi.stubEnv("STRIPE_CONNECT_DEMO_MODE", "true");
+
+    await expect(loadConfig()).rejects.toThrow(
+      "STRIPE_CONNECT_DEMO_MODE não pode ser ativado em produção",
+    );
+  });
 });

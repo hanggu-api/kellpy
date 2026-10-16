@@ -21,9 +21,12 @@ class FoodPlace {
   final Map<String, dynamic> data;
   FoodPlace.fromJson(this.data);
   String get name => data['name'] as String;
+  String get id => data['id'] as String? ?? '';
   String get categoryKey => data['category'] as String? ?? '';
   String get category => foodCategories[categoryKey] ?? 'Alimentação';
   String? text(String key) => data[key] as String?;
+  double? get lat => (data['lat'] as num?)?.toDouble();
+  double? get lng => (data['lng'] as num?)?.toDouble();
   double get distanceKm => (data['distanceKm'] as num).toDouble();
   String get distanceLabel => distanceKm < 1
       ? '${(distanceKm * 1000).round()} m'
@@ -46,7 +49,7 @@ class FoodService {
     if (token == null || token.isEmpty) {
       throw Exception('Entre novamente para consultar.');
     }
-    final uri = Uri.parse('${ApiConfig.baseUrl}/food/nearby').replace(
+    final uri = Uri.parse('${ApiConfig.edgeApiBaseUrl}/food/nearby').replace(
       queryParameters: {
         'lat': '$lat',
         'lng': '$lng',

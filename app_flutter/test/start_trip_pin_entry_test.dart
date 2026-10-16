@@ -57,68 +57,89 @@ void main() {
     expect(submittedPin, isNull);
   });
 
-  testWidgets('lays out in the driver map card with the keyboard open', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(432, 960);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets(
+    'keeps the PIN field above the keyboard in the driver map panel',
+    (tester) async {
+      tester.view.physicalSize = const Size(432, 960);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Stack(
-            children: [
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: SafeArea(
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Text('Status da corrida'),
-                          const Text('Aguardando embarque'),
-                          const SizedBox(height: 6),
-                          StartTripPinEntry(enabled: true, onSubmit: (_) {}),
-                        ],
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            resizeToAvoidBottomInset: false,
+            body: Stack(
+              children: [
+                Positioned.fill(child: ColoredBox(color: Colors.blueGrey)),
+                Builder(
+                  builder: (context) {
+                    final keyboardInset = MediaQuery.viewInsetsOf(
+                      context,
+                    ).bottom;
+                    final availablePanelHeight =
+                        (MediaQuery.sizeOf(context).height - keyboardInset - 32)
+                            .clamp(0.0, double.infinity)
+                            .toDouble();
+                    return Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: keyboardInset + 16,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: availablePanelHeight * .62,
+                        ),
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          child: Card(
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text('Status da corrida'),
+                                  const Text('Aguardando embarque'),
+                                  const SizedBox(height: 6),
+                                  StartTripPinEntry(
+                                    enabled: true,
+                                    onSubmit: (_) {},
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
-              ),
-              Positioned(
-                left: 16,
-                right: 16,
-                bottom: 16,
-                child: SingleChildScrollView(
-                  reverse: true,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: const [Text('Cancelar corrida')],
-                  ),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
-      ),
-    );
+      );
 
-    await tester.tap(find.byKey(const Key('start-trip-pin-field')));
-    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
-    await tester.pump();
-    await tester.enterText(
-      find.byKey(const Key('start-trip-pin-field')),
-      '1234',
-    );
-    await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('start-trip-pin-field')));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const Key('start-trip-pin-field')),
+        '1234',
+      );
+      await tester.pumpAndSettle();
 
-    expect(tester.takeException(), isNull);
-    expect(find.text('Aguardando embarque'), findsOneWidget);
-  });
+      expect(tester.takeException(), isNull);
+      final keyboardTop =
+          tester.view.physicalSize.height -
+          tester.view.viewInsets.bottom / tester.view.devicePixelRatio;
+      expect(
+        tester.getRect(find.byKey(const Key('start-trip-pin-field'))).bottom,
+        lessThanOrEqualTo(keyboardTop),
+      );
+      expect(
+        tester.getRect(find.byKey(const Key('start-trip-pin-submit'))).bottom,
+        lessThanOrEqualTo(keyboardTop),
+      );
+    },
+  );
 }
