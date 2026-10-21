@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 
@@ -22,8 +22,26 @@ const prismaMock = vi.hoisted(() => ({
     user: { findUnique: vi.fn() },
   },
 }));
+const pointReadinessMock = vi.hoisted(() => ({
+  pointProviderDeviceMode: vi.fn(async () => ({
+    found: true,
+    operatingMode: 'PDV',
+  })),
+}));
 
 vi.mock('../lib/prisma', () => ({ prisma: prismaMock.prisma }));
+vi.mock('../lib/config', () => ({
+  config: {
+    ridePointOnly: true,
+    mercadoPagoPointClientId: 'point-client',
+    mercadoPagoPointClientSecret: 'point-secret',
+    mercadoPagoPointRedirectUri: 'https://example.com/callback',
+    mercadoPagoPointWebhookUrl: 'https://example.com/webhook',
+    mercadoPagoPointWebhookSecret: 'point-webhook-secret',
+    mercadoPagoEncryptionKey: 'a'.repeat(64),
+  },
+}));
+vi.mock('./pointPayments', () => pointReadinessMock);
 vi.mock('../lib/stripeConnectAccount', () => ({
   stripeAccountTransfersEnabled: vi.fn(async () => true),
 }));
@@ -61,7 +79,13 @@ async function withApi(run: (url: string) => Promise<void>) {
   }
 }
 
-afterEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  pointReadinessMock.pointProviderDeviceMode.mockResolvedValue({
+    found: true,
+    operatingMode: 'PDV',
+  });
+});
 
 describe('driver location updates', () => {
   it('keeps an unverified provider unavailable', async () => {
@@ -154,10 +178,17 @@ describe('driver location updates', () => {
       userId: 'provider-user-1',
       active: true,
       available: false,
-      stripeAccountId: 'acct_provider',
+      vehicleType: 'carro',
+      stripeAccountId: null,
+      mercadoPagoPointAccountId: 'seller-1',
+      mercadoPagoPointCredentialsEncrypted: 'encrypted',
+      mercadoPagoPointDeviceId: 'point-1',
     } as never);
     prismaMock.prisma.verificationCase.findUnique.mockResolvedValue({
       status: 'APPROVED',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValue({
+      updatedAt: new Date(),
     } as never);
     prismaMock.prisma.serviceRequest.findFirst.mockResolvedValue(null as never);
     prismaMock.prisma.provider.updateMany.mockResolvedValue({ count: 1 } as never);
@@ -172,6 +203,144 @@ describe('driver location updates', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ available: true });
     });
+    expect(pointReadinessMock.pointProviderDeviceMode).toHaveBeenCalledWith(
+      'provider-1',
+      'point-1',
+    );
+  });
+
+  it('returns the complete driver readiness checklist', async () => {
+    prismaMock.prisma.provider.findUnique.mockResolvedValue({
+      id: 'provider-1',
+      userId: 'provider-user-1',
+      active: true,
+      vehicleType: 'carro',
+      mercadoPagoPointAccountId: 'seller-1',
+      mercadoPagoPointCredentialsEncrypted: 'encrypted',
+      mercadoPagoPointDeviceId: 'point-1',
+    } as never);
+    prismaMock.prisma.verificationCase.findUnique.mockResolvedValue({
+      status: 'APPROVED',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValue({
+      updatedAt: new Date(),
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/readiness`);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        ready: true,
+        checks: expect.arrayContaining([
+          expect.objectContaining({ key: 'profile', ready: true, required: true }),
+          expect.objectContaining({ key: 'identity', ready: true, required: true }),
+          expect.objectContaining({ key: 'vehicle', ready: true, required: true }),
+          expect.objectContaining({ key: 'location', ready: true, required: true }),
+          expect.objectContaining({ key: 'point_account', ready: true, required: true }),
+          expect.objectContaining({ key: 'point_terminal', ready: true, required: true }),
+          expect.objectContaining({ key: 'point_pdv', ready: true, required: true }),
+        ]),
+      });
+    });
+  });
+
+  it('blocks availability until the selected Point terminal is in PDV mode', async () => {
+    prismaMock.prisma.provider.findUnique.mockResolvedValue({
+      id: 'provider-1',
+      userId: 'provider-user-1',
+      active: true,
+      available: false,
+      vehicleType: 'carro',
+      mercadoPagoPointAccountId: 'seller-1',
+      mercadoPagoPointCredentialsEncrypted: 'encrypted',
+      mercadoPagoPointDeviceId: 'point-1',
+    } as never);
+    prismaMock.prisma.verificationCase.findUnique.mockResolvedValue({
+      status: 'APPROVED',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValue({
+      updatedAt: new Date(),
+    } as never);
+    prismaMock.prisma.serviceRequest.findFirst.mockResolvedValue(null as never);
+    prismaMock.prisma.provider.updateMany.mockResolvedValue({ count: 1 } as never);
+    pointReadinessMock.pointProviderDeviceMode.mockResolvedValue({
+      found: true,
+      operatingMode: 'NORMAL',
+    });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/availability`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ available: true }),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: 'PROVIDER_NOT_READY',
+        error: 'Ative o terminal em modo PDV no perfil.',
+        readiness: {
+          ready: false,
+          checks: expect.arrayContaining([
+            expect.objectContaining({
+              key: 'point_pdv',
+              ready: false,
+              required: true,
+            }),
+          ]),
+        },
+      });
+    });
+  });
+
+  it('blocks availability when the provider has no fresh GPS location', async () => {
+    prismaMock.prisma.provider.findUnique.mockResolvedValue({
+      id: 'provider-1',
+      userId: 'provider-user-1',
+      active: true,
+      available: false,
+      vehicleType: 'carro',
+      mercadoPagoPointAccountId: 'seller-1',
+      mercadoPagoPointCredentialsEncrypted: 'encrypted',
+      mercadoPagoPointDeviceId: 'point-1',
+    } as never);
+    prismaMock.prisma.verificationCase.findUnique.mockResolvedValue({
+      status: 'APPROVED',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValue({
+      updatedAt: new Date(Date.now() - 3 * 60 * 1000),
+    } as never);
+    prismaMock.prisma.serviceRequest.findFirst.mockResolvedValue(null as never);
+    prismaMock.prisma.provider.updateMany.mockResolvedValue({ count: 1 } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/availability`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ available: true }),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: 'PROVIDER_NOT_READY',
+        error: 'Ative o GPS e atualize sua localização.',
+        readiness: {
+          ready: false,
+          checks: expect.arrayContaining([
+            expect.objectContaining({
+              key: 'location',
+              ready: false,
+              required: true,
+            }),
+          ]),
+        },
+      });
+    });
+    expect(pointReadinessMock.pointProviderDeviceMode).toHaveBeenCalledWith(
+      'provider-1',
+      'point-1',
+    );
   });
 
   it('does not promote the ride to ARRIVED just because the driver is near the pickup', async () => {

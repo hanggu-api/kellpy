@@ -107,6 +107,12 @@ describe('request validation', () => {
     expect(
       parseBody(serviceRequestSchema, { ...base, paymentMethod: 'PIX' }).data,
     ).toBeUndefined();
+    expect(
+      parseBody(serviceRequestSchema, {
+        ...base,
+        paymentMethod: 'MERCADOPAGO_POINT',
+      }).data,
+    ).toMatchObject({ paymentMethod: 'MERCADOPAGO_POINT' });
   });
 
   it('rejects legacy direct payments for new rides', () => {

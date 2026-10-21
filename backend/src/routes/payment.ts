@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Router } from "express";
 import { Prisma } from "@prisma/client";
 import Stripe from "stripe";
@@ -42,6 +42,28 @@ import logger from "../lib/logger";
 const router = Router();
 const stripeOffSessionConsentVersion = "ride-auto-charge-v1";
 const connectAppDeepLink = "flowai:///provider/connect-onboarding";
+
+router.use((req, res, next) => {
+  const isPointRoute =
+    req.path === "/mercadopago-point" ||
+    req.path.startsWith("/mercadopago-point/");
+  const isLegacyWebhook = req.path.startsWith("/webhooks/stripe");
+  const isConnectReturn =
+    req.path === "/connect/return" || req.path === "/connect/refresh";
+  if (
+    !config.ridePointOnly ||
+    isPointRoute ||
+    isLegacyWebhook ||
+    isConnectReturn
+  ) {
+    next();
+    return;
+  }
+  res.status(410).json({
+    code: "STRIPE_FLOW_RETIRED",
+    error: "Os fluxos Stripe foram desativados. Use pagamento presencial pela Point.",
+  });
+});
 
 function sendConnectReturnPage(
   res: import("express").Response,
@@ -264,6 +286,16 @@ function driverBankAccount(
     routing_number: `${profile.bank.bankCode}-${profile.bank.branchNumber}`,
     account_number: `${profile.bank.accountNumber}${profile.bank.accountDigit}`,
   };
+}
+
+function stripeAccountIdempotencyKey(
+  providerId: string,
+  params: object,
+): string {
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify(params))
+    .digest("hex");
+  return `provider:${providerId}:stripe-connect-account:${fingerprint}`;
 }
 
 function dueRequirements(account: Stripe.V2.Core.Account): string[] {
@@ -489,7 +521,7 @@ router.post(
           : randomUUID(),
       stripeDocumentConsentVersion: STRIPE_CONNECT_DOCUMENT_CONSENT_VERSION,
     };
-    const acceptedAt = new Date();
+    const acceptedAt = provider.stripeConnectTermsAcceptedAt ?? new Date();
     const phone = normalizeBrazilianPhone(provider.user.phone ?? '');
     await prisma.provider.update({
       where: { id: provider.id },
@@ -605,7 +637,10 @@ router.post(
             )
           : await stripe.v2.core.accounts.create(accountParams, {
               ...stripeV2ApiOptions,
-              idempotencyKey: `provider:${provider.id}:stripe-connect-account`,
+              idempotencyKey: stripeAccountIdempotencyKey(
+                provider.id,
+                accountParams,
+              ),
             });
         accountId = account.id;
       } else {
@@ -639,7 +674,11 @@ router.post(
             requirement_collection: "application",
             stripe_dashboard: { type: "none" },
           },
-          capabilities: { transfers: { requested: true } },
+          business_profile: { url: config.stripeConnectBusinessUrl },
+          capabilities: {
+            card_payments: { requested: true },
+            transfers: { requested: true },
+          },
           tos_acceptance: {
             date: Math.floor(acceptedAt.getTime() / 1000),
             ip: requesterIp,
@@ -652,13 +691,17 @@ router.post(
         const accountUpdateParams: Stripe.AccountUpdateParams = {
           business_type: accountParams.business_type,
           individual: accountParams.individual,
+          business_profile: accountParams.business_profile,
           capabilities: accountParams.capabilities,
           tos_acceptance: accountParams.tos_acceptance,
         };
         const account = accountId
           ? await stripe.accounts.update(accountId, accountUpdateParams)
           : await stripe.accounts.create(accountParams, {
-              idempotencyKey: `provider:${provider.id}:stripe-connect-account`,
+              idempotencyKey: stripeAccountIdempotencyKey(
+                provider.id,
+                accountParams,
+              ),
             });
         accountId = account.id;
       }

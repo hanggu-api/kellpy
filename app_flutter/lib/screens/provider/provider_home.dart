@@ -24,7 +24,9 @@ import '../../widgets/osm_map.dart';
 import '../../widgets/swipe_to_confirm_button.dart';
 import '../../widgets/start_trip_pin_entry.dart';
 import '../../widgets/payment_method_info.dart';
+import '../../widgets/account_deletion_button.dart';
 import '../../theme/brand_theme.dart';
+import 'provider_home_bottom_nav.dart';
 import '../client/ride_rating.dart';
 import '../../utils/address_format.dart';
 import '../../utils/avatar_image.dart';
@@ -68,8 +70,22 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   String? _error, _locationError;
   String? _screenTitle;
   Map<String, dynamic>? _profile;
+  bool _pointMenuLoading = true;
+  bool _pointMenuRequestInFlight = false;
+  bool _pointMenuConnected = false;
+  bool _pointMenuReady = false;
+  String _pointMenuMessage = 'Verificando maquininha...';
+  String? _pointMenuError;
+  bool _settingsReadinessLoading = true;
+  bool _settingsReadinessRequestInFlight = false;
+  String? _settingsReadinessError;
+  Map<String, bool> _settingsReadinessChecks = const {};
   Map<String, dynamic> _earnings = {};
   List<Map<String, dynamic>> _offers = [], _history = [];
+  List<Map<String, dynamic>> _pointCharges = [];
+  bool _pointChargesLoading = true;
+  bool _pointChargesStatusSyncError = false;
+  String? _pointChargesError;
   LatLng? _position;
   DateTime? _providerLastFixAt;
   LatLng? _passengerPosition;
@@ -435,6 +451,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _refresh();
+      unawaited(_loadPointMenuStatus());
+      if (widget.tab == 2) unawaited(_loadPointCharges());
+      if (widget.tab == 3) {
+        unawaited(_loadSettingsReadiness());
+      }
       _loadLayout();
       if (widget.api == null) {
         _ws = WsService(tokenProvider: () => auth.token, dispatchChannel: true)
@@ -488,6 +509,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       return;
     }
     unawaited(_interactionGuard.start());
+    unawaited(_loadPointMenuStatus());
     if (!_externalNavigationPending) return;
     _externalNavigationPending = false;
     unawaited(_resumeAfterExternalNavigation());
@@ -534,6 +556,217 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           available.toLowerCase() == 'true' || available == '1';
     }
     return profile;
+  }
+
+  Future<void> _loadPointMenuStatus() async {
+    if (_pointMenuRequestInFlight) return;
+    _pointMenuRequestInFlight = true;
+    if (mounted) {
+      setState(() {
+        _pointMenuLoading = true;
+        _pointMenuError = null;
+        _pointMenuMessage = 'Verificando maquininha...';
+      });
+    }
+    try {
+      final status =
+          await _api.request(
+                'GET',
+                '/payments/mercadopago-point/provider/status',
+              )
+              as Map;
+      final configured = status['configured'] == true;
+      final connected = status['connected'] == true;
+      if (!configured) {
+        if (mounted) {
+          setState(() {
+            _pointMenuConnected = connected;
+            _pointMenuReady = false;
+            _pointMenuMessage = 'Integração Point indisponível';
+          });
+        }
+        return;
+      }
+      if (!connected) {
+        if (mounted) {
+          setState(() {
+            _pointMenuConnected = false;
+            _pointMenuReady = false;
+            _pointMenuMessage = 'Conecte sua conta Mercado Pago';
+          });
+        }
+        return;
+      }
+
+      final response =
+          await _api.request(
+                'GET',
+                '/payments/mercadopago-point/provider/devices',
+              )
+              as Map;
+      final rawDevices = response['devices'];
+      if (rawDevices is! List) {
+        throw StateError('Resposta inválida ao verificar a maquininha.');
+      }
+      final devices = rawDevices
+          .whereType<Map>()
+          .map((device) => Map<String, dynamic>.from(device))
+          .toList();
+      final selectedDeviceId =
+          response['selectedDeviceId'] ?? status['pointDeviceId'];
+      if (selectedDeviceId is! String || selectedDeviceId.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _pointMenuConnected = true;
+            _pointMenuReady = false;
+            _pointMenuMessage = 'Selecione uma maquininha Point';
+          });
+        }
+        return;
+      }
+      final selectedDevice = devices
+          .where((device) => device['id'] == selectedDeviceId)
+          .firstOrNull;
+      if (selectedDevice == null) {
+        if (mounted) {
+          setState(() {
+            _pointMenuConnected = true;
+            _pointMenuReady = false;
+            _pointMenuMessage = 'Atualize a lista da maquininha';
+          });
+        }
+        return;
+      }
+      final ready =
+          status['pointReady'] == true &&
+          selectedDevice['operatingMode'] == 'PDV';
+      if (mounted) {
+        setState(() {
+          _pointMenuConnected = true;
+          _pointMenuReady = ready;
+          _pointMenuMessage = ready
+              ? 'Pronta para receber pagamentos'
+              : 'Ative o PDV e reinicie a maquininha';
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _pointMenuConnected = false;
+          _pointMenuReady = false;
+          _pointMenuError = _message(error);
+          _pointMenuMessage = 'Não foi possível verificar a maquininha';
+        });
+      }
+    } finally {
+      _pointMenuRequestInFlight = false;
+      if (mounted) setState(() => _pointMenuLoading = false);
+    }
+  }
+
+  Future<void> _openPointSetup() async {
+    await context.push('/provider/point');
+    await _refresh();
+    await _loadPointMenuStatus();
+    await _loadSettingsReadiness();
+  }
+
+  Future<void> _openPointCharge() async {
+    await context.push('/provider/point-charge');
+    await _loadPointMenuStatus();
+    if (widget.tab == 2) await _loadPointCharges();
+  }
+
+  Future<void> _openProviderProfile() async {
+    await context.push('/provider/profile');
+    await _refresh();
+    await _loadSettingsReadiness();
+  }
+
+  Future<void> _openProviderVerification() async {
+    await context.push('/provider/verification');
+    await _loadSettingsReadiness();
+  }
+
+  Future<void> _loadSettingsReadiness() async {
+    if (_settingsReadinessRequestInFlight) return;
+    _settingsReadinessRequestInFlight = true;
+    if (mounted) {
+      setState(() {
+        _settingsReadinessLoading = true;
+        _settingsReadinessError = null;
+      });
+    }
+    try {
+      final response = await _api.request('GET', '/providers/readiness');
+      if (response is! Map || response['checks'] is! List) {
+        throw StateError('Resposta inválida ao verificar o perfil.');
+      }
+      final checks = <String, bool>{};
+      for (final rawCheck in response['checks'] as List) {
+        if (rawCheck is! Map ||
+            rawCheck['key'] is! String ||
+            rawCheck['ready'] is! bool) {
+          throw StateError('Resposta inválida ao verificar o perfil.');
+        }
+        checks[rawCheck['key'] as String] = rawCheck['ready'] as bool;
+      }
+      if (mounted) {
+        setState(() {
+          _settingsReadinessChecks = checks;
+          _settingsReadinessError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _settingsReadinessChecks = const {};
+          _settingsReadinessError = _message(error);
+        });
+      }
+    } finally {
+      _settingsReadinessRequestInFlight = false;
+      if (mounted) setState(() => _settingsReadinessLoading = false);
+    }
+  }
+
+  Widget _settingsCheck(String key, String label) {
+    final bool? ready = _settingsReadinessChecks[key];
+    final IconData icon;
+    final Color color;
+    final String semanticsLabel;
+    if (_settingsReadinessLoading) {
+      return const SizedBox(
+        width: 20,
+        height: 20,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      );
+    }
+    if (_settingsReadinessError != null || ready == null) {
+      icon = Icons.error;
+      color = BrandColors.error;
+      semanticsLabel = 'Não foi possível verificar $label';
+    } else if (ready) {
+      icon = Icons.check_circle;
+      color = BrandColors.positive;
+      semanticsLabel = '$label concluído';
+    } else {
+      icon = Icons.warning_rounded;
+      color = BrandColors.warning;
+      semanticsLabel = 'Pendência em $label';
+    }
+    return Semantics(
+      label: semanticsLabel,
+      child: Icon(icon, color: color),
+    );
+  }
+
+  Future<void> _refreshSettings() async {
+    await Future.wait([
+      _refresh(),
+      _loadPointMenuStatus(),
+      _loadSettingsReadiness(),
+    ]);
   }
 
   Future<void> _refresh() async {
@@ -852,6 +1085,40 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         payload['pin'] = pin;
       }
       await _api.request('POST', '/services/${trip['id']}/status', payload);
+      if (nextStatus == 'IN_PROGRESS' &&
+          trip['paymentMethod'] == 'MERCADOPAGO_POINT') {
+        await _startPointOrder(trip);
+      }
+    });
+  }
+
+  Future<void> _startPointOrder(Map<String, dynamic> trip) async {
+    final result = await _api.request(
+      'POST',
+      '/payments/mercadopago-point/rides/${trip['id']}/point-order',
+    );
+    final paymentStatus = result is Map
+        ? result['paymentStatus'] as String?
+        : null;
+    if (mounted) {
+      final message = paymentStatus == 'PAID'
+          ? 'Pagamento Point confirmado.'
+          : 'Cobrança enviada para a maquininha.';
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Future<void> _fallbackPointToCash(Map<String, dynamic> trip) async {
+    final cashTendered = await _requestCashTendered(trip);
+    if (cashTendered == null || !mounted) return;
+    await _action(() async {
+      await _api.request(
+        'POST',
+        '/payments/mercadopago-point/rides/${trip['id']}/cash-fallback',
+        {'cashTendered': cashTendered},
+      );
     });
   }
 
@@ -1899,7 +2166,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               : (widget.tab == 0
                     ? _buildRadarMapView()
                     : RefreshIndicator(
-                        onRefresh: _refresh,
+                        onRefresh: widget.tab == 3
+                            ? _refreshSettings
+                            : widget.tab == 2
+                            ? _refreshActivity
+                            : _refresh,
                         child: ScreenLayoutBody(
                           screenKey: switch (widget.tab) {
                             1 => 'provider_wallet',
@@ -1922,8 +2193,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                             'navigation.provider.home': (_) async =>
                                 context.go('/provider/home'),
                             'provider.settings.open_profile': (_) async {
-                              await context.push('/provider/profile');
-                              await _refresh();
+                              await _openPointSetup();
                             },
                             'provider.settings.toggle_availability': (_) =>
                                 _setAvailable(!_available),
@@ -1976,88 +2246,23 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     );
   }
 
-  /// Navegação inferior flutuante em cápsula com destaque preto para a aba ativa.
   Widget _floatingNavBar() {
-    const icons = [
-      Icons.radar,
-      Icons.account_balance_wallet_outlined,
-      Icons.history,
-      Icons.tune,
-    ];
-    const labels = ['Radar', 'Carteira', 'Atividade', 'Ajustes'];
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(999),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x1F000000),
-            blurRadius: 24,
-            offset: Offset(0, 10),
-          ),
-        ],
-      ),
-      child: Row(
-        children: List.generate(labels.length, (index) {
-          final selected = index == widget.tab;
-          return Expanded(
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () {
-                  if (index != widget.tab) context.go(_paths[index]);
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Semantics(
-                    button: true,
-                    selected: selected,
-                    label: labels[index],
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 220),
-                          curve: Curves.easeOut,
-                          width: 48,
-                          height: 48,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: selected ? Colors.black : Colors.transparent,
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            icons[index],
-                            size: 22,
-                            color: selected ? Colors.white : BrandColors.muted,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          labels[index],
-                          maxLines: 1,
-                          overflow: TextOverflow.clip,
-                          softWrap: false,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w600,
-                            color: selected ? Colors.black : BrandColors.muted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-        }),
-      ),
+    return ProviderHomeBottomNav(
+      selectedTab: widget.tab,
+      pointSelected:
+          GoRouterState.of(context).uri.path == '/provider/point-charge',
+      pointLoading: _pointMenuLoading,
+      pointReady: _pointMenuReady,
+      pointConnected: _pointMenuConnected,
+      pointError: _pointMenuError,
+      pointMessage: _pointMenuMessage,
+      onRadarTap: () {
+        if (widget.tab != 0) context.go(_paths[0]);
+      },
+      onPointChargeTap: _openPointCharge,
+      onSettingsTap: () {
+        if (widget.tab != 3) context.go(_paths[3]);
+      },
     );
   }
 
@@ -3136,6 +3341,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       'CASH',
       'DIRECT',
     }.contains(paymentMethod);
+    final pointCollectsPayment = paymentMethod == 'MERCADOPAGO_POINT';
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: SoftCard(
@@ -3285,7 +3491,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
             if (status == 'COMPLETED' &&
                 paymentPending &&
-                !driverCollectsPayment)
+                !driverCollectsPayment &&
+                !pointCollectsPayment)
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
@@ -3307,8 +3514,40 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               ),
             if (status == 'COMPLETED' &&
                 paymentPending &&
-                !driverCollectsPayment)
+                !driverCollectsPayment &&
+                !pointCollectsPayment)
               const SizedBox(height: 14),
+            if (['IN_PROGRESS', 'COMPLETED'].contains(status) &&
+                paymentPending &&
+                pointCollectsPayment) ...[
+              const Text(
+                'A cobrança é enviada à Point quando o PIN de embarque é validado. O passageiro pode pagar durante a viagem.',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _action(() => _startPointOrder(trip)),
+                icon: PaymentMachineIcon(
+                  color: Theme.of(context).colorScheme.onPrimary,
+                ),
+                label: const Text('Atualizar cobrança na Point'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : () => _fallbackPointToCash(trip),
+                icon: const Icon(Icons.payments_outlined),
+                label: const Text('Registrar pagamento em dinheiro'),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                  'O app só confirma dinheiro depois de verificar que a ordem Point não foi aprovada e foi cancelada.',
+                  style: TextStyle(fontSize: 11, color: Colors.black54),
+                ),
+              ),
+            ],
 
             if (pending)
               _criticalSwipe(
@@ -3703,12 +3942,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       ),
     ),
     const SizedBox(height: 16),
-    OutlinedButton.icon(
-      onPressed: () => context.push('/provider/connect-onboarding'),
-      icon: const Icon(Icons.account_balance_wallet_outlined),
-      label: const Text('Configurar recebimentos Stripe'),
-    ),
-    const SizedBox(height: 8),
     OutlinedButton(
       onPressed: () => context.go('/provider/activity'),
       child: const Text('Ver viagens'),
@@ -3716,6 +3949,95 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   ];
 
   List<Widget> _activity() => [
+    SoftCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Receba na maquininha Point',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Informe o valor e envie a cobrança para o cliente pagar.',
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 56,
+            child: FilledButton.icon(
+              onPressed: _openPointCharge,
+              icon: PaymentMachineIcon(
+                color: Theme.of(context).colorScheme.onPrimary,
+              ),
+              label: const Text('Cobrar na maquininha'),
+            ),
+          ),
+        ],
+      ),
+    ),
+    const SizedBox(height: 20),
+    const Text(
+      'Cobranças avulsas',
+      style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+    ),
+    const SizedBox(height: 8),
+    if (_pointChargesStatusSyncError)
+      _errorCard(
+        'Não foi possível atualizar o status da cobrança pendente.',
+        _loadPointCharges,
+      ),
+    if (_pointChargesLoading)
+      const Center(child: CircularProgressIndicator())
+    else if (_pointChargesError != null)
+      _errorCard(_pointChargesError!, _loadPointCharges)
+    else if (_pointCharges.isEmpty)
+      const Text('Suas cobranças avulsas aparecerão aqui.')
+    else
+      ..._pointCharges.take(20).map((charge) {
+        final status = charge['status']?.toString() ?? 'PENDING';
+        final canceled = charge['canceledAt'] != null;
+        final paid = status == 'PAID';
+        final color = paid
+            ? const Color(0xFF168A4A)
+            : canceled || status == 'FAILED' || status == 'REFUNDED'
+            ? Colors.red.shade700
+            : Colors.amber.shade800;
+        final statusLabel = paid
+            ? 'Pago'
+            : canceled
+            ? 'Cancelada'
+            : status == 'REFUNDED'
+            ? 'Estornada'
+            : status == 'FAILED'
+            ? 'Não aprovada ou expirada'
+            : 'Aguardando pagamento';
+        return Card(
+          child: ListTile(
+            leading: paid
+                ? Icon(Icons.check_circle, color: color)
+                : PaymentMachineIcon(color: color),
+            title: Text(_money(charge['amount'])),
+            subtitle: Text(
+              [
+                if ((charge['description'] as String?)?.isNotEmpty == true)
+                  charge['description'] as String,
+                statusLabel,
+                _date(charge['createdAt']),
+              ].join(' • '),
+            ),
+            isThreeLine: (charge['description'] as String?)?.isNotEmpty == true,
+            onTap: status == 'PENDING'
+                ? () async {
+                    await context.push(
+                      '/provider/point-charge?chargeId=${Uri.encodeComponent(charge['id'] as String)}',
+                    );
+                    await _loadPointCharges();
+                  }
+                : null,
+          ),
+        );
+      }),
+    const SizedBox(height: 20),
     const Text(
       'Últimas 50 viagens',
       style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
@@ -3778,6 +4100,45 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     ),
   ];
 
+  Future<void> _loadPointCharges() async {
+    if (!mounted) return;
+    setState(() {
+      _pointChargesLoading = true;
+      _pointChargesError = null;
+    });
+    try {
+      final result = await _api.request(
+        'GET',
+        '/payments/mercadopago-point/provider/charges',
+      );
+      if (!mounted) return;
+      final charges = result is Map ? result['charges'] : null;
+      if (charges is! List) {
+        throw const FormatException('A lista de cobranças está inválida.');
+      }
+      setState(() {
+        _pointCharges = charges
+            .whereType<Map>()
+            .map((charge) => Map<String, dynamic>.from(charge))
+            .toList(growable: false);
+        _pointChargesStatusSyncError =
+            result is Map && result['statusSyncError'] == true;
+        _pointChargesLoading = false;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _pointChargesError = _message(error);
+          _pointChargesLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _refreshActivity() async {
+    await Future.wait([_refresh(), _loadPointCharges()]);
+  }
+
   String _date(dynamic raw) {
     final date = DateTime.tryParse('$raw')?.toLocal();
     return date == null
@@ -3800,15 +4161,62 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                   _profile?['vehiclePlate'],
                 ].whereType<String>().join(' • '),
               ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () =>
-                  context.push('/provider/profile').then((_) => _refresh()),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _settingsCheck('vehicle', 'perfil e veículo'),
+                  const Icon(Icons.chevron_right),
+                ],
+              ),
+              onTap: _openProviderProfile,
             ),
             ListTile(
               leading: const Icon(Icons.verified_user_outlined),
               title: const Text('Documentos e verificação'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => context.push('/provider/verification'),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _settingsCheck('identity', 'documentos e verificação'),
+                  const Icon(Icons.chevron_right),
+                ],
+              ),
+              onTap: _openProviderVerification,
+            ),
+            ListTile(
+              leading: const PaymentMachineIcon(color: BrandColors.primary),
+              title: const Text('Maquininha Point'),
+              subtitle: Text(_pointMenuMessage),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_pointMenuLoading)
+                    const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    Semantics(
+                      label: _pointMenuReady
+                          ? 'Maquininha pronta'
+                          : 'Pendência na maquininha',
+                      child: Icon(
+                        _pointMenuReady
+                            ? Icons.check_circle
+                            : _pointMenuError != null || !_pointMenuConnected
+                            ? Icons.error
+                            : Icons.warning_rounded,
+                        color: _pointMenuReady
+                            ? BrandColors.positive
+                            : _pointMenuError != null || !_pointMenuConnected
+                            ? BrandColors.error
+                            : BrandColors.warning,
+                      ),
+                    ),
+                  const Icon(Icons.chevron_right),
+                ],
+              ),
+              onTap: _openPointSetup,
             ),
             ListTile(
               leading: const Icon(Icons.logout),
@@ -3826,6 +4234,13 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
             ),
           ],
         ),
+      ),
+    ),
+    const SizedBox(height: 12),
+    SoftCard(
+      child: SizedBox(
+        width: double.infinity,
+        child: const AccountDeletionButton(),
       ),
     ),
   ];

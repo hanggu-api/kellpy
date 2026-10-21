@@ -1,5 +1,11 @@
 # Mercado Pago Marketplace — sandbox de corridas reais
 
+> **Obsoleto para novas corridas.** Este documento descreve o fluxo antigo de
+> cartão/Pix online por vendedor. O app agora usa somente pagamento presencial
+> na Point, com split solicitado na ordem. Consulte
+> [mercadopago-point-split.md](./mercadopago-point-split.md). Este material fica
+> apenas como referência para código e dados legados.
+
 ## Escopo desta etapa
 
 Esta etapa mantém Stripe inalterado e implementa pagamento de corridas reais do app em sandbox:

@@ -14,6 +14,50 @@ const stripeConnectDataEncryptionKey =
   process.env.STRIPE_CONNECT_DATA_ENCRYPTION_KEY?.trim();
 const stripeConnectReturnUrl = process.env.STRIPE_CONNECT_RETURN_URL?.trim();
 const stripeConnectRefreshUrl = process.env.STRIPE_CONNECT_REFRESH_URL?.trim();
+const stripeConnectBusinessUrl =
+  process.env.STRIPE_CONNECT_BUSINESS_URL?.trim() ||
+  "https://velodireto-passageiro.pages.dev/";
+const cloudflareR2AccountId = process.env.CLOUDFLARE_R2_ACCOUNT_ID?.trim();
+const cloudflareR2Bucket = process.env.CLOUDFLARE_R2_BUCKET?.trim();
+const cloudflareR2AccessKeyId = process.env.CLOUDFLARE_R2_ACCESS_KEY_ID?.trim();
+const cloudflareR2SecretAccessKey =
+  process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY?.trim();
+const awsRegion = process.env.AWS_REGION?.trim();
+const verificationS3Bucket = process.env.VERIFICATION_S3_BUCKET?.trim();
+const mercadoPagoEnvironment =
+  process.env.MERCADOPAGO_ENVIRONMENT?.trim().toLowerCase() || "sandbox";
+const mercadoPagoPointEnvironment =
+  process.env.MERCADOPAGO_POINT_ENVIRONMENT?.trim().toLowerCase() ||
+  mercadoPagoEnvironment;
+const mercadoPagoClientId = process.env.MERCADOPAGO_CLIENT_ID?.trim();
+const mercadoPagoClientSecret = process.env.MERCADOPAGO_CLIENT_SECRET?.trim();
+const mercadoPagoRedirectUri = process.env.MERCADOPAGO_REDIRECT_URI?.trim();
+const mercadoPagoPointClientId =
+  process.env.MERCADOPAGO_POINT_CLIENT_ID?.trim() || mercadoPagoClientId;
+const mercadoPagoPointClientSecret =
+  process.env.MERCADOPAGO_POINT_CLIENT_SECRET?.trim() ||
+  mercadoPagoClientSecret;
+const mercadoPagoPointRedirectUri =
+  process.env.MERCADOPAGO_POINT_REDIRECT_URI?.trim() ||
+  mercadoPagoRedirectUri;
+const mercadoPagoEncryptionKey = process.env.MERCADOPAGO_ENCRYPTION_KEY?.trim();
+const mercadoPagoWebhookSecret = process.env.MERCADOPAGO_WEBHOOK_SECRET?.trim();
+const mercadoPagoPointWebhookSecret =
+  process.env.MERCADOPAGO_POINT_WEBHOOK_SECRET?.trim() ||
+  mercadoPagoWebhookSecret;
+const mercadoPagoWebhookUrl = process.env.MERCADOPAGO_WEBHOOK_URL?.trim();
+const mercadoPagoPointWebhookUrl =
+  process.env.MERCADOPAGO_POINT_WEBHOOK_URL?.trim() ||
+  mercadoPagoWebhookUrl;
+const mercadoPagoPlatformAccessToken =
+  process.env.MERCADOPAGO_PLATFORM_ACCESS_TOKEN?.trim() ||
+  process.env.MERCADOPAGO_ACCESS_TOKEN?.trim();
+const mercadoPagoPlatformPublicKey =
+  process.env.MERCADOPAGO_PLATFORM_PUBLIC_KEY?.trim() ||
+  process.env.MERCADOPAGO_PUBLIC_KEY?.trim();
+const configuredMercadoPagoFeeCents = Number(
+  process.env.MERCADOPAGO_MARKETPLACE_FEE_CENTS ?? 50,
+);
 const stripeConnectDemoMode =
   process.env.STRIPE_CONNECT_DEMO_MODE?.trim().toLowerCase() === "true";
 const stripePixEnabled =
@@ -40,6 +84,12 @@ const configuredRideFarePocCents = Number(
 if (![0, 50].includes(configuredRideFarePocCents)) {
   throw new Error("RIDE_FARE_POC_CENTS deve ser 0 ou 50");
 }
+const configuredRidePointOnly =
+  process.env.RIDE_POINT_ONLY?.trim().toLowerCase() || "true";
+if (!["true", "false"].includes(configuredRidePointOnly)) {
+  throw new Error("RIDE_POINT_ONLY deve ser true ou false");
+}
+const ridePointOnly = configuredRidePointOnly === "true";
 function isValidHttpsUrl(value?: string): boolean {
   if (!value) return false;
   try {
@@ -48,6 +98,85 @@ function isValidHttpsUrl(value?: string): boolean {
   } catch {
     return false;
   }
+}
+
+if (!["sandbox", "production"].includes(mercadoPagoEnvironment)) {
+  throw new Error("MERCADOPAGO_ENVIRONMENT deve ser sandbox ou production");
+}
+if (!["sandbox", "production"].includes(mercadoPagoPointEnvironment)) {
+  throw new Error("MERCADOPAGO_POINT_ENVIRONMENT deve ser sandbox ou production");
+}
+if (
+  !Number.isSafeInteger(configuredMercadoPagoFeeCents) ||
+  configuredMercadoPagoFeeCents < 0
+) {
+  throw new Error("MERCADOPAGO_MARKETPLACE_FEE_CENTS deve ser um inteiro não negativo");
+}
+if (
+  (mercadoPagoPointRedirectUri &&
+    !isValidHttpsUrl(mercadoPagoPointRedirectUri)) ||
+  (mercadoPagoPointWebhookUrl &&
+    !isValidHttpsUrl(mercadoPagoPointWebhookUrl))
+) {
+  throw new Error(
+    "MERCADOPAGO_POINT_REDIRECT_URI e MERCADOPAGO_POINT_WEBHOOK_URL devem ser URLs HTTPS válidas",
+  );
+}
+if (
+  mercadoPagoEnvironment === "production" &&
+  (!mercadoPagoClientId ||
+    !mercadoPagoClientSecret ||
+    !isValidHttpsUrl(mercadoPagoRedirectUri) ||
+    !mercadoPagoEncryptionKey ||
+    !/^[a-f\d]{64}$/i.test(mercadoPagoEncryptionKey) ||
+    !mercadoPagoWebhookSecret ||
+    !isValidHttpsUrl(mercadoPagoWebhookUrl))
+) {
+  throw new Error(
+    "Mercado Pago production exige credenciais OAuth, chave de criptografia e webhook HTTPS configurados",
+  );
+}
+if (
+  mercadoPagoPointEnvironment === "production" &&
+  (!mercadoPagoPointClientId ||
+    !mercadoPagoPointClientSecret ||
+    !isValidHttpsUrl(mercadoPagoPointRedirectUri) ||
+    !mercadoPagoEncryptionKey ||
+    !/^[a-f\d]{64}$/i.test(mercadoPagoEncryptionKey) ||
+    !mercadoPagoPointWebhookSecret ||
+    !isValidHttpsUrl(mercadoPagoPointWebhookUrl))
+) {
+  throw new Error(
+    "Mercado Pago Point production exige credenciais OAuth, chave de criptografia e webhook HTTPS configurados",
+  );
+}
+
+if (!isValidHttpsUrl(stripeConnectBusinessUrl)) {
+  throw new Error("STRIPE_CONNECT_BUSINESS_URL deve ser uma URL HTTPS válida");
+}
+
+const cloudflareR2Settings = [
+  cloudflareR2AccountId,
+  cloudflareR2Bucket,
+  cloudflareR2AccessKeyId,
+  cloudflareR2SecretAccessKey,
+];
+if (cloudflareR2Settings.some(Boolean) && !cloudflareR2Settings.every(Boolean)) {
+  throw new Error(
+    "Cloudflare R2 exige Account ID, bucket, access key e secret configurados juntos",
+  );
+}
+if (
+  cloudflareR2AccountId &&
+  !/^[a-f\d]{32}$/i.test(cloudflareR2AccountId)
+) {
+  throw new Error("CLOUDFLARE_R2_ACCOUNT_ID inválido");
+}
+if (
+  cloudflareR2Bucket &&
+  !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(cloudflareR2Bucket)
+) {
+  throw new Error("CLOUDFLARE_R2_BUCKET inválido");
 }
 
 if (isProduction && stripeConnectDemoMode) {
@@ -167,11 +296,42 @@ export const config = {
       : 50,
   stripeConnectReturnUrl,
   stripeConnectRefreshUrl,
+  stripeConnectBusinessUrl,
   stripeConnectDataEncryptionKey,
+  cloudflareR2AccountId,
+  cloudflareR2Bucket,
+  cloudflareR2AccessKeyId,
+  cloudflareR2SecretAccessKey,
+  awsRegion,
+  verificationS3Bucket,
+  mercadoPagoEnvironment,
+  mercadoPagoPointEnvironment,
+  mercadoPagoClientId,
+  mercadoPagoClientSecret,
+  mercadoPagoRedirectUri,
+  mercadoPagoPointClientId,
+  mercadoPagoPointClientSecret,
+  mercadoPagoPointRedirectUri,
+  mercadoPagoPlatformAccessToken,
+  mercadoPagoPlatformPublicKey,
+  mercadoPagoEncryptionKey,
+  mercadoPagoWebhookSecret,
+  mercadoPagoPointWebhookSecret,
+  mercadoPagoWebhookUrl,
+  mercadoPagoPointWebhookUrl,
+  mercadoPagoMarketplaceFeeCents: configuredMercadoPagoFeeCents,
+  mercadoPagoCardPaymentsAvailable: Boolean(
+    mercadoPagoPlatformAccessToken &&
+      mercadoPagoPlatformPublicKey &&
+      mercadoPagoWebhookSecret &&
+      mercadoPagoWebhookUrl &&
+      mercadoPagoEncryptionKey,
+  ),
   stripeSandboxConnectBusinessUrl:
     process.env.STRIPE_SANDBOX_CONNECT_BUSINESS_URL?.trim(),
   stripeSandboxConnectMcc: process.env.STRIPE_SANDBOX_CONNECT_MCC?.trim(),
   stripeSandboxConnectMonthlyEstimatedRevenueAmount,
   stripeSandboxConnectMonthlyEstimatedRevenueCurrency:
     process.env.STRIPE_SANDBOX_CONNECT_MONTHLY_ESTIMATED_REVENUE_CURRENCY?.trim().toLowerCase(),
+  ridePointOnly,
 };

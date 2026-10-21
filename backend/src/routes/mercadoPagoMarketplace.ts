@@ -113,11 +113,12 @@ router.post(
     const expiresAt = new Date(Date.now() + oauthStateLifetimeMs);
 
     await prisma.mercadoPagoOAuthState.deleteMany({
-      where: { providerId: provider.id },
+      where: { providerId: provider.id, integration: "online" },
     });
     await prisma.mercadoPagoOAuthState.create({
       data: {
         providerId: provider.id,
+        integration: "online",
         state,
         codeVerifierEncrypted: encryptMercadoPagoSecret({ verifier }),
         expiresAt,
@@ -1060,7 +1061,7 @@ router.post(
         },
       }),
       prisma.mercadoPagoOAuthState.deleteMany({
-        where: { providerId: provider.id },
+        where: { providerId: provider.id, integration: "online" },
       }),
     ]);
 
@@ -1096,10 +1097,19 @@ router.get(
     const pending = await prisma.mercadoPagoOAuthState.findUnique({
       where: { state: query.data.state },
     });
-    if (!pending || pending.expiresAt.getTime() <= Date.now()) {
+    if (!pending || pending.integration !== "online") {
+      const result = htmlResult(
+        "Conexão inválida",
+        "Esta tentativa de autorização pertence a outra integração Mercado Pago.",
+        400,
+      );
+      res.status(result.status).type("html").send(result.html);
+      return;
+    }
+    if (pending.expiresAt.getTime() <= Date.now()) {
       if (pending) {
         await prisma.mercadoPagoOAuthState.deleteMany({
-          where: { id: pending.id },
+          where: { id: pending.id, integration: "online" },
         });
       }
       const result = htmlResult(
@@ -1112,7 +1122,11 @@ router.get(
     }
 
     const consumed = await prisma.mercadoPagoOAuthState.deleteMany({
-      where: { id: pending.id, expiresAt: { gt: new Date() } },
+      where: {
+        id: pending.id,
+        integration: "online",
+        expiresAt: { gt: new Date() },
+      },
     });
     if (consumed.count !== 1) {
       const result = htmlResult(

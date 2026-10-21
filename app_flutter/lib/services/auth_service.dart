@@ -140,6 +140,27 @@ class AuthService {
     return _save(data);
   }
 
+  Future<User> registerProvider({
+    required String name,
+    required String phone,
+    required String email,
+    required String password,
+  }) async {
+    final data = await _request('POST', '/auth/register/provider', {
+      'name': name.trim(),
+      'phone': phone.trim(),
+      'email': email.trim(),
+      'password': password,
+    });
+    final rawUser = data['user'];
+    if (rawUser is! Map || rawUser['role'] != 'PROVIDER') {
+      throw const FormatException(
+        'O servidor não confirmou o cadastro como motorista.',
+      );
+    }
+    return _save(data);
+  }
+
   Future<User> login({
     required String identifier,
     required String password,
@@ -193,12 +214,8 @@ class AuthService {
     await _request('PATCH', '/users/me', {'fcmToken': null});
   }
 
-  Future<void> becomeProvider({
-    required Map<String, dynamic> connectProfile,
-  }) async {
-    final data = await _request('POST', '/providers/become', {
-      'connectProfile': connectProfile,
-    });
+  Future<void> becomeProvider() async {
+    final data = await _request('POST', '/providers/become', {});
     if (data['token'] is String) {
       await _prefs.setString(_tokenKey, data['token'] as String);
     }
@@ -234,9 +251,6 @@ class AuthService {
     await _request('DELETE', '/auth/me', {'password': password});
   }
 
-  Future<void> deleteAccount(String password) async {
-    await _request('DELETE', '/auth/me', {'password': password});
-  }
   Future<User> loginWithGoogle({
     required String googleId,
     required String email,

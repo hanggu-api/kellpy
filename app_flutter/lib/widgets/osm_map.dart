@@ -70,15 +70,6 @@ class OsmMap extends StatefulWidget {
   /// escala/deslocamento para o mapa continuar cobrindo toda a área.
   final double pitch;
 
-  /// Inclinação da câmera em graus (0 = visão de cima / 2D).
-  ///
-  /// O `flutter_map` não tem pitch nativo (só rotação), então a inclinação é
-  /// aplicada como projeção em perspectiva sobre a viewport — a borda
-  /// superior (horizonte) encolhe e a inferior (primeiro plano) cresce,
-  /// dando a leitura 3D de navegação. [_MapPitchView] compensa a projeção com
-  /// escala/deslocamento para o mapa continuar cobrindo toda a área.
-  final double pitch;
-
   const OsmMap({
     super.key,
     required this.controller,

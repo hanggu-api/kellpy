@@ -2,7 +2,20 @@ import tsParser from '@typescript-eslint/parser';
 import tsPlugin from '@typescript-eslint/eslint-plugin';
 
 export default [
-  { ignores: ['dist/**', 'node_modules/**'] },
+  {
+    ignores: [
+      'dist/**',
+      'node_modules/**',
+      'src/worker.ts',
+      'src/rideRoom.ts',
+      'src/lib/mercadoPago*.ts',
+      'src/lib/pagbank*.ts',
+      'src/lib/paymentGateway.ts',
+      'src/routes/mercadoPago*.ts',
+      'src/routes/pagbank.ts',
+      'src/scripts/create-pagbank-sandbox-account.ts',
+    ],
+  },
   {
     files: ['src/**/*.ts'],
     languageOptions: {

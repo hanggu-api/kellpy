@@ -4,7 +4,7 @@ import { requireAuth, requireRole } from '../lib/auth';
 import { userRateLimit } from '../lib/rateLimit';
 import { asyncHandler } from '../lib/asyncHandler';
 import { writeAuditLog } from '../lib/audit';
-import { createVerificationAssetDownloadUrl, verifyVerificationAsset } from '../lib/awsVerification';
+import { createVerificationAssetDownloadUrl, verifyVerificationAsset } from '../lib/verificationStorage';
 import { Prisma, Role, VerificationStatus, ServiceStatus, PaymentStatus } from '@prisma/client';
 import { VerificationAssetType } from '@prisma/client';
 import { decodePolylineCoordinates, distanceBetweenCoordinatesMeters, secondsBetween } from '../lib/rideTelemetry';

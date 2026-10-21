@@ -11,13 +11,161 @@ import { FARE_CONFIG } from '../lib/fare';
 import { writeAuditLog } from '../lib/audit';
 import { sendPushToUser } from '../lib/fcm';
 import logger from '../lib/logger';
-import {
-  createProviderWithConnectAccount,
-} from '../lib/providerOnboarding';
+import { createProviderProfile } from '../lib/providerOnboarding';
 import { stripeAccountTransfersEnabled } from '../lib/stripeConnectAccount';
+import { config } from '../lib/config';
+import { pointProviderDeviceMode } from './pointPayments';
 
 const router = Router();
 router.use(requireAuth, userRateLimit);
+
+const providerLocationFreshnessMs = 2 * 60 * 1000;
+
+type AvailabilityCheck = {
+  key: string;
+  label: string;
+  ready: boolean;
+  required: boolean;
+  message: string;
+};
+
+async function getAvailabilityReadiness(
+  provider: {
+    id: string;
+    userId: string;
+    active: boolean;
+    vehicleType: string | null;
+    mercadoPagoPointAccountId: string | null;
+    mercadoPagoPointCredentialsEncrypted: string | null;
+    mercadoPagoPointDeviceId: string | null;
+  },
+  verificationApproved?: boolean,
+) {
+  const [identityApproved, location] = await Promise.all([
+    verificationApproved === undefined
+      ? prisma.verificationCase
+          .findUnique({
+            where: { userId: provider.userId },
+            select: { status: true },
+          })
+          .then((verification) => verification?.status === 'APPROVED')
+      : Promise.resolve(verificationApproved),
+    prisma.providerLocation.findFirst({
+      where: { providerId: provider.id },
+      orderBy: { updatedAt: 'desc' },
+      select: { updatedAt: true },
+    }),
+  ]);
+  const locationReady =
+    location !== null &&
+    location.updatedAt.getTime() >= Date.now() - providerLocationFreshnessMs;
+  const pointConfigured = Boolean(
+    config.mercadoPagoPointClientId &&
+      config.mercadoPagoPointClientSecret &&
+      config.mercadoPagoPointRedirectUri &&
+      config.mercadoPagoPointWebhookUrl &&
+      config.mercadoPagoPointWebhookSecret &&
+      config.mercadoPagoEncryptionKey,
+  );
+  const pointAccountConnected = Boolean(
+    provider.mercadoPagoPointAccountId &&
+      provider.mercadoPagoPointCredentialsEncrypted,
+  );
+  const pointDeviceSelected = Boolean(provider.mercadoPagoPointDeviceId);
+  let pointDeviceFound = false;
+  let pointDeviceMode: string | null = null;
+  let pointDeviceCheckFailed = false;
+
+  if (pointAccountConnected && pointDeviceSelected) {
+    try {
+      const device = await pointProviderDeviceMode(
+        provider.id,
+        provider.mercadoPagoPointDeviceId!,
+      );
+      pointDeviceFound = device.found;
+      pointDeviceMode = device.operatingMode;
+    } catch (error) {
+      pointDeviceCheckFailed = true;
+      logger.warn('Point readiness check could not validate terminal', {
+        providerId: provider.id,
+        error: error instanceof Error ? error.message : 'unknown',
+      });
+    }
+  }
+
+  const pointRequired = config.ridePointOnly;
+  const checks: AvailabilityCheck[] = [
+    {
+      key: 'identity',
+      label: 'Verificação de identidade',
+      ready: identityApproved,
+      required: true,
+      message: 'Conclua a verificação de identidade.',
+    },
+    {
+      key: 'vehicle',
+      label: 'Veículo cadastrado',
+      ready: Boolean(provider.vehicleType),
+      required: true,
+      message: 'Cadastre seu veículo em Ajustes.',
+    },
+    {
+      key: 'location',
+      label: 'GPS atualizado',
+      ready: locationReady,
+      required: true,
+      message: 'Ative o GPS e atualize sua localização.',
+    },
+    {
+      key: 'point_integration',
+      label: 'Integração Point configurada',
+      ready: pointConfigured,
+      required: pointRequired,
+      message: 'A integração Point precisa ser configurada pelo suporte.',
+    },
+    {
+      key: 'point_account',
+      label: 'Conta Mercado Pago conectada',
+      ready: pointAccountConnected,
+      required: pointRequired,
+      message: 'Conecte sua conta Mercado Pago no perfil.',
+    },
+    {
+      key: 'point_terminal',
+      label: 'Terminal selecionado e vinculado',
+      ready: pointDeviceSelected && pointDeviceFound,
+      required: pointRequired,
+      message: pointDeviceCheckFailed
+        ? 'Não foi possível validar o terminal. Atualize a conexão e tente novamente.'
+        : 'Selecione um terminal pertencente à conta conectada.',
+    },
+    {
+      key: 'point_pdv',
+      label: 'Terminal em modo PDV',
+      ready: pointDeviceMode === 'PDV',
+      required: pointRequired,
+      message: pointDeviceCheckFailed
+        ? 'Não foi possível confirmar o modo PDV. Atualize os terminais e tente novamente.'
+        : 'Ative o terminal em modo PDV no perfil.',
+    },
+  ];
+  const ready = provider.active && checks.every((check) => !check.required || check.ready);
+  const allChecks = [
+    {
+      key: 'profile',
+      label: 'Perfil ativo',
+      ready: provider.active,
+      required: true,
+      message: 'Seu perfil de motorista está inativo.',
+    },
+    ...checks,
+  ];
+  return {
+    ready,
+    pointDeviceCheckFailed,
+    checks: allChecks,
+  };
+}
 
 function omitConnectSecrets<T extends {
   stripeConnectProfileEncrypted: string | null;
@@ -72,6 +220,27 @@ router.get('/me', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
   if (!provider) { res.status(404).json({ error: 'Prestador não encontrado' }); return; }
   const { user, ...providerData } = provider;
   res.json({ ...omitConnectSecrets(providerData), avatarUrl: user.avatarUrl ?? null });
+}));
+
+router.get('/readiness', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
+  const provider = await prisma.provider.findUnique({
+    where: { userId: req.auth!.userId },
+    select: {
+      id: true,
+      userId: true,
+      active: true,
+      vehicleType: true,
+      mercadoPagoPointAccountId: true,
+      mercadoPagoPointCredentialsEncrypted: true,
+      mercadoPagoPointDeviceId: true,
+    },
+  });
+  if (!provider) {
+    res.status(404).json({ error: 'Perfil de motorista não encontrado' });
+    return;
+  }
+  res.set('Cache-Control', 'no-store, private');
+  res.json(await getAvailabilityReadiness(provider));
 }));
 
 // Histórico próprio: inclui ofertas aceitas para usar o preço combinado.
@@ -193,68 +362,31 @@ router.put('/me/avatar', requireRole('PROVIDER'), asyncHandler(async (req, res) 
 
 // Tornar-se prestador
 router.post('/become', requireRole('CLIENT'), asyncHandler(async (req, res) => {
-  const provider = await prisma.provider.findUnique({ where: { userId: req.auth!.userId } });
-  if (provider) { res.status(409).json({ error: 'Usuario ja e prestador' }); return; }
+  const existingProvider = await prisma.provider.findUnique({ where: { userId: req.auth!.userId } });
+  if (existingProvider) { res.status(409).json({ error: 'Usuario ja e prestador' }); return; }
 
   const parsed = parseBody(becomeProviderSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
   const { data } = parsed;
-  const user = await prisma.user.findUnique({
-    where: { id: req.auth!.userId },
-    select: { name: true, email: true, phone: true },
+  const provider = await createProviderProfile({
+    userId: req.auth!.userId,
+    bio: data.bio,
+    serviceAreaRadiusKm: data.serviceAreaRadiusKm ?? 20,
   });
-  if (!user) { res.status(404).json({ error: 'Usuario nao encontrado' }); return; }
-
-  let result;
-  try {
-    result = await createProviderWithConnectAccount({
-      userId: req.auth!.userId,
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      bio: data.bio,
-      serviceAreaRadiusKm: data.serviceAreaRadiusKm ?? 20,
-      connectProfile: {
-        ...data.connectProfile,
-        address: {
-          ...data.connectProfile.address,
-          complement: data.connectProfile.address.complement ?? '',
-        },
-      },
-      ip: req.ip ?? '',
-      userAgent: req.get('user-agent'),
-    });
-  } catch (error) {
-    logger.error('Provider profile creation failed', {
-      userId: req.auth!.userId,
-      error: error instanceof Error ? error.message : 'Unknown error',
-    });
-    throw error;
-  }
   await writeAuditLog({
     actorId: req.auth!.userId,
-    action: result.stripeConnected
-      ? 'PROVIDER_PROFILE_CREATED'
-      : 'PROVIDER_PROFILE_CREATED_STRIPE_PENDING',
+    action: 'PROVIDER_PROFILE_CREATED',
     entityType: 'Provider',
-    entityId: result.provider.id,
+    entityId: provider.id,
     metadata: {
-      serviceAreaRadiusKm: result.provider.serviceAreaRadiusKm,
-      stripeConnected: result.stripeConnected,
+      serviceAreaRadiusKm: provider.serviceAreaRadiusKm,
     },
     ip: req.ip,
   });
-  res.status(result.stripeConnected ? 201 : 202).json({
-    id: result.provider.id,
-    userId: result.provider.userId,
-    serviceAreaRadiusKm: result.provider.serviceAreaRadiusKm,
-    status: result.stripeConnected ? 'stripe_account_created' : 'stripe_pending',
-    stripeAccountCreated: result.stripeConnected,
-    onboardingError: result.stripeConnected
-      ? null
-      : {
-          message: result.provider.stripeConnectLastErrorMessage,
-        },
+  res.status(201).json({
+    id: provider.id,
+    userId: provider.userId,
+    serviceAreaRadiusKm: provider.serviceAreaRadiusKm,
     token: signToken(req.auth!.userId, 'PROVIDER', req.auth!.sessionVersion),
     role: 'PROVIDER',
   });
@@ -347,10 +479,32 @@ router.patch('/availability', requireRole('PROVIDER'), asyncHandler(async (req, 
       return;
     }
 
-    if (
-      !provider.stripeAccountId ||
-      !(await stripeAccountTransfersEnabled(provider.stripeAccountId))
-    ) {
+    const readiness = await getAvailabilityReadiness(provider, true);
+    if (!readiness.ready) {
+      await prisma.provider.updateMany({
+        where: { id: provider.id, available: true },
+        data: { available: false },
+      });
+      const pendingCheck = readiness.checks.find(
+        (check) => check.required && !check.ready,
+      );
+      res.status(readiness.pointDeviceCheckFailed ? 503 : 409).json({
+        code: 'PROVIDER_NOT_READY',
+        error:
+          pendingCheck?.message ??
+          'Conclua o checklist para receber chamadas.',
+        readiness,
+      });
+      return;
+    }
+
+    const stripeTransfersReady =
+      config.ridePointOnly ||
+      Boolean(
+        provider.stripeAccountId &&
+          (await stripeAccountTransfersEnabled(provider.stripeAccountId)),
+      );
+    if (!stripeTransfersReady) {
       await prisma.provider.updateMany({
         where: { id: provider.id, available: true },
         data: { available: false },

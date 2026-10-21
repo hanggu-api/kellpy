@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/maps_service.dart';
+import '../theme/brand_theme.dart';
 import 'group_place_page.dart';
 import 'place_detail_scaffold.dart';
 import 'place_group_config.dart';
@@ -9,18 +10,20 @@ import 'storefront_pages.dart';
 /// Pagina de FARMACIA (Parte 2), no estilo do app do Drogasil: o catalogo
 /// e agrupado por conteudo e cada categoria vira um CARROSSEL horizontal
 /// com os destaques (Higiene e Beleza, Mamae e Bebe, Cuidados com a
-/// Pele...). "Ver todos" abre a grade completa (2 cards por linha) da
-/// categoria; atalhos no topo pulam ate a secao. So a farmacia usa esse
+/// Pele...). "Ver todos" abre a grade completa da categoria; atalhos no topo
+/// atalhos no topo pulam ate a secao. So a farmacia usa esse
 /// layout; Cardapio/Posto/Hotel continuam 1 por linha.
 class PharmacyPlacePage extends StatefulWidget {
   final PlacePrediction prediction;
   final TokenProvider? tokenProvider;
+  final String? publicSlug;
   final void Function(double lat, double lng)? onRideHere;
 
   const PharmacyPlacePage({
     super.key,
     required this.prediction,
     this.tokenProvider,
+    this.publicSlug,
     this.onRideHere,
   });
 
@@ -29,15 +32,14 @@ class PharmacyPlacePage extends StatefulWidget {
 }
 
 class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
+  static const double _categoryGridItemExtent = 390;
+
   /// Destaques por carrossel. Nao temos ranking de vendas; usamos a
   /// ordem de extracao da pagina como ordem de destaque.
   static const int _carouselLimit = 12;
 
   /// Rotulo curto no card do carrossel.
   static const String _shortAction = 'Adicionar';
-
-  /// Categorias abertas na grade completa ("Ver todos").
-  final Set<String> _expanded = <String>{};
 
   /// Ancora de rolagem por categoria (atalhos do topo).
   final Map<String, GlobalKey> _sectionKeys = <String, GlobalKey>{};
@@ -49,6 +51,7 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
       prediction: widget.prediction,
       group: PlaceGroup.pharmacy,
       tokenProvider: widget.tokenProvider,
+      publicSlug: widget.publicSlug,
       onRideHere: widget.onRideHere,
       sectionBuilder: (profile, catalog, loading, catalogLoadFailed) =>
           _productsSection(profile, catalog, loading, catalogLoadFailed),
@@ -107,15 +110,22 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
             hintText: 'Buscar produtos',
             prefixIcon: const Icon(Icons.search_rounded),
             filled: true,
-            fillColor: Colors.white,
+            fillColor: BrandColors.inputBackground,
             contentPadding: const EdgeInsets.symmetric(vertical: 12),
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: const BorderSide(color: Color(0xFFDDDEE2)),
+              borderRadius: BorderRadius.circular(BrandColors.radiusInput),
+              borderSide: const BorderSide(color: BrandColors.inputBorder),
             ),
             enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-              borderSide: const BorderSide(color: Color(0xFFDDDEE2)),
+              borderRadius: BorderRadius.circular(BrandColors.radiusInput),
+              borderSide: const BorderSide(color: BrandColors.inputBorder),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(BrandColors.radiusInput),
+              borderSide: const BorderSide(
+                color: BrandColors.primary,
+                width: 2,
+              ),
             ),
           ),
         ),
@@ -238,8 +248,8 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
     );
   }
 
-  /// Uma secao de categoria: titulo + carrossel de destaques (padrao
-  /// Drogasil) ou, apos "Ver todos", a grade completa de 2 por linha.
+  /// Uma secao de categoria com carrossel de destaques e acesso ao catálogo
+  /// completo, exibido em uma tela própria com rolagem virtualizada.
   Widget _categorySection(
     String name,
     List<PlaceCatalogItem> items,
@@ -252,7 +262,6 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
       name,
       () => GlobalKey(debugLabel: name),
     );
-    final expanded = _expanded.contains(name);
     return Column(
       key: key,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -271,33 +280,39 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
             ),
             if (items.length > _carouselLimit)
               TextButton(
-                onPressed: () => setState(() {
-                  if (expanded) {
-                    _expanded.remove(name);
-                  } else {
-                    _expanded.add(name);
-                  }
-                }),
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => _PharmacyCategoryCatalogPage(
+                      category: name,
+                      items: items,
+                      itemBuilder: (context, item) => _productCard(
+                        context,
+                        item,
+                        config,
+                        storeKey,
+                        storeName,
+                        phone,
+                      ),
+                    ),
+                  ),
+                ),
                 style: TextButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(0, 32),
+                  minimumSize: const Size(0, 48),
                 ),
                 child: Text(
-                  expanded ? 'Ver menos' : 'Ver todos (${items.length})',
+                  'Ver todos (${items.length})',
                   style: const TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w800,
-                    color: PlaceDetailColors.ink,
+                    color: BrandColors.primary,
                   ),
                 ),
               ),
           ],
         ),
         const SizedBox(height: 8),
-        if (expanded)
-          _grid(items, config, storeKey, storeName, phone)
-        else
-          _carousel(items, config, storeKey, storeName, phone),
+        _carousel(items, config, storeKey, storeName, phone),
       ],
     );
   }
@@ -328,56 +343,25 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
     );
   }
 
-  /// Grade completa da categoria (2 cards por linha), so no "Ver todos".
-  /// ListView preguicosa: categorias com centenas de itens constroem so
-  /// as linhas visiveis.
   Widget _grid(
     List<PlaceCatalogItem> items,
     PlaceGroupConfig config,
     String storeKey,
     String storeName,
     String? phone,
-  ) {
-    final rows = _pairs(items);
-    return ListView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: rows.length,
-      itemBuilder: (context, i) {
-        final row = rows[i];
-        // 2 cards por linha. IntrinsicHeight estica os dois lados para
-        // a altura da linha, alinhando a base dos cards e o botao.
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final (j, item) in row.indexed)
-                  Expanded(
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        left: j == 0 ? 0 : 5,
-                        right: j == 0 ? 5 : 0,
-                      ),
-                      child: _productCard(
-                        item,
-                        config,
-                        storeKey,
-                        storeName,
-                        phone,
-                      ),
-                    ),
-                  ),
-                // Linha com card impar: vaga mantem o card na metade.
-                if (row.length == 1) const Expanded(child: SizedBox()),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
+  ) => GridView.builder(
+    shrinkWrap: true,
+    physics: const NeverScrollableScrollPhysics(),
+    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+      maxCrossAxisExtent: 240,
+      mainAxisExtent: _categoryGridItemExtent,
+      crossAxisSpacing: 10,
+      mainAxisSpacing: 10,
+    ),
+    itemCount: items.length,
+    itemBuilder: (context, index) =>
+        _productCard(context, items[index], config, storeKey, storeName, phone),
+  );
 
   /// Mantem a ordem das categorias do cardapio agrupando os itens.
   static List<MapEntry<String, List<PlaceCatalogItem>>> _byCategory(
@@ -390,13 +374,8 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
     return groups.entries.toList();
   }
 
-  /// Fatia os itens em linhas de 2 cards (a ultima linha pode ter 1).
-  static List<List<PlaceCatalogItem>> _pairs(List<PlaceCatalogItem> items) => [
-    for (var i = 0; i < items.length; i += 2)
-      items.sublist(i, i + 2 < items.length ? i + 2 : items.length),
-  ];
-
   Widget _productCard(
+    BuildContext context,
     PlaceCatalogItem item,
     PlaceGroupConfig config,
     String storeKey,
@@ -487,6 +466,9 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                     onPressed: () =>
                         _openProduct(context, item, storeKey, storeName, phone),
                     style: ElevatedButton.styleFrom(
+                      backgroundColor: BrandColors.primary,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(48),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
                         vertical: 8,
@@ -603,6 +585,9 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                     onPressed: () =>
                         _openProduct(context, item, storeKey, storeName, phone),
                     style: ElevatedButton.styleFrom(
+                      backgroundColor: BrandColors.primary,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(48),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
                         vertical: 7,
@@ -660,4 +645,54 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
       ),
     );
   }
+}
+
+class _PharmacyCategoryCatalogPage extends StatelessWidget {
+  const _PharmacyCategoryCatalogPage({
+    required this.category,
+    required this.items,
+    required this.itemBuilder,
+  });
+
+  final String category;
+  final List<PlaceCatalogItem> items;
+  final Widget Function(BuildContext context, PlaceCatalogItem item)
+  itemBuilder;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: BrandColors.background,
+    appBar: AppBar(
+      backgroundColor: BrandColors.surface,
+      foregroundColor: PlaceDetailColors.ink,
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(category, maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(
+            '${items.length} produtos',
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: PlaceDetailColors.muted,
+            ),
+          ),
+        ],
+      ),
+    ),
+    body: SafeArea(
+      top: false,
+      child: GridView.builder(
+        padding: const EdgeInsets.all(16),
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 240,
+          mainAxisExtent: _PharmacyPlacePageState._categoryGridItemExtent,
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 12,
+        ),
+        itemCount: items.length,
+        itemBuilder: (context, index) => itemBuilder(context, items[index]),
+      ),
+    ),
+  );
 }

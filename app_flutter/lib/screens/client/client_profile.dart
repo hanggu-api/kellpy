@@ -19,91 +19,6 @@ class ClientProfileScreen extends StatefulWidget {
 
 class _ClientProfileScreenState extends State<ClientProfileScreen> {
   String _screenTitle = 'Perfil';
-  bool _offSessionConsent = false;
-  bool _offSessionConsentLoading = true;
-  bool _offSessionConsentBusy = false;
-  String? _offSessionConsentError;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadOffSessionConsent();
-    });
-  }
-
-  Future<void> _loadOffSessionConsent() async {
-    if (mounted) {
-      setState(() {
-        _offSessionConsentLoading = true;
-        _offSessionConsentError = null;
-      });
-    }
-    try {
-      final enabled = await context
-          .read<ServiceProvider>()
-          .getStripeOffSessionConsent();
-      if (mounted) setState(() => _offSessionConsent = enabled);
-    } catch (error) {
-      if (mounted) {
-        setState(
-          () => _offSessionConsentError = error.toString().replaceFirst(
-            'Exception: ',
-            '',
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _offSessionConsentLoading = false);
-    }
-  }
-
-  Future<void> _setOffSessionConsent(bool enabled) async {
-    if (_offSessionConsentBusy || _offSessionConsentLoading) return;
-    if (enabled) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Autorizar cobranças automáticas?'),
-          content: const Text(
-            'Autorizo o VeloDireto a salvar meu cartão padrão e cobrar automaticamente os pagamentos das minhas corridas, sem pedir confirmação em cada viagem. Posso desativar esta autorização no perfil. Se mantiver a opção desligada, precisarei confirmar os pagamentos de cada corrida.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Agora não'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Autorizar'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !mounted) return;
-    }
-
-    setState(() {
-      _offSessionConsentBusy = true;
-      _offSessionConsentError = null;
-    });
-    try {
-      await context.read<ServiceProvider>().setStripeOffSessionConsent(
-        enabled: enabled,
-      );
-      if (mounted) setState(() => _offSessionConsent = enabled);
-    } catch (error) {
-      if (mounted) {
-        final message = error.toString().replaceFirst('Exception: ', '');
-        setState(() => _offSessionConsentError = message);
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(message)));
-      }
-    } finally {
-      if (mounted) setState(() => _offSessionConsentBusy = false);
-    }
-  }
 
   Future<void> _openSupport() async {
     final subject = TextEditingController();
@@ -388,43 +303,6 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
               title: 'Sua experiência',
               children: [
                 _ProfileTile(
-                  Icons.credit_card_rounded,
-                  'Pagamentos',
-                  'Formas de pagamento',
-                  onTap: () => context.push('/client/wallet'),
-                ),
-                ListTile(
-                  leading: Icon(
-                    Icons.autorenew_rounded,
-                    color: BrandColors.primary,
-                  ),
-                  title: const Text(
-                    'Cobrança automática de corridas',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  subtitle: Text(
-                    _offSessionConsentError ??
-                        (_offSessionConsent
-                            ? 'Autorizada · pode ser desativada a qualquer momento'
-                            : 'Desativada · confirme cada pagamento'),
-                  ),
-                  trailing: _offSessionConsentLoading || _offSessionConsentBusy
-                      ? const SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Switch.adaptive(
-                          value: _offSessionConsent,
-                          onChanged: _offSessionConsentError == null
-                              ? _setOffSessionConsent
-                              : null,
-                        ),
-                  onTap: _offSessionConsentError == null
-                      ? () => _setOffSessionConsent(!_offSessionConsent)
-                      : _loadOffSessionConsent,
-                ),
-                _ProfileTile(
                   Icons.receipt_long_outlined,
                   'Histórico de viagens',
                   'Veja suas corridas anteriores',
@@ -543,7 +421,11 @@ class _HistoryTile extends StatelessWidget {
     final paymentPending =
         request.status == 'COMPLETED' &&
         request.paymentStatus != 'PAID' &&
-        const {'CARD', 'PIX'}.contains(request.paymentMethod);
+        const {
+          'CARD',
+          'PIX',
+          'MERCADOPAGO_CARD',
+        }.contains(request.paymentMethod);
     final statusLabel = paymentPending
         ? 'COMPLETED • pagamento pendente'
         : request.status;
@@ -571,10 +453,17 @@ class _HistoryTile extends StatelessWidget {
               child: SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
-                  onPressed: () =>
-                      context.push('/client/ride-details/${request.id}'),
+                  onPressed: () => context.push(
+                    request.paymentMethod == 'MERCADOPAGO_CARD'
+                        ? '/client/card-payment/${request.id}'
+                        : '/client/ride-details/${request.id}',
+                  ),
                   icon: const Icon(Icons.credit_card_rounded),
-                  label: const Text('Retomar pagamento com cartão'),
+                  label: Text(
+                    request.paymentMethod == 'MERCADOPAGO_CARD'
+                        ? 'Retomar pagamento Mercado Pago'
+                        : 'Retomar pagamento com cartão',
+                  ),
                 ),
               ),
             ),

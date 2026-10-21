@@ -326,7 +326,7 @@ describe("Mercado Pago Marketplace sandbox", () => {
         },
       });
       expect(marketplaceMock.oauthStateDeleteMany).toHaveBeenCalledWith({
-        where: { providerId: "provider-1" },
+        where: { providerId: "provider-1", integration: "online" },
       });
       expect(marketplaceMock.transaction).toHaveBeenCalledTimes(1);
     });
@@ -361,6 +361,7 @@ describe("Mercado Pago Marketplace sandbox", () => {
       expect(authorizationUrl.searchParams.get("code_challenge")).toHaveLength(43);
 
       const savedState = marketplaceMock.oauthStateCreate.mock.calls[0][0].data;
+      expect(savedState.integration).toBe("online");
       expect(savedState.codeVerifierEncrypted).not.toContain("verifier");
       expect(savedState.expiresAt.getTime()).toBeGreaterThan(Date.now());
     });
@@ -371,6 +372,7 @@ describe("Mercado Pago Marketplace sandbox", () => {
     marketplaceMock.oauthStateFindUnique.mockResolvedValue({
       id: "oauth-state-1",
       providerId: "provider-1",
+      integration: "online",
       state,
       codeVerifierEncrypted: encryptMercadoPagoSecret({
         verifier: "v".repeat(64),

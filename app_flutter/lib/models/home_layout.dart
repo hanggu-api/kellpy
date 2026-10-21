@@ -177,6 +177,8 @@ class RideOption {
     switch (icon) {
       case 'pix':
         return Icons.pix_rounded;
+      case 'point_of_sale':
+        return Icons.point_of_sale_rounded;
       case 'cash':
         return Icons.payments_rounded;
       case 'credit_card':

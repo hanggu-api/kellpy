@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
@@ -13,18 +14,20 @@ import 'providers/service_provider.dart';
 import 'services/push_service.dart';
 import 'services/route_recovery.dart';
 import 'services/store_cart.dart';
+import 'services/maps_service.dart';
 import 'constants/api_config.dart';
 import 'screens/shared/login_screen.dart';
 import 'screens/shared/register_screen.dart';
 import 'screens/shared/public_home_screen.dart';
 import 'screens/client/client_home.dart';
 import 'screens/client/client_profile.dart';
+import 'screens/client/ride_status.dart';
 import 'screens/client/ride_rating.dart';
-import 'screens/client/wallet_screen.dart';
+import 'screens/client/mercado_pago_card_screens.dart';
 import 'screens/client/notifications_screen.dart';
 import 'screens/provider/provider_home.dart';
 import 'screens/provider/provider_profile.dart';
-import 'screens/provider/connect_onboarding_screen.dart';
+import 'screens/provider/provider_point_charge.dart';
 import 'screens/client/food_screen.dart';
 import 'screens/client/pharmacy_screen.dart';
 import 'screens/verification/client_verification_screen.dart';
@@ -33,9 +36,11 @@ import 'utils/app_logger.dart';
 import 'utils/auth_route_policy.dart';
 import 'theme/brand_theme.dart';
 import 'widgets/app_splash_screen.dart';
+import 'widgets/public_place_route.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  if (kIsWeb) usePathUrlStrategy();
 
   // Mostra a marca (mesma do splash nativo) já no primeiro frame e só depois
   // roda a inicialização pesada (dotenv/Firebase/auth) — o runApp do app real
@@ -142,7 +147,20 @@ final _router = GoRouter(
   redirect: (context, state) async {
     final auth = context.read<AuthProvider>();
     final loc = state.uri.path;
-    if (loc == '/') return null;
+    if (kIsWeb && loc == '/' && state.uri.fragment.startsWith('/')) {
+      return state.uri.fragment;
+    }
+    final segments = state.uri.pathSegments;
+    final isPublicPlacePath =
+        segments.length == 1 &&
+        segments.single.isNotEmpty &&
+        !const {
+          'login',
+          'register',
+          'client',
+          'provider',
+        }.contains(segments.single);
+    if (loc == '/' || isPublicPlacePath) return null;
     if (shouldKeepRegistrationOpen(
       location: loc,
       loading: auth.loading,
@@ -177,7 +195,18 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/client/home',
-      builder: (context, state) => const ClientHomeScreen(),
+      builder: (context, state) {
+        final lat = double.tryParse(state.uri.queryParameters['rideLat'] ?? '');
+        final lng = double.tryParse(state.uri.queryParameters['rideLng'] ?? '');
+        final address =
+            state.uri.queryParameters['rideAddress'] ??
+            state.uri.queryParameters['rideName'];
+        return ClientHomeScreen(
+          initialDestination: lat == null || lng == null
+              ? null
+              : PlaceLocation(lat: lat, lng: lng, formattedAddress: address),
+        );
+      },
     ),
     GoRoute(
       path: '/client/profile',
@@ -199,9 +228,12 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/client/card-payment/:id',
-      // Links salvos pela versão anterior devem voltar aos detalhes da corrida.
-      redirect: (_, state) =>
-          '/client/ride-details/${state.pathParameters['id']}',
+      builder: (context, state) =>
+          MercadoPagoRidePaymentScreen(serviceId: state.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/client/mercadopago-card',
+      builder: (context, state) => const MercadoPagoCardManagementScreen(),
     ),
     GoRoute(
       path: '/client/ride-details/:id',
@@ -220,10 +252,6 @@ final _router = GoRouter(
       path: '/client/rating/:id',
       builder: (context, state) =>
           RideRatingScreen(serviceId: state.pathParameters['id']!),
-    ),
-    GoRoute(
-      path: '/client/wallet',
-      builder: (context, state) => const WalletScreen(),
     ),
     GoRoute(
       path: '/client/notifications',
@@ -254,11 +282,26 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/provider/connect-onboarding',
-      builder: (context, state) => const ConnectOnboardingScreen(),
+      redirect: (context, state) => '/provider/home',
     ),
     GoRoute(
       path: '/provider/profile',
       builder: (context, state) => const ProviderProfileScreen(),
+    ),
+    GoRoute(
+      path: '/provider/point',
+      builder: (context, state) => const ProviderProfileScreen(pointOnly: true),
+    ),
+    GoRoute(
+      path: '/provider/point-charge',
+      builder: (context, state) => ProviderPointChargeScreen(
+        chargeId: state.uri.queryParameters['chargeId'],
+      ),
+    ),
+    GoRoute(
+      path: '/:slug',
+      builder: (context, state) =>
+          PublicPlaceRoute(slug: state.pathParameters['slug']!),
     ),
   ],
 );

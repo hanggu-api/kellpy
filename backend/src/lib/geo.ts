@@ -86,6 +86,8 @@ export async function findNearbyProviders(
   lng: number,
   radiusKm: number,
   category?: string,
+  requireMercadoPagoPoint = false,
+  requireMercadoPagoConnection = false,
 ): Promise<NearbyProvider[]> {
   const cells = h3CellsWithinRadius({ lat, lng }, radiusKm);
   const freshSince = new Date(Date.now() - 2 * 60 * 1000);
@@ -93,6 +95,20 @@ export async function findNearbyProviders(
     where: {
       available: true,
       active: true,
+      ...(requireMercadoPagoPoint
+        ? {
+            mercadoPagoPointAccountId: { not: null },
+            mercadoPagoPointCredentialsEncrypted: { not: null },
+          }
+        : requireMercadoPagoConnection
+        ? {
+            mercadoPagoAccountId: { not: null },
+            mercadoPagoCredentialsEncrypted: { not: null },
+          }
+        : {}),
+      ...(requireMercadoPagoPoint
+        ? { mercadoPagoPointDeviceId: { not: null } }
+        : {}),
       user: {
         active: true,
         verification: { is: { status: 'APPROVED' } },

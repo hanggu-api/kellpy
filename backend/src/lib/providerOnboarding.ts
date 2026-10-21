@@ -9,8 +9,7 @@ import {
   stripeConnectUserMessage,
 } from './stripeConnectAccount';
 
-type ProviderCreationInput = {
-  userId: string;
+type ProviderProfileInput = {
   name: string;
   email: string | null;
   phone: string | null;
@@ -19,6 +18,20 @@ type ProviderCreationInput = {
   connectProfile: ProviderConnectRegistration;
   ip: string;
   userAgent?: string;
+};
+
+type ProviderCreationInput = ProviderProfileInput & { userId: string };
+
+type ProviderRegistrationInput = Omit<ProviderCreationInput, 'userId'> & {
+  passwordHash: string;
+};
+
+type BasicProviderRegistrationInput = {
+  name: string;
+  email: string;
+  phone: string;
+  passwordHash: string;
+  serviceAreaRadiusKm: number;
 };
 
 type OnboardingFailure = {
@@ -73,9 +86,7 @@ async function saveFailure(
   });
 }
 
-export async function createProviderWithConnectAccount(
-  input: ProviderCreationInput,
-) {
+function prepareConnectProfile(input: ProviderProfileInput) {
   const nameParts = input.name.trim().split(/\s+/);
   if (nameParts.length < 2) {
     throw new Error('O cadastro validado deve incluir nome e sobrenome.');
@@ -88,24 +99,24 @@ export async function createProviderWithConnectAccount(
     consent: true as const,
   };
   const acceptedAt = new Date();
-  const encryptedProfile = encryptConnectProfile(profile);
-  const provider = await prisma.$transaction(async (tx) => {
-    const created = await tx.provider.create({
-      data: {
-        userId: input.userId,
-        bio: input.bio,
-        serviceAreaRadiusKm: input.serviceAreaRadiusKm,
-        stripeConnectProfileEncrypted: encryptedProfile,
-        stripeConnectTermsAcceptedAt: acceptedAt,
-      },
-    });
-    await tx.user.update({
-      where: { id: input.userId },
-      data: { role: 'PROVIDER' },
-    });
-    return created;
-  });
+  return {
+    profile,
+    acceptedAt,
+    encryptedProfile: encryptConnectProfile(profile),
+  };
+}
 
+type CreatedProvider = Pick<
+  Awaited<ReturnType<typeof prisma.provider.create>>,
+  'id'
+>;
+
+async function finishConnectOnboarding(
+  provider: CreatedProvider,
+  input: ProviderCreationInput,
+  profile: ReturnType<typeof prepareConnectProfile>['profile'],
+  acceptedAt: Date,
+) {
   const phone = normalizeBrazilianPhone(input.phone ?? '');
   let failure: OnboardingFailure | null = null;
   if (!input.email) {
@@ -170,4 +181,107 @@ export async function createProviderWithConnectAccount(
 
   const pendingProvider = await saveFailure(provider.id, failure);
   return { provider: pendingProvider, stripeConnected: false };
+}
+
+export async function createProviderWithConnectAccount(
+  input: ProviderCreationInput,
+) {
+  const { profile, acceptedAt, encryptedProfile } =
+    prepareConnectProfile(input);
+  const provider = await prisma.$transaction(async (tx) => {
+    const created = await tx.provider.create({
+      data: {
+        userId: input.userId,
+        bio: input.bio,
+        serviceAreaRadiusKm: input.serviceAreaRadiusKm,
+        stripeConnectProfileEncrypted: encryptedProfile,
+        stripeConnectTermsAcceptedAt: acceptedAt,
+      },
+    });
+    await tx.user.update({
+      where: { id: input.userId },
+      data: { role: 'PROVIDER' },
+    });
+    return created;
+  });
+
+  return finishConnectOnboarding(provider, input, profile, acceptedAt);
+}
+
+export async function createProviderUserWithConnectAccount(
+  input: ProviderRegistrationInput,
+) {
+  const { profile, acceptedAt, encryptedProfile } =
+    prepareConnectProfile(input);
+  const { user, provider } = await prisma.$transaction(async (tx) => {
+    const user = await tx.user.create({
+      data: {
+        name: input.name,
+        email: input.email,
+        phone: input.phone,
+        passwordHash: input.passwordHash,
+        role: 'PROVIDER',
+      },
+    });
+    const provider = await tx.provider.create({
+      data: {
+        userId: user.id,
+        bio: input.bio,
+        serviceAreaRadiusKm: input.serviceAreaRadiusKm,
+        stripeConnectProfileEncrypted: encryptedProfile,
+        stripeConnectTermsAcceptedAt: acceptedAt,
+      },
+    });
+    return { user, provider };
+  });
+  const onboarding = await finishConnectOnboarding(
+    provider,
+    { ...input, userId: user.id },
+    profile,
+    acceptedAt,
+  );
+  return { user, ...onboarding };
+}
+
+export async function createProviderUser(input: BasicProviderRegistrationInput) {
+  const { user, provider } = await prisma.$transaction(async (tx) => {
+    const user = await tx.user.create({
+      data: {
+        name: input.name,
+        email: input.email,
+        phone: input.phone,
+        passwordHash: input.passwordHash,
+        role: 'PROVIDER',
+      },
+    });
+    const provider = await tx.provider.create({
+      data: {
+        userId: user.id,
+        serviceAreaRadiusKm: input.serviceAreaRadiusKm,
+      },
+    });
+    return { user, provider };
+  });
+  return { user, provider };
+}
+
+export async function createProviderProfile(input: {
+  userId: string;
+  bio?: string;
+  serviceAreaRadiusKm: number;
+}) {
+  return prisma.$transaction(async (tx) => {
+    const provider = await tx.provider.create({
+      data: {
+        userId: input.userId,
+        bio: input.bio,
+        serviceAreaRadiusKm: input.serviceAreaRadiusKm,
+      },
+    });
+    await tx.user.update({
+      where: { id: input.userId },
+      data: { role: 'PROVIDER' },
+    });
+    return provider;
+  });
 }

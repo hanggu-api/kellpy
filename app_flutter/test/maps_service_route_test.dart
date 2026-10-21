@@ -270,7 +270,7 @@ void main() {
 
     expect(
       profile?.coverUrl,
-      '${ApiConfig.edgeApiBaseUrl}/geo/places/menu/photo/smille_foods_profile.png',
+      '${ApiConfig.baseUrl}/geo/places/menu/photo/smille_foods_profile.png',
     );
   });
 
@@ -345,6 +345,73 @@ void main() {
     );
 
     expect(points, isEmpty);
+  });
+
+  test(
+    'loads an establishment page by its public slug without a session',
+    () async {
+      final service = MapsService(
+        client: MockClient((request) async {
+          expect(
+            request.url.path,
+            '/api/v1/geo/places/public-links/smille-foods',
+          );
+          expect(request.url.origin, Uri.parse(ApiConfig.baseUrl).origin);
+          return http.Response(
+            jsonEncode({
+              'slug': 'smille-foods',
+              'placeId': 'place-123',
+              'name': 'Smille Foods',
+              'address': 'Imperatriz, MA',
+              'group': 'food',
+              'category': 'Restaurante',
+              'types': ['restaurant'],
+              'lat': originLat,
+              'lng': originLng,
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(service.dispose);
+
+      final link = await service.getPublicPlaceLink('smille-foods');
+
+      expect(link, isNotNull);
+      expect(link!.toPrediction().group, PlaceGroup.food);
+      expect(link.toPrediction().location?.lat, originLat);
+    },
+  );
+
+  test('loads the public menu through the registered slug', () async {
+    final service = MapsService(
+      client: MockClient((request) async {
+        expect(
+          request.url.path,
+          '/api/v1/geo/places/public-links/smille-foods/menu',
+        );
+        expect(request.url.origin, Uri.parse(ApiConfig.baseUrl).origin);
+        return http.Response(
+          jsonEncode({
+            'placeKey': 'place-123',
+            'source': 'catalog',
+            'sourceLabel': 'Cardápio',
+            'categories': [],
+            'itemCount': 0,
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+
+    final menu = await service.getPlaceMenu(
+      placeId: 'place-123',
+      publicSlug: 'smille-foods',
+    );
+
+    expect(menu?.placeKey, 'place-123');
+    expect(menu?.categories, isEmpty);
   });
 }
 

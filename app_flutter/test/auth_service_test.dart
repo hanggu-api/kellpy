@@ -174,7 +174,7 @@ void main() {
   );
 
   test(
-    'becomeProvider sends registration profile and saves the provider session',
+    'becomeProvider sends no payment-provider data and saves the provider session',
     () async {
       const user = {
         'id': 'driver-1',
@@ -190,22 +190,10 @@ void main() {
         'auth_user': jsonEncode(user),
       });
       final preferences = await SharedPreferences.getInstance();
-      final profile = {
-        'cpf': '52998224725',
-        'address': {
-          'line1': 'Rua das Flores',
-          'number': '123',
-          'complement': '',
-          'city': 'São Paulo',
-          'state': 'SP',
-          'postalCode': '01001000',
-        },
-        'consent': true,
-      };
       final client = MockClient((request) async {
         expect(request.method, 'POST');
         expect(request.url.path, '/api/v1/providers/become');
-        expect(jsonDecode(request.body), {'connectProfile': profile});
+        expect(jsonDecode(request.body), {});
         return http.Response(
           jsonEncode({'role': 'PROVIDER', 'token': 'provider-token'}),
           201,
@@ -214,11 +202,91 @@ void main() {
       });
       final authService = AuthService(preferences, client: client);
 
-      await authService.becomeProvider(connectProfile: profile);
+      await authService.becomeProvider();
 
       expect(authService.token, 'provider-token');
       expect(authService.user?.role, 'PROVIDER');
       client.close();
     },
   );
+
+  test(
+    'registerProvider uses the atomic provider registration endpoint',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      const providerUser = {
+        'id': 'driver-2',
+        'name': 'Maria Silva',
+        'email': 'maria@example.test',
+        'phone': '+5598912345678',
+        'role': 'PROVIDER',
+        'active': true,
+        'createdAt': '2026-10-16T12:00:00.000Z',
+      };
+      final client = MockClient((request) async {
+        expect(request.method, 'POST');
+        expect(request.url.path, '/api/v1/auth/register/provider');
+        expect(jsonDecode(request.body), {
+          'name': 'Maria Silva',
+          'phone': '+5598912345678',
+          'email': 'maria@example.test',
+          'password': 'a-secure-password',
+        });
+        return http.Response(
+          jsonEncode({'token': 'provider-token', 'user': providerUser}),
+          201,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final authService = AuthService(preferences, client: client);
+
+      final user = await authService.registerProvider(
+        name: 'Maria Silva',
+        phone: '+5598912345678',
+        email: 'maria@example.test',
+        password: 'a-secure-password',
+      );
+
+      expect(user.role, 'PROVIDER');
+      expect(authService.user?.role, 'PROVIDER');
+      expect(authService.token, 'provider-token');
+      client.close();
+    },
+  );
+
+  test('registerProvider does not save a client-shaped response', () async {
+    SharedPreferences.setMockInitialValues({});
+    final preferences = await SharedPreferences.getInstance();
+    final client = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'token': 'wrong-role-token',
+          'user': {
+            'id': 'user-1',
+            'name': 'Maria Silva',
+            'role': 'CLIENT',
+            'active': true,
+            'createdAt': '2026-10-16T12:00:00.000Z',
+          },
+        }),
+        201,
+      ),
+    );
+    final authService = AuthService(preferences, client: client);
+
+    await expectLater(
+      authService.registerProvider(
+        name: 'Maria Silva',
+        phone: '+5598912345678',
+        email: 'maria@example.test',
+        password: 'a-secure-password',
+      ),
+      throwsFormatException,
+    );
+
+    expect(authService.token, isNull);
+    expect(authService.user, isNull);
+    client.close();
+  });
 }

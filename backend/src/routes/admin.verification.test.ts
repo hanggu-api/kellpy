@@ -6,13 +6,13 @@ const prismaMock = vi.hoisted(() => ({
   verificationAsset: { findUnique: vi.fn() },
 }));
 
-const awsMock = vi.hoisted(() => ({
+const storageMock = vi.hoisted(() => ({
   createVerificationAssetDownloadUrl: vi.fn(async () => 'https://s3.example.test/signed'),
   verifyVerificationAsset: vi.fn(async () => true),
 }));
 
 vi.mock('../lib/prisma', () => ({ prisma: prismaMock }));
-vi.mock('../lib/awsVerification', () => awsMock);
+vi.mock('../lib/verificationStorage', () => storageMock);
 vi.mock('../lib/auth', () => ({
   requireAuth: (req: { auth?: { userId: string; role: string } }, _res: unknown, next: () => void) => {
     req.auth = { userId: 'admin-1', role: 'ADMIN' };
@@ -50,8 +50,8 @@ it('returns a short-lived preview URL to admins without exposing the S3 key', as
 
     expect(response.status, JSON.stringify({
       body,
-      verifyCalls: awsMock.verifyVerificationAsset.mock.calls,
-      downloadCalls: awsMock.createVerificationAssetDownloadUrl.mock.calls,
+      verifyCalls: storageMock.verifyVerificationAsset.mock.calls,
+      downloadCalls: storageMock.createVerificationAssetDownloadUrl.mock.calls,
     })).toBe(200);
     expect(body).toEqual({ url: 'https://s3.example.test/signed', expiresIn: 60 });
   } finally {
@@ -59,12 +59,12 @@ it('returns a short-lived preview URL to admins without exposing the S3 key', as
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 
-  expect(awsMock.verifyVerificationAsset).toHaveBeenCalledWith({
+  expect(storageMock.verifyVerificationAsset).toHaveBeenCalledWith({
     s3Key: 'verification/provider-1/id_front/private-object',
     contentType: 'image/jpeg',
     sizeBytes: 4096,
   });
-  expect(awsMock.createVerificationAssetDownloadUrl).toHaveBeenCalledWith({
+  expect(storageMock.createVerificationAssetDownloadUrl).toHaveBeenCalledWith({
     s3Key: 'verification/provider-1/id_front/private-object',
     contentType: 'image/jpeg',
   });

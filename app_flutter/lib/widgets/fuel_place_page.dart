@@ -10,12 +10,14 @@ import 'place_group_config.dart';
 class FuelPlacePage extends StatelessWidget {
   final PlacePrediction prediction;
   final TokenProvider? tokenProvider;
+  final String? publicSlug;
   final void Function(double lat, double lng)? onRideHere;
 
   const FuelPlacePage({
     super.key,
     required this.prediction,
     this.tokenProvider,
+    this.publicSlug,
     this.onRideHere,
   });
 
@@ -25,6 +27,7 @@ class FuelPlacePage extends StatelessWidget {
       prediction: prediction,
       group: PlaceGroup.fuel,
       tokenProvider: tokenProvider,
+      publicSlug: publicSlug,
       onRideHere: onRideHere,
       sectionBuilder: (profile, catalog, loading, catalogLoadFailed) {
         final config = PlaceGroupConfig.of(PlaceGroup.fuel);

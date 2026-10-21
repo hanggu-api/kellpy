@@ -8,6 +8,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_web_plugins:
+    sdk: flutter
   cupertino_icons: ^1.0.8
   http: ^1.6.0
   web_socket_channel: ^3.0.3
@@ -67,4 +69,5 @@ flutter:
     - assets/icon/pin_user.png
     - assets/icon/taxi.png
     - assets/icon/maquina.png
+    - assets/icon/icons8-whatsapp-50.png
     - assets/icon/vehicle_car_front.svg

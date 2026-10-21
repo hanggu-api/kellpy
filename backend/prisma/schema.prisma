@@ -9,73 +9,41 @@ datasource db {
 }
 
 model MercadoPagoOAuthState {
-  id                    String   @id @default(uuid())
+  id                    String    @id @default(uuid())
   providerId            String
-  state                 String   @unique
-  codeVerifierEncrypted String   @db.Text
+  integration           String    @default("online")
+  state                 String    @unique
+  codeVerifierEncrypted String    @db.Text
   expiresAt             DateTime
-  createdAt             DateTime @default(now())
-  provider              Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  consumedAt            DateTime?
+  completedAt           DateTime?
+  createdAt             DateTime  @default(now())
+  provider              Provider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
 
   @@index([providerId, expiresAt])
+  @@index([providerId, integration, expiresAt])
   @@index([expiresAt])
 }
 
-model MercadoPagoSandboxAttempt {
-  id                  String          @id @default(uuid())
-  providerId          String
-  serviceRequestId    String?
-  sellerAccountId     String
-  externalReference   String          @unique
-  preferenceId        String?         @unique
-  paymentId           String?         @unique
-  status              String          @default("CREATING_PREFERENCE")
-  statusDetail        String?
-  failureCode         String?
-  failureHttpStatus   Int?
-  amountCents         Int
-  marketplaceFeeCents Int
-  currencyId          String          @default("BRL")
-  paymentMethodId     String?
-  createdAt           DateTime        @default(now())
-  updatedAt           DateTime        @updatedAt
-  provider            Provider        @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  serviceRequest      ServiceRequest? @relation(fields: [serviceRequestId], references: [id], onDelete: Cascade)
-
-  @@index([providerId, createdAt])
-  @@index([serviceRequestId, createdAt])
+model MercadoPagoCustomer {
+  id                 String                @id @default(cuid())
+  userId             String                @unique
+  externalCustomerId String                @unique
+  createdAt          DateTime              @default(now())
+  user               User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  card               MercadoPagoSavedCard?
 }
 
-model MercadoPagoSandboxCustomer {
-  id               String                        @id @default(uuid())
-  clientId         String
-  providerId       String
-  sellerCustomerId String
-  createdAt        DateTime                      @default(now())
-  updatedAt        DateTime                      @updatedAt
-  client           User                          @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  provider         Provider                      @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  cards            MercadoPagoSandboxSavedCard[]
-
-  @@unique([clientId, providerId])
-  @@unique([providerId, sellerCustomerId])
-  @@index([providerId, createdAt])
-}
-
-model MercadoPagoSandboxSavedCard {
-  id              String                     @id @default(uuid())
-  customerId      String
-  sellerCardId    String
+model MercadoPagoSavedCard {
+  id              String              @id @default(cuid())
+  customerId      String              @unique
+  externalCardId  String              @unique
   paymentMethodId String
   lastFourDigits  String
   expirationMonth Int?
   expirationYear  Int?
-  createdAt       DateTime                   @default(now())
-  updatedAt       DateTime                   @updatedAt
-  customer        MercadoPagoSandboxCustomer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-
-  @@unique([customerId, sellerCardId])
-  @@index([customerId, createdAt])
+  createdAt       DateTime            @default(now())
+  customer        MercadoPagoCustomer @relation(fields: [customerId], references: [id], onDelete: Cascade)
 }
 
 model AuditLog {
@@ -275,39 +243,48 @@ model PharmacyStock {
 }
 
 model Provider {
-  id                            String            @id @default(uuid())
-  userId                        String            @unique
-  bio                           String?
-  serviceAreaRadiusKm           Float             @default(20)
-  ratingAvg                     Float             @default(0)
-  ratingCount                   Int               @default(0)
-  available                     Boolean           @default(false)
-  active                        Boolean           @default(true)
-  createdAt                     DateTime          @default(now())
-  updatedAt                     DateTime          @updatedAt
-  vehicleType                   String?
-  vehicleBrand                  String?
-  vehicleModel                  String?
-  vehicleColor                  String?
-  vehicleYear                   String?
-  vehiclePlate                  String?
-  stripeAccountId               String?           @unique
-  stripeConnectProfileEncrypted String?           @db.Text
-  stripeConnectTermsAcceptedAt  DateTime?
-  stripeConnectLastErrorCode    String?
-  stripeConnectLastErrorType    String?
-  stripeConnectLastErrorParam   String?
-  stripeConnectLastErrorStatus  Int?
-  stripeConnectLastErrorRequestId String?
-  stripeConnectLastErrorMessage String?           @db.Text
-  stripeConnectLastErrorAt      DateTime?
-  demoFaceVerifiedAt            DateTime?
-  user                          User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  locations                     ProviderLocation?
-  services                      ProviderService[]
-  reviews                       Review[]          @relation("ProviderReviews")
-  requests                      ServiceRequest[]  @relation("AssignedProvider")
-  demoPayouts                   DemoPayout[]
+  id                                   String                  @id @default(uuid())
+  userId                               String                  @unique
+  bio                                  String?
+  serviceAreaRadiusKm                  Float                   @default(20)
+  ratingAvg                            Float                   @default(0)
+  ratingCount                          Int                     @default(0)
+  available                            Boolean                 @default(false)
+  active                               Boolean                 @default(true)
+  createdAt                            DateTime                @default(now())
+  updatedAt                            DateTime                @updatedAt
+  vehicleType                          String?
+  vehicleBrand                         String?
+  vehicleModel                         String?
+  vehicleColor                         String?
+  vehicleYear                          String?
+  vehiclePlate                         String?
+  mercadoPagoAccountId                 String?                 @unique
+  mercadoPagoCredentialsEncrypted      String?                 @db.Text
+  mercadoPagoConnectedAt               DateTime?
+  mercadoPagoPointDeviceId             String?
+  mercadoPagoPointAccountId            String?                 @unique
+  mercadoPagoPointCredentialsEncrypted String?                 @db.Text
+  mercadoPagoPointConnectedAt          DateTime?
+  stripeAccountId                      String?                 @unique
+  stripeConnectProfileEncrypted        String?                 @db.Text
+  stripeConnectTermsAcceptedAt         DateTime?
+  stripeConnectLastErrorCode           String?
+  stripeConnectLastErrorType           String?
+  stripeConnectLastErrorParam          String?
+  stripeConnectLastErrorStatus         Int?
+  stripeConnectLastErrorRequestId      String?
+  stripeConnectLastErrorMessage        String?                 @db.Text
+  stripeConnectLastErrorAt             DateTime?
+  demoFaceVerifiedAt                   DateTime?
+  user                                 User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mercadoPagoOAuthStates               MercadoPagoOAuthState[]
+  locations                            ProviderLocation?
+  services                             ProviderService[]
+  reviews                              Review[]                @relation("ProviderReviews")
+  requests                             ServiceRequest[]        @relation("AssignedProvider")
+  demoPayouts                          DemoPayout[]
+  pointCharges                         PointCharge[]
 
   @@index([available, active])
 }
@@ -593,6 +570,25 @@ model PaymentTransaction {
   @@index([serviceRequestId, status])
 }
 
+model PointCharge {
+  id              String        @id @default(uuid())
+  providerId      String
+  amount          Decimal       @db.Decimal(10, 2)
+  description     String?
+  status          PaymentStatus @default(PENDING)
+  idempotencyKey  String        @unique
+  externalId      String?       @unique
+  providerPayload Json?
+  paidAt          DateTime?
+  canceledAt      DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  provider        Provider      @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@index([providerId, createdAt])
+  @@index([providerId, status, createdAt])
+}
+
 model DriverPayout {
   id                    String             @id @default(uuid())
   paymentTransactionId  String             @unique
@@ -637,47 +633,40 @@ model SupportTicket {
 }
 
 model User {
-  id                             String            @id @default(uuid())
-  email                          String?           @unique
-  phone                          String?           @unique
+  id                             String               @id @default(uuid())
+  email                          String?              @unique
+  phone                          String?              @unique
   name                           String
-  passwordHash                   String            @default("")
-  googleId                       String?           @unique
-  appleId                        String?           @unique
+  passwordHash                   String               @default("")
+  googleId                       String?              @unique
+  appleId                        String?              @unique
   avatarUrl                      String?
-  authProvider                   String            @default("EMAIL")
-  role                           Role              @default(CLIENT)
-  active                         Boolean           @default(true)
-  createdAt                      DateTime          @default(now())
-  updatedAt                      DateTime          @updatedAt
-  sessionVersion                 Int               @default(0)
+  authProvider                   String               @default("EMAIL")
+  role                           Role                 @default(CLIENT)
+  active                         Boolean              @default(true)
+  createdAt                      DateTime             @default(now())
+  updatedAt                      DateTime             @updatedAt
+  sessionVersion                 Int                  @default(0)
   fcmToken                       String?
-  pendingCancellationFee         Decimal           @default(0) @db.Decimal(10, 2)
-  pendingCardFareBalance         Decimal           @default(0) @db.Decimal(10, 2)
-  stripeCustomerId               String?           @unique
+  pendingCancellationFee         Decimal              @default(0) @db.Decimal(10, 2)
+  pendingCardFareBalance         Decimal              @default(0) @db.Decimal(10, 2)
+  stripeCustomerId               String?              @unique
   stripeDefaultPaymentMethodId   String?
   stripeOffSessionConsentAt      DateTime?
   stripeOffSessionConsentVersion String?
+  mercadoPagoCustomer            MercadoPagoCustomer?
   provider                       Provider?
   rideLocations                  RideLocation[]
-  reviewsGiven                   Review[]          @relation("Reviewer")
-  reviewsReceived                Review[]          @relation("ReviewTarget")
+  reviewsGiven                   Review[]             @relation("Reviewer")
+  reviewsReceived                Review[]             @relation("ReviewTarget")
   notifications                  Notification[]
   offers                         ServiceOffer[]
-  requests                       ServiceRequest[]  @relation("ClientRequests")
+  requests                       ServiceRequest[]     @relation("ClientRequests")
   tickets                        SupportTicket[]
   verification                   VerificationCase?
 
   @@index([phone])
   @@index([role])
-}
-
-model MercadoPagoCustomer {
-  id                 String   @id @default(cuid())
-  userId             String   @unique
-  externalCustomerId String   @unique
-  createdAt          DateTime @default(now())
-  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model VerificationAsset {
@@ -917,4 +906,19 @@ model PlaceMenu {
   updatedAt DateTime @updatedAt
 
   @@index([lat, lng])
+}
+
+model PublicPlaceLink {
+  id        String   @id @default(cuid())
+  slug      String   @unique
+  placeId   String   @unique
+  name      String
+  address   String
+  group     String
+  category  String?
+  types     String[] @default([])
+  lat       Float?
+  lng       Float?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }

@@ -12,7 +12,7 @@ import '../../widgets/screen_layout_body.dart';
 import '../../widgets/vehicle_form_fields.dart';
 
 /// Verificação do prestador: documento frente/verso, foto e vídeo do carro
-/// (prova de condições) + dados do veículo. Upload direto ao S3 privado
+/// (prova de condições) + dados do veículo. Upload direto ao R2 privado
 /// via URL pré-assinada gerada pelo backend — nenhum arquivo passa no servidor.
 
 class ProviderVerificationScreen extends StatefulWidget {
@@ -92,8 +92,7 @@ class _ProviderVerificationScreenState
       setState(() {
         _status = status;
         if (status.vehicle != null) {
-          String? nonEmpty(String? s) =>
-              (s == null || s.isEmpty) ? null : s;
+          String? nonEmpty(String? s) => (s == null || s.isEmpty) ? null : s;
           _vehicle.type ??= nonEmpty(status.vehicle!['vehicleType']);
           _vehicle.brand ??= nonEmpty(status.vehicle!['vehicleBrand']);
           _vehicle.model ??= nonEmpty(status.vehicle!['vehicleModel']);
@@ -145,9 +144,10 @@ class _ProviderVerificationScreenState
         contentType: contentType,
         sizeBytes: sizeBytes,
       );
-      await _service.uploadToS3(
+      await _service.uploadToPrivateStorage(
         uploadUrl: upload.uploadUrl,
         contentType: contentType,
+        sizeBytes: sizeBytes,
         bytes: file.openRead(),
       );
       await _refresh();
@@ -167,8 +167,7 @@ class _ProviderVerificationScreenState
   }
 
   void _applyVehicleValues(Map<String, dynamic> values) {
-    String? asString(Object? v) =>
-        v is String && v.isNotEmpty ? v : null;
+    String? asString(Object? v) => v is String && v.isNotEmpty ? v : null;
     _vehicle.type = asString(values['vehicleType']) ?? _vehicle.type;
     _vehicle.brand = asString(values['vehicleBrand']) ?? _vehicle.brand;
     _vehicle.model = asString(values['vehicleModel']) ?? _vehicle.model;
@@ -241,30 +240,6 @@ class _ProviderVerificationScreenState
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
-    } finally {
-      if (mounted) setState(() => _working = false);
-    }
-  }
-
-  Future<void> _syncStripeIdentityDocuments() async {
-    if (_working) return;
-    setState(() {
-      _working = true;
-      _error = null;
-    });
-    try {
-      final submitted = await _service.syncStripeIdentityDocuments();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(submitted
-              ? 'Cópia enviada à Stripe; os originais continuam no S3 privado.'
-              : 'A Stripe não solicitou documentos de identidade neste momento.'),
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _error = error.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -359,9 +334,8 @@ class _ProviderVerificationScreenState
                   title: 'Documentos e veículo',
                   subtitle:
                       'Os originais ficam no armazenamento privado do VeloDireto '
-                      '(AWS S3). Uma cópia da identidade só vai à Stripe se ela '
-                      'solicitar e você tiver aceitado no cadastro. Vídeo: '
-                      'circule o carro mostrando lataria, pneus e interior.',
+                      '(Cloudflare R2). Vídeo: circule o carro mostrando lataria, '
+                      'pneus e interior.',
                 ),
                 const SizedBox(height: 12),
                 for (var i = 0; i < _assets.length; i++) ...[
@@ -376,15 +350,6 @@ class _ProviderVerificationScreenState
                     onUpload: () => _uploadAsset(_assets[i].type),
                   ),
                   if (i < _assets.length - 1) const SizedBox(height: 10),
-                ],
-                if (uploadedTypes.contains('ID_FRONT') &&
-                    uploadedTypes.contains('ID_BACK')) ...[
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: _working ? null : _syncStripeIdentityDocuments,
-                    icon: const Icon(Icons.verified_user_outlined),
-                    label: const Text('Verificar se a Stripe exige os documentos'),
-                  ),
                 ],
                 const SizedBox(height: 18),
                 if (_error != null)
@@ -601,9 +566,7 @@ class _AssetTile extends StatelessWidget {
             child: Icon(
               uploaded ? Icons.check_circle_rounded : icon,
               size: 22,
-              color: uploaded
-                  ? BrandColors.ink
-                  : BrandColors.muted,
+              color: uploaded ? BrandColors.ink : BrandColors.muted,
             ),
           ),
           const SizedBox(width: 12),

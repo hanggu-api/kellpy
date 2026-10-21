@@ -26,4 +26,15 @@ void main() {
     expect(find.text('Cartão'), findsOneWidget);
     expect(find.byKey(const ValueKey('payment-machine-icon')), findsNothing);
   });
+
+  testWidgets('uses the machine image for Point payments', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(body: PaymentMethodInfo(method: 'MERCADOPAGO_POINT')),
+      ),
+    );
+
+    expect(find.textContaining('Maquininha Point'), findsOneWidget);
+    expect(find.byKey(const ValueKey('payment-machine-icon')), findsOneWidget);
+  });
 }

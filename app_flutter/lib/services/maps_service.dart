@@ -348,6 +348,68 @@ class PlacePrediction {
   }
 }
 
+class PublicPlaceLinkData {
+  const PublicPlaceLinkData({
+    required this.slug,
+    required this.placeId,
+    required this.name,
+    required this.address,
+    required this.group,
+    required this.types,
+    this.category,
+    this.lat,
+    this.lng,
+  });
+
+  final String slug;
+  final String placeId;
+  final String name;
+  final String address;
+  final PlaceGroup group;
+  final List<String> types;
+  final String? category;
+  final double? lat;
+  final double? lng;
+
+  factory PublicPlaceLinkData.fromJson(Map<String, dynamic> json) {
+    final types = (json['types'] as List? ?? const [])
+        .whereType<String>()
+        .toList();
+    final category = json['category'] as String?;
+    return PublicPlaceLinkData(
+      slug: json['slug'] as String? ?? '',
+      placeId: json['placeId'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      address: json['address'] as String? ?? '',
+      group: placeGroupFromJson(
+        json['group'],
+        types: types,
+        category: category,
+      ),
+      types: types,
+      category: category,
+      lat: (json['lat'] as num?)?.toDouble(),
+      lng: (json['lng'] as num?)?.toDouble(),
+    );
+  }
+
+  PlacePrediction toPrediction() => PlacePrediction(
+    placeId: placeId,
+    description: address,
+    mainText: name,
+    types: types,
+    kind: PlacePredictionKind.place,
+    group: group,
+    meta: {
+      'group': group.name,
+      'kind': 'place',
+      'category': category,
+      'lat': lat,
+      'lng': lng,
+    },
+  );
+}
+
 class PlaceLocation {
   final double lat;
   final double lng;
@@ -480,9 +542,7 @@ class PlaceProfileData {
     if (profileImage != null && profileImage.isNotEmpty) {
       if (Uri.tryParse(profileImage)?.hasScheme ?? false) return profileImage;
       final separator = profileImage.startsWith('/') ? '' : '/';
-      final baseUrl = profileImage.startsWith('/geo/places/menu/photo/')
-          ? ApiConfig.edgeApiBaseUrl
-          : ApiConfig.baseUrl;
+      final baseUrl = ApiConfig.baseUrl;
       return '$baseUrl$separator$profileImage';
     }
     return photos.isNotEmpty ? photos.first : streetViewUrl;
@@ -927,6 +987,62 @@ class MapsService {
     }
   }
 
+  Future<PublicPlaceLinkData> createPublicPlaceLink(
+    PlacePrediction prediction,
+  ) async {
+    final token = tokenProvider?.call();
+    if (token == null || token.isEmpty) {
+      throw StateError('Faça login para criar o link público da loja.');
+    }
+    final location = prediction.location;
+    final response = await _client
+        .post(
+          Uri.parse('${ApiConfig.baseUrl}/geo/places/public-links'),
+          headers: {
+            'Authorization': '******',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'placeId': prediction.placeId,
+            'name': prediction.mainText ?? prediction.description,
+            'address': prediction.description,
+            'group': prediction.group.name,
+            'category': prediction.category,
+            'types': prediction.types,
+            'lat': location?.lat,
+            'lng': location?.lng,
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200 && response.statusCode != 201) {
+      throw StateError(
+        'Não foi possível criar o link público (HTTP ${response.statusCode}).',
+      );
+    }
+    return PublicPlaceLinkData.fromJson(
+      jsonDecode(response.body) as Map<String, dynamic>,
+    );
+  }
+
+  Future<PublicPlaceLinkData?> getPublicPlaceLink(String slug) async {
+    final response = await _client
+        .get(
+          Uri.parse(
+            '${ApiConfig.baseUrl}/geo/places/public-links/${Uri.encodeComponent(slug)}',
+          ),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode == 404) return null;
+    if (response.statusCode != 200) {
+      throw StateError(
+        'Não foi possível carregar o estabelecimento (HTTP ${response.statusCode}).',
+      );
+    }
+    return PublicPlaceLinkData.fromJson(
+      jsonDecode(response.body) as Map<String, dynamic>,
+    );
+  }
+
   /// Perfil completo do local para a "página do lugar" (nota, fotos, redes,
   /// horários, direção). Combina Google Places + catálogo local no backend.
   Future<PlaceProfileData?> getPlaceProfile({
@@ -935,18 +1051,23 @@ class MapsService {
     String? address,
     double? lat,
     double? lng,
+    String? publicSlug,
   }) async {
     final token = tokenProvider?.call();
-    if (token == null || token.isEmpty) return null;
+    if (publicSlug == null && (token == null || token.isEmpty)) return null;
     final params = <String, String>{
-      'placeId': placeId,
-      if (name != null && name.isNotEmpty) 'name': name,
-      if (address != null && address.isNotEmpty) 'address': address,
-      if (lat != null) 'lat': '$lat',
-      if (lng != null) 'lng': '$lng',
+      if (publicSlug == null) ...{
+        'placeId': placeId,
+        if (name != null && name.isNotEmpty) 'name': name,
+        if (address != null && address.isNotEmpty) 'address': address,
+        if (lat != null) 'lat': '$lat',
+        if (lng != null) 'lng': '$lng',
+      },
     };
     final uri = Uri.parse(
-      '${ApiConfig.edgeApiBaseUrl}/geo/places/profile',
+      publicSlug == null
+          ? '${ApiConfig.edgeApiBaseUrl}/geo/places/profile'
+          : '${ApiConfig.baseUrl}/geo/places/public-links/${Uri.encodeComponent(publicSlug)}/profile',
     ).replace(queryParameters: params);
     try {
       final response = await _client
@@ -973,17 +1094,22 @@ class MapsService {
     String? name,
     double? lat,
     double? lng,
+    String? publicSlug,
   }) async {
     final token = tokenProvider?.call();
-    if (token == null || token.isEmpty) return null;
+    if (publicSlug == null && (token == null || token.isEmpty)) return null;
     final params = <String, String>{
-      'placeId': placeId,
-      if (name != null && name.isNotEmpty) 'name': name,
-      if (lat != null) 'lat': '$lat',
-      if (lng != null) 'lng': '$lng',
+      if (publicSlug == null) ...{
+        'placeId': placeId,
+        if (name != null && name.isNotEmpty) 'name': name,
+        if (lat != null) 'lat': '$lat',
+        if (lng != null) 'lng': '$lng',
+      },
     };
     final uri = Uri.parse(
-      '${ApiConfig.edgeApiBaseUrl}/geo/places/menu',
+      publicSlug == null
+          ? '${ApiConfig.edgeApiBaseUrl}/geo/places/menu'
+          : '${ApiConfig.baseUrl}/geo/places/public-links/${Uri.encodeComponent(publicSlug)}/menu',
     ).replace(queryParameters: params);
     try {
       final response = await _client

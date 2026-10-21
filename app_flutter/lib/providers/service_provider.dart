@@ -223,13 +223,6 @@ class ServiceProvider with ChangeNotifier {
           name: 'ServiceProvider',
           error: err,
         );
-        if (errorBody['code'] == 'CARD_PREAUTHORIZATION_FAILED' &&
-            errorBody['serviceId'] is String) {
-          throw CardPreauthorizationFailure(
-            serviceId: errorBody['serviceId'] as String,
-            message: err.toString(),
-          );
-        }
         throw Exception(err);
       }
 

@@ -112,7 +112,7 @@ class TemporaryAwsCredentials {
   );
 }
 
-/// Resultado do presign de upload direto para o S3 privado.
+/// Resultado do presign de upload direto para o armazenamento privado.
 
 
 class PresignedUpload {
@@ -128,7 +128,7 @@ class PresignedUpload {
 }
 
 /// Serviço do fluxo de verificação (cliente: Face Liveness;
-/// prestador: documentos + veículo + vídeo) com AWS Rekognition/S3 via backend.
+/// prestador: documentos + veículo + vídeo) via backend e Cloudflare R2.
 ///
 /// Nenhuma biometria ou documento transita pelo banco — somente status e
 /// referências privadas (s3Key) que nunca saem do servidor.
@@ -206,7 +206,7 @@ class VerificationService {
     return TemporaryAwsCredentials.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
   }
 
-  /// Prestador: gera URL pré-assinada para upload direto ao S3 privado.
+  /// Prestador: gera URL pré-assinada para upload direto ao R2 privado.
   Future<PresignedUpload> presignAsset({
     required String type,
     required String contentType,
@@ -231,22 +231,30 @@ class VerificationService {
     );
   }
 
-  /// Upload direto do arquivo (stream) para a URL pré-assinada do S3 privado.
+  /// Upload direto do arquivo (stream) para a URL pré-assinada do R2 privado.
   ///
   /// Usa stream para não carregar vídeos grandes (até 100MB) em memória.
-  Future<void> uploadToS3({
+  Future<void> uploadToPrivateStorage({
     required String uploadUrl,
     required String contentType,
+    required int sizeBytes,
     required Stream<List<int>> bytes,
   }) async {
+    if (sizeBytes <= 0) {
+      throw ArgumentError.value(sizeBytes, 'sizeBytes', 'Must be positive');
+    }
     final request = http.StreamedRequest('PUT', Uri.parse(uploadUrl));
+    request.contentLength = sizeBytes;
     request.headers['Content-Type'] = contentType;
     final sink = request.sink;
+    final response = _client.send(request);
     await sink.addStream(bytes);
     await sink.close();
-    final streamed = await _client.send(request);
+    final streamed = await response;
     if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
-      throw Exception('Falha no upload ao S3 (${streamed.statusCode})');
+      throw Exception(
+        'Falha no upload ao armazenamento privado (${streamed.statusCode})',
+      );
     }
     await streamed.stream.drain();
   }

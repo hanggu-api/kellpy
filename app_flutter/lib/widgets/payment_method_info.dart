@@ -8,12 +8,16 @@ class PaymentMethodInfo extends StatelessWidget {
   String get _label => switch (method) {
     'CARD' => 'Cartão',
     'CASH' => 'Dinheiro direto com motorista',
+    'MERCADOPAGO_POINT' => 'Maquininha Point (R\$ 0,50 para a plataforma)',
     'PIX' => 'Pix',
     'DIRECT' => 'Pagamento direto',
     _ => method,
   };
 
   Widget _buildIcon() {
+    if (method == 'MERCADOPAGO_POINT') {
+      return const PaymentMachineIcon(color: Color(0xFF1565C0));
+    }
     final icon = switch (method) {
       'CARD' => Icons.credit_card_rounded,
       'CASH' => Icons.payments_rounded,

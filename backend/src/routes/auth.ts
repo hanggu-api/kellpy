@@ -7,7 +7,13 @@ import {
   requireAuth,
 } from '../lib/auth';
 import { asyncHandler } from '../lib/asyncHandler';
-import { registerSchema, loginSchema, parseBody } from '../lib/validation';
+import {
+  registerProviderSchema,
+  registerSchema,
+  loginSchema,
+  parseBody,
+} from '../lib/validation';
+import { createProviderUser } from '../lib/providerOnboarding';
 import { writeAuditLog } from '../lib/audit';
 import { randomUUID } from 'crypto';
 import { ServiceStatus } from '@prisma/client';
@@ -76,6 +82,80 @@ router.post('/register', asyncHandler(async (req, res) => {
   res.status(201).json({
     token: signToken(user.id, user.role as 'CLIENT' | 'PROVIDER', user.sessionVersion),
     user: sanitize(user),
+  });
+}));
+
+router.post('/register/provider', asyncHandler(async (req, res) => {
+  const { data, error } = parseBody(registerProviderSchema, req.body);
+  if (error || !data) {
+    res.status(400).json({ error: error ?? 'Dados inválidos' });
+    return;
+  }
+
+  const { name, email, phone, password } = data;
+  const conflicting = await prisma.user.findFirst({
+    where: { OR: [{ email }, { phone }] },
+    select: { id: true },
+  });
+  if (conflicting) {
+    res.status(409).json({
+      error: 'Ja existe uma conta com este e-mail ou telefone',
+    });
+    return;
+  }
+
+  const passwordHash = await hashPassword(password);
+  let result;
+  try {
+    result = await createProviderUser({
+      name,
+      email,
+      phone,
+      passwordHash,
+      serviceAreaRadiusKm: 20,
+    });
+  } catch (error) {
+    if (
+      error != null &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === 'P2002'
+    ) {
+      res.status(409).json({
+        error: 'Ja existe uma conta com este e-mail ou telefone',
+      });
+      return;
+    }
+    throw error;
+  }
+
+  await writeAuditLog({
+    actorId: result.user.id,
+    action: 'USER_REGISTERED',
+    entityType: 'User',
+    entityId: result.user.id,
+    metadata: { role: 'PROVIDER' },
+    ip: req.ip,
+  });
+  await writeAuditLog({
+    actorId: result.user.id,
+    action: 'PROVIDER_PROFILE_CREATED',
+    entityType: 'Provider',
+    entityId: result.provider.id,
+    ip: req.ip,
+  });
+
+  res.status(201).json({
+    token: signToken(
+      result.user.id,
+      'PROVIDER',
+      result.user.sessionVersion,
+    ),
+    user: sanitize(result.user),
+    provider: {
+      id: result.provider.id,
+      serviceAreaRadiusKm: result.provider.serviceAreaRadiusKm,
+    },
   });
 }));
 

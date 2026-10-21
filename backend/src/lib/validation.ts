@@ -1,15 +1,21 @@
 import { z } from 'zod';
 import { isValidColor, isValidModelForBrand, isValidVehicleYear } from './vehicleCatalog';
-import { providerConnectRegistrationSchema } from './connectProfile';
 
 export const registerSchema = z.object({
   name: z.string().min(2).max(120),
   email: z.string().email().optional().or(z.literal('')),
   phone: z.string().min(8).max(20).optional(),
   password: z.string().min(6).max(100),
-  // A conta sempre nasce como cliente; a habilitacao de prestador exige
-  // autenticacao e passa pelo endpoint protegido de conversao.
+  // Este endpoint cadastra somente clientes. Motoristas usam a rota dedicada
+  // que cria usuário e perfil de prestador na mesma transação.
   role: z.literal('CLIENT').default('CLIENT'),
+});
+
+export const registerProviderSchema = z.object({
+  name: z.string().min(2).max(120),
+  email: z.string().email(),
+  phone: z.string().min(8).max(20),
+  password: z.string().min(6).max(100),
 });
 
 export const loginSchema = z.object({
@@ -29,7 +35,6 @@ export const updateMeSchema = z.object({
 export const becomeProviderSchema = z.object({
   bio: z.string().max(500).optional(),
   serviceAreaRadiusKm: z.number().min(1).max(500).default(20),
-  connectProfile: providerConnectRegistrationSchema,
 });
 
 export const providerProfileSchema = z.object({
@@ -66,7 +71,7 @@ export const serviceRequestSchema = z.object({
   destAddress: z.string().min(3).max(300),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum(['CASH', 'CARD']),
+  paymentMethod: z.enum(['CASH', 'CARD', 'MERCADOPAGO_POINT', 'MERCADOPAGO_CARD']),
   fareQuoteToken: z.string().min(1).max(32_768),
 });
 
@@ -78,7 +83,7 @@ export const rideQuoteSchema = z.object({
   destAddress: z.string().min(3).max(300),
   destLat: z.number().min(-90).max(90),
   destLng: z.number().min(-180).max(180),
-  paymentMethod: z.enum(['CASH', 'CARD']),
+  paymentMethod: z.enum(['CASH', 'CARD', 'MERCADOPAGO_POINT', 'MERCADOPAGO_CARD']),
 });
 
 export const offerSchema = z.object({
@@ -116,10 +121,6 @@ export const paymentMethodChangeSchema = z.object({
 });
 
 export const checkoutSchema = z.object({}).strict();
-
-export const savedCardSchema = z.object({
-  token: z.string().min(8).max(500),
-});
 
 export const savedCardSchema = z.object({
   token: z.string().min(8).max(500),

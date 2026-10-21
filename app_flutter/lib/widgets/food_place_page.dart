@@ -12,12 +12,14 @@ import 'storefront_pages.dart';
 class FoodPlacePage extends StatelessWidget {
   final PlacePrediction prediction;
   final TokenProvider? tokenProvider;
+  final String? publicSlug;
   final void Function(double lat, double lng)? onRideHere;
 
   const FoodPlacePage({
     super.key,
     required this.prediction,
     this.tokenProvider,
+    this.publicSlug,
     this.onRideHere,
   });
 
@@ -27,6 +29,7 @@ class FoodPlacePage extends StatelessWidget {
       prediction: prediction,
       group: PlaceGroup.food,
       tokenProvider: tokenProvider,
+      publicSlug: publicSlug,
       onRideHere: onRideHere,
       sectionBuilder: (profile, catalog, loading, catalogLoadFailed) =>
           _menuSection(context, profile, catalog, loading, catalogLoadFailed),

@@ -58,6 +58,7 @@ const prismaMock = vi.hoisted(() => {
 const wsMock = vi.hoisted(() => ({ sendToService: vi.fn(), sendToUser: vi.fn() }));
 const farePocConfigMock = vi.hoisted(() => ({
   rideFarePocCents: 0,
+  ridePointOnly: false,
   stripeTransfersEnabled: false,
 }));
 const stripeMock = vi.hoisted(() => ({
@@ -111,6 +112,9 @@ vi.mock('../lib/config', async (importOriginal) => {
       get stripeTransfersEnabled() {
         return farePocConfigMock.stripeTransfersEnabled;
       },
+      get ridePointOnly() {
+        return farePocConfigMock.ridePointOnly;
+      },
       stripeSecretKey: 'sk_test_example',
       stripePixEnabled: true,
     },
@@ -139,7 +143,7 @@ const service = {
 };
 
 function fareQuoteToken(
-  paymentMethod: 'CASH' | 'CARD' = 'CASH',
+  paymentMethod: 'CASH' | 'CARD' | 'MERCADOPAGO_POINT' = 'CASH',
   balances: { cancellationFee?: number; cardFareBalance?: number } = {},
   expiresInMs = 5 * 60_000,
 ) {
@@ -175,7 +179,7 @@ function fareQuoteToken(
 }
 
 function rideRequestBody(
-  paymentMethod: 'CASH' | 'CARD' = 'CASH',
+  paymentMethod: 'CASH' | 'CARD' | 'MERCADOPAGO_POINT' = 'CASH',
   balances: { cancellationFee?: number; cardFareBalance?: number } = {},
   title = 'Viagem',
   expiresInMs = 5 * 60_000,
@@ -233,6 +237,7 @@ afterEach(() => {
   prismaMock.auth.userId = 'client-1';
   prismaMock.auth.role = 'CLIENT';
   farePocConfigMock.rideFarePocCents = 0;
+  farePocConfigMock.ridePointOnly = false;
   farePocConfigMock.stripeTransfersEnabled = false;
 });
 
@@ -540,6 +545,44 @@ describe('service cancellation', () => {
     });
 
     expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects changing a ride to cash while Point-only mode is active', async () => {
+    farePocConfigMock.ridePointOnly = true;
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/payment-method`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ method: 'CASH' }),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: 'RIDE_PAYMENT_METHOD_DISABLED',
+      });
+    });
+
+    expect(prismaMock.prisma.serviceRequest.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('rejects switching a ride away from Point while Point-only mode is active', async () => {
+    farePocConfigMock.ridePointOnly = true;
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/payment-method`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ method: 'CASH' }),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: 'RIDE_PAYMENT_METHOD_DISABLED',
+      });
+    });
+
+    expect(prismaMock.prisma.serviceRequest.findUnique).not.toHaveBeenCalled();
   });
 
   it('cancels an active Stripe attempt before changing payment methods', async () => {
@@ -852,13 +895,13 @@ describe('service cancellation', () => {
     });
   });
 
-  it('dispatches an authorized card ride to an available nearby driver', async () => {
+  it('dispatches a Mercado Pago card ride only to connected drivers', async () => {
     const authorizedRide = {
       ...service,
-      id: 'authorized-card-ride',
+      id: 'mercadopago-card-ride',
       status: 'PENDING',
-      paymentMethod: 'CARD',
-      paymentStatus: 'AUTHORIZED',
+      paymentMethod: 'MERCADOPAGO_CARD',
+      paymentStatus: 'PENDING',
       baseFare: 10,
       suggestedPrice: 10,
       finalAmount: 10,
@@ -906,6 +949,8 @@ describe('service cancellation', () => {
       authorizedRide.originLng,
       50,
       authorizedRide.category,
+      false,
+      true,
     );
     expect(prismaMock.tx.serviceOffer.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2352,6 +2397,7 @@ describe('service creation idempotency', () => {
         }),
       );
     });
+
   });
 
   it('does not allow cash payment confirmation before the ride is completed', async () => {
@@ -2425,6 +2471,55 @@ describe('service creation idempotency', () => {
     });
 
     expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('completes a Point ride before starting its terminal charge', async () => {
+    const unpaidPointRide = {
+      ...service,
+      status: 'IN_PROGRESS',
+      providerId: 'provider-1',
+      paymentMethod: 'MERCADOPAGO_POINT',
+      paymentStatus: 'PENDING',
+      startPin: '1234',
+      offers: [],
+      negotiations: [],
+      fareAdjustments: [],
+    };
+    const completedRide = { ...unpaidPointRide, status: 'COMPLETED' };
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique
+      .mockResolvedValueOnce(unpaidPointRide as never)
+      .mockResolvedValueOnce(completedRide as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      userId: 'driver-user-1',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValueOnce(null);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({
+      count: 1,
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        status: 'COMPLETED',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        paymentStatus: 'PENDING',
+      });
+    });
+
+    expect(prismaMock.prisma.paymentTransaction.findUnique).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'COMPLETED' }),
+      }),
+    );
   });
 
   it('keeps an authorized card ride in progress while scheduling capture', async () => {
@@ -2575,6 +2670,62 @@ describe('service creation idempotency', () => {
 });
 
 describe('ride quote', () => {
+  it.each(['CARD', 'CASH'] as const)('rejects %s quotes while Point-only mode is active', async (method) => {
+    farePocConfigMock.ridePointOnly = true;
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/quote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          category: 'carro',
+          originAddress: 'Origem',
+          originLat: -7.1,
+          originLng: -48.2,
+          destAddress: 'Destino',
+          destLat: -7.2,
+          destLng: -48.3,
+          paymentMethod: method,
+        }),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: 'RIDE_PAYMENT_METHOD_DISABLED',
+      });
+    });
+
+    expect(prismaMock.prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('continues to return Point quotes while Point-only mode is active', async () => {
+    farePocConfigMock.ridePointOnly = true;
+    prismaMock.prisma.user.findUnique.mockResolvedValueOnce({
+      pendingCancellationFee: 0,
+      pendingCardFareBalance: 0,
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/quote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          category: 'carro',
+          originAddress: 'Origem',
+          originLat: -7.1,
+          originLng: -48.2,
+          destAddress: 'Destino',
+          destLat: -7.2,
+          destLng: -48.3,
+          paymentMethod: 'MERCADOPAGO_POINT',
+        }),
+      });
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).fareQuoteToken).toEqual(expect.any(String));
+    });
+  });
+
   it('returns the currently configured pilot fare without gateway details', async () => {
     farePocConfigMock.rideFarePocCents = 50;
 
@@ -2672,6 +2823,25 @@ describe('ride quote', () => {
 });
 
 describe('ride fare POC creation', () => {
+  it.each(['CARD', 'CASH'] as const)('rejects new %s rides while Point-only mode is active', async (method) => {
+    farePocConfigMock.ridePointOnly = true;
+
+    await withApi(async (url) => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(rideRequestBody(method)),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: 'RIDE_PAYMENT_METHOD_DISABLED',
+      });
+    });
+
+    expect(prismaMock.tx.serviceRequest.create).not.toHaveBeenCalled();
+  });
+
   it('creates a cash ride for R$ 0,50 and leaves prior balances untouched', async () => {
     farePocConfigMock.rideFarePocCents = 50;
     const created = {

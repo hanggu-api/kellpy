@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -14,6 +13,7 @@ import '../../models/home_layout.dart';
 import '../../widgets/block_renderer.dart';
 import '../../widgets/account_deletion_button.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/payment_method_info.dart';
 import '../../widgets/vehicle_form_fields.dart';
 import '../../data/vehicle_catalog.dart';
 import '../../utils/avatar_image.dart';
@@ -21,7 +21,13 @@ import '../../utils/avatar_image.dart';
 class ProviderProfileScreen extends StatefulWidget {
   final ProviderApi? api;
   final http.Client? layoutClient;
-  const ProviderProfileScreen({super.key, this.api, this.layoutClient});
+  final bool pointOnly;
+  const ProviderProfileScreen({
+    super.key,
+    this.api,
+    this.layoutClient,
+    this.pointOnly = false,
+  });
   @override
   State<ProviderProfileScreen> createState() => _ProviderProfileScreenState();
 }
@@ -43,6 +49,19 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   double _ratingAvg = 0;
   int _ratingCount = 0;
   int _completedTrips = 0;
+  bool _pointLoading = false;
+  bool _pointConfigured = false;
+  bool _pointConnected = false;
+  bool _pointReady = false;
+  bool _pointDisconnecting = false;
+  bool _pointDeviceUpdating = false;
+  String? _pointSelectedDeviceId;
+  String? _pointError;
+  List<Map<String, dynamic>> _pointDevices = [];
+  bool _readinessLoading = false;
+  bool _readinessReady = false;
+  String? _readinessError;
+  List<Map<String, dynamic>> _readinessChecks = [];
 
   @override
   void initState() {
@@ -50,8 +69,783 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     WidgetsBinding.instance.addObserver(this);
     final auth = context.read<AuthProvider>();
     _api = widget.api ?? ProviderApi(token: () => auth.token);
-    _load();
-    _loadMercadoPagoStatus();
+    if (widget.pointOnly) {
+      _loading = false;
+    } else {
+      _load();
+    }
+    unawaited(_loadPointSetup());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_loadPointSetup());
+    }
+  }
+
+  Future<void> _loadPointSetup() async {
+    if (_pointLoading) return;
+    setState(() {
+      _pointLoading = true;
+      _pointError = null;
+    });
+    var statusLoaded = false;
+    try {
+      final status =
+          await _api.request(
+                'GET',
+                '/payments/mercadopago-point/provider/status',
+              )
+              as Map;
+      statusLoaded = true;
+      final accountConnected = status['connected'] == true;
+      if (!mounted) return;
+      setState(() {
+        _pointConfigured = status['configured'] == true;
+        _pointConnected = accountConnected;
+        _pointReady = false;
+        _pointSelectedDeviceId = status['pointDeviceId'] is String
+            ? status['pointDeviceId'] as String
+            : null;
+        _pointDevices = [];
+      });
+      final devicesResponse = accountConnected
+          ? await _api.request(
+              'GET',
+              '/payments/mercadopago-point/provider/devices',
+            )
+          : null;
+      if (!mounted) return;
+      if (status['connected'] == true &&
+          (devicesResponse is! Map || devicesResponse['devices'] is! List)) {
+        throw StateError('Não foi possível validar a conexão Mercado Pago.');
+      }
+      final devices =
+          devicesResponse is Map && devicesResponse['devices'] is List
+          ? (devicesResponse['devices'] as List)
+                .whereType<Map>()
+                .map((device) => Map<String, dynamic>.from(device))
+                .toList()
+          : <Map<String, dynamic>>[];
+      var selectedDeviceId =
+          devicesResponse is Map &&
+              devicesResponse['selectedDeviceId'] is String
+          ? devicesResponse['selectedDeviceId'] as String
+          : null;
+      if (selectedDeviceId == null && devices.length == 1) {
+        final onlyDeviceId = devices.single['id'];
+        if (onlyDeviceId is String && onlyDeviceId.isNotEmpty) {
+          await _api.request(
+            'POST',
+            '/payments/mercadopago-point/provider/device/selection',
+            {'deviceId': onlyDeviceId},
+          );
+          if (!mounted) return;
+          selectedDeviceId = onlyDeviceId;
+        }
+      }
+      final selectedDevice = devices
+          .where((device) => device['id'] == selectedDeviceId)
+          .firstOrNull;
+      final connectionVerified = accountConnected;
+      setState(() {
+        _pointConnected = connectionVerified;
+        _pointReady =
+            connectionVerified &&
+            status['pointReady'] == true &&
+            selectedDevice != null &&
+            selectedDevice['operatingMode'] == 'PDV';
+        _pointSelectedDeviceId = selectedDeviceId;
+        _pointDevices = devices;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _pointReady = false;
+          _pointDevices = [];
+          if (!statusLoaded) {
+            _pointConfigured = false;
+            _pointConnected = false;
+            _pointSelectedDeviceId = null;
+          }
+          _pointError = error.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _pointLoading = false);
+        unawaited(_loadReadiness());
+      }
+    }
+  }
+
+  Future<void> _loadReadiness() async {
+    if (_readinessLoading) return;
+    setState(() {
+      _readinessLoading = true;
+      _readinessError = null;
+    });
+    try {
+      final response = await _api.request('GET', '/providers/readiness');
+      if (response is! Map ||
+          response['ready'] is! bool ||
+          response['checks'] is! List) {
+        throw StateError('Resposta inválida ao carregar o checklist.');
+      }
+      final rawChecks = response['checks'] as List;
+      final checks = rawChecks
+          .whereType<Map>()
+          .map((check) => Map<String, dynamic>.from(check))
+          .toList();
+      if (checks.length != rawChecks.length ||
+          checks.any(
+            (check) =>
+                check['key'] is! String ||
+                check['label'] is! String ||
+                check['ready'] is! bool ||
+                check['required'] is! bool ||
+                check['message'] is! String,
+          )) {
+        throw StateError('Resposta inválida ao carregar o checklist.');
+      }
+      if (!mounted) return;
+      setState(() {
+        _readinessReady = response['ready'] as bool;
+        _readinessChecks = checks;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _readinessReady = false;
+          _readinessChecks = [];
+          _readinessError = error.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _readinessLoading = false);
+    }
+  }
+
+  Future<void> _showReadinessChecklist() async {
+    await _loadReadiness();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: FractionallySizedBox(
+          heightFactor: 0.85,
+          child: StatefulBuilder(
+            builder: (context, setSheetState) {
+              Future<void> refresh() async {
+                final request = _loadReadiness();
+                setSheetState(() {});
+                await request;
+                setSheetState(() {});
+              }
+
+              return SingleChildScrollView(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
+                ),
+                child: _readinessCard(onRefresh: () => unawaited(refresh())),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _connectPoint() async {
+    try {
+      final response = await _api.request(
+        'POST',
+        '/payments/mercadopago-point/provider/connect',
+      );
+      final url = response is Map ? response['authorizationUrl'] : null;
+      final uri = url is String ? Uri.tryParse(url) : null;
+      if (uri == null ||
+          !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        throw Exception(
+          'Não foi possível abrir a autorização do Mercado Pago.',
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _disconnectPoint({bool reconnect = false}) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          reconnect
+              ? 'Trocar conta Mercado Pago?'
+              : 'Desconectar conta Mercado Pago?',
+        ),
+        content: const Text(
+          'O VeloDireto removerá o vínculo desta conta e da maquininha. '
+          'A autorização e o histórico continuam na sua conta Mercado Pago. '
+          'Você poderá conectar outra conta depois.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              reconnect ? 'Continuar para trocar' : 'Desconectar do VeloDireto',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _pointDisconnecting = true);
+    try {
+      await _api.request(
+        'POST',
+        '/payments/mercadopago-point/provider/disconnect',
+      );
+      if (!mounted) return;
+      await _loadPointSetup();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              reconnect
+                  ? 'Conta desvinculada. Conecte a nova conta Mercado Pago.'
+                  : 'Conta Mercado Pago desconectada do VeloDireto.',
+            ),
+          ),
+        );
+      }
+      if (reconnect && mounted) await _connectPoint();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pointDisconnecting = false);
+    }
+  }
+
+  Future<void> _selectPointDevice(String deviceId) async {
+    if (_pointDeviceUpdating) return;
+    setState(() => _pointDeviceUpdating = true);
+    try {
+      await _api.request(
+        'POST',
+        '/payments/mercadopago-point/provider/device/selection',
+        {'deviceId': deviceId},
+      );
+      await _loadPointSetup();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pointDeviceUpdating = false);
+    }
+  }
+
+  Future<void> _showPointDeviceRestartNotice({required bool activating}) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reinicie a maquininha'),
+        content: Text(
+          activating
+              ? 'O Mercado Pago aceitou o modo PDV. Para aplicar a mudança no '
+                    'terminal, reinicie a maquininha (desligue e ligue novamente). '
+                    'Só receba pagamentos Point após reiniciá-la.'
+              : 'O Mercado Pago aceitou o modo STANDALONE. Para aplicar a '
+                    'mudança no terminal, reinicie a maquininha (desligue e '
+                    'ligue novamente). Até reiniciar, ela pode continuar '
+                    'exibindo a tela do PDV.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Entendi'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _activatePointDevice(String deviceId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Ativar maquininha Point'),
+        content: const Text(
+          'O terminal selecionado será configurado no modo PDV para receber cobranças iniciadas pelo VeloDireto.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Ativar terminal'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _pointDeviceUpdating = true);
+    try {
+      await _api.request(
+        'POST',
+        '/payments/mercadopago-point/provider/device',
+        {'deviceId': deviceId, 'consent': true},
+      );
+      await _loadPointSetup();
+      await _showPointDeviceRestartNotice(activating: true);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pointDeviceUpdating = false);
+    }
+  }
+
+  Future<void> _deactivatePointDevice() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Desativar modo PDV?'),
+        content: const Text(
+          'Você ficará offline para novas chamadas. A maquininha será alterada '
+          'para o modo independente (STANDALONE) e não receberá cobranças '
+          'Point pelo VeloDireto.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Ficar offline e desativar'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _pointDeviceUpdating = true);
+    try {
+      await _api.request(
+        'POST',
+        '/payments/mercadopago-point/provider/device/deactivate',
+      );
+      await _loadPointSetup();
+      await _showPointDeviceRestartNotice(activating: false);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pointDeviceUpdating = false);
+    }
+  }
+
+  Widget _pointStepCard({
+    required int step,
+    required String title,
+    required bool enabled,
+    required bool complete,
+    required Widget content,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Opacity(
+      opacity: enabled ? 1 : 0.5,
+      child: SizedBox(
+        width: double.infinity,
+        child: Card(
+          margin: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      complete ? Icons.check_circle : Icons.circle_outlined,
+                      color: complete
+                          ? Colors.green
+                          : enabled
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '$step. $title',
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                content,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _mercadoPagoPointCard() {
+    final selectedDevice = _pointDevices
+        .where((device) => device['id'] == _pointSelectedDeviceId)
+        .firstOrNull;
+    final selectedDeviceId = _pointSelectedDeviceId;
+    final deviceSelectionEnabled = _pointConnected && !_pointLoading;
+    final pdvEnabled =
+        _pointConnected && selectedDeviceId != null && !_pointLoading;
+    final hasSingleDevice = _pointDevices.length == 1;
+    final deviceActionBusy = _pointLoading || _pointDeviceUpdating;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _pointStepCard(
+          step: 1,
+          title: 'Integrar conta',
+          enabled: true,
+          complete: _pointConnected,
+          content: !_pointConfigured
+              ? const Text(
+                  'A integração Mercado Pago ainda não foi configurada pelo suporte.',
+                  style: TextStyle(color: Colors.deepOrange),
+                )
+              : _pointConnected
+              ? OutlinedButton.icon(
+                  onPressed: _pointDisconnecting || _pointDeviceUpdating
+                      ? null
+                      : () => _disconnectPoint(reconnect: true),
+                  icon: _pointDisconnecting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.sync_rounded),
+                  label: const Text('Trocar conta'),
+                )
+              : FilledButton.icon(
+                  onPressed: _pointLoading ? null : _connectPoint,
+                  icon: const Icon(Icons.link_rounded),
+                  label: const Text('Integrar conta Mercado Pago'),
+                ),
+        ),
+        _pointStepCard(
+          step: 2,
+          title: 'Selecionar maquininha',
+          enabled: deviceSelectionEnabled,
+          complete: selectedDevice != null,
+          content: !_pointConnected
+              ? const Text('Integre sua conta para listar as maquininhas.')
+              : _pointLoading && _pointDevices.isEmpty
+              ? const Center(child: CircularProgressIndicator())
+              : _pointDevices.isEmpty
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      _pointError == null
+                          ? 'Nenhuma maquininha Point encontrada nesta conta.'
+                          : _pointError!,
+                      style: TextStyle(
+                        color: _pointError == null ? null : Colors.red,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: deviceActionBusy ? null : _loadPointSetup,
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Atualizar lista'),
+                    ),
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (hasSingleDevice)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const PaymentMachineIcon(
+                          color: Color(0xFF1565C0),
+                        ),
+                        title: Text(
+                          'Maquininha ${_pointDevices.single['id']}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          selectedDevice == null
+                              ? 'Selecionando automaticamente...'
+                              : 'Selecionada automaticamente',
+                        ),
+                        trailing: selectedDevice == null
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.check_circle,
+                                color: Colors.green,
+                              ),
+                      )
+                    else
+                      DropdownButtonFormField<String>(
+                        initialValue:
+                            _pointDevices.any(
+                              (device) => device['id'] == selectedDeviceId,
+                            )
+                            ? selectedDeviceId
+                            : null,
+                        decoration: const InputDecoration(
+                          labelText: 'Maquininha Point',
+                          border: OutlineInputBorder(),
+                        ),
+                        hint: const Text('Escolha sua maquininha'),
+                        items: [
+                          for (final device in _pointDevices)
+                            DropdownMenuItem<String>(
+                              value: device['id'] as String,
+                              child: Text(
+                                '${device['id']}'
+                                '${device['operatingMode'] == null ? '' : ' · ${device['operatingMode']}'}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: !deviceSelectionEnabled || deviceActionBusy
+                            ? null
+                            : (value) {
+                                if (value != null &&
+                                    value != selectedDeviceId) {
+                                  unawaited(_selectPointDevice(value));
+                                }
+                              },
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: deviceActionBusy ? null : _loadPointSetup,
+                      icon: deviceActionBusy
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded),
+                      label: const Text('Atualizar lista'),
+                    ),
+                  ],
+                ),
+        ),
+        _pointStepCard(
+          step: 3,
+          title: 'Habilitar modo PDV',
+          enabled: pdvEnabled,
+          complete: _pointReady,
+          content: selectedDeviceId == null
+              ? const Text('Selecione uma maquininha para continuar.')
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      _pointReady
+                          ? 'PDV ativo. Você pode receber cobranças Point.'
+                          : 'PDV desativado. Ative para receber chamadas Point.',
+                    ),
+                    const SizedBox(height: 8),
+                    _pointReady
+                        ? OutlinedButton.icon(
+                            onPressed: deviceActionBusy
+                                ? null
+                                : _deactivatePointDevice,
+                            icon: deviceActionBusy
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.power_settings_new_rounded),
+                            label: const Text('Desativar PDV'),
+                          )
+                        : FilledButton.icon(
+                            onPressed: deviceActionBusy
+                                ? null
+                                : () => _activatePointDevice(selectedDeviceId),
+                            icon: deviceActionBusy
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : PaymentMachineIcon(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onPrimary,
+                                  ),
+                            label: const Text('Habilitar PDV'),
+                          ),
+                  ],
+                ),
+        ),
+        Card(
+          margin: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+          child: OutlinedButton.icon(
+            onPressed: _readinessLoading ? null : _showReadinessChecklist,
+            icon: _readinessLoading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.checklist_rounded),
+            label: const Text('Ver checklist para receber chamadas'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _readinessCard({VoidCallback? onRefresh}) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.only(top: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Checklist para receber chamadas',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _readinessReady
+                            ? 'Pronto para receber chamadas.'
+                            : 'Conclua os itens obrigatórios para ficar disponível.',
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Atualizar checklist',
+                  onPressed: _readinessLoading
+                      ? null
+                      : onRefresh ?? () => unawaited(_loadReadiness()),
+                  icon: _readinessLoading
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh_rounded),
+                ),
+              ],
+            ),
+            if (_readinessError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Não foi possível carregar o checklist: $_readinessError',
+                style: TextStyle(color: colors.error),
+              ),
+              TextButton(
+                onPressed: _readinessLoading
+                    ? null
+                    : onRefresh ?? () => unawaited(_loadReadiness()),
+                child: const Text('Tentar novamente'),
+              ),
+            ] else if (_readinessChecks.isEmpty && _readinessLoading) ...[
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            ] else ...[
+              const SizedBox(height: 8),
+              for (final check in _readinessChecks)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  leading: Icon(
+                    check['ready'] == true
+                        ? Icons.check_circle_rounded
+                        : check['required'] == true
+                        ? Icons.radio_button_unchecked_rounded
+                        : Icons.remove_circle_outline_rounded,
+                    color: check['ready'] == true
+                        ? colors.primary
+                        : check['required'] == true
+                        ? colors.error
+                        : colors.onSurfaceVariant,
+                  ),
+                  title: Text(check['label'] as String),
+                  subtitle: Text(
+                    check['ready'] == true
+                        ? 'Concluído'
+                        : check['required'] == true
+                        ? check['message'] as String
+                        : 'Não obrigatório para receber chamadas.',
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   /// Montadores dos blocos genéricos. Os valores (controladores, validação) são
@@ -397,6 +1191,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
         'vehicleYear': _vehicleForm.year,
         'vehiclePlate': _vehicleForm.plate,
       });
+      unawaited(_loadReadiness());
       _plate.text = _vehicleForm.plate ?? '';
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -418,6 +1213,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     for (final controller in [_bio, _radius, _plate]) {
       controller.dispose();
     }
@@ -430,7 +1226,9 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     final auth = context.watch<AuthProvider>();
     final fallbackWidgets = _fixedBody(auth)..removeLast();
     return Scaffold(
-      appBar: AppBar(title: Text(_serverTitle)),
+      appBar: AppBar(
+        title: Text(widget.pointOnly ? 'Maquininha Point' : _serverTitle),
+      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
@@ -446,52 +1244,49 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                 ],
               ),
             )
-          : Column(
-              children: [
-                Expanded(
-                  child: ScreenLayoutBody(
-                    screenKey: 'provider_profile',
-                    tokenProvider: () => context.read<AuthProvider>().token,
-                    client: widget.layoutClient,
-                    useChildWhenUnconfigured: true,
-                    onLayoutLoaded: (layout) {
-                      final title = LayoutBlocks.appBarTitle(layout);
-                      if (mounted && title != null && title != _serverTitle) {
-                        setState(() => _serverTitle = title);
-                      }
-                    },
-                    builders: _builders,
-                    actions: {
-                      'provider.profile.save': (values) =>
-                          _save(validate: false, values: values),
-                      'save_profile': (values) =>
-                          _save(validate: false, values: values),
-                    },
-                    child: Form(
-                      key: _form,
-                      child: ListView(
-                        padding: const EdgeInsets.all(20),
-                        children: fallbackWidgets,
-                      ),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: 52,
-                    child: FilledButton.icon(
-                      onPressed: () => context.push(
-                        '/provider/connect-onboarding',
-                      ),
-                      icon: const Icon(Icons.account_balance_outlined),
-                      label: const Text('Configurar recebimentos Stripe'),
-                    ),
-                  ),
-                ),
-                const AccountDeletionButton(),
-              ],
+          : SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: widget.pointOnly
+                    ? [_mercadoPagoPointCard()]
+                    : [
+                        ScreenLayoutBody(
+                          screenKey: 'provider_profile',
+                          tokenProvider: () =>
+                              context.read<AuthProvider>().token,
+                          client: widget.layoutClient,
+                          useChildWhenUnconfigured: true,
+                          expandNativeContent: false,
+                          onLayoutLoaded: (layout) {
+                            final title = LayoutBlocks.appBarTitle(layout);
+                            if (mounted &&
+                                title != null &&
+                                title != _serverTitle) {
+                              setState(() => _serverTitle = title);
+                            }
+                          },
+                          builders: _builders,
+                          actions: {
+                            'provider.profile.save': (values) =>
+                                _save(validate: false, values: values),
+                            'save_profile': (values) =>
+                                _save(validate: false, values: values),
+                          },
+                          child: Form(
+                            key: _form,
+                            child: Padding(
+                              padding: const EdgeInsets.all(20),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: fallbackWidgets,
+                              ),
+                            ),
+                          ),
+                        ),
+                        _mercadoPagoPointCard(),
+                        const AccountDeletionButton(),
+                      ],
+              ),
             ),
     );
   }

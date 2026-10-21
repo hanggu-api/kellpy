@@ -12,7 +12,7 @@ export type RideFareQuoteClaims = {
   destAddress: string;
   destLat: number;
   destLng: number;
-  paymentMethod: 'CASH' | 'CARD';
+  paymentMethod: 'CASH' | 'CARD' | 'MERCADOPAGO_POINT' | 'MERCADOPAGO_CARD';
   baseFare: number;
   pendingCancellationFee: number;
   pendingCardFareBalance: number;
@@ -69,7 +69,9 @@ export function verifyRideFareQuoteToken(
       claims.version !== 1 ||
       typeof claims.clientId !== 'string' ||
       (claims.category !== 'carro' && claims.category !== 'moto') ||
-      (claims.paymentMethod !== 'CASH' && claims.paymentMethod !== 'CARD') ||
+      !['CASH', 'CARD', 'MERCADOPAGO_POINT', 'MERCADOPAGO_CARD'].includes(
+        claims.paymentMethod ?? '',
+      ) ||
       typeof claims.originAddress !== 'string' ||
       typeof claims.destAddress !== 'string' ||
       !(claims.routePolyline === null || typeof claims.routePolyline === 'string') ||

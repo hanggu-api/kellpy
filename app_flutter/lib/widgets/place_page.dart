@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../constants/api_config.dart';
 import '../services/maps_service.dart';
+import '../theme/brand_theme.dart';
 import 'hours_section.dart';
 
 /// Paleta monocromática: amarelo e verde foram substituídos por preto.
@@ -88,12 +90,14 @@ extension on _PlaceKind {
 class PlacePage extends StatefulWidget {
   final PlacePrediction prediction;
   final TokenProvider? tokenProvider;
+  final String? publicSlug;
   final VoidCallback? onRideHere;
 
   const PlacePage({
     super.key,
     required this.prediction,
     this.tokenProvider,
+    this.publicSlug,
     this.onRideHere,
   });
 
@@ -150,6 +154,7 @@ class _PlacePageState extends State<PlacePage>
         address: p.description,
         lat: loc?.lat,
         lng: loc?.lng,
+        publicSlug: widget.publicSlug,
       ),
       _maps
           .getPlaceMenu(
@@ -157,6 +162,7 @@ class _PlacePageState extends State<PlacePage>
             name: p.mainText,
             lat: loc?.lat,
             lng: loc?.lng,
+            publicSlug: widget.publicSlug,
           )
           .then<Object?>((menu) => menu)
           .catchError((Object error) {
@@ -171,6 +177,26 @@ class _PlacePageState extends State<PlacePage>
       _menuLoadFailed = menuLoadFailed;
       _loading = false;
     });
+  }
+
+  Future<void> _sharePlace() async {
+    try {
+      final slug =
+          widget.publicSlug ??
+          (await _maps.createPublicPlaceLink(widget.prediction)).slug;
+      final url = '${ApiConfig.publicWebBaseUrl}/$slug';
+      await SharePlus.instance.share(
+        ShareParams(
+          text:
+              'Confira ${widget.prediction.mainText ?? widget.prediction.description}: $url',
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Não foi possível compartilhar a loja: $error')),
+      );
+    }
   }
 
   Future<void> _launch(String url) async {
@@ -230,7 +256,7 @@ class _PlacePageState extends State<PlacePage>
           description: item.description,
           image: item.imageUrl == null
               ? ''
-              : '${ApiConfig.edgeApiBaseUrl}${item.imageUrl}',
+              : '${ApiConfig.baseUrl}${item.imageUrl}',
           price: item.price,
           priceOriginal: item.priceOriginal,
           category: cat.name,
@@ -264,11 +290,16 @@ class _PlacePageState extends State<PlacePage>
     final ratingCount = profile?.userRatingsTotal;
     final distanceLabel = p.distanceLabel;
     final durationLabel = p.durationLabel;
-    final openLabel = profile?.openStatusLabel ?? p.openStatusLabel;
-    final openNow = profile?.openNow ?? p.openNow;
+    final hoursStatus = BusinessHoursSchedule.resolve(
+      profile?.openingHours ?? const [],
+      fallbackOpenNow: profile?.openNow ?? p.openNow,
+    );
+    final openLabel =
+        hoursStatus.label ?? profile?.openStatusLabel ?? p.openStatusLabel;
+    final openNow = hoursStatus.isOpen ?? profile?.openNow ?? p.openNow;
 
     return Scaffold(
-      backgroundColor: AccentColors.bg,
+      backgroundColor: BrandColors.background,
       body: Stack(
         children: [
           CustomScrollView(
@@ -278,47 +309,57 @@ class _PlacePageState extends State<PlacePage>
                 opacity: _fadeAnimation,
                 sliver: SliverMainAxisGroup(
                   slivers: [
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-                      sliver: SliverList(
-                        delegate: SliverChildListDelegate([
-                          _buildHeader(
-                            name: name,
-                            category: category,
-                            rating: rating,
-                            ratingCount: ratingCount,
-                            openLabel: openLabel,
-                            openNow: openNow,
+                    SliverToBoxAdapter(
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
+                        decoration: const BoxDecoration(
+                          color: BrandColors.surface,
+                          borderRadius: BorderRadius.vertical(
+                            top: Radius.circular(28),
                           ),
-                          const SizedBox(height: 16),
-                          _buildInfoCard(profile, p),
-                          if (_menuLoadFailed) ...[
-                            const SizedBox(height: 22),
-                            _menuLoadError(),
-                          ],
-                          if (_catalog.isNotEmpty) ...[
-                            const SizedBox(height: 12),
-                            _sectionTitle(
-                              placeKind.catalogTitle,
-                              action: _selectedCategory == null
-                                  ? null
-                                  : 'Ver todos',
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildHeader(
+                              name: name,
+                              category: category,
+                              rating: rating,
+                              ratingCount: ratingCount,
+                              openLabel: openLabel,
+                              openNow: openNow,
                             ),
-                            const SizedBox(height: 12),
-                            _categoryBar(),
-                            const SizedBox(height: 10),
-                            if (_selectedCategory != null)
-                              KeyedSubtree(
-                                key: const ValueKey(
-                                  'place-selected-category-title',
-                                ),
-                                child: _sectionTitle(
-                                  _translateCategory(_selectedCategory!),
-                                ),
+                            const SizedBox(height: 16),
+                            _buildInfoCard(profile, p),
+                            if (_menuLoadFailed) ...[
+                              const SizedBox(height: 22),
+                              _menuLoadError(),
+                            ],
+                            if (_catalog.isNotEmpty) ...[
+                              const SizedBox(height: 20),
+                              _sectionTitle(
+                                placeKind.catalogTitle,
+                                action: _selectedCategory == null
+                                    ? null
+                                    : 'Ver todos',
                               ),
-                            const SizedBox(height: 12),
+                              const SizedBox(height: 12),
+                              _categoryBar(),
+                              const SizedBox(height: 10),
+                              if (_selectedCategory != null)
+                                KeyedSubtree(
+                                  key: const ValueKey(
+                                    'place-selected-category-title',
+                                  ),
+                                  child: _sectionTitle(
+                                    _translateCategory(_selectedCategory!),
+                                  ),
+                                ),
+                              const SizedBox(height: 12),
+                            ],
                           ],
-                        ]),
+                        ),
                       ),
                     ),
                     if (_catalog.isNotEmpty)
@@ -421,13 +462,13 @@ class _PlacePageState extends State<PlacePage>
     return null;
   }
 
-  // ── Capa com gradiente verde→amarelo ────────────────────────────────────
+  // ── Capa ────────────────────────────────────────────────────────────────
   Widget _coverAppBar(String? cover, String name) {
     return SliverAppBar(
-      expandedHeight: 240,
-      pinned: false,
+      expandedHeight: 220,
+      pinned: true,
       stretch: true,
-      backgroundColor: AccentColors.greenPrimary,
+      backgroundColor: BrandColors.background,
       elevation: 0,
       leading: Padding(
         padding: const EdgeInsets.all(8),
@@ -437,6 +478,10 @@ class _PlacePageState extends State<PlacePage>
         ),
       ),
       actions: [
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: _circleAction(icon: Icons.share_outlined, onTap: _sharePlace),
+        ),
         Padding(
           padding: const EdgeInsets.all(8),
           child: _circleAction(
@@ -471,25 +516,28 @@ class _PlacePageState extends State<PlacePage>
   Widget _coverGradient() => DecoratedBox(
     decoration: const BoxDecoration(
       gradient: LinearGradient(
-        begin: Alignment.centerLeft,
-        end: Alignment.centerRight,
-        colors: [AccentColors.greenPrimary, AccentColors.yellowPrimary],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [BrandColors.surfaceHigh, BrandColors.background],
       ),
+    ),
+    child: const Center(
+      child: Icon(Icons.storefront_rounded, size: 64, color: BrandColors.ink),
     ),
   );
 
   Widget _circleAction({required IconData icon, required VoidCallback onTap}) {
     return Material(
-      color: Colors.white.withValues(alpha: 0.22),
+      color: BrandColors.surface,
       shape: const CircleBorder(),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Container(
-          width: 40,
-          height: 40,
+          width: 48,
+          height: 48,
           alignment: Alignment.center,
-          child: Icon(icon, size: 20, color: Colors.white),
+          child: Icon(icon, size: 20, color: BrandColors.ink),
         ),
       ),
     );
@@ -555,17 +603,27 @@ class _PlacePageState extends State<PlacePage>
               _chip(
                 icon: Icons.category_rounded,
                 label: _translateCategory(category),
-                bg: AccentColors.yellowPrimary,
+                bg: BrandColors.primary,
                 fg: Colors.white,
               ),
             if (openLabel != null)
               _chip(
                 icon: openNow == true
                     ? Icons.check_circle_rounded
-                    : Icons.cancel_rounded,
+                    : openNow == false
+                    ? Icons.cancel_rounded
+                    : Icons.schedule_rounded,
                 label: openLabel,
-                bg: AccentColors.yellowPrimary,
-                fg: Colors.white,
+                bg: openNow == true
+                    ? Colors.transparent
+                    : openNow == false
+                    ? BrandColors.errorSurface
+                    : BrandColors.surfaceHigh,
+                fg: openNow == true
+                    ? BrandColors.positive
+                    : openNow == false
+                    ? BrandColors.error
+                    : BrandColors.ink,
               ),
             if (rating != null) _ratingPill(rating, ratingCount),
           ],
@@ -721,7 +779,11 @@ class _PlacePageState extends State<PlacePage>
             const Divider(height: 1, indent: 18, color: Color(0xFF424040)),
           if (phone != null && phone.isNotEmpty)
             _infoTile(
-              icon: const FaIcon(FontAwesomeIcons.whatsapp),
+              icon: Image.asset(
+                'assets/icon/icons8-whatsapp-50.png',
+                width: 24,
+                height: 24,
+              ),
               iconBg: AccentColors.greenLight,
               iconFg: AccentColors.whatsappGreen,
               label: 'Click aqui para mandar mensagem',
@@ -1191,10 +1253,10 @@ class _PlacePageState extends State<PlacePage>
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const FaIcon(
-                FontAwesomeIcons.whatsapp,
-                size: 16,
-                color: Colors.white,
+              Image.asset(
+                'assets/icon/icons8-whatsapp-50.png',
+                width: 18,
+                height: 18,
               ),
               const SizedBox(width: 7),
               Text(
@@ -1292,7 +1354,11 @@ class _PlacePageState extends State<PlacePage>
     if (whatsappUrl != null) {
       actions.add(
         _contactCircle(
-          icon: const FaIcon(FontAwesomeIcons.whatsapp),
+          icon: Image.asset(
+            'assets/icon/icons8-whatsapp-50.png',
+            width: 24,
+            height: 24,
+          ),
           color: AccentColors.whatsappGreen,
           label: 'WhatsApp',
           onTap: () => _launch(whatsappUrl),
@@ -1406,15 +1472,9 @@ class _PlacePageState extends State<PlacePage>
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(22),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.05),
-                blurRadius: 18,
-                offset: const Offset(0, 6),
-              ),
-            ],
+            color: BrandColors.background,
+            borderRadius: BorderRadius.circular(BrandColors.radiusCard),
+            border: Border.all(color: BrandColors.inputBorder),
           ),
           child: HoursSection(
             openingHours: profile.openingHours,
@@ -1428,89 +1488,60 @@ class _PlacePageState extends State<PlacePage>
   // ── Card flutuante compacto "Chamar carro" (sempre visível) ────────────
   Widget _floatingRideCard(String distanceLabel, String durationLabel) {
     return Positioned(
-      left: 20,
-      right: 20,
-      bottom: -6,
+      left: 16,
+      right: 16,
+      bottom: 16,
       child: SafeArea(
         top: false,
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(22),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.15),
-                blurRadius: 24,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text(
-                      'Chamar carro para ir ate aqui',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: AccentColors.ink,
-                      ),
-                    ),
-                    if (distanceLabel.isNotEmpty ||
-                        durationLabel.isNotEmpty) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        [
-                          distanceLabel,
-                          durationLabel,
-                        ].where((s) => s.isNotEmpty).join('  •  '),
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: AccentColors.muted,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              Material(
-                color: AccentColors.ink,
-                borderRadius: BorderRadius.circular(16),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: widget.onRideHere,
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                    child: Row(
+        child: Material(
+          color: BrandColors.primary,
+          elevation: 6,
+          borderRadius: BorderRadius.circular(BrandColors.radiusButton),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(BrandColors.radiusButton),
+            onTap: widget.onRideHere,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.directions_car_filled_rounded,
+                    color: Colors.white,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
                       mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(
-                          Icons.directions_car_filled_rounded,
-                          size: 20,
-                          color: Colors.white,
-                        ),
-                        SizedBox(width: 7),
-                        Text(
-                          'CHAMAR CARRO',
+                        const Text(
+                          'Chamar carro ate aqui',
                           style: TextStyle(
-                            fontSize: 15,
                             fontWeight: FontWeight.w800,
                             color: Colors.white,
                           ),
                         ),
+                        if (distanceLabel.isNotEmpty ||
+                            durationLabel.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            [
+                              distanceLabel,
+                              durationLabel,
+                            ].where((value) => value.isNotEmpty).join(' • '),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.white70,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
-                ),
+                  const Icon(Icons.chevron_right, color: Colors.white),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),

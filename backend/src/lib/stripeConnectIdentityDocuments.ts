@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import Stripe from 'stripe';
 import { VerificationAssetType } from '@prisma/client';
 import { config } from './config';
-import { getVerificationAssetBytes } from './awsVerification';
+import { getVerificationAssetBytes } from './verificationStorage';
 import { decryptConnectProfile } from './connectProfileEncryption';
 import { STRIPE_CONNECT_DOCUMENT_CONSENT_VERSION } from './connectProfileConsent';
 import { getStripe } from './stripe';

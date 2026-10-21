@@ -14,24 +14,31 @@ const prismaMock = vi.hoisted(() => ({
 
 const awsMock = vi.hoisted(() => ({
   createLivenessSession: vi.fn(),
-  createUploadUrl: vi.fn(),
   getLivenessResult: vi.fn(),
   getTemporaryLivenessCredentials: vi.fn(),
+  livenessConfigured: true,
+  livenessCredentialsConfigured: true,
+}));
+
+const storageMock = vi.hoisted(() => ({
+  createUploadUrl: vi.fn(),
   getVerificationAssetBytes: vi.fn(),
   verifyVerificationAsset: vi.fn(),
   createVerificationAssetDownloadUrl: vi.fn(),
-  verificationConfigured: true,
-  livenessCredentialsConfigured: true,
+  verificationStorageConfigured: true,
 }));
 
 const connectDocumentsMock = vi.hoisted(() => ({
   syncConnectIdentityDocuments: vi.fn(),
   ConnectDocumentStorageError: class extends Error {},
 }));
+const configMock = vi.hoisted(() => ({ ridePointOnly: false }));
 
 vi.mock('../lib/prisma', () => ({ prisma: prismaMock }));
 vi.mock('../lib/awsVerification', () => awsMock);
+vi.mock('../lib/verificationStorage', () => storageMock);
 vi.mock('../lib/stripeConnectIdentityDocuments', () => connectDocumentsMock);
+vi.mock('../lib/config', () => ({ config: configMock }));
 vi.mock('../lib/auth', () => ({
   requireAuth: (req: { auth?: { userId: string; role: string } }, _res: unknown, next: () => void) => {
     req.auth = { userId: 'provider-user-1', role: 'PROVIDER' };
@@ -72,6 +79,10 @@ async function withApi(run: (url: string) => Promise<void>) {
 afterEach(() => vi.clearAllMocks());
 
 beforeEach(() => {
+  configMock.ridePointOnly = false;
+  storageMock.verificationStorageConfigured = true;
+  awsMock.livenessConfigured = true;
+  awsMock.livenessCredentialsConfigured = true;
   prismaMock.provider.findUnique.mockResolvedValue(null);
   connectDocumentsMock.syncConnectIdentityDocuments.mockResolvedValue({
     status: 'not_required',
@@ -80,10 +91,50 @@ beforeEach(() => {
 });
 
 describe('provider verification submission', () => {
+  it('retires Stripe identity-document sync in Point-only mode', async () => {
+    configMock.ridePointOnly = true;
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/provider/sync-stripe-documents`, {
+        method: 'POST',
+      });
+
+      expect(response.status).toBe(410);
+      expect(await response.json()).toMatchObject({
+        code: 'STRIPE_FLOW_RETIRED',
+      });
+    });
+
+    expect(connectDocumentsMock.syncConnectIdentityDocuments).not.toHaveBeenCalled();
+  });
+
+  it('reports Cloudflare R2 as unconfigured without creating an upload record', async () => {
+    storageMock.verificationStorageConfigured = false;
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/provider/assets/presign`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'ID_FRONT',
+          contentType: 'image/jpeg',
+          sizeBytes: 100,
+        }),
+      });
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        error: 'Armazenamento Cloudflare R2 ainda não configurado',
+      });
+    });
+
+    expect(prismaMock.verificationCase.findUnique).not.toHaveBeenCalled();
+  });
+
   it('does not submit until every S3 object matches its recorded metadata', async () => {
     prismaMock.verificationCase.findUnique.mockResolvedValue({ id: 'case-1', assets: requiredAssets } as never);
     prismaMock.verificationCase.update.mockResolvedValue({ id: 'case-1', status: 'IN_REVIEW' } as never);
-    awsMock.verifyVerificationAsset
+    storageMock.verifyVerificationAsset
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false);
@@ -95,7 +146,7 @@ describe('provider verification submission', () => {
       expect(await response.json()).toMatchObject({ error: 'Um ou mais arquivos estão ausentes ou não correspondem ao envio' });
     });
 
-    expect(awsMock.verifyVerificationAsset).toHaveBeenCalledTimes(4);
+    expect(storageMock.verifyVerificationAsset).toHaveBeenCalledTimes(4);
     expect(prismaMock.verificationCase.update).not.toHaveBeenCalled();
   });
 
@@ -109,7 +160,7 @@ describe('provider verification submission', () => {
       expect(await response.json()).toEqual({ submitted: false, requirementsDue: [] });
     });
 
-    expect(awsMock.getVerificationAssetBytes).not.toHaveBeenCalled();
+    expect(storageMock.getVerificationAssetBytes).not.toHaveBeenCalled();
     expect(connectDocumentsMock.syncConnectIdentityDocuments).not.toHaveBeenCalled();
   });
 

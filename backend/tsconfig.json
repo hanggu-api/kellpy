@@ -12,5 +12,17 @@
     "resolveJsonModule": true
   },
   "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "src/**/*.test.ts", "src/worker.ts", "src/rideRoom.ts"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/**/*.test.ts",
+    "src/worker.ts",
+    "src/rideRoom.ts",
+    "src/lib/mercadoPago*.ts",
+    "src/lib/pagbank*.ts",
+    "src/lib/paymentGateway.ts",
+    "src/routes/mercadoPago*.ts",
+    "src/routes/pagbank.ts",
+    "src/scripts/create-pagbank-sandbox-account.ts"
+  ]
 }

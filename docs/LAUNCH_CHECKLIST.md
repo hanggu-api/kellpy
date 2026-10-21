@@ -40,9 +40,10 @@ Produção (infra):
 
 - [ ] Banco PostgreSQL exclusivo de produção + `DATABASE_URL`/`DIRECT_URL` reais.
 - [ ] Domínio HTTPS + `wss://` para API e painel admin.
-- [ ] Bucket S3 privado de produção + Identity Pool + IAM role mínima na VPS
-      (Rekognition/S3/STS, sem chaves estáticas).
-- [ ] `JWT_SECRET` (>= 32 chars), chaves Google Maps e variáveis AWS de produção.
+- [ ] Bucket Cloudflare R2 privado + API token limitado ao bucket; R2 fornece
+      criptografia AES-256 em repouso e TLS em trânsito.
+- [ ] Face Liveness AWS: Identity Pool + IAM role mínima para Rekognition/STS.
+- [ ] `JWT_SECRET` (>= 32 chars), chaves Google Maps e variáveis de produção.
 - [ ] Backup/restore testado, plano de rollback e monitoramento com alertas.
 - [ ] Observabilidade: métricas de latência/erros/despacho/WebSocket e cota Maps.
 

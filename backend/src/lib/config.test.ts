@@ -28,7 +28,175 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe("Mercado Pago integration configuration", () => {
+  it("keeps Point credentials and environment separate from online payments", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("MERCADOPAGO_ENVIRONMENT", "sandbox");
+    vi.stubEnv("MERCADOPAGO_CLIENT_ID", "online-client-id");
+    vi.stubEnv("MERCADOPAGO_CLIENT_SECRET", "online-client-secret");
+    vi.stubEnv("MERCADOPAGO_POINT_ENVIRONMENT", "production");
+    vi.stubEnv("MERCADOPAGO_POINT_CLIENT_ID", "point-client-id");
+    vi.stubEnv("MERCADOPAGO_POINT_CLIENT_SECRET", "point-client-secret");
+    vi.stubEnv(
+      "MERCADOPAGO_POINT_REDIRECT_URI",
+      "https://api.example.test/point/callback",
+    );
+    vi.stubEnv("MERCADOPAGO_ENCRYPTION_KEY", "a".repeat(64));
+    vi.stubEnv("MERCADOPAGO_POINT_WEBHOOK_SECRET", "point-webhook-secret");
+    vi.stubEnv(
+      "MERCADOPAGO_POINT_WEBHOOK_URL",
+      "https://api.example.test/point/webhook",
+    );
+
+    const { config } = await loadConfig();
+
+    expect(config).toMatchObject({
+      mercadoPagoEnvironment: "sandbox",
+      mercadoPagoClientId: "online-client-id",
+      mercadoPagoClientSecret: "online-client-secret",
+      mercadoPagoPointEnvironment: "production",
+      mercadoPagoPointClientId: "point-client-id",
+      mercadoPagoPointClientSecret: "point-client-secret",
+      mercadoPagoPointWebhookSecret: "point-webhook-secret",
+      mercadoPagoPointWebhookUrl: "https://api.example.test/point/webhook",
+    });
+  });
+
+  it("preserves legacy shared Point configuration until separate credentials are set", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("MERCADOPAGO_ENVIRONMENT", "production");
+    vi.stubEnv("MERCADOPAGO_CLIENT_ID", "legacy-client-id");
+    vi.stubEnv("MERCADOPAGO_CLIENT_SECRET", "legacy-client-secret");
+    vi.stubEnv("MERCADOPAGO_POINT_ENVIRONMENT", "");
+    vi.stubEnv("MERCADOPAGO_POINT_CLIENT_ID", "");
+    vi.stubEnv("MERCADOPAGO_POINT_CLIENT_SECRET", "");
+    vi.stubEnv("MERCADOPAGO_POINT_REDIRECT_URI", "");
+    vi.stubEnv("MERCADOPAGO_POINT_WEBHOOK_SECRET", "");
+    vi.stubEnv("MERCADOPAGO_POINT_WEBHOOK_URL", "");
+    vi.stubEnv(
+      "MERCADOPAGO_REDIRECT_URI",
+      "https://api.example.test/callback",
+    );
+    vi.stubEnv("MERCADOPAGO_WEBHOOK_SECRET", "legacy-webhook-secret");
+    vi.stubEnv(
+      "MERCADOPAGO_WEBHOOK_URL",
+      "https://api.example.test/webhook",
+    );
+    vi.stubEnv("MERCADOPAGO_ENCRYPTION_KEY", "a".repeat(64));
+
+    const { config } = await loadConfig();
+
+    expect(config.mercadoPagoPointClientId).toBe("legacy-client-id");
+    expect(config.mercadoPagoPointClientSecret).toBe("legacy-client-secret");
+    expect(config.mercadoPagoPointWebhookSecret).toBe(
+      "legacy-webhook-secret",
+    );
+    expect(config.mercadoPagoPointWebhookUrl).toBe(
+      "https://api.example.test/webhook",
+    );
+  });
+
+  it("requires dedicated Point production credentials and webhook settings", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("MERCADOPAGO_ENVIRONMENT", "sandbox");
+    vi.stubEnv("MERCADOPAGO_POINT_ENVIRONMENT", "production");
+    vi.stubEnv("MERCADOPAGO_CLIENT_ID", "online-client-id");
+    vi.stubEnv("MERCADOPAGO_CLIENT_SECRET", "online-client-secret");
+    vi.stubEnv("MERCADOPAGO_REDIRECT_URI", "");
+    vi.stubEnv("MERCADOPAGO_WEBHOOK_SECRET", "");
+    vi.stubEnv("MERCADOPAGO_WEBHOOK_URL", "");
+    vi.stubEnv("MERCADOPAGO_POINT_CLIENT_ID", "");
+    vi.stubEnv("MERCADOPAGO_POINT_CLIENT_SECRET", "");
+    vi.stubEnv("MERCADOPAGO_POINT_REDIRECT_URI", "");
+    vi.stubEnv("MERCADOPAGO_POINT_WEBHOOK_SECRET", "");
+    vi.stubEnv("MERCADOPAGO_POINT_WEBHOOK_URL", "");
+    vi.stubEnv("MERCADOPAGO_ENCRYPTION_KEY", "a".repeat(64));
+
+    await expect(loadConfig()).rejects.toThrow(
+      "Mercado Pago Point production exige credenciais OAuth, chave de criptografia e webhook HTTPS configurados",
+    );
+  });
+});
+
 describe("Stripe payout configuration", () => {
+  it("defaults new ride payments to Mercado Pago Point only", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("RIDE_POINT_ONLY", "");
+
+    const { config } = await loadConfig();
+
+    expect(config.ridePointOnly).toBe(true);
+  });
+
+  it("rejects an invalid ride payment mode setting", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("RIDE_POINT_ONLY", "cash");
+
+    await expect(loadConfig()).rejects.toThrow(
+      "RIDE_POINT_ONLY deve ser true ou false",
+    );
+  });
+
+  it("requires all Cloudflare R2 credentials to be configured together", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("CLOUDFLARE_R2_ACCOUNT_ID", "a".repeat(32));
+    vi.stubEnv("CLOUDFLARE_R2_BUCKET", "");
+    vi.stubEnv("CLOUDFLARE_R2_ACCESS_KEY_ID", "");
+    vi.stubEnv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "");
+
+    await expect(loadConfig()).rejects.toThrow(
+      "Cloudflare R2 exige Account ID, bucket, access key e secret configurados juntos",
+    );
+  });
+
+  it("accepts a complete bucket-scoped Cloudflare R2 configuration", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("CLOUDFLARE_R2_ACCOUNT_ID", "a".repeat(32));
+    vi.stubEnv("CLOUDFLARE_R2_BUCKET", "verification-prod");
+    vi.stubEnv("CLOUDFLARE_R2_ACCESS_KEY_ID", "r2-access");
+    vi.stubEnv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "r2-secret");
+
+    const { config } = await loadConfig();
+
+    expect(config).toMatchObject({
+      cloudflareR2AccountId: "a".repeat(32),
+      cloudflareR2Bucket: "verification-prod",
+      cloudflareR2AccessKeyId: "r2-access",
+      cloudflareR2SecretAccessKey: "r2-secret",
+    });
+  });
+
+  it("uses the public VeloDireto website by default for Connect", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("STRIPE_CONNECT_BUSINESS_URL", "");
+
+    const { config } = await loadConfig();
+
+    expect(config.stripeConnectBusinessUrl).toBe(
+      "https://velodireto-passageiro.pages.dev/",
+    );
+  });
+
+  it("allows an HTTPS business website to be configured for Connect", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("STRIPE_CONNECT_BUSINESS_URL", "https://business.example.test");
+
+    const { config } = await loadConfig();
+
+    expect(config.stripeConnectBusinessUrl).toBe(
+      "https://business.example.test",
+    );
+  });
+
+  it("rejects a non-HTTPS Connect business website", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("STRIPE_CONNECT_BUSINESS_URL", "http://business.example.test");
+
+    await expect(loadConfig()).rejects.toThrow(
+      "STRIPE_CONNECT_BUSINESS_URL deve ser uma URL HTTPS válida",
+    );
+  });
+
   it("keeps Connect demonstration mode disabled by default", async () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_sandbox");

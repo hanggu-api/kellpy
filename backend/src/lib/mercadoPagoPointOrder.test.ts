@@ -1,0 +1,90 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildStandalonePointOrderPayload,
+  buildPointOrderPayload,
+  isValidPointChargeAmount,
+  isValidStandalonePointChargeAmount,
+} from "./mercadoPagoPointOrder";
+
+describe("Mercado Pago Point order payload", () => {
+  it("sends a fixed R$ 0.50 marketplace fee with the Point terminal order", () => {
+    expect(
+      buildPointOrderPayload({
+        serviceId: "ride-123",
+        category: "carro",
+        amountCents: 2000,
+        terminalId: "device-123",
+      }),
+    ).toEqual({
+      type: "point",
+      external_reference: "ride-123",
+      expiration_time: "PT16M",
+      description: "Corrida VeloDireto carro",
+      transactions: { payments: [{ amount: "20.00" }] },
+      config: {
+        point: {
+          terminal_id: "device-123",
+          print_on_terminal: "no_ticket",
+        },
+      },
+      marketplace_fee: 0.5,
+    });
+    expect(
+      buildPointOrderPayload({
+        serviceId: "ride-123",
+        category: "carro",
+        amountCents: 2000,
+        terminalId: "device-123",
+      }),
+    ).not.toHaveProperty("notification_url");
+  });
+
+  it("rejects amounts that cannot cover the fixed platform fee", () => {
+    expect(isValidPointChargeAmount(51)).toBe(true);
+    expect(isValidPointChargeAmount(50)).toBe(false);
+    expect(isValidPointChargeAmount(Number.NaN)).toBe(false);
+    expect(() =>
+      buildPointOrderPayload({
+        serviceId: "ride-123",
+        category: "carro",
+        amountCents: 50,
+        terminalId: "device-123",
+      }),
+    ).toThrow(RangeError);
+  });
+
+  it("builds standalone orders without charging a marketplace fee", () => {
+    expect(
+      buildStandalonePointOrderPayload({
+        chargeId: "charge-123",
+        amountCents: 2000,
+        terminalId: "device-123",
+        description: "Venda avulsa",
+      }),
+    ).toEqual({
+      type: "point",
+      external_reference: "charge-123",
+      expiration_time: "PT5M",
+      description: "Venda avulsa",
+      transactions: { payments: [{ amount: "20.00" }] },
+      config: {
+        point: {
+          terminal_id: "device-123",
+          print_on_terminal: "no_ticket",
+        },
+      },
+    });
+    expect(
+      buildStandalonePointOrderPayload({
+        chargeId: "charge-123",
+        amountCents: 2000,
+        terminalId: "device-123",
+        description: "Venda avulsa",
+      }),
+    ).not.toHaveProperty("notification_url");
+    expect(isValidStandalonePointChargeAmount(1)).toBe(true);
+    expect(isValidStandalonePointChargeAmount(10_000_000)).toBe(true);
+    expect(isValidStandalonePointChargeAmount(0)).toBe(false);
+    expect(isValidStandalonePointChargeAmount(10_000_001)).toBe(false);
+  });
+});

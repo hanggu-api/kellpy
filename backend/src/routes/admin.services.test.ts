@@ -31,7 +31,7 @@ vi.mock('../lib/auth', () => ({
 }));
 vi.mock('../lib/rateLimit', () => ({ userRateLimit: (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock('../lib/audit', () => ({ writeAuditLog: vi.fn() }));
-vi.mock('../lib/awsVerification', () => ({
+vi.mock('../lib/verificationStorage', () => ({
   createVerificationAssetDownloadUrl: vi.fn(),
   verifyVerificationAsset: vi.fn(),
 }));

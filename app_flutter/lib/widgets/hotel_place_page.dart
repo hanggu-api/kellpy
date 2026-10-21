@@ -10,12 +10,14 @@ import 'place_group_config.dart';
 class HotelPlacePage extends StatelessWidget {
   final PlacePrediction prediction;
   final TokenProvider? tokenProvider;
+  final String? publicSlug;
   final void Function(double lat, double lng)? onRideHere;
 
   const HotelPlacePage({
     super.key,
     required this.prediction,
     this.tokenProvider,
+    this.publicSlug,
     this.onRideHere,
   });
 
@@ -25,6 +27,7 @@ class HotelPlacePage extends StatelessWidget {
       prediction: prediction,
       group: PlaceGroup.hotel,
       tokenProvider: tokenProvider,
+      publicSlug: publicSlug,
       onRideHere: onRideHere,
       sectionBuilder: (profile, catalog, loading, catalogLoadFailed) {
         final config = PlaceGroupConfig.of(PlaceGroup.hotel);

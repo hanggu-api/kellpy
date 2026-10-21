@@ -41,8 +41,28 @@ const MENU = {
   },
 };
 
+const PUBLIC_LINK = {
+  id: 'public-link-id',
+  slug: 'smille-foods',
+  placeId: MENU.placeKey,
+  name: 'Restaurante Smille Foods',
+  address: 'Imperatriz, MA',
+  group: 'food',
+  category: 'Restaurante',
+  types: ['restaurant'],
+  lat: MENU.lat,
+  lng: MENU.lng,
+  createdAt: new Date(),
+  updatedAt: new Date(),
+};
+
 vi.mock('../lib/prisma', () => ({ prisma: {
   placeMenu: { findMany: vi.fn(async () => [MENU]) },
+  publicPlaceLink: {
+    findUnique: vi.fn(async () => null),
+    create: vi.fn(),
+    update: vi.fn(),
+  },
   searchSelectionReceipt: { create: vi.fn(async () => ({ id: 'mock-receipt-id' })) },
 } }));
 vi.mock('../lib/nlp', () => ({ analyzeQuery: vi.fn(), learnFromQuery: vi.fn(), learnFromSelection: vi.fn() }));
@@ -67,6 +87,7 @@ afterEach(() => vi.clearAllMocks());
 
 async function withApi(run: (url: string) => Promise<void>) {
   const app = express();
+  app.use(express.json());
   app.use('/geo', router);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -161,6 +182,59 @@ it('valida placeId e coordenadas sem montar o cardápio', async () => {
     expect((await fetch(`${url}/places/menu`)).status).toBe(400);
     expect((await fetch(`${url}/places/menu?placeId=x&lat=91&lng=0`)).status).toBe(400);
     expect((await fetch(`${url}/places/menu?placeId=x&lat=abc&lng=0`)).status).toBe(400);
+  });
+});
+
+it('carrega cardápio público apenas por slug registrado', async () => {
+  vi.mocked(prisma.publicPlaceLink.findUnique).mockResolvedValue(PUBLIC_LINK);
+
+  await withApi(async (url) => {
+    const response = await fetch(`${url}/places/public-links/smille-foods/menu`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('public, max-age=300');
+    const data = await response.json() as { placeKey: string; itemCount: number };
+    expect(data.placeKey).toBe(MENU.placeKey);
+    expect(data.itemCount).toBe(1);
+  });
+});
+
+it('não expõe cardápio quando o slug não está registrado', async () => {
+  vi.mocked(prisma.publicPlaceLink.findUnique).mockResolvedValue(null);
+
+  await withApi(async (url) => {
+    const response = await fetch(`${url}/places/public-links/nao-cadastrada/menu`);
+    expect(response.status).toBe(404);
+  });
+});
+
+it('permite registrar página pública genérica sem categoria textual', async () => {
+  vi.mocked(prisma.publicPlaceLink.findUnique).mockResolvedValue(null);
+  vi.mocked(prisma.publicPlaceLink.create).mockImplementation(async ({ data }) => ({
+    id: 'public-link-id',
+    ...data,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  }));
+
+  await withApi(async (url) => {
+    const response = await fetch(`${url}/places/public-links`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        placeId: 'generic-place',
+        name: 'Loja genérica',
+        address: 'Centro',
+        group: 'generic',
+        category: '',
+        types: [],
+        lat: MENU.lat,
+        lng: MENU.lng,
+      }),
+    });
+    expect(response.status).toBe(200);
+    const link = await response.json() as { slug: string; category: string | null };
+    expect(link.slug).toBe('loja-generica');
+    expect(link.category).toBeNull();
   });
 });
 

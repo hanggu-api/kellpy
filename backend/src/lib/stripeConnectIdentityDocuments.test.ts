@@ -15,7 +15,7 @@ const connectDocumentsMock = vi.hoisted(() => ({
 }));
 
 vi.mock('./config', () => ({ config: connectDocumentsMock.config }));
-vi.mock('./awsVerification', () => ({
+vi.mock('./verificationStorage', () => ({
   getVerificationAssetBytes: connectDocumentsMock.getVerificationAssetBytes,
 }));
 vi.mock('./stripe', () => ({ getStripe: () => connectDocumentsMock.stripe }));

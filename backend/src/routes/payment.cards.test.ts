@@ -20,6 +20,7 @@ const paymentMock = vi.hoisted(() => ({
     stripeApplicationFeeCents: 50,
     stripeConnectReturnUrl: "https://app.example.test/connect/return",
     stripeConnectRefreshUrl: "https://app.example.test/connect/refresh",
+    stripeConnectBusinessUrl: "https://velodireto-passageiro.pages.dev/",
     stripeConnectDataEncryptionKey: "a".repeat(64),
     stripeSandboxConnectBusinessUrl:
       "https://feat-ride-flow-investor-demo.velodireto-passageiro.pages.dev/",
@@ -27,6 +28,7 @@ const paymentMock = vi.hoisted(() => ({
     stripeSandboxConnectMonthlyEstimatedRevenueAmount: 500000,
     stripeSandboxConnectMonthlyEstimatedRevenueCurrency: "brl",
     stripeConnectDemoMode: false,
+    ridePointOnly: false,
   },
   findService: vi.fn(),
   findTransaction: vi.fn(),
@@ -280,6 +282,26 @@ describe("Stripe Connect browser return pages", () => {
 });
 
 describe("Stripe payments API", () => {
+  it("retires Stripe API flows while Point-only ride payments are enabled", async () => {
+    paymentMock.config.ridePointOnly = true;
+    try {
+      await withApi(async (url) => {
+        const response = await fetch(`${url}/cards/setup-intent`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({}),
+        });
+
+        expect(response.status).toBe(410);
+        expect(await response.json()).toMatchObject({
+          code: "STRIPE_FLOW_RETIRED",
+        });
+      });
+    } finally {
+      paymentMock.config.ridePointOnly = false;
+    }
+  });
+
   it("returns only the authenticated driver's decrypted Connect form data", async () => {
     paymentMock.userId = "provider-user-1";
     paymentMock.authRole = "PROVIDER";
@@ -457,29 +479,31 @@ describe("Stripe payments API", () => {
     };
 
     await withApi(async (url) => {
-      const response = await fetch(`${url}/connect/onboard`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "user-agent": "VeloDireto/1.0",
-        },
-        body: JSON.stringify(payload),
-      });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
-        connected: true,
-        detailsSubmitted: false,
-        transfersEnabled: false,
-        payoutsEnabled: false,
-        requirementsDue: ["Documento de identidade"],
-        requirementsPastDue: [],
-        requirementsPendingVerification: [],
-        requirementsEventuallyDue: [],
-        requirementErrors: [],
-        disabledReason: null,
-        pendingConnectPayoutAmountCents: 0,
-        pendingConnectPayoutCount: 0,
-      });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const response = await fetch(`${url}/connect/onboard`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "user-agent": "VeloDireto/1.0",
+          },
+          body: JSON.stringify(payload),
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({
+          connected: true,
+          detailsSubmitted: false,
+          transfersEnabled: false,
+          payoutsEnabled: false,
+          requirementsDue: ["Documento de identidade"],
+          requirementsPastDue: [],
+          requirementsPendingVerification: [],
+          requirementsEventuallyDue: [],
+          requirementErrors: [],
+          disabledReason: null,
+          pendingConnectPayoutAmountCents: 0,
+          pendingConnectPayoutCount: 0,
+        });
+      }
     });
 
     const savedProfile = paymentMock.updateProvider.mock.calls.find(
@@ -490,8 +514,8 @@ describe("Stripe payments API", () => {
     )?.[0]?.data?.stripeConnectTermsAcceptedAt as Date | undefined;
     expect(savedProfile).toMatch(/^v1\./);
     expect(savedProfile).not.toContain("52998224725");
-    expect(savedTermsAcceptance?.getTime()).toBeGreaterThan(
-      new Date("2025-01-01T00:00:00.000Z").getTime(),
+    expect(savedTermsAcceptance).toEqual(
+      new Date("2025-01-01T00:00:00.000Z"),
     );
     expect(paymentMock.stripe.v2.core.accounts.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -544,8 +568,16 @@ describe("Stripe payments API", () => {
         }),
       }),
       expect.objectContaining({
-        idempotencyKey: "provider:provider-1:stripe-connect-account",
+        idempotencyKey: expect.stringMatching(
+          /^provider:provider-1:stripe-connect-account:[a-f0-9]{64}$/,
+        ),
       }),
+    );
+    const accountCreationCalls =
+      paymentMock.stripe.v2.core.accounts.create.mock.calls;
+    expect(accountCreationCalls).toHaveLength(2);
+    expect(accountCreationCalls[0][1]?.idempotencyKey).toBe(
+      accountCreationCalls[1][1]?.idempotencyKey,
     );
     expect(
       paymentMock.stripe.accounts.createExternalAccount,
@@ -563,6 +595,100 @@ describe("Stripe payments API", () => {
       }),
       expect.objectContaining({
         idempotencyKey: expect.stringMatching(/^provider:provider-1:bank:/),
+      }),
+    );
+  });
+
+  it("requests card payments together with transfers for Brazilian Connect accounts", async () => {
+    paymentMock.userId = "provider-user-1";
+    paymentMock.authRole = "PROVIDER";
+    paymentMock.config.stripeSecretKey = "sk_live_example";
+    paymentMock.findProvider
+      .mockResolvedValueOnce({
+        id: "provider-1",
+        userId: "provider-user-1",
+        stripeAccountId: null,
+        stripeConnectProfileEncrypted: null,
+        stripeConnectTermsAcceptedAt: null,
+        user: { email: "driver@example.test", phone: "+5511999999999" },
+      })
+      .mockResolvedValueOnce({
+        id: "provider-1",
+        userId: "provider-user-1",
+        stripeAccountId: "acct_connect_live",
+        stripeConnectProfileEncrypted: null,
+        stripeConnectTermsAcceptedAt: null,
+        user: { email: "driver@example.test", phone: "+5511999999999" },
+      });
+    paymentMock.updateProvider.mockResolvedValue({});
+    paymentMock.stripe.accounts.create.mockResolvedValue({
+      id: "acct_connect_live",
+    });
+    paymentMock.stripe.accounts.update.mockResolvedValue({
+      id: "acct_connect_live",
+    });
+    paymentMock.stripe.accounts.retrieve.mockResolvedValue({
+      id: "acct_connect_live",
+      details_submitted: false,
+      capabilities: { transfers: "pending" },
+      payouts_enabled: false,
+      requirements: { currently_due: [] },
+    });
+    paymentMock.stripe.accounts.createExternalAccount.mockResolvedValue({
+      id: "ba_connect_live",
+    });
+
+    const payload = {
+      givenName: "Maria",
+      surname: "Silva",
+      dateOfBirth: "1990-04-12",
+      politicalExposure: "none",
+      cpf: "52998224725",
+      address: {
+        line1: "Rua das Flores",
+        number: "123",
+        complement: "",
+        city: "São Paulo",
+        state: "SP",
+        postalCode: "01001000",
+      },
+      bank: {
+        bankCode: "123",
+        branchNumber: "4567",
+        accountNumber: "12345",
+        accountDigit: "6",
+      },
+      consent: true,
+    };
+    const response = await fetchOnboard(payload);
+
+    expect(response.status).toBe(200);
+    expect(paymentMock.stripe.accounts.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        country: "BR",
+        business_profile: {
+          url: "https://velodireto-passageiro.pages.dev/",
+        },
+        capabilities: {
+          card_payments: { requested: true },
+          transfers: { requested: true },
+        },
+      }),
+      expect.objectContaining({
+        idempotencyKey: expect.stringMatching(
+          /^provider:provider-1:stripe-connect-account:[a-f0-9]{64}$/,
+        ),
+      }),
+    );
+
+    const retryResponse = await fetchOnboard(payload);
+    expect(retryResponse.status).toBe(200);
+    expect(paymentMock.stripe.accounts.update).toHaveBeenCalledWith(
+      "acct_connect_live",
+      expect.objectContaining({
+        business_profile: {
+          url: "https://velodireto-passageiro.pages.dev/",
+        },
       }),
     );
   });

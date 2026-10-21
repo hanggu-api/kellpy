@@ -169,8 +169,9 @@ class FakeSession:
         return FakeResponse(self._payload)
 
 
-def _geocoder(tmp_path: Path, payload: Any) -> Any:
-    geocoder = rg.Geocoder(tmp_path / "cache.json")
+def _geocoder(tmp_path: Path, payload: Any, geocoder_class: Any = None) -> Any:
+    factory = rg.Geocoder if geocoder_class is None else geocoder_class
+    geocoder = factory(tmp_path / "cache.json")
     geocoder._session = FakeSession(payload)
     geocoder._throttle = lambda: None  # sem esperar 1,1 s no teste
     return geocoder
@@ -241,7 +242,7 @@ def test_apply_geocoding_roda_e_grava_cache(tmp_path: Path):
     ]
     original = rg.Geocoder
     try:
-        rg.Geocoder = lambda path: _geocoder(tmp_path, [])  # sem rede no teste
+        rg.Geocoder = lambda path: _geocoder(tmp_path, [], original)  # sem rede no teste
         rg.apply_geocoding(places, cache_path)
     finally:
         rg.Geocoder = original

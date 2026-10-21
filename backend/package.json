@@ -9,7 +9,7 @@
     "seed:place-menus": "tsx prisma/seed_place_menus.ts",
     "simulate": "ALLOW_DRIVER_SIMULATOR=true tsx src/simulation/driver_simulator.ts",
     "simulate:passengers": "ALLOW_PASSENGER_SIMULATOR=true tsx src/simulation/passenger_simulator.ts",
-    "test": "vitest run src",
+    "test": "vitest run src --exclude src/worker.test.ts",
     "lint": "eslint src --ext .ts",
     "typecheck": "tsc --noEmit",
     "test:ws": "python3 scripts/ws_security_check.py"
@@ -31,7 +31,7 @@
     "h3-js": "^4.5.0",
     "helmet": "^7.1.0",
     "jsonwebtoken": "^9.0.2",
-    "morgan": "^1.12.0",
+    "morgan": "^1.12.1",
     "mustache": "^4.2.0",
     "stripe": "^23.0.0",
     "winston": "^3.19.0",

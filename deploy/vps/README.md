@@ -22,6 +22,17 @@ Para publicar `master`:
 bash tools/deploy_vps.sh
 ```
 
+Para publicar um diretório de arquivos local sem buscar uma branch Git:
+
+```bash
+bash tools/deploy_vps.sh 104.251.211.12 root --local /caminho/do/projeto
+```
+
+O modo `--local` envia um pacote temporário do diretório informado, excluindo
+`.git`, dependências, saídas de build e arquivos `.env`. O `.env` de produção
+em `/opt/flowai-backend/deploy/vps/.env` é preservado; migrations continuam
+precedidas por backup validado do PostgreSQL.
+
 Para publicar outra branch remota:
 
 ```bash

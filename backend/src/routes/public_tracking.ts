@@ -28,6 +28,15 @@ router.get('/track/:serviceRequestId', asyncHandler(async (req, res) => {
     return;
   }
 
+  if (serviceRequest.status === 'COMPLETED' || serviceRequest.status === 'CANCELLED') {
+    res.json({
+      id: serviceRequest.id,
+      status: serviceRequest.status,
+      driver: null,
+    });
+    return;
+  }
+
   res.json({
     id: serviceRequest.id,
     passengerName: serviceRequest.client?.name || 'Passageiro',

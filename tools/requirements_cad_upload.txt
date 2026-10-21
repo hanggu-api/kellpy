@@ -11,7 +11,7 @@ aiofiles==23.2.1
 PyYAML==6.0.1
 
 # Progress tracking
-tqdm==4.66.1
+tqdm==4.66.3
 
 # Optional: For enhanced metadata extraction
 # python-magic==0.4.27  # File type detection

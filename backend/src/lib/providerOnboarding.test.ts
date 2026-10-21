@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const onboardingMock = vi.hoisted(() => ({
   config: { stripeConnectDataEncryptionKey: 'b'.repeat(64) },
   createStripeAccount: vi.fn(),
+  createUser: vi.fn(),
   createProvider: vi.fn(),
   updateProvider: vi.fn(),
   updateUser: vi.fn(),
@@ -35,17 +36,80 @@ vi.mock('./prisma', () => ({
     $transaction: (callback: (tx: unknown) => Promise<unknown>) =>
       callback({
         provider: { create: onboardingMock.createProvider },
-        user: { update: onboardingMock.updateUser },
+        user: {
+          create: onboardingMock.createUser,
+          update: onboardingMock.updateUser,
+        },
       }),
     provider: { update: onboardingMock.updateProvider },
   },
 }));
 
-import { createProviderWithConnectAccount } from './providerOnboarding';
+import {
+  createProviderProfile,
+  createProviderUser,
+  createProviderUserWithConnectAccount,
+  createProviderWithConnectAccount,
+} from './providerOnboarding';
 import { StripeConnectAccountError } from './stripeConnectAccount';
 import { decryptConnectProfile } from './connectProfileEncryption';
 
 afterEach(() => vi.clearAllMocks());
+
+describe('Point-first provider registration', () => {
+  it('creates driver accounts and profiles without starting Stripe onboarding', async () => {
+    onboardingMock.createUser.mockResolvedValue({
+      id: 'driver-3',
+      name: 'Maria Silva',
+      email: 'maria@example.test',
+      phone: '+5598912345678',
+      role: 'PROVIDER',
+    });
+    onboardingMock.createProvider.mockResolvedValue({
+      id: 'provider-3',
+      userId: 'driver-3',
+      serviceAreaRadiusKm: 20,
+    });
+
+    const result = await createProviderUser({
+      name: 'Maria Silva',
+      email: 'maria@example.test',
+      phone: '+5598912345678',
+      passwordHash: 'hashed-password',
+      serviceAreaRadiusKm: 20,
+    });
+
+    expect(result.provider).toMatchObject({ id: 'provider-3' });
+    expect(onboardingMock.createProvider).toHaveBeenCalledWith({
+      data: {
+        userId: 'driver-3',
+        serviceAreaRadiusKm: 20,
+      },
+    });
+    expect(onboardingMock.createStripeAccount).not.toHaveBeenCalled();
+  });
+
+  it('promotes an existing user without requesting payment-provider data', async () => {
+    onboardingMock.createProvider.mockResolvedValue({
+      id: 'provider-4',
+      userId: 'client-4',
+      serviceAreaRadiusKm: 15,
+    });
+
+    const provider = await createProviderProfile({
+      userId: 'client-4',
+      bio: 'Motorista',
+      serviceAreaRadiusKm: 15,
+    });
+
+    expect(provider).toMatchObject({ id: 'provider-4' });
+    expect(onboardingMock.updateUser).toHaveBeenCalledWith({
+      where: { id: 'client-4' },
+      data: { role: 'PROVIDER' },
+    });
+    expect(onboardingMock.createStripeAccount).not.toHaveBeenCalled();
+  });
+});
 
 describe('createProviderWithConnectAccount', () => {
   it('creates the minimum Stripe account and stores the profile encrypted with consent', async () => {
@@ -117,6 +181,60 @@ describe('createProviderWithConnectAccount', () => {
       where: { id: 'driver-1' },
       data: { role: 'PROVIDER' },
     });
+  });
+
+  it('creates a driver user and provider profile in the same transaction', async () => {
+    onboardingMock.createUser.mockResolvedValue({
+      id: 'driver-2',
+      name: 'Maria Silva',
+      email: 'maria@example.test',
+      phone: '+5598912345678',
+      role: 'PROVIDER',
+      active: true,
+      createdAt: new Date('2026-10-16T12:00:00.000Z'),
+      sessionVersion: 0,
+    });
+    onboardingMock.createProvider.mockResolvedValue({ id: 'provider-2' });
+    onboardingMock.updateProvider.mockResolvedValue({ id: 'provider-2' });
+
+    const result = await createProviderUserWithConnectAccount({
+      name: 'Maria Silva',
+      email: 'maria@example.test',
+      phone: '+5598912345678',
+      passwordHash: 'hashed-password',
+      serviceAreaRadiusKm: 20,
+      connectProfile: {
+        cpf: '52998224725',
+        address: {
+          line1: 'Rua das Flores',
+          number: '123',
+          complement: '',
+          city: 'São Paulo',
+          state: 'SP',
+          postalCode: '01001000',
+        },
+        consent: true,
+      },
+      ip: '203.0.113.10',
+    });
+
+    expect(result.user).toMatchObject({
+      id: 'driver-2',
+      role: 'PROVIDER',
+    });
+    expect(onboardingMock.createUser).toHaveBeenCalledWith({
+      data: {
+        name: 'Maria Silva',
+        email: 'maria@example.test',
+        phone: '+5598912345678',
+        passwordHash: 'hashed-password',
+        role: 'PROVIDER',
+      },
+    });
+    expect(onboardingMock.createProvider).toHaveBeenCalledWith({
+      data: expect.objectContaining({ userId: 'driver-2' }),
+    });
+    expect(onboardingMock.createStripeAccount).toHaveBeenCalled();
   });
 
   it('retains the driver profile when a required contact email is missing', async () => {

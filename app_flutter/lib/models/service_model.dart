@@ -431,69 +431,6 @@ class NotifiedDriver {
   );
 }
 
-class RideLocationSnapshot {
-  final double lat;
-  final double lng;
-  final DateTime? updatedAt;
-
-  const RideLocationSnapshot({
-    required this.lat,
-    required this.lng,
-    this.updatedAt,
-  });
-
-  factory RideLocationSnapshot.fromJson(Map<String, dynamic> json) =>
-      RideLocationSnapshot(
-        lat: _requiredJsonDouble(json['lat'], 'passengerLocation.lat'),
-        lng: _requiredJsonDouble(json['lng'], 'passengerLocation.lng'),
-        updatedAt: json['updatedAt'] is String
-            ? DateTime.tryParse(json['updatedAt'] as String)
-            : null,
-      );
-}
-
-/// Prestador notificado no despacho, ainda sem aceite da corrida.
-///
-/// Não traz telefone nem avaliações: apenas o suficiente para o passageiro
-/// enxergar o veículo e o nome de quem está recebendo a notificação.
-class NotifiedDriver {
-  final String id;
-  final String name;
-  final String vehicleType;
-  final String? avatarUrl;
-  final String? vehicleModel;
-  final String? vehicleColor;
-  final String? vehiclePlate;
-  final double? lat;
-  final double? lng;
-
-  const NotifiedDriver({
-    required this.id,
-    required this.name,
-    required this.vehicleType,
-    this.avatarUrl,
-    this.vehicleModel,
-    this.vehicleColor,
-    this.vehiclePlate,
-    this.lat,
-    this.lng,
-  });
-
-  bool get isMoto => vehicleType.toLowerCase() == 'moto';
-
-  factory NotifiedDriver.fromJson(Map<String, dynamic> json) => NotifiedDriver(
-    id: json['id'] as String,
-    name: json['name'] as String? ?? 'Motorista',
-    vehicleType: json['vehicleType'] as String? ?? 'carro',
-    avatarUrl: json['avatarUrl'] as String?,
-    vehicleModel: json['vehicleModel'] as String?,
-    vehicleColor: json['vehicleColor'] as String?,
-    vehiclePlate: json['vehiclePlate'] as String?,
-    lat: _jsonDouble(json['lat']),
-    lng: _jsonDouble(json['lng']),
-  );
-}
-
 class ServiceOffer {
   final String id;
   final String serviceRequestId;

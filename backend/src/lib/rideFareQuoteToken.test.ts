@@ -50,4 +50,15 @@ describe('ride fare quote token', () => {
     expect(verifyRideFareQuoteToken(tamperedToken, 'test-secret', now)).toBeNull();
     expect(verifyRideFareQuoteToken(expiredToken, 'test-secret', now)).toBeNull();
   });
+
+  it('accepts a Point payment method in signed ride quotes', () => {
+    const token = createRideFareQuoteToken(
+      { ...claims, paymentMethod: 'MERCADOPAGO_POINT' },
+      'test-secret',
+    );
+
+    expect(verifyRideFareQuoteToken(token, 'test-secret', now)).toMatchObject({
+      paymentMethod: 'MERCADOPAGO_POINT',
+    });
+  });
 });

@@ -16,6 +16,7 @@ import '../../models/service_model.dart';
 import '../../services/maps_service.dart';
 import '../../services/fare_calculator.dart';
 import '../../services/layout_service.dart';
+import '../../services/mercado_pago_card_service.dart';
 import '../../services/ride_location_sync.dart';
 import '../../models/home_layout.dart';
 import '../../theme/brand_theme.dart';
@@ -141,7 +142,9 @@ class MapAppearanceConfig {
 }
 
 class ClientHomeScreen extends StatefulWidget {
-  const ClientHomeScreen({super.key});
+  const ClientHomeScreen({super.key, this.initialDestination});
+
+  final PlaceLocation? initialDestination;
 
   @override
   State<ClientHomeScreen> createState() => _ClientHomeScreenState();
@@ -157,7 +160,11 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   final _categoryCtrl = TextEditingController();
   final _originCtrl = TextEditingController();
   final _destCtrl = TextEditingController();
-  String _paymentMethod = 'CASH';
+  String _paymentMethod = 'MERCADOPAGO_POINT';
+  bool _paymentMethodChosen = false;
+  bool _mercadoPagoCardConfigured = false;
+  bool _mercadoPagoCardSaved = false;
+  late final MercadoPagoCardService _mercadoPagoCards;
 
   final _originLatCtrl = TextEditingController();
   final _originLngCtrl = TextEditingController();
@@ -245,6 +252,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   @override
   void initState() {
     super.initState();
+    _mercadoPagoCards = MercadoPagoCardService(
+      () => context.read<AuthProvider>().token,
+    );
     _maps = MapsService(
       tokenProvider: () => context.read<AuthProvider>().token,
     );
@@ -264,8 +274,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
       duration: const Duration(milliseconds: 300),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _useCurrentLocation();
+      unawaited(_initializeInitialDestination());
       _loadLayout();
+      unawaited(_loadMercadoPagoCardAvailability());
       _startCompassTracking();
       context
           .read<ServiceProvider>()
@@ -280,6 +291,13 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
           })
           .catchError((_) {});
     });
+  }
+
+  Future<void> _initializeInitialDestination() async {
+    await _useCurrentLocation();
+    final destination = widget.initialDestination;
+    if (!mounted || destination == null) return;
+    await _onDestinationSelected(destination);
   }
 
   Future<void> _loadLayout() async {
@@ -310,26 +328,57 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   }
 
   List<RideOption> _paymentMethods() {
-    return const [
+    return [
+      if (_mercadoPagoCardConfigured && _mercadoPagoCardSaved)
+        const RideOption(
+          key: 'MERCADOPAGO_CARD',
+          label: 'Cartão no app',
+          icon: 'credit_card',
+          color: Color(0xFF009EE3),
+        ),
       RideOption(
-        key: 'CARD',
-        label: 'Cartão de crédito Stripe',
-        icon: 'credit_card',
-        color: Color(0xFF1565C0),
-      ),
-      RideOption(
-        key: 'CASH',
-        label: 'Dinheiro direto com motorista',
-        icon: 'payments',
-        color: Color(0xFF2E7D32),
+        key: 'MERCADOPAGO_POINT',
+        label: 'Maquininha Point',
+        icon: 'point_of_sale',
+        color: Color(0xFF009EE3),
       ),
     ];
   }
 
   void _syncPaymentMethodSelection() {
     final methods = _paymentMethods();
+    if (!_paymentMethodChosen &&
+        methods.any((method) => method.key == 'MERCADOPAGO_CARD')) {
+      _paymentMethod = 'MERCADOPAGO_CARD';
+      return;
+    }
     if (methods.any((method) => method.key == _paymentMethod)) return;
     if (methods.isNotEmpty) _paymentMethod = methods.first.key;
+  }
+
+  Future<void> _loadMercadoPagoCardAvailability() async {
+    try {
+      final result = await _mercadoPagoCards.availability();
+      if (!mounted) return;
+      setState(() {
+        _mercadoPagoCardConfigured = result['available'] == true;
+        _mercadoPagoCardSaved = result['cardSaved'] == true;
+        _syncPaymentMethodSelection();
+      });
+      unawaited(_refreshRideFareQuotes());
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _mercadoPagoCardConfigured = false;
+        _mercadoPagoCardSaved = false;
+        _syncPaymentMethodSelection();
+      });
+    }
+  }
+
+  Future<void> _manageMercadoPagoCard() async {
+    await context.push('/client/mercadopago-card');
+    if (mounted) await _loadMercadoPagoCardAvailability();
   }
 
   Map<String, BlockBuilder> get _homeBlockBuilders => {
@@ -407,6 +456,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
       controller.dispose();
     }
     _maps.dispose();
+    _mercadoPagoCards.close();
     _rideLocationSync.dispose();
     _pageScrollController.dispose();
     _mapController.dispose();
@@ -836,7 +886,12 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
         ).routerDelegate.currentConfiguration.uri;
         if (uri.path == '/client/home' &&
             uri.queryParameters['ratingDone'] != '1') {
-          context.go('/client/rating/$completedServiceId');
+          if (trackingRequest?.paymentMethod == 'MERCADOPAGO_CARD' &&
+              trackingRequest?.paymentStatus != 'PAID') {
+            context.go('/client/card-payment/$completedServiceId');
+          } else {
+            context.go('/client/rating/$completedServiceId');
+          }
         }
       });
     }
@@ -2625,6 +2680,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
             const labels = {
               'CARD': 'Cartão de crédito Stripe',
               'CASH': 'Dinheiro direto com motorista',
+              'MERCADOPAGO_POINT': 'Maquininha Point',
+              'MERCADOPAGO_CARD': 'Cartão no app',
             };
             final methods = _paymentMethods();
             if (methods.isEmpty) {
@@ -2643,7 +2700,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
                           (methods[index].label.isEmpty
                               ? methods[index].key
                               : methods[index].label),
-                      icon: RideOption.paymentIcon(methods[index].icon),
+                      icon: methods[index].icon,
                       amount:
                           (_rideFareQuotes[_fareQuoteKey(
                                     category,
@@ -2680,6 +2737,35 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
             );
           },
         ),
+        if (_paymentMethod == 'MERCADOPAGO_POINT') ...[
+          const SizedBox(height: 8),
+          const Text(
+            'Pagamento na maquininha do motorista. R\$ 0,50 da corrida vão para a plataforma; sem cobrança extra ao passageiro.',
+            style: TextStyle(fontSize: 12, color: Colors.black54),
+          ),
+        ],
+        if (_paymentMethod == 'MERCADOPAGO_CARD') ...[
+          const SizedBox(height: 8),
+          const Text(
+            'Ao concluir a corrida, informe o CVV do cartão salvo para pagar. A plataforma retém R\$ 0,50 da corrida.',
+            style: TextStyle(fontSize: 12, color: Colors.black54),
+          ),
+        ],
+        if (_mercadoPagoCardConfigured && !_mercadoPagoCardSaved) ...[
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _manageMercadoPagoCard,
+              icon: const Icon(Icons.add_card_rounded),
+              label: const Text('Cadastrar cartão para pagar no app'),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                foregroundColor: BrandColors.ink,
+              ),
+            ),
+          ),
+        ],
       ],
     ),
   );
@@ -2687,7 +2773,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   Widget _paymentOptionCard({
     required String value,
     required String label,
-    required IconData icon,
+    required String icon,
     required double? amount,
     required double? directAmount,
     required double pendingAmount,
@@ -2713,12 +2799,23 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
         : 'Tarifa fixa';
     final cardColor = selected ? Colors.black : Colors.white;
     final foregroundColor = selected ? Colors.white : Colors.black;
+    final paymentIcon = icon == 'point_of_sale'
+        ? PaymentMachineIcon(color: foregroundColor, size: 18)
+        : Icon(RideOption.paymentIcon(icon), size: 18, color: foregroundColor);
     return InkWell(
       onTap: () => _changePaymentMethod(value),
       borderRadius: BorderRadius.circular(14),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        width: const {'CARD', 'CASH'}.contains(value) ? 148 : 108,
+        width:
+            const {
+              'CARD',
+              'CASH',
+              'MERCADOPAGO_POINT',
+              'MERCADOPAGO_CARD',
+            }.contains(value)
+            ? 148
+            : 108,
         height: 124,
         padding: const EdgeInsets.all(9),
         decoration: BoxDecoration(
@@ -2732,7 +2829,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, size: 18, color: foregroundColor),
+            paymentIcon,
             const SizedBox(height: 3),
             Text(
               label,
@@ -2767,7 +2864,10 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   }
 
   Future<void> _changePaymentMethod(String method) async {
-    setState(() => _paymentMethod = method);
+    setState(() {
+      _paymentMethod = method;
+      _paymentMethodChosen = true;
+    });
     await _refreshRideFareQuotes();
   }
 
@@ -3204,7 +3304,38 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
                   ],
                   if (request.status == 'COMPLETED' &&
                       request.paymentStatus != 'PAID' &&
-                      request.paymentMethod != 'CASH') ...[
+                      request.paymentMethod == 'MERCADOPAGO_POINT') ...[
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Pague na maquininha do motorista. A plataforma recebe R\$ 0,50 do valor da corrida, sem acréscimo.',
+                      style: TextStyle(color: BrandColors.muted),
+                    ),
+                  ],
+                  if (request.status == 'COMPLETED' &&
+                      request.paymentStatus != 'PAID' &&
+                      request.paymentMethod == 'MERCADOPAGO_CARD') ...[
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Informe o CVV do cartão salvo para pagar a corrida.',
+                      style: TextStyle(color: BrandColors.muted),
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton.icon(
+                      onPressed: () =>
+                          context.go('/client/card-payment/${request.id}'),
+                      icon: const Icon(Icons.credit_card_rounded),
+                      label: const Text('Pagar com cartão'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(52),
+                        backgroundColor: Colors.black,
+                      ),
+                    ),
+                  ],
+                  if (request.status == 'COMPLETED' &&
+                      request.paymentStatus != 'PAID' &&
+                      request.paymentMethod != 'CASH' &&
+                      request.paymentMethod != 'MERCADOPAGO_POINT' &&
+                      request.paymentMethod != 'MERCADOPAGO_CARD') ...[
                     const SizedBox(height: 14),
                     Text(
                       'Esta forma de pagamento não está mais disponível. Entre em contato com o suporte para regularizar a corrida.',
@@ -3231,34 +3362,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
               ),
             ],
             if (request.status == 'COMPLETED') ...[
-              if (request.paymentStatus != 'PAID' &&
-                  request.paymentMethod == 'PIX') ...[
-                const SizedBox(height: 14),
-                FilledButton.icon(
-                  onPressed: () => _payCompletedRideWithPix(request),
-                  icon: const Icon(Icons.pix_rounded),
-                  label: const Text('Pagar corrida com Pix'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: BrandColors.success,
-                    foregroundColor: BrandColors.ink,
-                    minimumSize: const Size.fromHeight(52),
-                  ),
-                ),
-              ],
-              if (request.paymentStatus != 'PAID' &&
-                  request.paymentMethod == 'CARD') ...[
-                const SizedBox(height: 14),
-                FilledButton.icon(
-                  onPressed: () => _payCompletedRideWithCard(request),
-                  icon: const Icon(Icons.credit_card_rounded),
-                  label: const Text('Pagar corrida com cartão'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: BrandColors.success,
-                    foregroundColor: BrandColors.ink,
-                    minimumSize: const Size.fromHeight(52),
-                  ),
-                ),
-              ],
               const SizedBox(height: 18),
               ElevatedButton.icon(
                 onPressed: () => context.push('/client/rating/${request.id}'),

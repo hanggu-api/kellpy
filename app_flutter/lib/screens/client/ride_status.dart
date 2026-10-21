@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../widgets/osm_map.dart';
@@ -178,7 +177,12 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
 
       if (_ratingShown) return;
       _ratingShown = true;
-      GoRouter.of(context).go('/client/rating/${request.id}');
+      if (request.paymentMethod == 'MERCADOPAGO_CARD' &&
+          request.paymentStatus != 'PAID') {
+        GoRouter.of(context).go('/client/card-payment/${request.id}');
+      } else {
+        GoRouter.of(context).go('/client/rating/${request.id}');
+      }
     } finally {
       // Libera a trava para que o polling possa tentar novamente após falhas.
       _completionHandled = false;
@@ -713,8 +717,17 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
               ),
             if (request.status == 'COMPLETED')
               FilledButton.icon(
-                onPressed: () => context.push('/client/rating/${request.id}'),
-                icon: const Icon(Icons.star_rounded),
+                onPressed: () =>
+                    request.paymentMethod == 'MERCADOPAGO_CARD' &&
+                        request.paymentStatus != 'PAID'
+                    ? context.go('/client/card-payment/${request.id}')
+                    : context.push('/client/rating/${request.id}'),
+                icon: Icon(
+                  request.paymentMethod == 'MERCADOPAGO_CARD' &&
+                          request.paymentStatus != 'PAID'
+                      ? Icons.credit_card_rounded
+                      : Icons.star_rounded,
+                ),
                 style: FilledButton.styleFrom(
                   backgroundColor: BrandColors.primary,
                   foregroundColor: Colors.white,
@@ -723,7 +736,12 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     borderRadius: BorderRadius.circular(18),
                   ),
                 ),
-                label: const Text('Avaliar serviço'),
+                label: Text(
+                  request.paymentMethod == 'MERCADOPAGO_CARD' &&
+                          request.paymentStatus != 'PAID'
+                      ? 'Pagar com cartão'
+                      : 'Avaliar serviço',
+                ),
               ),
           ],
         ),

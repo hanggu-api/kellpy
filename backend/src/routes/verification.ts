@@ -14,16 +14,20 @@ import {
 } from '../lib/stripeConnectIdentityDocuments';
 import {
   createLivenessSession,
-  createUploadUrl,
   getLivenessResult,
   getTemporaryLivenessCredentials,
+  livenessConfigured,
   livenessCredentialsConfigured,
-  verifyVerificationAsset,
-  verificationConfigured,
 } from '../lib/awsVerification';
+import {
+  createUploadUrl,
+  verifyVerificationAsset,
+  verificationStorageConfigured,
+} from '../lib/verificationStorage';
 import { parseBody } from '../lib/validation';
 import { z } from 'zod';
 import logger from '../lib/logger';
+import { config } from '../lib/config';
 
 const router = Router();
 router.use(requireAuth, userRateLimit);
@@ -141,7 +145,7 @@ router.get('/me', asyncHandler(async (req, res) => {
     select: { vehicleType: true, vehicleBrand: true, vehicleModel: true, vehicleColor: true, vehicleYear: true, vehiclePlate: true },
   });
   res.json({
-    configured: verificationConfigured,
+    configured: verificationStorageConfigured,
     status: verification?.status ?? null,
     consentAt: verification?.consentAt ?? null,
     reviewedAt: verification?.reviewedAt ?? null,
@@ -155,7 +159,7 @@ router.get('/me', asyncHandler(async (req, res) => {
 router.post('/client/liveness/session', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   const parsed = parseBody(consentSchema, req.body);
   if (parsed.error) { res.status(400).json({ error: 'Consentimento facial obrigatorio' }); return; }
-  if (!verificationConfigured) { res.status(503).json({ error: 'Verificacao AWS ainda nao configurada' }); return; }
+  if (!livenessConfigured) { res.status(503).json({ error: 'Verificação facial ainda não configurada' }); return; }
 
   const existing = await prisma.verificationCase.findUnique({ where: { userId: req.auth!.userId } });
   if (existing?.status === VerificationStatus.APPROVED) {
@@ -212,7 +216,7 @@ router.post('/provider/assets/presign', requireRole('PROVIDER'), asyncHandler(as
   if (!limit.types.includes(contentType) || sizeBytes > limit.max) {
     res.status(400).json({ error: 'Tipo ou tamanho de arquivo nao permitido' }); return;
   }
-  if (!verificationConfigured) { res.status(503).json({ error: 'Armazenamento AWS ainda nao configurado' }); return; }
+  if (!verificationStorageConfigured) { res.status(503).json({ error: 'Armazenamento Cloudflare R2 ainda não configurado' }); return; }
   const verification = await prisma.verificationCase.upsert({
     where: { userId: req.auth!.userId },
     create: { userId: req.auth!.userId },
@@ -264,6 +268,13 @@ router.post('/provider/submit', requireRole('PROVIDER'), asyncHandler(async (req
 }));
 
 router.post('/provider/sync-stripe-documents', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
+  if (config.ridePointOnly) {
+    res.status(410).json({
+      code: 'STRIPE_FLOW_RETIRED',
+      error: 'O envio de documentos à Stripe está desativado no modo Point-only.',
+    });
+    return;
+  }
   const verification = await prisma.verificationCase.findUnique({
     where: { userId: req.auth!.userId },
     select: { assets: { where: { type: { in: [VerificationAssetType.ID_FRONT, VerificationAssetType.ID_BACK] } } } },

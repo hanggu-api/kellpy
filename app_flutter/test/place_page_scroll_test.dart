@@ -81,6 +81,17 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
+          final openStatus = find.textContaining('Aberta - Fecha 22:00');
+          expect(openStatus, findsOneWidget);
+          final statusContainer = find
+              .ancestor(of: openStatus, matching: find.byType(Container))
+              .first;
+          expect(
+            (tester.widget<Container>(statusContainer).decoration!
+                    as BoxDecoration)
+                .color,
+            Colors.transparent,
+          );
 
           final carousel = find.byKey(
             const ValueKey('place-category-carousel'),
@@ -432,7 +443,7 @@ void main() {
     );
   });
 
-  testWidgets('scrolls the cover and its actions away with the page', (
+  testWidgets('keeps the top actions available while the cover scrolls away', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(400, 320);
@@ -456,14 +467,15 @@ void main() {
     await tester.pumpAndSettle();
 
     final appBar = tester.widget<SliverAppBar>(find.byType(SliverAppBar));
-    expect(appBar.pinned, isFalse);
+    expect(appBar.pinned, isTrue);
     expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
     expect(find.byIcon(Icons.place_rounded), findsOneWidget);
 
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -400));
     await tester.pumpAndSettle();
 
-    expect(find.byIcon(Icons.arrow_back_rounded), findsNothing);
+    expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.place_rounded), findsOneWidget);
   });
 }
 

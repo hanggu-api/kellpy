@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:flowai/services/maps_service.dart';
+import 'package:flowai/theme/brand_theme.dart';
 import 'package:flowai/widgets/food_place_page.dart';
 import 'package:flowai/widgets/place_detail_scaffold.dart';
 
@@ -53,6 +54,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+        BrandColors.background,
+      );
       expect(find.byType(PlaceCatalogEmptyState), findsOneWidget);
       expect(find.text('Cardápio ainda não disponível'), findsOneWidget);
       expect(

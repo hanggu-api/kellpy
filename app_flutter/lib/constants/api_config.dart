@@ -11,6 +11,8 @@ class ApiConfig {
   static const String productionWsUrl = 'wss://api-flowai.101service.com.br/ws';
   static const String productionEdgeApiBaseUrl =
       'https://velodireto-store-autocomplete.carrobomebarato.workers.dev/api/v1';
+  static const String publicWebBaseUrl =
+      'https://velodireto-passageiro.pages.dev';
 
   static const String _apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',

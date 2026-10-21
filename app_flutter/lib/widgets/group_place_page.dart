@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../constants/api_config.dart';
 import '../services/maps_service.dart';
@@ -14,6 +15,7 @@ class GroupPlacePage extends StatefulWidget {
   final PlacePrediction prediction;
   final PlaceGroup group;
   final TokenProvider? tokenProvider;
+  final String? publicSlug;
   final void Function(double lat, double lng)? onRideHere;
   final Widget Function(
     PlaceProfileData? profile,
@@ -28,6 +30,7 @@ class GroupPlacePage extends StatefulWidget {
     required this.prediction,
     required this.group,
     this.tokenProvider,
+    this.publicSlug,
     this.onRideHere,
     this.sectionBuilder,
   });
@@ -66,6 +69,7 @@ class _GroupPlacePageState extends State<GroupPlacePage> {
           address: widget.prediction.description,
           lat: loc?.lat,
           lng: loc?.lng,
+          publicSlug: widget.publicSlug,
         ),
         _maps
             .getPlaceMenu(
@@ -73,6 +77,7 @@ class _GroupPlacePageState extends State<GroupPlacePage> {
               name: widget.prediction.mainText,
               lat: loc?.lat,
               lng: loc?.lng,
+              publicSlug: widget.publicSlug,
             )
             .catchError((Object _) => null),
       ]);
@@ -90,7 +95,7 @@ class _GroupPlacePageState extends State<GroupPlacePage> {
                 description: item.description,
                 image: item.imageUrl == null
                     ? ''
-                    : '${ApiConfig.edgeApiBaseUrl}${item.imageUrl}',
+                    : '${ApiConfig.baseUrl}${item.imageUrl}',
                 price: item.price,
                 priceOriginal: item.priceOriginal,
                 category: cat.name,
@@ -108,6 +113,26 @@ class _GroupPlacePageState extends State<GroupPlacePage> {
           _loading = false;
         });
       }
+    }
+  }
+
+  Future<void> _sharePlace() async {
+    try {
+      final slug =
+          widget.publicSlug ??
+          (await _maps.createPublicPlaceLink(widget.prediction)).slug;
+      final url = '${ApiConfig.publicWebBaseUrl}/$slug';
+      await SharePlus.instance.share(
+        ShareParams(
+          text:
+              'Confira ${widget.prediction.mainText ?? widget.prediction.description}: $url',
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Não foi possível compartilhar a loja: $error')),
+      );
     }
   }
 
@@ -138,6 +163,7 @@ class _GroupPlacePageState extends State<GroupPlacePage> {
         _loading,
         _catalogLoadFailed,
       ),
+      onShare: _sharePlace,
       storeKey:
           widget.group == PlaceGroup.food || widget.group == PlaceGroup.pharmacy
           ? (_profile?.placeId.isNotEmpty == true

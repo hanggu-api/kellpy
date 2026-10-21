@@ -17,6 +17,7 @@ import {
 import { smartSearch, confirmSearchSelection, SearchUpstreamError } from '../lib/smart_search';
 import { getPlaceProfile } from '../lib/place_profile';
 import { getPlaceMenu, menuPhotoUrl, isAllowedMenuImage, menuImagesDir } from '../lib/place_menu';
+import { createOrUpdatePublicPlaceLink } from '../lib/public_place_links';
 
 const router = Router();
 
@@ -384,6 +385,147 @@ router.get('/pois', requireAuth, asyncHandler(async (req, res) => {
     logger.warn('POI search falhou', { error: (err as Error).message });
     res.status(502).json({ error: 'Erro na busca de estabelecimentos' });
   }
+}));
+
+router.post('/places/public-links', requireAuth, asyncHandler(async (req, res) => {
+  const body = req.body && typeof req.body === 'object'
+    ? req.body as Record<string, unknown>
+    : {};
+  const placeId = typeof body.placeId === 'string' ? body.placeId.trim() : '';
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  const address = typeof body.address === 'string' ? body.address.trim() : '';
+  const group = typeof body.group === 'string' ? body.group.trim() : '';
+  const category = typeof body.category === 'string' && body.category.trim()
+    ? body.category.trim()
+    : null;
+  const rawTypes = body.types == null ? [] : body.types;
+  const types = Array.isArray(rawTypes)
+    ? rawTypes.filter((type): type is string => typeof type === 'string')
+      .map((type) => type.trim())
+    : null;
+  const lat = body.lat == null ? null : typeof body.lat === 'number' ? body.lat : NaN;
+  const lng = body.lng == null ? null : typeof body.lng === 'number' ? body.lng : NaN;
+  const validGroups = new Set(['food', 'pharmacy', 'fuel', 'hotel', 'generic']);
+
+  if (
+    !placeId || placeId.length > 300
+    || !name || name.length > 200
+    || address.length > 500
+    || !validGroups.has(group)
+    || (body.category != null && typeof body.category !== 'string')
+    || (category !== null && category.length > 100)
+    || types === null
+    || !Array.isArray(rawTypes)
+    || rawTypes.some((type) => typeof type !== 'string')
+    || types.length > 30
+    || types.some((type) => type.length > 100)
+    || ((lat === null) !== (lng === null))
+    || (lat !== null && lng !== null && !validCoordinates(lat, lng))
+  ) {
+    res.status(400).json({ error: 'Dados inválidos para criar o link público.' });
+    return;
+  }
+
+  const link = await createOrUpdatePublicPlaceLink({
+    placeId,
+    name,
+    address,
+    group,
+    category,
+    types,
+    lat,
+    lng,
+  });
+  res.status(200).json(link);
+}));
+
+router.get('/places/public-links/:slug', asyncHandler(async (req, res) => {
+  const slug = String(req.params.slug ?? '');
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 100) {
+    res.status(404).json({ error: 'Estabelecimento não encontrado.' });
+    return;
+  }
+  const link = await prisma.publicPlaceLink.findUnique({ where: { slug } });
+  if (!link) {
+    res.status(404).json({ error: 'Estabelecimento não encontrado.' });
+    return;
+  }
+  res.set('Cache-Control', 'public, max-age=300');
+  res.json(link);
+}));
+
+router.get('/places/public-links/:slug/profile', asyncHandler(async (req, res) => {
+  const link = await prisma.publicPlaceLink.findUnique({
+    where: { slug: String(req.params.slug ?? '') },
+  });
+  if (!link) {
+    res.status(404).json({ error: 'Estabelecimento não encontrado.' });
+    return;
+  }
+  res.set('Cache-Control', 'public, max-age=300');
+  let profile;
+  try {
+    profile = await getPlaceProfile({
+      placeId: link.placeId,
+      fallbackName: link.name,
+      fallbackAddress: link.address,
+      lat: link.lat,
+      lng: link.lng,
+    });
+  } catch (err) {
+    logger.warn('Perfil público do local falhou', { error: (err as Error).message });
+    res.status(502).json({ error: 'Não foi possível montar o perfil do local' });
+    return;
+  }
+  if (!profile) {
+    res.status(502).json({ error: 'Não foi possível montar o perfil do local' });
+    return;
+  }
+  res.json(profile);
+}));
+
+router.get('/places/public-links/:slug/menu', asyncHandler(async (req, res) => {
+  const link = await prisma.publicPlaceLink.findUnique({
+    where: { slug: String(req.params.slug ?? '') },
+  });
+  if (!link) {
+    res.status(404).json({ error: 'Estabelecimento não encontrado.' });
+    return;
+  }
+  res.set('Cache-Control', 'public, max-age=300');
+  let menu;
+  try {
+    menu = await getPlaceMenu({
+      placeId: link.placeId,
+      fallbackName: link.name,
+      lat: link.lat,
+      lng: link.lng,
+    });
+  } catch (err) {
+    logger.warn('Cardápio público do local falhou', { error: (err as Error).message });
+    res.status(503).json({ error: 'Não foi possível carregar o cardápio agora' });
+    return;
+  }
+  if (!menu) {
+    res.json({ placeKey: null, source: null, sourceLabel: null, categories: [], itemCount: 0 });
+    return;
+  }
+  res.json({
+    ...menu,
+    categories: menu.categories.map((c) => ({
+      name: c.name,
+      items: c.items.map((i) => ({
+        productKey: i.productKey,
+        name: i.name,
+        description: i.description,
+        price: i.price,
+        priceCents: i.priceCents,
+        priceOriginal: i.priceOriginal,
+        imageUrl: i.imageUrl,
+        optionGroups: i.optionGroups,
+      })),
+    })),
+  });
 }));
 
 // ── Perfil completo do local (página/micro-site) ──
