@@ -7,6 +7,7 @@ class User {
   final String role;
   final bool active;
   final DateTime createdAt;
+  final bool pushNotificationsEnabled;
 
   User({
     required this.id,
@@ -17,6 +18,7 @@ class User {
     required this.role,
     required this.active,
     required this.createdAt,
+    this.pushNotificationsEnabled = true,
   });
 
   factory User.fromJson(Map<String, dynamic> json) => User(
@@ -28,6 +30,8 @@ class User {
     role: json['role'] as String,
     active: json['active'] == true || json['active'] == 1,
     createdAt: DateTime.parse(json['createdAt'] as String),
+    pushNotificationsEnabled: json['pushNotificationsEnabled'] != false
+        && json['pushNotificationsEnabled'] != 0,
   );
 
   Map<String, dynamic> toJson() => {
@@ -39,5 +43,6 @@ class User {
     'role': role,
     'active': active,
     'createdAt': createdAt.toIso8601String(),
+    'pushNotificationsEnabled': pushNotificationsEnabled,
   };
 }

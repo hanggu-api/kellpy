@@ -21,6 +21,7 @@ import {
 } from '../lib/awsVerification';
 import {
   createUploadUrl,
+  createVerificationAssetDownloadUrl,
   verifyVerificationAsset,
   verificationStorageConfigured,
 } from '../lib/verificationStorage';
@@ -142,7 +143,17 @@ router.get('/me', asyncHandler(async (req, res) => {
   });
   const provider = await prisma.provider.findUnique({
     where: { userId: req.auth!.userId },
-    select: { vehicleType: true, vehicleBrand: true, vehicleModel: true, vehicleColor: true, vehicleYear: true, vehiclePlate: true },
+    select: {
+      vehicleType: true,
+      vehicleBrand: true,
+      vehicleModel: true,
+      vehicleColor: true,
+      vehicleYear: true,
+      vehiclePlate: true,
+      vehicleVerificationStatus: true,
+      vehicleVerificationRejectionReason: true,
+      vehicleVerificationReviewedAt: true,
+    },
   });
   res.json({
     configured: verificationStorageConfigured,
@@ -150,6 +161,9 @@ router.get('/me', asyncHandler(async (req, res) => {
     consentAt: verification?.consentAt ?? null,
     reviewedAt: verification?.reviewedAt ?? null,
     rejectionReason: verification?.rejectionReason ?? null,
+    vehicleVerificationStatus: provider?.vehicleVerificationStatus ?? null,
+    vehicleVerificationRejectionReason: provider?.vehicleVerificationRejectionReason ?? null,
+    vehicleVerificationReviewedAt: provider?.vehicleVerificationReviewedAt ?? null,
     assets: verification?.assets ?? [],
     requiredAssets: requiredProviderAssets,
     vehicle: provider ?? null,
@@ -217,23 +231,81 @@ router.post('/provider/assets/presign', requireRole('PROVIDER'), asyncHandler(as
     res.status(400).json({ error: 'Tipo ou tamanho de arquivo nao permitido' }); return;
   }
   if (!verificationStorageConfigured) { res.status(503).json({ error: 'Armazenamento Cloudflare R2 ainda não configurado' }); return; }
-  const verification = await prisma.verificationCase.upsert({
-    where: { userId: req.auth!.userId },
-    create: { userId: req.auth!.userId },
-    update: {},
-  });
   const upload = await createUploadUrl({ userId: req.auth!.userId, type, contentType, sizeBytes });
-  const asset = await prisma.verificationAsset.upsert({
-    where: { caseId_type: { caseId: verification.id, type } },
-    create: { caseId: verification.id, type, s3Key: upload.key, contentType, sizeBytes },
-    update: { s3Key: upload.key, contentType, sizeBytes, createdAt: new Date() },
+  const asset = await prisma.$transaction(async (tx) => {
+    const verification = await tx.verificationCase.upsert({
+      where: { userId: req.auth!.userId },
+      create: { userId: req.auth!.userId },
+      update: {},
+    });
+    const savedAsset = await tx.verificationAsset.upsert({
+      where: { caseId_type: { caseId: verification.id, type } },
+      create: { caseId: verification.id, type, s3Key: upload.key, contentType, sizeBytes },
+      update: { s3Key: upload.key, contentType, sizeBytes, createdAt: new Date() },
+    });
+    if (type === VerificationAssetType.ID_FRONT || type === VerificationAssetType.ID_BACK) {
+      await tx.verificationCase.update({
+        where: { id: verification.id },
+        data: { status: VerificationStatus.PENDING, rejectionReason: null, reviewedAt: null },
+      });
+      await tx.provider.update({
+        where: { userId: req.auth!.userId },
+        data: { available: false },
+      });
+    } else {
+      await tx.provider.update({
+        where: { userId: req.auth!.userId },
+        data: {
+          vehicleVerificationStatus: VerificationStatus.PENDING,
+          vehicleVerificationRejectionReason: null,
+          vehicleVerificationReviewedAt: null,
+          available: false,
+        },
+      });
+    }
+    return savedAsset;
   });
   res.status(201).json({ assetId: asset.id, type: asset.type, uploadUrl: upload.uploadUrl, expiresIn: 600 });
+}));
+
+router.get('/provider/assets/:type/url', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
+  const type = Object.values(VerificationAssetType).find((assetType) => assetType === req.params.type);
+  if (!type) { res.status(400).json({ error: 'Tipo de arquivo inválido' }); return; }
+  const asset = await prisma.verificationAsset.findFirst({
+    where: { type, case: { userId: req.auth!.userId } },
+    select: { s3Key: true, contentType: true, sizeBytes: true },
+  });
+  if (!asset) { res.status(404).json({ error: 'Arquivo de verificação não encontrado' }); return; }
+
+  try {
+    if (!(await verifyVerificationAsset(asset))) {
+      res.status(404).json({ error: 'Arquivo ainda não está disponível no armazenamento' });
+      return;
+    }
+    const url = await createVerificationAssetDownloadUrl({
+      s3Key: asset.s3Key,
+      contentType: asset.contentType,
+    });
+    res.set('Cache-Control', 'no-store, private');
+    res.json({ url, expiresIn: 60 });
+  } catch (error) {
+    logger.error('Could not create owner verification asset URL', {
+      userId: req.auth!.userId,
+      assetType: type,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    });
+    res.status(503).json({ error: 'Não foi possível acessar o armazenamento de verificação' });
+  }
 }));
 
 router.post('/provider/submit', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
   const verification = await prisma.verificationCase.findUnique({ where: { userId: req.auth!.userId }, include: { assets: true } });
   if (!verification) { res.status(400).json({ error: 'Envie os arquivos obrigatorios antes de enviar' }); return; }
+  const provider = await prisma.provider.findUnique({
+    where: { userId: req.auth!.userId },
+    select: { vehicleVerificationStatus: true },
+  });
+  if (!provider) { res.status(404).json({ error: 'Perfil de motorista não encontrado' }); return; }
   if (requiredProviderAssets.some((type) => !verification.assets.some((asset) => asset.type === type))) {
     res.status(400).json({ error: 'Documento frente/verso, foto e video do veiculo sao obrigatorios' }); return;
   }
@@ -253,16 +325,43 @@ router.post('/provider/submit', requireRole('PROVIDER'), asyncHandler(async (req
     res.status(409).json({ error: 'Um ou mais arquivos estão ausentes ou não correspondem ao envio' });
     return;
   }
-  const identityDocuments = await syncProviderIdentityDocuments(req.auth!.userId, req.ip, verification.assets);
+  const identityDocuments = verification.status === VerificationStatus.APPROVED
+    ? { status: 'not_required' as const, requirementsDue: [] }
+    : await syncProviderIdentityDocuments(req.auth!.userId, req.ip, verification.assets);
   if (identityDocuments.status === 'consent_required' || identityDocuments.status === 'assets_missing') {
     respondToIdentityDocumentSync(identityDocuments, res);
     return;
   }
-  const updated = await prisma.verificationCase.update({ where: { id: verification.id }, data: { status: VerificationStatus.IN_REVIEW, rejectionReason: null } });
-  await writeAuditLog({ actorId: req.auth!.userId, action: 'PROVIDER_VERIFICATION_SUBMITTED', entityType: 'VerificationCase', entityId: updated.id, ip: req.ip });
+  const [updated, updatedProvider] = await prisma.$transaction([
+    verification.status === VerificationStatus.APPROVED
+      ? prisma.verificationCase.findUniqueOrThrow({ where: { id: verification.id } })
+      : prisma.verificationCase.update({
+          where: { id: verification.id },
+          data: { status: VerificationStatus.IN_REVIEW, rejectionReason: null, reviewedAt: null },
+        }),
+    provider.vehicleVerificationStatus === VerificationStatus.APPROVED
+      ? prisma.provider.findUniqueOrThrow({ where: { userId: req.auth!.userId } })
+      : prisma.provider.update({
+          where: { userId: req.auth!.userId },
+          data: {
+            vehicleVerificationStatus: VerificationStatus.IN_REVIEW,
+            vehicleVerificationRejectionReason: null,
+            vehicleVerificationReviewedAt: null,
+          },
+        }),
+  ]);
+  await writeAuditLog({
+    actorId: req.auth!.userId,
+    action: 'PROVIDER_VERIFICATION_SUBMITTED',
+    entityType: 'VerificationCase',
+    entityId: updated.id,
+    metadata: { identityStatus: updated.status, vehicleStatus: updatedProvider.vehicleVerificationStatus },
+    ip: req.ip,
+  });
   res.json({
     verificationId: updated.id,
     status: updated.status,
+    vehicleStatus: updatedProvider.vehicleVerificationStatus,
     stripeDocumentsSubmitted: identityDocuments.status === 'submitted',
   });
 }));

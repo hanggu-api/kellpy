@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../../providers/service_provider.dart';
 import '../../models/service_model.dart';
 import 'package:go_router/go_router.dart';
+import '../../theme/app_appearance.dart';
 import '../../theme/brand_theme.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/screen_layout_body.dart';
@@ -10,11 +11,16 @@ import '../../utils/avatar_image.dart';
 
 /// Formulário reutilizável de avaliação de viagem.
 ///
-/// Usado na tela cheia ([RideRatingScreen]) quando a viagem termina.
+/// Reutilizado nas telas de avaliação do passageiro e do motorista.
 class RideRatingForm extends StatefulWidget {
   final String serviceId;
   final bool forPassenger;
   final AssignedDriver? assignedDriver;
+  final String? passengerName;
+  final String? passengerAvatarUrl;
+  final int? passengerTrips;
+  final double? passengerRating;
+  final int? passengerRatingCount;
 
   /// Callback chamado após a avaliação ser enviada com sucesso.
   /// Quem chamar é responsável por navegar para outra rota.
@@ -25,6 +31,11 @@ class RideRatingForm extends StatefulWidget {
     required this.serviceId,
     this.forPassenger = false,
     this.assignedDriver,
+    this.passengerName,
+    this.passengerAvatarUrl,
+    this.passengerTrips,
+    this.passengerRating,
+    this.passengerRatingCount,
     this.onRatingSubmitted,
   });
 
@@ -133,11 +144,11 @@ class _RideRatingFormState extends State<RideRatingForm> {
             .toList();
 
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(AppAppearance.spacing12),
       decoration: BoxDecoration(
-        color: const Color(0xFFF7F9FD),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFDCE5F4)),
+        color: AppAppearance.cardSurfaceSubtle,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+        border: Border.all(color: AppAppearance.cardBorderSubtle),
       ),
       child: Row(
         children: [
@@ -154,7 +165,7 @@ class _RideRatingFormState extends State<RideRatingForm> {
                   )
                 : null,
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: AppAppearance.layoutSize12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -165,8 +176,8 @@ class _RideRatingFormState extends State<RideRatingForm> {
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: BrandColors.ink,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
+                    fontSize: AppAppearance.fontSizeBodyLarge,
+                    fontWeight: AppAppearance.fontWeightExtraBold,
                   ),
                 ),
                 Text(
@@ -175,7 +186,7 @@ class _RideRatingFormState extends State<RideRatingForm> {
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: BrandColors.muted,
-                    fontSize: 12,
+                    fontSize: AppAppearance.fontSizeCaption,
                   ),
                 ),
                 if (driver.vehiclePlate?.trim().isNotEmpty == true)
@@ -183,9 +194,70 @@ class _RideRatingFormState extends State<RideRatingForm> {
                     'Placa ${driver.vehiclePlate}',
                     style: const TextStyle(
                       color: BrandColors.ink,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.6,
+                      fontSize: AppAppearance.fontSizeCaption,
+                      fontWeight: AppAppearance.fontWeightExtraBold,
+                      letterSpacing: AppAppearance.letterSpacing0_6,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _passengerSummary() {
+    final avatar = avatarImageProvider(widget.passengerAvatarUrl);
+    final details = <String>[
+      if (widget.passengerTrips != null)
+        '${widget.passengerTrips} ${widget.passengerTrips == 1 ? 'viagem' : 'viagens'}',
+      if (widget.passengerRatingCount != null &&
+          widget.passengerRatingCount! > 0 &&
+          widget.passengerRating != null)
+        '${widget.passengerRating!.toStringAsFixed(1)} ★',
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(AppAppearance.spacing12),
+      decoration: BoxDecoration(
+        color: AppAppearance.cardSurfaceSubtle,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+        border: Border.all(color: AppAppearance.cardBorderSubtle),
+      ),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 26,
+            backgroundColor: BrandColors.primary.withValues(alpha: 0.12),
+            backgroundImage: avatar,
+            child: avatar == null
+                ? const Icon(Icons.person_rounded, color: BrandColors.primary)
+                : null,
+          ),
+          const SizedBox(width: AppAppearance.layoutSize12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.passengerName?.trim().isNotEmpty == true
+                      ? widget.passengerName!.trim()
+                      : 'Passageiro',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: BrandColors.ink,
+                    fontSize: AppAppearance.fontSizeBodyLarge,
+                    fontWeight: AppAppearance.fontWeightExtraBold,
+                  ),
+                ),
+                if (details.isNotEmpty)
+                  Text(
+                    details.join(' • '),
+                    style: const TextStyle(
+                      color: BrandColors.muted,
+                      fontSize: AppAppearance.fontSizeCaption,
                     ),
                   ),
               ],
@@ -203,39 +275,46 @@ class _RideRatingFormState extends State<RideRatingForm> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (widget.forPassenger) ...[
+          _passengerSummary(),
+          const SizedBox(height: AppAppearance.layoutSize20),
+        ],
         if (!widget.forPassenger && widget.assignedDriver != null) ...[
           _driverSummary(widget.assignedDriver!),
-          const SizedBox(height: 20),
+          const SizedBox(height: AppAppearance.layoutSize20),
         ],
         const Text(
           'COMO FOI?',
           style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 1.2,
+            fontSize: AppAppearance.fontSizeCaptionSmall,
+            fontWeight: AppAppearance.fontWeightExtraBold,
+            letterSpacing: AppAppearance.letterSpacing1_2,
             color: BrandColors.primary,
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: AppAppearance.layoutSize12),
         Text(
           widget.forPassenger
               ? 'Como foi o passageiro?'
               : 'Conte como foi sua viagem',
           style: TextStyle(
-            fontSize: 28,
-            fontWeight: FontWeight.w900,
+            fontSize: AppAppearance.rideRatingTitleSize,
+            fontWeight: AppAppearance.fontWeightBlack,
             color: BrandColors.ink,
-            letterSpacing: -0.8,
+            letterSpacing: AppAppearance.letterSpacingMinus0_8,
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: AppAppearance.layoutSize8),
         Text(
           widget.forPassenger
               ? 'Sua avaliação ajuda a manter viagens melhores.'
               : 'Sua avaliação ajuda a manter a comunidade em movimento.',
-          style: TextStyle(fontSize: 14, color: BrandColors.muted),
+          style: TextStyle(
+            fontSize: AppAppearance.fontSizeBody,
+            color: BrandColors.muted,
+          ),
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: AppAppearance.layoutSize22),
         FittedBox(
           fit: BoxFit.scaleDown,
           child: Row(
@@ -244,31 +323,36 @@ class _RideRatingFormState extends State<RideRatingForm> {
               final filled = i < _rating;
               return IconButton(
                 tooltip: 'Nota ${i + 1}',
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppAppearance.spacing4,
+                ),
+                constraints: const BoxConstraints(
+                  minWidth: AppAppearance.rideRatingTouchTarget,
+                  minHeight: AppAppearance.rideRatingTouchTarget,
+                ),
                 icon: Icon(
                   filled ? Icons.star : Icons.star_border,
-                  size: 38,
+                  size: AppAppearance.rideRatingIconSize,
                   // Amarelo Mercado Livre (#FFE600), igual ao tema.
                   color: filled
-                      ? const Color(0xFFFFE600)
-                      : const Color(0xFF9AA0A6),
+                      ? AppAppearance.rideRatingStarSelected
+                      : AppAppearance.rideRatingStarUnselected,
                 ),
                 onPressed: () => _selectRating(i + 1),
               );
             }),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: AppAppearance.layoutSize16),
         Text(
           'Respostas rápidas',
           style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w700,
+            fontSize: AppAppearance.fontSizeSmall,
+            fontWeight: AppAppearance.fontWeightBold,
             color: BrandColors.ink,
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: AppAppearance.layoutSize8),
         Wrap(
           spacing: 8,
           runSpacing: 4,
@@ -287,7 +371,7 @@ class _RideRatingFormState extends State<RideRatingForm> {
             );
           }).toList(),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: AppAppearance.layoutSize12),
         TextField(
           controller: _commentCtrl,
           decoration: InputDecoration(
@@ -298,30 +382,79 @@ class _RideRatingFormState extends State<RideRatingForm> {
           ),
           maxLines: 3,
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: AppAppearance.layoutSize24),
         FilledButton.icon(
           onPressed: _submitting ? null : _submit,
           icon: _submitting
               ? const SizedBox(
-                  width: 18,
-                  height: 18,
+                  width: AppAppearance.layoutSize18,
+                  height: AppAppearance.layoutSize18,
                   child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
+                    strokeWidth: AppAppearance.layoutSize2,
+                    color: AppAppearance.rideStatusWhite,
                   ),
                 )
               : const Icon(Icons.send_rounded),
-          style: FilledButton.styleFrom(
-            backgroundColor: BrandColors.primary,
-            foregroundColor: Colors.white,
-            minimumSize: const Size.fromHeight(54),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-            ),
-          ),
+          style: AppAppearance.rideRatingSubmitButtonStyle(),
           label: Text(_submitting ? 'Enviando...' : 'Enviar avaliação'),
         ),
       ],
+    );
+  }
+}
+
+class ProviderPassengerRatingScreen extends StatelessWidget {
+  final String serviceId;
+  final String passengerName;
+  final String? passengerAvatarUrl;
+  final int? passengerTrips;
+  final double? passengerRating;
+  final int? passengerRatingCount;
+
+  const ProviderPassengerRatingScreen({
+    super.key,
+    required this.serviceId,
+    required this.passengerName,
+    this.passengerAvatarUrl,
+    this.passengerTrips,
+    this.passengerRating,
+    this.passengerRatingCount,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Avaliar passageiro')),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing20,
+            AppAppearance.spacing20,
+            AppAppearance.spacing20,
+            AppAppearance.spacing32,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              RideRatingForm(
+                serviceId: serviceId,
+                forPassenger: true,
+                passengerName: passengerName,
+                passengerAvatarUrl: passengerAvatarUrl,
+                passengerTrips: passengerTrips,
+                passengerRating: passengerRating,
+                passengerRatingCount: passengerRatingCount,
+                onRatingSubmitted: () => context.pop(),
+              ),
+              const SizedBox(height: AppAppearance.layoutSize12),
+              TextButton(
+                onPressed: () => context.pop(),
+                child: const Text('Pular avaliação'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -391,6 +524,7 @@ class _RideRatingScreenState extends State<RideRatingScreen> {
       body: ScreenLayoutBody(
         screenKey: 'client_rating',
         tokenProvider: () => context.read<AuthProvider>().token,
+        useChildWhenUnconfigured: true,
         renderScreenTitle: false,
         onLayoutLoaded: (layout) {
           final title = layout.screenTitle;
@@ -416,18 +550,25 @@ class _RideRatingScreenState extends State<RideRatingScreen> {
               context.go('/client/home?ratingDone=1'),
         },
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing20,
+            AppAppearance.spacing20,
+            AppAppearance.spacing20,
+            AppAppearance.spacing32,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (_driverLoading && _assignedDriver == null)
                 const Padding(
-                  padding: EdgeInsets.only(bottom: 16),
+                  padding: EdgeInsets.only(bottom: AppAppearance.spacing16),
                   child: LinearProgressIndicator(),
                 ),
               if (_driverLoadError != null && _assignedDriver == null)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
+                  padding: const EdgeInsets.only(
+                    bottom: AppAppearance.spacing16,
+                  ),
                   child: Row(
                     children: [
                       Expanded(child: Text(_driverLoadError!)),
@@ -445,7 +586,7 @@ class _RideRatingScreenState extends State<RideRatingScreen> {
                 onRatingSubmitted: () =>
                     context.go('/client/home?ratingDone=1'),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppAppearance.layoutSize12),
               TextButton(
                 onPressed: () => context.go('/client/home?ratingDone=1'),
                 child: const Text('Pular avaliação'),

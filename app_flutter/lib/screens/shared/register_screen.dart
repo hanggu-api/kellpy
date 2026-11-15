@@ -1,15 +1,21 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../theme/app_appearance.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/auth_provider.dart';
-import '../../services/verification_service.dart';
+import '../../utils/app_logger.dart';
 import '../../data/vehicle_catalog.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../utils/brazilian_vehicle_plate.dart';
 
 class RegisterScreen extends StatefulWidget {
-  const RegisterScreen({super.key});
+  const RegisterScreen({super.key, this.referralCode});
+
+  final String? referralCode;
+
   @override
   State<RegisterScreen> createState() => _RegisterScreenState();
 }
@@ -19,6 +25,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _phoneCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
+  final _vehiclePlateCtrl = TextEditingController();
   String _selectedRole = 'CLIENT';
   String? _vehicleType;
   String? _vehicleBrand;
@@ -34,10 +41,31 @@ class _RegisterScreenState extends State<RegisterScreen> {
   List<String> get _models =>
       VehicleCatalog.modelsForBrand(_vehicleBrand, type: _vehicleType);
   List<String> get _years => VehicleCatalog.years();
+  String? get _vehiclePlateError =>
+      brazilianVehiclePlateFormatError(_vehiclePlateCtrl.text);
 
   // Controla a visibilidade da senha no campo de cadastro.
   // Inicia como `true` (obscurecido) para privacidade por padrão.
   bool _obscurePassword = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final code = widget.referralCode;
+    if (code != null && code.isNotEmpty) {
+      final auth = context.read<AuthProvider>();
+      Future<void>.microtask(() async {
+        try {
+          await auth.trackReferralClick(code);
+        } catch (error) {
+          AppLogger.warn(
+            'RegisterScreen',
+            'Falha ao registrar clique de indicação: $error',
+          );
+        }
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -45,6 +73,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _phoneCtrl.dispose();
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
+    _vehiclePlateCtrl.dispose();
     super.dispose();
   }
 
@@ -65,34 +94,42 @@ class _RegisterScreenState extends State<RegisterScreen> {
             ),
             body: SafeArea(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 28),
+                padding: const EdgeInsets.fromLTRB(
+                  AppAppearance.spacing12,
+                  AppAppearance.spacing8,
+                  AppAppearance.spacing12,
+                  AppAppearance.spacing28,
+                ),
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 440),
+                  constraints: const BoxConstraints(maxWidth: 520),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       const BrandMark(),
-                      const SizedBox(height: 30),
+                      const SizedBox(height: AppAppearance.layoutSize30),
                       const Text(
                         'Crie sua conta',
                         style: TextStyle(
-                          fontSize: 30,
-                          fontWeight: FontWeight.w900,
+                          fontSize: AppAppearance.fontSizeDisplayLargeHeading,
+                          fontWeight: AppAppearance.fontWeightBlack,
                           color: BrandColors.ink,
-                          letterSpacing: -1,
+                          letterSpacing: AppAppearance.letterSpacingMinus1,
                         ),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: AppAppearance.layoutSize8),
                       Text(
-                        _selectedRole == 'PROVIDER'
-                            ? 'Cadastro de motorista'
-                            : 'Cadastro de passageiro',
+                        switch (_selectedRole) {
+                          'PROVIDER' => 'Cadastro de motorista',
+                          'STORE_OWNER' => 'Cadastro de comerciante',
+                          'DELIVERY_DRIVER' => 'Cadastro de entregador',
+                          _ => 'Cadastro de passageiro',
+                        },
                         style: TextStyle(
-                          fontSize: 15,
+                          fontSize: AppAppearance.fontSizeBodyCompact,
                           color: BrandColors.muted,
                         ),
                       ),
-                      const SizedBox(height: 22),
+                      const SizedBox(height: AppAppearance.layoutSize22),
                       SoftCard(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -102,7 +139,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               _ErrorBanner(
                                 message: auth.error ?? _registrationError!,
                               ),
-                              const SizedBox(height: 14),
+                              const SizedBox(
+                                height: AppAppearance.layoutSize14,
+                              ),
                             ],
                             TextField(
                               controller: _nameCtrl,
@@ -111,7 +150,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 prefixIcon: Icon(Icons.badge_outlined),
                               ),
                             ),
-                            const SizedBox(height: 12),
+                            const SizedBox(height: AppAppearance.layoutSize12),
                             TextField(
                               controller: _phoneCtrl,
                               keyboardType: TextInputType.phone,
@@ -125,7 +164,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 prefixIcon: Icon(Icons.phone_outlined),
                               ),
                             ),
-                            const SizedBox(height: 12),
+                            const SizedBox(height: AppAppearance.layoutSize12),
                             TextField(
                               controller: _emailCtrl,
                               keyboardType: TextInputType.emailAddress,
@@ -134,7 +173,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 prefixIcon: Icon(Icons.alternate_email_rounded),
                               ),
                             ),
-                            const SizedBox(height: 12),
+                            const SizedBox(height: AppAppearance.layoutSize12),
                             TextField(
                               controller: _passwordCtrl,
                               obscureText: _obscurePassword,
@@ -158,20 +197,25 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                 ),
                               ),
                             ),
-                            const SizedBox(height: 12),
-                            const SizedBox(height: 22),
+                            const SizedBox(height: AppAppearance.layoutSize12),
+                            const SizedBox(height: AppAppearance.layoutSize22),
                             auth.loading
                                 ? const Center(
                                     child: CircularProgressIndicator(),
                                   )
                                 : FilledButton(
                                     onPressed: _register,
-                                    style: FilledButton.styleFrom(
+                                    style: AppAppearance.filledButtonStyle(
                                       backgroundColor: BrandColors.primary,
-                                      foregroundColor: Colors.white,
-                                      minimumSize: const Size.fromHeight(54),
+                                      foregroundColor:
+                                          AppAppearance.paletteWhite,
+                                      minimumSize: const Size.fromHeight(
+                                        AppAppearance.layoutSize54,
+                                      ),
                                       shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(18),
+                                        borderRadius: BorderRadius.circular(
+                                          AppAppearance.radiusLarge,
+                                        ),
                                       ),
                                     ),
                                     child: const Text('Criar conta'),
@@ -179,7 +223,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           ],
                         ),
                       ),
-                      const SizedBox(height: 18),
+                      const SizedBox(height: AppAppearance.layoutSize18),
                       Center(
                         child: TextButton(
                           onPressed: context.pop,
@@ -226,50 +270,77 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Widget _buildRoleChoice() => Scaffold(
     backgroundColor: BrandColors.background,
     body: SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: IconButton(
-                onPressed: context.pop,
-                icon: const Icon(Icons.arrow_back_rounded),
-              ),
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing24,
+            AppAppearance.spacing12,
+            AppAppearance.spacing24,
+            AppAppearance.spacing24,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: IconButton(
+                    onPressed: context.pop,
+                    icon: const Icon(Icons.arrow_back_rounded),
+                  ),
+                ),
+                const SizedBox(height: AppAppearance.layoutSize16),
+                const BrandMark(),
+                const SizedBox(height: AppAppearance.layoutSize28),
+                const Text(
+                  'Como você quer usar o app?',
+                  style: TextStyle(
+                    fontSize: AppAppearance.fontSize27,
+                    fontWeight: AppAppearance.fontWeightBlack,
+                    color: BrandColors.ink,
+                    letterSpacing: -.8,
+                  ),
+                ),
+                const SizedBox(height: AppAppearance.layoutSize8),
+                const Text(
+                  'Escolha uma opção para começar seu cadastro.',
+                  style: TextStyle(
+                    color: BrandColors.muted,
+                    fontSize: AppAppearance.fontSizeBodyCompact,
+                  ),
+                ),
+                const SizedBox(height: AppAppearance.layoutSize24),
+                _roleCard(
+                  'CLIENT',
+                  Icons.person_rounded,
+                  'Cliente',
+                  'Peça corridas e acompanhe seus trajetos.',
+                ),
+                const SizedBox(height: AppAppearance.layoutSize12),
+                _roleCard(
+                  'PROVIDER',
+                  Icons.directions_car_filled_rounded,
+                  'Motorista',
+                  'Ofereça corridas e receba solicitações.',
+                ),
+                const SizedBox(height: AppAppearance.layoutSize12),
+                _roleCard(
+                  'STORE_OWNER',
+                  Icons.storefront_rounded,
+                  'Comerciante',
+                  'Gerencie sua loja e acompanhe os pedidos.',
+                ),
+                const SizedBox(height: AppAppearance.layoutSize12),
+                _roleCard(
+                  'DELIVERY_DRIVER',
+                  Icons.delivery_dining_rounded,
+                  'Entregador',
+                  'Receba entregas das lojas às quais estiver vinculado.',
+                ),
+              ],
             ),
-            const SizedBox(height: 24),
-            const BrandMark(),
-            const SizedBox(height: 34),
-            const Text(
-              'Como você quer usar o app?',
-              style: TextStyle(
-                fontSize: 27,
-                fontWeight: FontWeight.w900,
-                color: BrandColors.ink,
-                letterSpacing: -.8,
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Escolha uma opção para começar seu cadastro.',
-              style: TextStyle(color: BrandColors.muted, fontSize: 15),
-            ),
-            const SizedBox(height: 28),
-            _roleCard(
-              'CLIENT',
-              Icons.person_rounded,
-              'Cliente',
-              'Peça corridas e acompanhe seus trajetos.',
-            ),
-            const SizedBox(height: 14),
-            _roleCard(
-              'PROVIDER',
-              Icons.directions_car_filled_rounded,
-              'Motorista',
-              'Ofereça corridas e receba solicitações.',
-            ),
-          ],
+          ),
         ),
       ),
     ),
@@ -281,37 +352,37 @@ class _RegisterScreenState extends State<RegisterScreen> {
     String title,
     String subtitle,
   ) => InkWell(
-    borderRadius: BorderRadius.circular(22),
+    borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
     onTap: () => setState(() {
       _selectedRole = role;
-      _step = role == 'CLIENT' ? 3 : 1;
+      _step = role == 'PROVIDER' ? 1 : 3;
     }),
     child: Container(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(AppAppearance.spacing18),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
+        color: AppAppearance.paletteWhite,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
         border: Border.all(color: BrandColors.primary.withValues(alpha: .16)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x100B1C30),
-            blurRadius: 18,
-            offset: Offset(0, 8),
-          ),
-        ],
+        boxShadow: const [AppAppearance.componentShadow14],
       ),
       child: Row(
         children: [
           Container(
-            width: 54,
-            height: 54,
+            width: AppAppearance.layoutSize54,
+            height: AppAppearance.layoutSize54,
             decoration: BoxDecoration(
               color: BrandColors.surfaceLow,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(
+                AppAppearance.radiusCardSmall,
+              ),
             ),
-            child: Icon(icon, color: BrandColors.primary, size: 28),
+            child: Icon(
+              icon,
+              color: BrandColors.primary,
+              size: AppAppearance.layoutSize28,
+            ),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: AppAppearance.layoutSize14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -319,16 +390,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 Text(
                   title,
                   style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
+                    fontSize: AppAppearance.fontSizeLarge,
+                    fontWeight: AppAppearance.fontWeightExtraBold,
                     color: BrandColors.ink,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: AppAppearance.layoutSize4),
                 Text(
                   subtitle,
                   style: const TextStyle(
-                    fontSize: 13,
+                    fontSize: AppAppearance.fontSizeSmall,
                     color: BrandColors.muted,
                   ),
                 ),
@@ -352,7 +423,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
     ),
     body: SafeArea(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 12, 24, 32),
+        padding: const EdgeInsets.fromLTRB(
+          AppAppearance.spacing12,
+          AppAppearance.spacing12,
+          AppAppearance.spacing12,
+          AppAppearance.spacing32,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -361,20 +437,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   ? 'Você vai dirigir com qual veículo?'
                   : 'Conte mais sobre seu veículo',
               style: const TextStyle(
-                fontSize: 26,
-                fontWeight: FontWeight.w900,
+                fontSize: AppAppearance.fontSizeDisplayLarge,
+                fontWeight: AppAppearance.fontWeightBlack,
                 color: BrandColors.ink,
                 letterSpacing: -.8,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppAppearance.layoutSize8),
             Text(
               _step == 1
                   ? 'Isso ajuda a encontrar as corridas certas para você.'
                   : 'Selecione as informações do carro ou da moto.',
-              style: const TextStyle(color: BrandColors.muted, fontSize: 15),
+              style: const TextStyle(
+                color: BrandColors.muted,
+                fontSize: AppAppearance.fontSizeBodyCompact,
+              ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: AppAppearance.layoutSize24),
             if (_step == 1) ...[
               _vehicleCard(
                 'carro',
@@ -382,7 +461,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 'Carro',
                 'Corridas para passageiros',
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: AppAppearance.layoutSize14),
               _vehicleCard(
                 'moto',
                 Icons.two_wheeler_rounded,
@@ -399,7 +478,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   _vehicleModel = null;
                 }),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: AppAppearance.layoutSize14),
               _selectField(
                 'Modelo',
                 _vehicleModel,
@@ -412,16 +491,34 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     ? 'Sem modelos para esta marca'
                     : null,
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: AppAppearance.layoutSize14),
               _colorField(),
-              const SizedBox(height: 14),
+              const SizedBox(height: AppAppearance.layoutSize14),
               _selectField(
                 'Ano',
                 _vehicleYear,
                 _years,
                 (v) => setState(() => _vehicleYear = v),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: AppAppearance.layoutSize14),
+              TextField(
+                controller: _vehiclePlateCtrl,
+                textCapitalization: TextCapitalization.characters,
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9-]')),
+                  LengthLimitingTextInputFormatter(8),
+                ],
+                decoration: InputDecoration(
+                  labelText: 'Placa real do veículo',
+                  helperText: _vehiclePlateError == null
+                      ? 'Informe a placa exatamente como está no veículo. Padrão Mercosul ou antigo.'
+                      : null,
+                  errorText: _vehiclePlateError,
+                  prefixIcon: const Icon(Icons.pin_outlined),
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: AppAppearance.layoutSize18),
               const SoftCard(
                 child: Row(
                   children: [
@@ -429,26 +526,27 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       Icons.description_outlined,
                       color: BrandColors.primary,
                     ),
-                    SizedBox(width: 12),
+                    SizedBox(width: AppAppearance.layoutSize12),
                     Expanded(
                       child: Text(
                         'A documentação ficará pendente para envio na próxima etapa.',
                         style: TextStyle(
                           color: BrandColors.muted,
-                          fontSize: 13,
+                          fontSize: AppAppearance.fontSizeSmall,
                         ),
                       ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: AppAppearance.layoutSize20),
               FilledButton(
                 onPressed:
                     (_vehicleBrand == null ||
                         _vehicleModel == null ||
                         _vehicleColor == null ||
-                        _vehicleYear == null)
+                        _vehicleYear == null ||
+                        !isValidBrazilianVehiclePlate(_vehiclePlateCtrl.text))
                     ? null
                     : () => setState(() => _step = 3),
                 child: const Text('Continuar para seus dados'),
@@ -473,18 +571,22 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _vehicleModel = null;
       _step = 2;
     }),
-    borderRadius: BorderRadius.circular(22),
+    borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
     child: Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(AppAppearance.spacing20),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
+        color: AppAppearance.paletteWhite,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
         border: Border.all(color: BrandColors.primary.withValues(alpha: .16)),
       ),
       child: Row(
         children: [
-          Icon(icon, size: 38, color: BrandColors.primary),
-          const SizedBox(width: 16),
+          Icon(
+            icon,
+            size: AppAppearance.layoutSize38,
+            color: BrandColors.primary,
+          ),
+          const SizedBox(width: AppAppearance.layoutSize16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -492,8 +594,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 Text(
                   title,
                   style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
+                    fontSize: AppAppearance.fontSizeTitle,
+                    fontWeight: AppAppearance.fontWeightExtraBold,
                   ),
                 ),
                 Text(
@@ -505,7 +607,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           ),
           const Icon(
             Icons.arrow_forward_ios_rounded,
-            size: 18,
+            size: AppAppearance.layoutSize18,
             color: BrandColors.primary,
           ),
         ],
@@ -542,15 +644,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
             child: Row(
               children: [
                 Container(
-                  width: 16,
-                  height: 16,
+                  width: AppAppearance.layoutSize16,
+                  height: AppAppearance.layoutSize16,
                   decoration: BoxDecoration(
                     color: c.sample,
                     shape: BoxShape.circle,
-                    border: Border.all(color: const Color(0x33000000)),
+                    border: Border.all(color: AppAppearance.color33000000),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: AppAppearance.layoutSize10),
                 Text(c.name),
               ],
             ),
@@ -570,6 +672,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _vehicleModel = values['vehicleModel'] as String? ?? _vehicleModel;
     _vehicleColor = values['vehicleColor'] as String? ?? _vehicleColor;
     _vehicleYear = values['vehicleYear'] as String? ?? _vehicleYear;
+    _vehiclePlateCtrl.text =
+        values['vehiclePlate'] as String? ?? _vehiclePlateCtrl.text;
     await _register();
   }
 
@@ -589,6 +693,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
         setState(() => _registrationError = 'Informe um e-mail válido.');
         return;
       }
+      if (_vehicleType == null ||
+          _vehicleBrand == null ||
+          _vehicleModel == null ||
+          _vehicleColor == null ||
+          _vehicleYear == null ||
+          !isValidBrazilianVehiclePlate(_vehiclePlateCtrl.text)) {
+        setState(
+          () => _registrationError =
+              'Complete os dados do veículo e informe a placa real válida.',
+        );
+        return;
+      }
     }
     setState(() => _registrationError = null);
     await auth.register(
@@ -597,28 +713,27 @@ class _RegisterScreenState extends State<RegisterScreen> {
       email: _emailCtrl.text.trim(),
       password: _passwordCtrl.text,
       role: _selectedRole,
+      vehicleType: _selectedRole == 'PROVIDER' ? _vehicleType : null,
+      vehicleBrand: _selectedRole == 'PROVIDER' ? _vehicleBrand : null,
+      vehicleModel: _selectedRole == 'PROVIDER' ? _vehicleModel : null,
+      vehicleColor: _selectedRole == 'PROVIDER' ? _vehicleColor : null,
+      vehicleYear: _selectedRole == 'PROVIDER' ? _vehicleYear : null,
+      vehiclePlate: _selectedRole == 'PROVIDER'
+          ? normalizeBrazilianVehiclePlate(_vehiclePlateCtrl.text)
+          : null,
+      referralCode: widget.referralCode,
     );
     if (!mounted || auth.user == null) return;
     if (_selectedRole == 'PROVIDER' && !auth.isProvider) return;
     if (auth.isProvider) {
-      try {
-        final verification = VerificationService(
-          tokenProvider: () => auth.token,
-        );
-        await verification.updateProviderVehicle(
-          vehicleType: _vehicleType,
-          vehicleBrand: _vehicleBrand,
-          vehicleModel: _vehicleModel,
-          vehicleColor: _vehicleColor,
-          vehicleYear: _vehicleYear,
-        );
-        verification.dispose();
-      } catch (_) {
-        // O cadastro continua; os dados/documentos podem ser concluídos
-        // na tela de verificação com status pendente.
-      }
       if (!mounted) return;
       context.go('/provider/home');
+    } else if (auth.isStoreOwner) {
+      if (!mounted) return;
+      context.go('/store-owner/home');
+    } else if (auth.isDeliveryDriver) {
+      if (!mounted) return;
+      context.go('/delivery-driver/home');
     } else {
       context.go('/client/home');
     }
@@ -630,17 +745,17 @@ class _ErrorBanner extends StatelessWidget {
   final String message;
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(12),
+    padding: const EdgeInsets.all(AppAppearance.spacing12),
     decoration: BoxDecoration(
       color: BrandColors.errorSurface,
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(AppAppearance.radiusButton),
     ),
     child: Text(
       message,
       style: const TextStyle(
         color: BrandColors.error,
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
+        fontSize: AppAppearance.fontSizeSmall,
+        fontWeight: AppAppearance.fontWeightSemiBold,
       ),
     ),
   );

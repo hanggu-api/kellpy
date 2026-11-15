@@ -73,13 +73,13 @@ function sendConnectReturnPage(
     ? "Continue a verificacao Stripe"
     : "Verificacao Stripe atualizada";
   const message = isRefresh
-    ? "Este link expirou. Volte ao VeloDireto e gere um novo link para continuar."
-    : "Volte ao VeloDireto para consultar o status da sua conta e dos repasses.";
+    ? "Este link expirou. Volte ao Kelpy e gere um novo link para continuar."
+    : "Volte ao Kelpy para consultar o status da sua conta e dos repasses.";
   res
     .set("Cache-Control", "no-store")
     .type("html")
     .send(
-      `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading} - VeloDireto</title><body><main><h1>${heading}</h1><p>${message}</p><a href="${connectAppDeepLink}">Voltar ao app VeloDireto</a></main></body></html>`,
+      `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading} - Kelpy</title><body><main><h1>${heading}</h1><p>${message}</p><a href="${connectAppDeepLink}">Voltar ao app Kelpy</a></main></body></html>`,
     );
 }
 
@@ -603,7 +603,7 @@ router.post(
             profile: {
               business_url: sandboxConnectDefaults.businessUrl,
               product_description:
-                "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma VeloDireto.",
+                "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma Kelpy.",
             },
           },
           // Express sandbox onboarding requires Stripe to collect hosted
@@ -622,7 +622,7 @@ router.post(
             profile: {
               business_url: sandboxConnectDefaults.businessUrl,
               product_description:
-                "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma VeloDireto.",
+                "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma Kelpy.",
             },
           },
           dashboard: "express",

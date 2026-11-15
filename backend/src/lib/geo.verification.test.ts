@@ -18,6 +18,7 @@ it('dispatches only providers whose verification case is approved', async () => 
       where: expect.objectContaining({
         available: true,
         active: true,
+        vehicleVerificationStatus: 'APPROVED',
         user: expect.objectContaining({
           verification: { is: { status: 'APPROVED' } },
         }),
@@ -51,4 +52,44 @@ it('requires online credentials for non-Point Mercado Pago dispatch', async () =
       }),
     }),
   );
+});
+
+it('filters dispatch candidates to recent locations inside the H3 search area', async () => {
+  await findNearbyProviders(-5.5266, -47.4777, 20, 'carro');
+
+  const query = prismaMock.provider.findMany.mock.calls.at(-1)?.[0] as {
+    where: {
+      locations: {
+        is: {
+          updatedAt: { gte: Date };
+          OR: [{ h3Cell: { in: string[] } }, { h3Cell: null }];
+        };
+      };
+    };
+  };
+  expect(query.where.locations.is.updatedAt.gte.getTime()).toBeGreaterThan(
+    Date.now() - 2 * 60_000 - 1_000,
+  );
+  expect(query.where.locations.is.OR[0].h3Cell.in.length).toBeGreaterThan(0);
+});
+
+it('does not dispatch to a provider whose location is stale', async () => {
+  prismaMock.provider.findMany.mockResolvedValueOnce([{
+    id: 'provider-1',
+    userId: 'driver-1',
+    user: { id: 'driver-1', name: 'Motorista' },
+    vehicleType: 'carro',
+    services: [],
+    locations: {
+      lat: -5.5266,
+      lng: -47.4777,
+      updatedAt: new Date(Date.now() - 3 * 60_000),
+    },
+    serviceAreaRadiusKm: 20,
+    ratingAvg: 5,
+  }] as never);
+
+  const candidates = await findNearbyProviders(-5.5266, -47.4777, 20, 'carro');
+
+  expect(candidates).toEqual([]);
 });

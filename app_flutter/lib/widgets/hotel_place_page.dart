@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/maps_service.dart';
+import '../theme/app_appearance.dart';
 import 'group_place_page.dart';
 import 'place_detail_scaffold.dart';
 import 'place_group_config.dart';
@@ -37,15 +38,18 @@ class HotelPlacePage extends StatelessWidget {
             Text(
               config.catalogTitle,
               style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w900,
+                fontSize: AppAppearance.fontSizeTitle,
+                fontWeight: AppAppearance.fontWeightBlack,
                 color: PlaceDetailColors.ink,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppAppearance.layoutSize8),
             const Text(
               'Consulte quartos, valores e disponibilidade direto com o hotel.',
-              style: TextStyle(fontSize: 13, color: PlaceDetailColors.muted),
+              style: TextStyle(
+                fontSize: AppAppearance.fontSizeSmall,
+                color: PlaceDetailColors.muted,
+              ),
             ),
           ],
         );

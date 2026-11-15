@@ -22,6 +22,7 @@ import {
   parseBody,
 } from '../lib/validation';
 import { findNearbyProviders, haversineKm, h3CellFor, normalizeVehicleCategory } from '../lib/geo';
+import { connectedDriverUserIds } from '../lib/driverNetwork';
 import { liveHub } from '../lib/ws';
 import { quoteRide } from '../lib/rideQuote';
 import { calculateWaitingCharge, WAITING_FARE_POLICY } from '../lib/fare';
@@ -48,18 +49,32 @@ import {
 } from '../lib/stripe';
 import { enqueueDeferredDriverPayout } from '../lib/stripePayout';
 import { distanceToPolylineMeters } from '../lib/rideTelemetry';
+import { createRideShareToken, rideShareUrl, sendRideSafetySms } from '../lib/ride_safety';
 import logger from '../lib/logger';
 
 const router = Router();
 router.use(requireAuth, userRateLimit);
 const OFFER_TTL_MS = 45_000;
+const FAVORITE_OFFER_TTL_MS = 10_000;
 const REQUEST_TTL_MS = 5 * 60_000;
 const DISPATCH_MAX_PROVIDERS = Math.max(1, Number(process.env.DISPATCH_MAX_PROVIDERS ?? 50));
-const ARRIVAL_RADIUS_KM = 0.08;
+const NOTIFIED_DRIVER_LOCATION_MAX_AGE_MS = 2 * 60_000;
+const ARRIVAL_RADIUS_KM = 0.3;
 const LOCATION_FRESHNESS_MS = 90_000;
 const ROUTE_DEVIATION_THRESHOLD_M = 150;
 const ROUTE_DEVIATION_DURATION_MS = 2 * 60_000;
 const ROUTE_SAMPLE_GAP_MS = 60_000;
+const SHAREABLE_RIDE_STATUSES = [
+  'PENDING', 'OFFERED', 'ACCEPTED', 'MISSED_PICKUP', 'ARRIVED', 'IN_PROGRESS',
+];
+
+async function createRideShareAccess(serviceRequestId: string): Promise<string> {
+  const { token, tokenHash, expiresAt } = createRideShareToken();
+  await prisma.rideShareAccess.create({
+    data: { serviceRequestId, tokenHash, expiresAt },
+  });
+  return rideShareUrl(token);
+}
 
 function ridePaymentMultiplier(paymentMethod: string): number {
   void paymentMethod;
@@ -674,7 +689,13 @@ async function processRideCardPaymentEvent(
 /// `assignedDriver`; este resumo permite mostrar "quem foi notificado"
 /// sem expor telefone, avaliações ou dados sensíveis do prestador.
 async function notifiedDriversFor(s: any): Promise<any[]> {
-  const offers = Array.isArray(s?.offers) ? s.offers : [];
+  const now = Date.now();
+  const offers = Array.isArray(s?.offers)
+    ? s.offers.filter((offer: any) =>
+        offer.status === 'PENDING' &&
+        (offer.expiresAt == null || offer.expiresAt.getTime() > now),
+      )
+    : [];
   if (offers.length === 0) return [];
   const userIds = [...new Set(offers.map((o: any) => o.providerId).filter((id: any) => typeof id === 'string' && id.length > 0))] as string[];
   if (userIds.length === 0) return [];
@@ -702,8 +723,14 @@ async function notifiedDriversFor(s: any): Promise<any[]> {
       vehicleColor: p.vehicleColor,
       vehicleYear: p.vehicleYear,
       vehiclePlate: p.vehiclePlate,
-      lat: p.locations?.lat ?? null,
-      lng: p.locations?.lng ?? null,
+      lat: p.locations?.updatedAt &&
+          now - p.locations.updatedAt.getTime() <= NOTIFIED_DRIVER_LOCATION_MAX_AGE_MS
+        ? p.locations.lat
+        : null,
+      lng: p.locations?.updatedAt &&
+          now - p.locations.updatedAt.getTime() <= NOTIFIED_DRIVER_LOCATION_MAX_AGE_MS
+        ? p.locations.lng
+        : null,
     };
   });
 }
@@ -739,7 +766,7 @@ function serializeRequest(s: any, includeSensitive = false, offerProviderId?: st
   );
   return {
     ...requestFields,
-    // O passageiro recebe o PIN na chegada após pagamento confirmado ou cartão autorizado.
+    // O cartão Mercado Pago é confirmado pelo passageiro depois que o PIN inicia a corrida.
     startPin: canViewStartPin ? String(s.startPin) : undefined,
     waitingFee: dec(s.waitingFee),
     baseFare: dec(s.baseFare) ?? dec(s.suggestedPrice),
@@ -796,7 +823,14 @@ function serializeRequest(s: any, includeSensitive = false, offerProviderId?: st
   };
 }
 
-async function dispatch(req: any): Promise<string[]> {
+async function dispatch(
+  req: any,
+  excludedProviderUserIds: ReadonlySet<string> = new Set(),
+  options: {
+    allowedProviderUserIds?: ReadonlySet<string>;
+    skipPreferredProvider?: boolean;
+  } = {},
+): Promise<string[]> {
   const authorizedCard = req.paymentMethod === 'CARD' && req.paymentStatus === 'AUTHORIZED';
   const pointPayment =
     req.paymentMethod === 'MERCADOPAGO_POINT' &&
@@ -812,7 +846,7 @@ async function dispatch(req: any): Promise<string[]> {
     });
     return [];
   }
-  let nearby = await findNearbyProviders(
+  const nearby = await findNearbyProviders(
     req.originLat,
     req.originLng,
     50,
@@ -832,50 +866,105 @@ async function dispatch(req: any): Promise<string[]> {
   }
   const previousOffers = await prisma.serviceOffer.findMany({
     where: { serviceRequestId: req.id },
-    select: { providerId: true },
+    select: {
+      id: true,
+      providerId: true,
+      status: true,
+      expiresAt: true,
+      isFavoriteDriver: true,
+    },
   });
   const alreadyContacted = new Set(previousOffers.map((offer) => offer.providerId));
-  const created: string[] = [];
-  const calculatedPrice = req.baseFare ?? req.suggestedPrice ?? 5.5;
-  for (const p of nearby
-    .filter((provider) => !alreadyContacted.has(provider.userId))
-    .slice(0, DISPATCH_MAX_PROVIDERS)) {
-    let offer;
-    try {
-      offer = await prisma.$transaction(async (tx) => {
-        const createdOffer = await tx.serviceOffer.create({
-          data: {
-            serviceRequestId: req.id,
-            providerId: p.userId,
-            price: req.suggestedPrice ?? calculatedPrice,
-            message: 'Despacho automático',
-            expiresAt: new Date(Math.min(Date.now() + OFFER_TTL_MS, req.expiresAt?.getTime?.() ?? Date.now() + OFFER_TTL_MS)),
-          },
+  if (!options.skipPreferredProvider && typeof req.preferredProviderId === 'string') {
+    const favorite = await prisma.provider.findUnique({
+      where: { id: req.preferredProviderId },
+      select: { userId: true },
+    });
+    const favoriteUserId = favorite?.userId;
+    const pendingFavoriteOffer = previousOffers.find((offer) =>
+      offer.providerId === favoriteUserId &&
+      offer.isFavoriteDriver &&
+      offer.status === 'PENDING',
+    );
+    if (favoriteUserId && pendingFavoriteOffer?.expiresAt && pendingFavoriteOffer.expiresAt > new Date()) {
+      await ensureFavoriteFallbackEvent(
+        req,
+        req.preferredProviderId,
+        favoriteUserId,
+        pendingFavoriteOffer.expiresAt,
+      );
+      scheduleFavoriteFallbackProcessing(req.id, pendingFavoriteOffer.expiresAt);
+      return [pendingFavoriteOffer.id];
+    }
+
+    if (favoriteUserId) {
+      const favoriteEligible = nearby.find((provider) => provider.userId === favoriteUserId);
+      if (
+        favoriteEligible &&
+        !alreadyContacted.has(favoriteUserId) &&
+        !excludedProviderUserIds.has(favoriteUserId)
+      ) {
+        const fallbackAt = new Date(Date.now() + FAVORITE_OFFER_TTL_MS);
+        const offer = await createDispatchOffer(req, favoriteEligible, true, fallbackAt);
+        await ensureFavoriteFallbackEvent(req, req.preferredProviderId, favoriteUserId, fallbackAt);
+        scheduleFavoriteFallbackProcessing(req.id, fallbackAt);
+        await prisma.serviceRequest.updateMany({
+          where: { id: req.id, status: 'PENDING' },
+          data: { status: 'OFFERED' },
         });
-        const destination = typeof req.destAddress === 'string' && req.destAddress.trim()
-          ? req.destAddress.trim()
-          : 'o destino informado';
-        await tx.serviceOutboxEvent.create({
-          data: {
-            serviceRequestId: req.id,
-            type: 'DISPATCH_NOTIFICATION',
-            eventKey: `DISPATCH_NOTIFICATION:${createdOffer.id}`,
-            payload: {
-              providerId: p.userId,
-              offerId: createdOffer.id,
-              destination,
-              amount: dec(req.finalAmount) ?? dec(req.suggestedPrice),
-            } as Prisma.InputJsonValue,
-          },
-        });
-        return createdOffer;
-      });
-    } catch (error) {
-      // Retentativas concorrentes podem disputar a restrição única por corrida
-      // e motorista. Só o processo que criou a oferta publica efeitos externos.
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        continue;
+        return [offer.id];
       }
+
+      if (!favoriteEligible) {
+        await prisma.serviceOutboxEvent.createMany({
+          data: [{
+            serviceRequestId: req.id,
+            type: 'FAVORITE_DRIVER_INFO_NOTIFICATION',
+            eventKey: `FAVORITE_DRIVER_INFO_NOTIFICATION:${req.id}`,
+            payload: {
+              providerId: favoriteUserId,
+              originAddress: req.originAddress,
+              destination: typeof req.destAddress === 'string'
+                ? req.destAddress
+                : 'destino não informado',
+            } as Prisma.InputJsonValue,
+          }],
+          skipDuplicates: true,
+        });
+      }
+
+      const connectedUserIds = new Set(await connectedDriverUserIds(req.preferredProviderId));
+      connectedUserIds.delete(favoriteUserId);
+      const excluded = new Set([...excludedProviderUserIds, favoriteUserId]);
+      const pendingNetworkOffers = previousOffers.filter((offer) =>
+        offer.status === 'PENDING' && connectedUserIds.has(offer.providerId),
+      );
+      if (pendingNetworkOffers.length > 0) {
+        return pendingNetworkOffers.map((offer) => offer.id);
+      }
+      const networkOffers = await dispatch(
+        req,
+        excluded,
+        { allowedProviderUserIds: connectedUserIds, skipPreferredProvider: true },
+      );
+      if (networkOffers.length > 0) return networkOffers;
+      return dispatch(req, excluded, { skipPreferredProvider: true });
+    }
+  }
+
+  const created: string[] = [];
+  for (const p of nearby
+    .filter((provider) =>
+      !alreadyContacted.has(provider.userId) &&
+      !excludedProviderUserIds.has(provider.userId) &&
+      (!options.allowedProviderUserIds || options.allowedProviderUserIds.has(provider.userId)),
+    )
+    .slice(0, DISPATCH_MAX_PROVIDERS)) {
+    let offer: { id: string };
+    try {
+      offer = await createDispatchOffer(req, p, false);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') continue;
       throw error;
     }
     created.push(offer.id);
@@ -887,6 +976,73 @@ async function dispatch(req: any): Promise<string[]> {
     });
   }
   return created;
+}
+
+async function ensureFavoriteFallbackEvent(
+  req: any,
+  favoriteProviderId: string,
+  favoriteUserId: string,
+  availableAt: Date,
+): Promise<void> {
+  await prisma.serviceOutboxEvent.createMany({
+    data: [{
+      serviceRequestId: req.id,
+      type: 'RIDE_DISPATCH_FAVORITE_FALLBACK',
+      eventKey: `RIDE_DISPATCH_FAVORITE_FALLBACK:${req.id}`,
+      payload: { favoriteProviderId, favoriteUserId } as Prisma.InputJsonValue,
+      availableAt,
+    }],
+    skipDuplicates: true,
+  });
+}
+
+function scheduleFavoriteFallbackProcessing(serviceRequestId: string, fallbackAt: Date): void {
+  const timer = setTimeout(() => {
+    processDispatchOutbox(serviceRequestId).catch((error) =>
+      logger.warn('Favorite driver fallback failed:', error),
+    );
+  }, Math.max(0, fallbackAt.getTime() - Date.now() + 100));
+  timer.unref();
+}
+
+async function createDispatchOffer(
+  req: any,
+  provider: { userId: string },
+  isFavoriteDriver: boolean,
+  expiresAt?: Date,
+): Promise<{ id: string }> {
+  return prisma.$transaction(async (tx) => {
+    const defaultExpiry = new Date(Date.now() + OFFER_TTL_MS);
+    const requestExpiry = req.expiresAt?.getTime?.() ?? defaultExpiry.getTime();
+    const createdOffer = await tx.serviceOffer.create({
+      data: {
+        serviceRequestId: req.id,
+        providerId: provider.userId,
+        price: req.suggestedPrice ?? req.baseFare ?? 5.5,
+        message: 'Despacho automático',
+        expiresAt: new Date(Math.min(expiresAt?.getTime() ?? defaultExpiry.getTime(), requestExpiry)),
+        isFavoriteDriver,
+      },
+    });
+    const destination = typeof req.destAddress === 'string' && req.destAddress.trim()
+      ? req.destAddress.trim()
+      : 'o destino informado';
+    await tx.serviceOutboxEvent.create({
+      data: {
+        serviceRequestId: req.id,
+        type: 'DISPATCH_NOTIFICATION',
+        eventKey: `DISPATCH_NOTIFICATION:${createdOffer.id}`,
+        payload: {
+          providerId: provider.userId,
+          offerId: createdOffer.id,
+          destination,
+          amount: dec(req.finalAmount) ?? dec(req.suggestedPrice),
+          isFavoriteDriver,
+        } as Prisma.InputJsonValue,
+      },
+    });
+    return createdOffer;
+  });
 }
 
 export async function renewExpiredOffers(): Promise<void> {
@@ -956,7 +1112,12 @@ export async function renewExpiredOffers(): Promise<void> {
     if (closed) processDispatchOutbox().catch((error) => logger.warn('Expiry outbox failed:', error));
   }
   const expired = await prisma.serviceOffer.findMany({
-    where: { status: 'PENDING', expiresAt: { lte: now }, serviceRequest: { expiresAt: { gt: now } } },
+    where: {
+      status: 'PENDING',
+      isFavoriteDriver: false,
+      expiresAt: { lte: now },
+      serviceRequest: { expiresAt: { gt: now } },
+    },
     select: { id: true, serviceRequestId: true, providerId: true, attempts: true, serviceRequest: { select: { expiresAt: true } } },
     take: 200,
   } as any) as unknown as Array<{ id: string; serviceRequestId: string; providerId: string; attempts: number; serviceRequest: { expiresAt: Date | null } }>;
@@ -998,11 +1159,12 @@ const offerExpiryTimer = setInterval(() => {
 }, 10_000);
 offerExpiryTimer.unref();
 
-export async function processDispatchOutbox(): Promise<void> {
+export async function processDispatchOutbox(serviceRequestId?: string): Promise<void> {
   const now = new Date();
   const pending = await prisma.serviceOutboxEvent.findMany({
     where: {
-      type: { in: ['RIDE_DISPATCH', 'RIDE_CREATED_NOTIFICATION', 'DISPATCH_NOTIFICATION', 'RIDE_EXPIRED_NOTIFICATION', 'OFFER_RENEWED_NOTIFICATION', 'RIDE_CARD_CAPTURE', 'RIDE_CARD_RELEASE'] },
+      ...(serviceRequestId ? { serviceRequestId } : {}),
+      type: { in: ['RIDE_DISPATCH', 'RIDE_DISPATCH_FAVORITE_FALLBACK', 'FAVORITE_DRIVER_INFO_NOTIFICATION', 'RIDE_CREATED_NOTIFICATION', 'DISPATCH_NOTIFICATION', 'DISPATCH_CANCELLED_NOTIFICATION', 'RIDE_EXPIRED_NOTIFICATION', 'OFFER_RENEWED_NOTIFICATION', 'RIDE_CARD_CAPTURE', 'RIDE_CARD_RELEASE'] },
       processedAt: null,
       OR: [
         { lockedUntil: null },
@@ -1014,8 +1176,174 @@ export async function processDispatchOutbox(): Promise<void> {
     take: 20,
   });
 
-  const hasDispatchEvent = pending.some((event) => event.type === 'RIDE_DISPATCH');
+  const hasBatchDispatchEvent = pending.some((event) =>
+    [
+      'RIDE_DISPATCH',
+      'RIDE_DISPATCH_FAVORITE_FALLBACK',
+      'DISPATCH_NOTIFICATION',
+      'DISPATCH_CANCELLED_NOTIFICATION',
+    ].includes(event.type),
+  );
+  const handledDispatchEventIds = new Set<string>();
   for (const event of pending) {
+    if (handledDispatchEventIds.has(event.id)) continue;
+
+    if (event.type === 'DISPATCH_NOTIFICATION' || event.type === 'DISPATCH_CANCELLED_NOTIFICATION') {
+      const cancellation = event.type === 'DISPATCH_CANCELLED_NOTIFICATION';
+      const dispatchEvents = await prisma.serviceOutboxEvent.findMany({
+        where: {
+          serviceRequestId: event.serviceRequestId,
+          type: event.type,
+          processedAt: null,
+          OR: [
+            { lockedUntil: null },
+            { lockedUntil: { lte: now } },
+          ],
+          availableAt: { lte: now },
+        },
+        orderBy: { availableAt: 'asc' },
+        take: DISPATCH_MAX_PROVIDERS,
+      });
+      for (const dispatchEvent of dispatchEvents) {
+        handledDispatchEventIds.add(dispatchEvent.id);
+      }
+      if (dispatchEvents.length === 0) {
+        handledDispatchEventIds.add(event.id);
+        continue;
+      }
+
+      const lockedEvents = (await Promise.all(dispatchEvents.map(async (dispatchEvent) => {
+        const locked = await prisma.serviceOutboxEvent.updateMany({
+          where: {
+            id: dispatchEvent.id,
+            processedAt: null,
+            OR: [
+              { lockedUntil: null },
+              { lockedUntil: { lte: now } },
+            ],
+          },
+          data: {
+            attempts: { increment: 1 },
+            lockedUntil: new Date(Date.now() + 30_000),
+          },
+        });
+        return locked.count === 1 ? dispatchEvent : null;
+      }))).filter((dispatchEvent): dispatchEvent is (typeof dispatchEvents)[number] => dispatchEvent !== null);
+      if (lockedEvents.length === 0) continue;
+
+      const request = await prisma.serviceRequest.findUnique({
+        where: { id: event.serviceRequestId },
+        include: {
+          offers: true,
+          negotiations: true,
+          fareAdjustments: true,
+          client: { select: { name: true } },
+          provider: { select: { stripeAccountId: true } },
+        } as any,
+      });
+      if (!request || (!cancellation && !['PENDING', 'OFFERED'].includes(request.status))) {
+        await prisma.serviceOutboxEvent.updateMany({
+          where: { id: { in: lockedEvents.map((dispatchEvent) => dispatchEvent.id) } },
+          data: {
+            processedAt: new Date(),
+            lockedUntil: null,
+            lastError: 'request no longer eligible for dispatch notification',
+          },
+        });
+        continue;
+      }
+
+      const eligibleEvents = lockedEvents.filter((dispatchEvent) => {
+        const payload = dispatchEvent.payload && typeof dispatchEvent.payload === 'object'
+          ? dispatchEvent.payload as Record<string, unknown>
+          : {};
+        const offer = (request.offers as Array<{ id: string; status: string; providerId: string }> | undefined)
+          ?.find((candidate) =>
+            candidate.id === payload.offerId &&
+            candidate.providerId === payload.providerId &&
+            candidate.status === (cancellation ? 'DECLINED' : 'PENDING'),
+          );
+        return offer != null && (cancellation || (
+          request.providerId == null &&
+          ['PENDING', 'OFFERED'].includes(request.status)
+        ));
+      });
+      const staleEvents = lockedEvents.filter((dispatchEvent) => !eligibleEvents.includes(dispatchEvent));
+      if (staleEvents.length > 0) {
+        await prisma.serviceOutboxEvent.updateMany({
+          where: { id: { in: staleEvents.map((dispatchEvent) => dispatchEvent.id) } },
+          data: {
+            processedAt: new Date(),
+            lockedUntil: null,
+            lastError: 'offer is no longer eligible for dispatch notification',
+          },
+        });
+      }
+      const messages = eligibleEvents.flatMap((dispatchEvent) => {
+        const payload = dispatchEvent.payload && typeof dispatchEvent.payload === 'object'
+          ? dispatchEvent.payload as Record<string, unknown>
+          : {};
+        if (typeof payload.providerId !== 'string') return [];
+        return [{
+          userId: payload.providerId,
+          event: 'service:dispatch',
+          data: {
+            serviceId: request.id,
+            offerId: payload.offerId,
+            ...(payload.isFavoriteDriver === true ? { isFavoriteDriver: true } : {}),
+            ...(cancellation ? { cancelled: true } : {}),
+          },
+        }];
+      });
+      if (messages.length > 0) liveHub.sendToUsers(messages);
+
+      await Promise.all(eligibleEvents.map(async (dispatchEvent) => {
+        const payload = dispatchEvent.payload && typeof dispatchEvent.payload === 'object'
+          ? dispatchEvent.payload as Record<string, unknown>
+          : {};
+        const amount = typeof payload.amount === 'number'
+          ? payload.amount
+          : dec(request.finalAmount) ?? dec(request.suggestedPrice);
+        const destination = typeof payload.destination === 'string'
+          ? payload.destination
+          : 'o destino informado';
+        try {
+          await createRideNotification({
+            dedupeKey: dispatchEvent.eventKey,
+            userId: typeof payload.providerId === 'string' ? payload.providerId : request.clientId,
+            type: 'DISPATCH',
+            title: cancellation ? 'Oferta cancelada' : 'Nova corrida disponivel!',
+            body: cancellation
+              ? 'Esta oferta não está mais disponível.'
+              : `Corrida para ${destination}. Toque para ver e aceitar.`,
+            serviceId: request.id,
+            amount,
+            metadata: cancellation
+              ? { offerId: payload.offerId, cancelled: true }
+              : {
+                  offerId: payload.offerId,
+                  destination,
+                  ...(payload.isFavoriteDriver === true ? { isFavoriteDriver: true } : {}),
+                },
+          });
+          await prisma.serviceOutboxEvent.update({
+            where: { id: dispatchEvent.id },
+            data: { processedAt: new Date(), lockedUntil: null, lastError: null },
+          });
+        } catch (error) {
+          await prisma.serviceOutboxEvent.update({
+            where: { id: dispatchEvent.id },
+            data: {
+              lockedUntil: null,
+              availableAt: new Date(Date.now() + 15_000),
+              lastError: String(error),
+            },
+          });
+        }
+      }));
+      continue;
+    }
+
     const locked = await prisma.serviceOutboxEvent.updateMany({
       where: {
         id: event.id,
@@ -1039,12 +1367,118 @@ export async function processDispatchOutbox(): Promise<void> {
           offers: true,
           negotiations: true,
           fareAdjustments: true,
+          client: { select: { name: true } },
           provider: { select: { stripeAccountId: true } },
         } as any,
       });
       const payload = event.payload && typeof event.payload === 'object'
         ? event.payload as Record<string, unknown>
         : {};
+      const requestClientName = (request as { client?: { name?: string } } | null)
+        ?.client?.name;
+      if (event.type === 'RIDE_DISPATCH_FAVORITE_FALLBACK') {
+        if (
+          request &&
+          request.providerId == null &&
+          ['PENDING', 'OFFERED'].includes(request.status) &&
+          typeof request.preferredProviderId === 'string'
+        ) {
+          const favoriteUser = await prisma.provider.findUnique({
+            where: { id: request.preferredProviderId },
+            select: { userId: true },
+          });
+          if (favoriteUser) {
+            const favoriteOffer = (request.offers as Array<{
+              id: string;
+              providerId: string;
+              status: string;
+              expiresAt: Date | null;
+            }>).find((offer) =>
+              offer.providerId === favoriteUser.userId &&
+              offer.status === 'PENDING',
+            );
+            if (favoriteOffer?.expiresAt && favoriteOffer.expiresAt > now) {
+              await prisma.serviceOutboxEvent.update({
+                where: { id: event.id },
+                data: { lockedUntil: null, availableAt: favoriteOffer.expiresAt },
+              });
+              continue;
+            }
+            if (favoriteOffer) {
+              await prisma.serviceOffer.updateMany({
+                where: {
+                  id: favoriteOffer.id,
+                  status: 'PENDING',
+                  expiresAt: { lte: now },
+                },
+                data: { status: 'DECLINED', respondedAt: now },
+              });
+            }
+            const connectedUserIds = new Set(
+              await connectedDriverUserIds(request.preferredProviderId),
+            );
+            connectedUserIds.delete(favoriteUser.userId);
+            const excluded = new Set([favoriteUser.userId]);
+            const pendingNetworkOffer = (request.offers as Array<{
+              providerId: string;
+              status: string;
+            }>).some((offer) =>
+              offer.status === 'PENDING' && connectedUserIds.has(offer.providerId),
+            );
+            const networkOffers = !pendingNetworkOffer && connectedUserIds.size > 0
+              ? await dispatch(request, excluded, {
+                  allowedProviderUserIds: connectedUserIds,
+                  skipPreferredProvider: true,
+                })
+              : [];
+            if (!pendingNetworkOffer && networkOffers.length === 0) {
+              await dispatch(request, excluded, { skipPreferredProvider: true });
+            }
+          }
+        }
+        await prisma.serviceOutboxEvent.update({
+          where: { id: event.id },
+          data: { processedAt: new Date(), lockedUntil: null, lastError: null },
+        });
+        continue;
+      }
+      if (event.type === 'FAVORITE_DRIVER_INFO_NOTIFICATION') {
+        if (
+          request &&
+          ['PENDING', 'OFFERED'].includes(request.status) &&
+          typeof payload.providerId === 'string'
+        ) {
+          await createRideNotification({
+            dedupeKey: event.eventKey,
+            userId: payload.providerId,
+            type: 'FAVORITE_RIDE_INFO',
+            title: 'Seu passageiro pediu uma corrida',
+            body: 'Seu passageiro favorito solicitou uma corrida, que foi encaminhada aos motoristas elegíveis da sua rede.',
+            serviceId: request.id,
+            metadata: {
+              originAddress: payload.originAddress,
+              destination: payload.destination,
+              clientName: requestClientName,
+            },
+            pushData: {
+              originAddress: String(payload.originAddress ?? ''),
+              destination: String(payload.destination ?? ''),
+              clientName: requestClientName ?? '',
+            },
+          });
+          liveHub.sendToUser(payload.providerId, 'service:favorite-info', {
+            serviceId: request.id,
+            clientName: requestClientName,
+            originAddress: payload.originAddress,
+            destination: payload.destination,
+          });
+        }
+        await prisma.serviceOutboxEvent.update({
+          where: { id: event.id },
+          data: { processedAt: new Date(), lockedUntil: null, lastError: null },
+        });
+        continue;
+      }
       if (request && ['RIDE_CARD_CAPTURE', 'RIDE_CARD_RELEASE'].includes(event.type)) {
         await processRideCardPaymentEvent(request, event.type);
         await prisma.serviceOutboxEvent.update({
@@ -1126,7 +1560,13 @@ export async function processDispatchOutbox(): Promise<void> {
         });
         continue;
       }
-      await dispatch(request as any);
+      const excludedProviderUserId = typeof payload.excludeProviderUserId === 'string'
+        ? payload.excludeProviderUserId
+        : null;
+      await dispatch(
+        request as any,
+        excludedProviderUserId ? new Set([excludedProviderUserId]) : undefined,
+      );
       await prisma.serviceOutboxEvent.update({
         where: { id: event.id },
         data: { processedAt: new Date(), lockedUntil: null, lastError: null },
@@ -1142,7 +1582,7 @@ export async function processDispatchOutbox(): Promise<void> {
       });
     }
   }
-  if (hasDispatchEvent) await processDispatchOutbox();
+  if (hasBatchDispatchEvent) await processDispatchOutbox(serviceRequestId);
 }
 
 setInterval(() => {
@@ -1166,21 +1606,26 @@ async function canAccess(me: any, svc: any): Promise<boolean> {
 }
 
 router.get('/pricing-config', asyncHandler(async (_req, res) => {
-  res.json({ rideFarePocCents: config.rideFarePocCents });
+  res.json({
+    rideFarePocCents: config.rideFarePocCents,
+    availablePaymentMethods: [
+      'MERCADOPAGO_POINT',
+      ...(isRidePaymentMethodEnabled('CASH') ? ['CASH'] : []),
+    ],
+  });
 }));
 
 function isRidePaymentMethodEnabled(method: string): boolean {
-  return (
-    !config.ridePointOnly ||
-    method === 'MERCADOPAGO_POINT' ||
-    method === 'MERCADOPAGO_CARD'
-  );
+  if (method === 'MERCADOPAGO_POINT') return true;
+  if (method === 'CASH') return !config.ridePointOnly || config.rideCashEnabled;
+  if (method === 'MERCADOPAGO_CARD') return config.rideInAppCardEnabled;
+  return !config.ridePointOnly;
 }
 
 function sendRidePaymentMethodUnavailable(res: Response): void {
   res.status(409).json({
     code: 'RIDE_PAYMENT_METHOD_DISABLED',
-    error: 'Nesta etapa, novas corridas aceitam somente pagamento pelo Mercado Pago (cartão no app ou Point).',
+    error: 'Esta forma de pagamento não está disponível para novas corridas.',
   });
 }
 
@@ -1258,6 +1703,17 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   const parsed = parseBody(serviceRequestSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
   const { data } = parsed;
+  const requestedSchedule = data.scheduledFor ? new Date(data.scheduledFor) : null;
+  if (requestedSchedule) {
+    const scheduleDeltaMs = requestedSchedule.getTime() - Date.now();
+    if (scheduleDeltaMs <= 0 || scheduleDeltaMs > 60 * 60_000) {
+      res.status(400).json({
+        code: 'RIDE_SCHEDULE_OUT_OF_RANGE',
+        error: 'Agende a corrida para um horário futuro de até 1 hora.',
+      });
+      return;
+    }
+  }
   if (!isRidePaymentMethodEnabled(data.paymentMethod)) {
     sendRidePaymentMethodUnavailable(res);
     return;
@@ -1308,7 +1764,11 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
       previous.destLat === data.destLat &&
       previous.destLng === data.destLng &&
       previous.paymentMethod === data.paymentMethod;
-    if (!payloadMatches) {
+    const payloadAlsoMatches = payloadMatches &&
+      (previous.scheduledFor?.toISOString() ?? null) === (requestedSchedule?.toISOString() ?? null) &&
+      (previous.quietRide ?? false) === data.quietRide &&
+      (previous.extraLuggage ?? false) === data.extraLuggage;
+    if (!payloadAlsoMatches) {
       res.status(409).json({
         error: 'Idempotency-Key já usada para outra solicitação',
         code: 'IDEMPOTENCY_KEY_REUSED',
@@ -1324,7 +1784,9 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
       });
       if (latest) previous = latest;
     }
-    const stillDispatchable = ['PENDING', 'OFFERED'].includes(previous.status) &&
+    const dispatchReady = !previous.scheduledFor ||
+      previous.scheduledFor.getTime() - 10 * 60_000 <= Date.now();
+    const stillDispatchable = dispatchReady && ['PENDING', 'OFFERED'].includes(previous.status) &&
       (previous.expiresAt == null || previous.expiresAt > new Date());
     if (stillDispatchable) await dispatch(previous);
     const current = stillDispatchable
@@ -1376,6 +1838,7 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     select: {
       pendingCancellationFee: true,
       pendingCardFareBalance: true,
+      favoriteProviderId: true,
       email: true,
       name: true,
       stripeCustomerId: true,
@@ -1449,6 +1912,7 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
       const created = await tx.serviceRequest.create({
         data: {
           clientId: req.auth!.userId,
+          preferredProviderId: client?.favoriteProviderId ?? null,
           idempotencyKey,
           title: data.title,
           description: data.description,
@@ -1467,7 +1931,13 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
           carriedCancellationFee: farePocEnabled ? 0 : pendingCancellationFee,
           routeDistanceM: fareQuote.distanceM,
           routeDurationS: fareQuote.durationS,
-          expiresAt: new Date(Date.now() + REQUEST_TTL_MS),
+          scheduledFor: requestedSchedule,
+          quietRide: data.quietRide,
+          extraLuggage: data.extraLuggage,
+          expiresAt: new Date(
+            Math.max(Date.now(), (requestedSchedule?.getTime() ?? Date.now()) - 10 * 60_000) +
+              REQUEST_TTL_MS,
+          ),
           paymentMethod: data.paymentMethod,
           paymentGateway:
             data.paymentMethod === 'CARD'
@@ -1525,7 +1995,9 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
             serviceRequestId: created.id,
             type: 'RIDE_DISPATCH',
             eventKey: `RIDE_DISPATCH:${created.id}:CREATED`,
-            availableAt: new Date(),
+            availableAt: new Date(
+              Math.max(Date.now(), (requestedSchedule?.getTime() ?? Date.now()) - 10 * 60_000),
+            ),
           },
         });
         await tx.serviceOutboxEvent.create({
@@ -1662,7 +2134,9 @@ router.post('/', requireRole('CLIENT'), asyncHandler(async (req, res) => {
     });
     return;
   }
-  await dispatch(service as any);
+  const dispatchReady = !requestedSchedule ||
+    requestedSchedule.getTime() - 10 * 60_000 <= Date.now();
+  if (dispatchReady) await dispatch(service as any);
   processDispatchOutbox().catch((error) => logger.warn('Dispatch outbox failed:', error));
   liveHub.sendToService(service.id, 'service:created', { id: service.id, status: service.status });
   const full = await prisma.serviceRequest.findUnique({
@@ -1691,6 +2165,7 @@ router.get('/', asyncHandler(async (req, res) => {
       provider: { select: { id: true, user: { select: { name: true } } } },
       offers: me.role === 'PROVIDER' ? { where: { providerId: me.userId } } : true,
       negotiations: true,
+      stops: { orderBy: { sequence: 'asc' } },
     },
   });
 
@@ -1856,6 +2331,7 @@ router.get('/:id', asyncHandler(async (req, res) => {
       offers: true,
       negotiations: true,
       reviews: true,
+      stops: { orderBy: { sequence: 'asc' } },
       rideLocations: {
         where: { role: { in: ['CLIENT', 'PROVIDER'] } },
         orderBy: [{ role: 'asc' }, { capturedAt: 'desc' }],
@@ -2212,6 +2688,22 @@ router.post('/:id/offers', requireRole('PROVIDER'), asyncHandler(async (req, res
     return;
   }
 
+  const provider = await prisma.provider.findUnique({
+    where: { userId: req.auth!.userId },
+    select: { vehicleVerificationStatus: true },
+  });
+  if (!provider) {
+    res.status(404).json({ error: 'Perfil de prestador não encontrado' });
+    return;
+  }
+  if (provider.vehicleVerificationStatus !== 'APPROVED') {
+    res.status(403).json({
+      code: 'VEHICLE_APPROVAL_REQUIRED',
+      error: 'A aprovação do veículo é necessária para enviar ofertas.',
+    });
+    return;
+  }
+
   const existing = await prisma.serviceOffer.findUnique({
     where: {
       serviceRequestId_providerId: {
@@ -2284,6 +2776,13 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
     include: { locations: true },
   });
   if (!provider) { res.status(404).json({ error: 'Perfil de prestador não encontrado' }); return; }
+  if (provider.vehicleVerificationStatus !== 'APPROVED') {
+    res.status(403).json({
+      code: 'VEHICLE_APPROVAL_REQUIRED',
+      error: 'A aprovação do veículo é necessária para aceitar esta corrida.',
+    });
+    return;
+  }
   if (
     offer.serviceRequest.paymentMethod === 'MERCADOPAGO_POINT' &&
     (!provider.mercadoPagoPointAccountId ||
@@ -2309,6 +2808,14 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
   }
 
   const accepted = await prisma.$transaction(async (tx) => {
+    const latestProvider = await tx.provider.findUnique({
+      where: { id: provider.id },
+      select: { vehicleVerificationStatus: true },
+    });
+    if (!latestProvider || latestProvider.vehicleVerificationStatus !== 'APPROVED') {
+      return 'vehicle-not-approved' as const;
+    }
+
     const activeRide = await tx.serviceRequest.count({
       where: {
         providerId: provider.id,
@@ -2333,10 +2840,28 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
       },
     });
     if (claimed.count !== 1) return 'closed' as const;
+    const pendingOffers = await tx.serviceOffer.findMany({
+      where: { serviceRequestId: offer.serviceRequestId, status: 'PENDING' },
+      select: { id: true, providerId: true },
+    });
     await tx.serviceOffer.updateMany({
       where: { serviceRequestId: offer.serviceRequestId, status: 'PENDING' },
       data: { status: 'DECLINED', respondedAt: new Date() },
     });
+    const losingOffers = pendingOffers.filter((pendingOffer) => pendingOffer.id !== offer.id);
+    if (losingOffers.length > 0) {
+      await tx.serviceOutboxEvent.createMany({
+        data: losingOffers.map((losingOffer) => ({
+          serviceRequestId: offer.serviceRequestId,
+          type: 'DISPATCH_CANCELLED_NOTIFICATION',
+          eventKey: `DISPATCH_CANCELLED:${offer.serviceRequestId}:${losingOffer.id}`,
+          payload: {
+            offerId: losingOffer.id,
+            providerId: losingOffer.providerId,
+          } as Prisma.InputJsonValue,
+        })),
+      });
+    }
     await tx.serviceOffer.update({
       where: { id: offer.id },
       data: { status: 'ACCEPTED', respondedAt: new Date() },
@@ -2358,6 +2883,13 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
     res.status(409).json({ error: 'O prestador já possui uma corrida ativa' });
     return;
   }
+  if (accepted === 'vehicle-not-approved') {
+    res.status(403).json({
+      code: 'VEHICLE_APPROVAL_REQUIRED',
+      error: 'A aprovação do veículo é necessária para aceitar esta corrida.',
+    });
+    return;
+  }
   if (accepted !== 'accepted') {
     res.status(409).json({ error: 'A solicitação já foi aceita ou fechada' });
     return;
@@ -2377,6 +2909,8 @@ router.post('/offers/:offerId/accept-provider', requireRole('PROVIDER'), asyncHa
     body: 'Sua corrida foi aceita. Acompanhe a chegada.',
     data: { serviceId: offer.serviceRequestId, type: 'RIDE_ACCEPTED' },
   }).catch((err) => logger.warn('Falha push corrida aceita:', err));
+  processDispatchOutbox(offer.serviceRequestId)
+    .catch((error) => logger.warn('Falha ao processar cancelamentos de ofertas:', error));
   res.json({ message: 'Viagem aceita', serviceId: offer.serviceRequestId });
 }));
 
@@ -2400,6 +2934,16 @@ router.post('/offers/:offerId/decline', requireRole('CLIENT', 'PROVIDER'), async
         data: { status: 'DECLINED', respondedAt: new Date() },
       });
       if (result.count !== 1) return false;
+      if (offer.isFavoriteDriver) {
+        await tx.serviceOutboxEvent.updateMany({
+          where: {
+            serviceRequestId: offer.serviceRequestId,
+            type: 'RIDE_DISPATCH_FAVORITE_FALLBACK',
+            processedAt: null,
+          },
+          data: { availableAt: new Date(), lockedUntil: null },
+        });
+      }
 
       const pendingOffers = await tx.serviceOffer.count({
         where: { serviceRequestId: offer.serviceRequestId, status: 'PENDING' },
@@ -2432,8 +2976,13 @@ router.post('/offers/:offerId/decline', requireRole('CLIENT', 'PROVIDER'), async
       where: { serviceRequestId: offer.serviceRequestId, status: 'PENDING' },
     });
     if (pendingOffers === 0) {
-      const request = await prisma.serviceRequest.findUnique({ where: { id: offer.serviceRequestId } });
-      if (request?.status === 'PENDING') await dispatch(request);
+      if (offer.isFavoriteDriver) {
+        processDispatchOutbox(offer.serviceRequestId)
+          .catch((error) => logger.warn('Favorite driver fallback failed:', error));
+      } else {
+        const request = await prisma.serviceRequest.findUnique({ where: { id: offer.serviceRequestId } });
+        if (request?.status === 'PENDING') await dispatch(request);
+      }
     }
   } else {
     const declined = await prisma.$transaction(async (tx) => {
@@ -2495,17 +3044,119 @@ router.post('/:id/negotiate', asyncHandler(async (req, res) => {
   res.status(201).json(serializeNegotiation(neg));
 }));
 
+router.post('/:id/share-link', requireRole('CLIENT'), asyncHandler(async (req, res) => {
+  const service = await prisma.serviceRequest.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, clientId: true, status: true },
+  });
+  if (!service || service.clientId !== req.auth!.userId) {
+    res.status(404).json({ error: 'Corrida não encontrada.' });
+    return;
+  }
+  if (!SHAREABLE_RIDE_STATUSES.includes(service.status)) {
+    res.status(409).json({ error: 'Esta corrida não está disponível para compartilhamento.' });
+    return;
+  }
+  const url = await createRideShareAccess(service.id);
+  res.status(201).json({ url, expiresInSeconds: 24 * 60 * 60 });
+}));
+
+router.delete('/:id/share-link', requireRole('CLIENT'), asyncHandler(async (req, res) => {
+  const service = await prisma.serviceRequest.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, clientId: true },
+  });
+  if (!service || service.clientId !== req.auth!.userId) {
+    res.status(404).json({ error: 'Corrida não encontrada.' });
+    return;
+  }
+  await prisma.rideShareAccess.updateMany({
+    where: { serviceRequestId: service.id, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+  res.status(204).end();
+}));
+
+router.post('/:id/sos', requireRole('CLIENT'), asyncHandler(async (req, res) => {
+  if (!config.twilioAccountSid || !config.twilioAuthToken || !config.twilioFromNumber) {
+    res.status(503).json({
+      code: 'SMS_NOT_CONFIGURED',
+      error: 'O envio de SMS de emergência ainda não está configurado. Ligue para os serviços de emergência locais.',
+    });
+    return;
+  }
+  const service = await prisma.serviceRequest.findUnique({
+    where: { id: req.params.id },
+    select: {
+      id: true,
+      clientId: true,
+      status: true,
+      client: { select: { name: true } },
+    },
+  });
+  if (!service || service.clientId !== req.auth!.userId) {
+    res.status(404).json({ error: 'Corrida não encontrada.' });
+    return;
+  }
+  if (!SHAREABLE_RIDE_STATUSES.includes(service.status)) {
+    res.status(409).json({ error: 'O SOS só pode ser usado enquanto a corrida estiver ativa.' });
+    return;
+  }
+  const contacts = await prisma.trustedContact.findMany({
+    where: { userId: req.auth!.userId },
+    select: { phone: true },
+  });
+  if (contacts.length === 0) {
+    res.status(409).json({
+      code: 'TRUSTED_CONTACTS_REQUIRED',
+      error: 'Cadastre pelo menos um contato de confiança no perfil antes de usar o SOS.',
+    });
+    return;
+  }
+
+  const trackingUrl = await createRideShareAccess(service.id);
+  const message = `Kelpy: ${service.client.name} ativou o SOS da corrida. Acompanhe a localização: ${trackingUrl}`;
+  const results = await Promise.allSettled(
+    contacts.map(({ phone }) => sendRideSafetySms(phone, message)),
+  );
+  const acceptedByProvider = results.filter((result) => result.status === 'fulfilled').length;
+  const failedCount = results.length - acceptedByProvider;
+  if (failedCount > 0) {
+    res.status(502).json({
+      code: 'SOS_SMS_PARTIAL_FAILURE',
+      acceptedByProvider,
+      failedCount,
+      error: acceptedByProvider > 0
+        ? 'O provedor aceitou apenas parte dos SMS. Verifique com seus contatos e ligue para os serviços de emergência locais.'
+        : 'Não foi possível enviar o SMS. Ligue para os serviços de emergência locais.',
+    });
+    return;
+  }
+  res.status(202).json({
+    acceptedByProvider,
+    message: 'O provedor aceitou o envio dos SMS. Se estiver em perigo imediato, ligue para os serviços de emergência locais.',
+  });
+}));
+
 router.post('/:id/stops', requireRole('CLIENT'), asyncHandler(async (req, res) => {
   const parsed = parseBody(rideStopSchema, req.body);
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
   const stop = parsed.data;
   const service = await prisma.serviceRequest.findUnique({
     where: { id: req.params.id },
-    include: { provider: { include: { locations: true } } },
+    include: {
+      provider: { include: { locations: true } },
+      stops: { orderBy: { sequence: 'asc' } },
+    },
   });
   if (!service || service.clientId !== req.auth!.userId) { res.status(404).json({ error: 'Corrida não encontrada' }); return; }
   if (service.status !== 'IN_PROGRESS' || service.destLat == null || service.destLng == null) {
     res.status(409).json({ error: 'A parada só pode ser solicitada durante a viagem' }); return;
+  }
+  const existingStops = service.stops ?? [];
+  if (existingStops.length >= 4) {
+    res.status(409).json({ error: 'Esta corrida já atingiu o limite de 4 paradas.' });
+    return;
   }
   const location = service.provider?.locations;
   if (!location || Date.now() - location.updatedAt.getTime() > LOCATION_FRESHNESS_MS) {
@@ -2522,7 +3173,16 @@ router.post('/:id/stops', requireRole('CLIENT'), asyncHandler(async (req, res) =
     });
     if (result.count !== 1) return 0;
     await closeOpenRouteIncident(tx, service.id, now);
-    await (tx as any).rideStop.create({ data: { serviceRequestId: service.id, address: stop.destAddress, lat: stop.destLat, lng: stop.destLng, routeFee } });
+    await tx.rideStop.create({
+      data: {
+        serviceRequestId: service.id,
+        sequence: existingStops.length + 1,
+        address: stop.destAddress,
+        lat: stop.destLat,
+        lng: stop.destLng,
+        routeFee,
+      },
+    });
     await tx.auditLog.create({
       data: {
         id: randomUUID(),
@@ -2540,11 +3200,62 @@ router.post('/:id/stops', requireRole('CLIENT'), asyncHandler(async (req, res) =
     res.status(409).json({ error: 'A corrida não está mais em andamento' });
     return;
   }
-  const updated = await prisma.serviceRequest.findUnique({ where: { id: service.id }, include: { fareAdjustments: true, stops: true, offers: true, negotiations: true } as any });
+  const updated = await prisma.serviceRequest.findUnique({
+    where: { id: service.id },
+    include: {
+      fareAdjustments: true,
+      stops: { orderBy: { sequence: 'asc' } },
+      offers: true,
+      negotiations: true,
+    },
+  });
   const payload = serializeRequest(updated as any, true);
+  liveHub.sendToService(service.id, 'service:stops', {
+    serviceId: service.id,
+    stops: payload.stops,
+  });
+  liveHub.sendToUser(service.clientId, 'service:stops', {
+    serviceId: service.id,
+    stops: payload.stops,
+  });
   liveHub.sendToService(service.id, 'service:fare', { serviceId: service.id, finalAmount: payload.finalAmount, fareAdjustments: payload.fareAdjustments });
   liveHub.sendToUser(service.clientId, 'service:fare', { serviceId: service.id, finalAmount: payload.finalAmount, fareAdjustments: payload.fareAdjustments });
   res.status(201).json(payload);
+}));
+
+router.post('/:id/stops/:stopId/complete', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
+  const service = await prisma.serviceRequest.findUnique({
+    where: { id: req.params.id },
+    include: { provider: { select: { userId: true } } },
+  });
+  if (!service || service.provider?.userId !== req.auth!.userId) {
+    res.status(404).json({ error: 'Corrida não encontrada.' });
+    return;
+  }
+  if (service.status !== 'IN_PROGRESS') {
+    res.status(409).json({ error: 'A parada só pode ser concluída durante a viagem.' });
+    return;
+  }
+  const updated = await prisma.rideStop.updateMany({
+    where: {
+      id: req.params.stopId,
+      serviceRequestId: service.id,
+      completedAt: null,
+    },
+    data: { arrivedAt: new Date(), completedAt: new Date() },
+  });
+  if (updated.count !== 1) {
+    res.status(409).json({ error: 'A parada já foi concluída ou não pertence a esta corrida.' });
+    return;
+  }
+  const current = await prisma.serviceRequest.findUnique({
+    where: { id: service.id },
+    include: { stops: { orderBy: { sequence: 'asc' } } },
+  });
+  const stops = current?.stops ?? [];
+  liveHub.sendToService(service.id, 'service:stops', { serviceId: service.id, stops });
+  liveHub.sendToUser(service.clientId, 'service:stops', { serviceId: service.id, stops });
+  res.json({ stops });
 }));
 
 router.post('/:id/route-change', requireRole('CLIENT'), asyncHandler(async (req, res) => {
@@ -2610,6 +3321,97 @@ router.post('/:id/route-change', requireRole('CLIENT'), asyncHandler(async (req,
   res.json(payload);
 }));
 
+router.post('/:id/redispatch', asyncHandler(async (req, res) => {
+  const request = await prisma.serviceRequest.findUnique({
+    where: { id: req.params.id },
+    select: {
+      id: true,
+      clientId: true,
+      status: true,
+      providerId: true,
+      expiresAt: true,
+    },
+  });
+  if (!request) {
+    res.status(404).json({ error: 'Solicitação não encontrada' });
+    return;
+  }
+  if (req.auth!.role !== 'CLIENT' || request.clientId !== req.auth!.userId) {
+    res.status(403).json({ error: 'Somente o passageiro pode buscar outro motorista' });
+    return;
+  }
+
+  const now = new Date();
+  if (
+    !['PENDING', 'OFFERED'].includes(request.status) ||
+    request.providerId != null ||
+    (request.expiresAt != null && request.expiresAt <= now)
+  ) {
+    res.status(409).json({ error: 'Esta corrida não está disponível para nova busca' });
+    return;
+  }
+
+  const retryEventKeyPrefix = `RIDE_DISPATCH:${request.id}:RETRY:`;
+  const retryWindowStart = new Date(now.getTime() - 30_000);
+  const result = await prisma.$transaction(async (tx) => {
+    const recentRetry = await tx.serviceOutboxEvent.findFirst({
+      where: {
+        serviceRequestId: request.id,
+        type: 'RIDE_DISPATCH',
+        eventKey: { startsWith: retryEventKeyPrefix },
+        createdAt: { gte: retryWindowStart },
+      },
+      select: { id: true },
+    });
+    if (recentRetry) return 'ALREADY_QUEUED';
+
+    const stillEligible = await tx.serviceRequest.updateMany({
+      where: {
+        id: request.id,
+        clientId: req.auth!.userId,
+        status: { in: ['PENDING', 'OFFERED'] },
+        providerId: null,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      data: { updatedAt: now },
+    });
+    if (stillEligible.count !== 1) return 'NOT_ELIGIBLE';
+
+    await tx.serviceOutboxEvent.create({
+      data: {
+        serviceRequestId: request.id,
+        type: 'RIDE_DISPATCH',
+        eventKey: `${retryEventKeyPrefix}${randomUUID()}`,
+        payload: { reason: 'CLIENT_RETRY' } as Prisma.InputJsonValue,
+        availableAt: now,
+      },
+    });
+    return 'QUEUED';
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+
+  if (result === 'NOT_ELIGIBLE') {
+    res.status(409).json({ error: 'Esta corrida não está mais disponível para nova busca' });
+    return;
+  }
+
+  if (result === 'ALREADY_QUEUED') {
+    res.status(202).json({
+      serviceId: request.id,
+      status: request.status,
+      dispatchQueued: false,
+      alreadyQueued: true,
+    });
+    return;
+  }
+
+  processDispatchOutbox().catch((error) => logger.warn('Passenger dispatch retry failed:', error));
+  res.status(202).json({
+    serviceId: request.id,
+    status: request.status,
+    dispatchQueued: true,
+  });
+}));
+
 // Atualização de status
 router.post('/:id/status', asyncHandler(async (req, res) => {
   const parsed = parseBody(statusSchema, req.body);
@@ -2651,9 +3453,9 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
       // A cobrança Point é iniciada pelo motorista após concluir a corrida.
     } else if (
       svc.paymentMethod === 'MERCADOPAGO_CARD' &&
-      svc.paymentStatus === 'PENDING'
+      ['PENDING', 'FAILED'].includes(svc.paymentStatus)
     ) {
-      // O passageiro informa o CVV após a conclusão para cobrar o cartão salvo.
+      // O passageiro confirma o cartão após o PIN; uma recusa ainda permite escolher dinheiro.
     } else if (svc.paymentMethod === 'CARD' && ['AUTHORIZED', 'PENDING'].includes(svc.paymentStatus)) {
       const authorization = await prisma.paymentTransaction.findUnique({
         where: { idempotencyKey: `ride:${svc.id}:authorization` },
@@ -2888,6 +3690,20 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
       });
     }
     if (result.count === 1) {
+      if (providerRequeue) {
+        await tx.serviceOutboxEvent.create({
+          data: {
+            serviceRequestId: svc.id,
+            type: 'RIDE_DISPATCH',
+            eventKey: `RIDE_DISPATCH:${svc.id}:REQUEUED:${randomUUID()}`,
+            payload: {
+              reason: 'PROVIDER_CANCELLED',
+              excludeProviderUserId: assignedProvider!.userId,
+            } as Prisma.InputJsonValue,
+            availableAt: now,
+          },
+        });
+      }
       if (data.status === 'CANCELLED') {
         await restoreCarriedRideBalances(tx, svc);
         if (svc.paymentMethod === 'CARD') {
@@ -2949,7 +3765,7 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
     res.status(409).json({ error: 'A solicitação foi atualizada por outra operação' });
     return;
   }
-  if (data.status === 'COMPLETED' || data.status === 'CANCELLED') {
+  if (!providerRequeue && (data.status === 'COMPLETED' || data.status === 'CANCELLED')) {
     processDispatchOutbox().catch((error) => logger.warn('Card payment outbox failed:', error));
   }
 
@@ -2958,12 +3774,7 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
       where: { id: svc.id },
       include: { offers: true, negotiations: true, fareAdjustments: true } as any,
     });
-    if (requeued) await dispatch(requeued as any);
-    liveHub.sendToService(svc.id, 'service:requeued', {
-      serviceId: svc.id,
-      status: 'PENDING',
-      reason: data.reason ?? 'O motorista cancelou a viagem',
-    });
+    await processDispatchOutbox(svc.id);
     liveHub.sendToUser(svc.clientId, 'service:requeued', {
       serviceId: svc.id,
       status: 'PENDING',

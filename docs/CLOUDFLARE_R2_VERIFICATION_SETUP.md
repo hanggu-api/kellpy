@@ -30,18 +30,30 @@ arquivos.
 ## CORS para o app web
 
 Se documentos forem enviados pelo Flutter Web, configure CORS no bucket para
-permitir somente a origem pública do app:
+permitir somente a origem pública do app. Para configurar com Wrangler, use o
+formato `rules` esperado pela API:
 
 ```json
-[
-  {
-    "AllowedOrigins": ["https://velodireto-passageiro.pages.dev"],
-    "AllowedMethods": ["GET", "HEAD", "PUT"],
-    "AllowedHeaders": ["content-type"],
-    "ExposeHeaders": ["ETag"],
-    "MaxAgeSeconds": 3600
-  }
-]
+{
+  "rules": [
+    {
+      "allowed": {
+        "origins": ["https://velodireto-passageiro.pages.dev"],
+        "methods": ["GET", "HEAD", "PUT"],
+        "headers": ["content-type"]
+      },
+      "exposeHeaders": ["ETag"],
+      "maxAgeSeconds": 3600
+    }
+  ]
+}
+```
+
+Salve o JSON em `cors.json` e aplique/verifique com:
+
+```bash
+wrangler r2 bucket cors set velodireto-verification-prod --file cors.json
+wrangler r2 bucket cors list velodireto-verification-prod
 ```
 
 O app Android envia os mesmos arquivos por HTTPS e não precisa de CORS.

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/service_model.dart';
 import '../theme/brand_theme.dart';
+import 'remote_asset_image.dart';
 
 /// Card exibido ao passageiro enquanto a corrida está sendo notificada.
 ///
@@ -10,6 +11,7 @@ import '../theme/brand_theme.dart';
 /// Não aparece quando a corrida já tem motorista atribuído.
 class NotifyingDriverCard extends StatefulWidget {
   final List<NotifiedDriver> drivers;
+
   /// Texto do estágio exibido no cabeçalho (ex.: "Aguardando resposta").
   final String statusLabel;
 
@@ -104,8 +106,8 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
               color: Colors.white,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Image.asset(
-              driver.isMoto
+            child: RemoteAssetImage(
+              assetPath: driver.isMoto
                   ? 'assets/map_markers/motorcycle.png'
                   : 'assets/map_markers/car.png',
               fit: BoxFit.contain,

@@ -13,10 +13,12 @@ function log(level: 'debug' | 'info' | 'error', tag: string, msg: string) {
 function safeBody(body: unknown): string {
   if (body === undefined) return '';
   try {
-    const value = JSON.parse(JSON.stringify(body, (key, current) => {
+    const value = JSON.parse(
+      JSON.stringify(body, (key, current) => {
       if (/password|token|secret|authorization/i.test(key)) return '[REDACTED]';
       return current;
-    }));
+      }),
+    );
     const serialized = JSON.stringify(value);
     return serialized.length > 1000 ? `${serialized.slice(0, 1000)}...` : serialized;
   } catch {
@@ -55,11 +57,16 @@ export class ApiError extends Error {
   }
 }
 
+interface RequestOptions {
+  clearTokenOnUnauthorized?: boolean;
+}
+
 async function request<T>(
   method: string,
   path: string,
   body?: unknown,
   extraHeaders: Record<string, string> = {},
+  options: RequestOptions = {},
 ): Promise<T> {
   const url = `${API_BASE}${path}`;
   const sw = performance.now();
@@ -92,10 +99,12 @@ async function request<T>(
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         errorBody = parsed as Record<string, unknown>;
       }
-    } catch { /* mantém o texto da resposta */ }
+    } catch {
+      /* mantém o texto da resposta */
+    }
     const msg = typeof errorBody?.error === 'string' ? errorBody.error : text;
     log('error', 'API', `← ${method} ${url} → ${resp.status} (${ms}ms) | body: ${text.slice(0, 500)}`);
-    if (resp.status === 401) setToken(null);
+    if (resp.status === 401 && options.clearTokenOnUnauthorized !== false) setToken(null);
     throw new ApiError(resp.status, msg, errorBody);
   }
 
@@ -115,7 +124,8 @@ export async function logout(): Promise<void> {
 
 export const api = {
   get: <T>(path: string) => request<T>('GET', path),
-  post: <T>(path: string, body?: unknown, headers?: Record<string, string>) => request<T>('POST', path, body, headers),
+  post: <T>(path: string, body?: unknown, headers?: Record<string, string>, options?: RequestOptions) =>
+    request<T>('POST', path, body, headers, options),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   delete: <T>(path: string) => request<T>('DELETE', path),
@@ -132,6 +142,36 @@ export interface Pagination {
 
 export interface AdminUsersResponse {
   data: AdminUser[];
+  pagination: Pagination;
+}
+
+export interface AdminStore {
+  id: string;
+  name: string;
+  address: string;
+  neighborhood: string | null;
+  city: string;
+  state: string;
+  postcode: string | null;
+  lat: number;
+  lng: number;
+  category: string;
+  phone: string | null;
+  website: string | null;
+  openingHours: string | null;
+  openNow: boolean | null;
+  active: boolean;
+  email: string | null;
+  instagram: string | null;
+  facebook: string | null;
+  whatsapp: string | null;
+  social: string | null;
+  source: string;
+  updatedAt: string;
+}
+
+export interface AdminStoresResponse {
+  data: AdminStore[];
   pagination: Pagination;
 }
 
@@ -163,7 +203,13 @@ export interface AdminProvider {
   ratingAvg: number | null;
   lat: number | null;
   lng: number | null;
-  user: { id: string; name: string; email: string | null; phone: string | null; active: boolean };
+  user: {
+    id: string;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    active: boolean;
+  };
   _count: { requests: number; reviews: number; demoPayouts: number };
 }
 
@@ -230,7 +276,13 @@ export interface AdminServiceDetail extends AdminService {
   arrivedAt: string | null;
   pinVerifiedAt: string | null;
   paidAt: string | null;
-  client: { id: string; name: string; phone: string | null; email: string | null; active: boolean };
+  client: {
+    id: string;
+    name: string;
+    phone: string | null;
+    email: string | null;
+    active: boolean;
+  };
   provider: {
     id: string;
     available: boolean;
@@ -240,7 +292,12 @@ export interface AdminServiceDetail extends AdminService {
     vehicleModel: string | null;
     user: { id: string; name: string; phone: string | null; active: boolean };
   } | null;
-  reviews: Array<{ id: string; rating: number; comment: string | null; createdAt: string }>;
+  reviews: Array<{
+    id: string;
+    rating: number;
+    comment: string | null;
+    createdAt: string;
+  }>;
   stops: Array<{
     id: string;
     address: string;
@@ -286,8 +343,18 @@ export interface AdminServiceDetail extends AdminService {
     reviewNote: string | null;
     maxDistanceM: number | null;
   }>;
-  rideLocations: Array<{ id: string; lat: number; lng: number; capturedAt: string }>;
-  tripLocations: Array<{ id: string; lat: number; lng: number; capturedAt: string }>;
+  rideLocations: Array<{
+    id: string;
+    lat: number;
+    lng: number;
+    capturedAt: string;
+  }>;
+  tripLocations: Array<{
+    id: string;
+    lat: number;
+    lng: number;
+    capturedAt: string;
+  }>;
   plannedRoute: Array<{ lat: number; lng: number }> | null;
   events: Array<{
     id: string;
@@ -374,8 +441,42 @@ export interface AdminVerificationCase {
   rejectionReason: string | null;
   reviewedAt: string | null;
   createdAt: string;
-  user: { name: string; email: string | null; phone: string | null; role: string };
-  assets: Array<{ type: string; contentType: string; sizeBytes: number; createdAt: string }>;
+  user: {
+    name: string;
+    email: string | null;
+    phone: string | null;
+    role: string;
+    provider: {
+      id: string;
+      vehicleType: string | null;
+      vehicleBrand: string | null;
+      vehicleModel: string | null;
+      vehicleColor: string | null;
+      vehicleYear: string | null;
+      vehiclePlate: string | null;
+      vehicleVerificationStatus: string;
+      vehicleVerificationRejectionReason: string | null;
+      vehicleVerificationReviewedAt: string | null;
+    } | null;
+    deliveryCourier: {
+      id: string;
+      vehicleType: string | null;
+      vehicleBrand: string | null;
+      vehicleModel: string | null;
+      vehicleColor: string | null;
+      vehicleYear: string | null;
+      vehiclePlate: string | null;
+      vehicleVerificationStatus: string;
+      vehicleVerificationRejectionReason: string | null;
+      vehicleVerificationReviewedAt: string | null;
+    } | null;
+  };
+  assets: Array<{
+    type: string;
+    contentType: string;
+    sizeBytes: number;
+    createdAt: string;
+  }>;
 }
 
 // ── Server-Driven UI ────────────────────────────────────────────────────────
@@ -394,6 +495,8 @@ export interface HomeLayout {
   key: string;
   title: string;
   version: number;
+  schemaVersion?: number;
+  minAppVersion?: string;
   // `db` = banco; `default` = padrão embutido; `none` = tela sem layout, o app
   // usa a versão fixa em Dart.
   source: 'db' | 'default' | 'none';
@@ -407,6 +510,7 @@ export interface ScreenDefinition {
   audience: 'PUBLIC' | 'CLIENT' | 'PROVIDER';
   publicRead: boolean;
   actions: string[];
+  bindings?: string[];
   nativeContentRequired?: boolean;
 }
 

@@ -104,6 +104,7 @@ void main() {
         'vehicleColor': 'Prata',
         'vehicleYear': '2024',
         'vehiclePlate': 'ABC1D23',
+        'heading': 135,
       },
     });
 
@@ -112,5 +113,6 @@ void main() {
     expect(request.assignedDriver?.vehicleColor, 'Prata');
     expect(request.assignedDriver?.vehicleYear, '2024');
     expect(request.assignedDriver?.vehiclePlate, 'ABC1D23');
+    expect(request.assignedDriver?.heading, 135);
   });
 }

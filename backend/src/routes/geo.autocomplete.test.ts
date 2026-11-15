@@ -36,8 +36,33 @@ vi.mock('../lib/mapbox', () => ({
 }));
 vi.mock('../lib/logger', () => ({ default: { warn: vi.fn() } }));
 vi.mock('../lib/smart_search', () => ({
-  smartSearch: vi.fn(async (_input: string, _position: any, _userId: string, _session?: string) => {
-    console.log('MOCK smartSearch CALLED with:', _input);
+  smartSearch: vi.fn(async (input: string, _position: any, _userId: string, _session?: string) => {
+    if (input === 'pagination test') {
+      return {
+        predictions: Array.from({ length: 25 }, (_, index) => ({
+          place_id: `catalog:place:${index}`,
+          description: `Lugar ${index}, Imperatriz`,
+          structured_formatting: {
+            main_text: `Lugar ${index}`,
+            secondary_text: 'Imperatriz, MA',
+          },
+          distance_meters: index,
+          types: ['restaurant'],
+          source: 'catalog' as const,
+          meta: {
+            lat: -5.53,
+            lng: -47.47,
+            kind: 'place' as const,
+            group: 'generic' as const,
+            openNow: null,
+          },
+        })),
+        provider: 'catalog' as const,
+        searchId: 'test-search-id',
+        nlp: { kind: 'place', category: '', correctedQuery: input },
+        notice: null,
+      };
+    }
     return {
       predictions: [{
         place_id: 'mapbox:real-id',
@@ -123,6 +148,50 @@ it('rota de autocomplete do Worker falha fechada sem segredo configurado', async
       { headers: { 'x-autocomplete-worker-secret': 'test-worker-secret' } },
     );
     expect(response.status).toBe(503);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => error ? reject(error) : resolve()),
+    );
+  }
+});
+
+it('rota interna retorna páginas de estabelecimentos com 20 itens', async () => {
+  vi.stubEnv('AUTOCOMPLETE_WORKER_SECRET', 'test-worker-secret');
+  const app = express();
+  app.use('/geo', router);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const fetchPage = async (placeOffset: number) => {
+      const params = new URLSearchParams({
+        input: 'pagination test',
+        placeOffset: String(placeOffset),
+      });
+      const response = await fetch(
+        `http://127.0.0.1:${port}/geo/internal/places/autocomplete?${params}`,
+        { headers: { 'x-autocomplete-worker-secret': 'test-worker-secret' } },
+      );
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+
+    const firstPage = await fetchPage(0);
+    expect(firstPage.predictions).toHaveLength(20);
+    expect(firstPage.pagination).toEqual({
+      placeOffset: 0,
+      placeLimit: 20,
+      hasMorePlaces: true,
+    });
+
+    const secondPage = await fetchPage(20);
+    expect(secondPage.predictions).toHaveLength(5);
+    expect(secondPage.pagination).toEqual({
+      placeOffset: 20,
+      placeLimit: 20,
+      hasMorePlaces: false,
+    });
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) =>

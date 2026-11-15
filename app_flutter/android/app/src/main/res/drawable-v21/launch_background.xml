@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- VeloDireto: splash com marca centralizada (modo noturno usa fundo do tema) -->
+<!-- Killpy: splash com marca centralizada (modo noturno usa fundo do tema) -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="?android:colorBackground" />
 

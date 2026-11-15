@@ -1,14 +1,16 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { Request, Response, NextFunction } from 'express';
+import type { Role } from '@prisma/client';
 import { config } from './config';
 import { prisma } from './prisma';
 import { logger } from './logger';
 
 export interface AuthUser {
   userId: string;
-  role: 'CLIENT' | 'PROVIDER' | 'ADMIN';
+  role: Role;
   sessionVersion?: number;
+  sessionId?: string;
   email?: string;
   name?: string;
 }
@@ -29,12 +31,26 @@ export async function comparePassword(password: string, hash: string): Promise<b
   return bcrypt.compare(password, hash);
 }
 
-export function signToken(userId: string, role: AuthUser['role'], sessionVersion = 0): string {
-  return jwt.sign({ sub: userId, role, sv: sessionVersion }, config.jwtSecret, { expiresIn: '7d' });
+export function signToken(
+  userId: string,
+  role: AuthUser['role'],
+  sessionVersion = 0,
+  sessionId?: string,
+): string {
+  return jwt.sign(
+    { sub: userId, role, sv: sessionVersion, ...(sessionId ? { sid: sessionId } : {}) },
+    config.jwtSecret,
+    { expiresIn: '7d' },
+  );
 }
 
 export function verifyToken(token: string): AuthUser {
-  const payload = jwt.verify(token, config.jwtSecret) as { sub?: string; role?: AuthUser['role']; sv?: number };
+  const payload = jwt.verify(token, config.jwtSecret) as {
+    sub?: string;
+    role?: AuthUser['role'];
+    sv?: number;
+    sid?: string;
+  };
   if (!payload.sub || !payload.role) {
     throw new Error('Token sem identidade ou papel');
   }
@@ -43,6 +59,7 @@ export function verifyToken(token: string): AuthUser {
     userId: payload.sub,
     role: payload.role,
     sessionVersion: payload.sv ?? 0,
+    sessionId: payload.sid,
   };
 }
 
@@ -108,7 +125,28 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
 
-  req.auth = { userId: auth.userId, role: user.role, sessionVersion: user.sessionVersion };
+  if (auth.sessionId) {
+    const session = await prisma.userSession.findFirst({
+      where: {
+        id: auth.sessionId,
+        userId: auth.userId,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      select: { id: true },
+    });
+    if (!session) {
+      res.status(401).json({ error: 'Esta sessão foi encerrada.' });
+      return;
+    }
+  }
+
+  req.auth = {
+    userId: auth.userId,
+    role: user.role,
+    sessionVersion: user.sessionVersion,
+    sessionId: auth.sessionId,
+  };
   next();
 }
 

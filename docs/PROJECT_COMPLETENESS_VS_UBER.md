@@ -1,7 +1,7 @@
-# Análise Completa: VeloDireto vs Uber — Mapa de Completude (Linha por Linha)
+# Análise Completa: Kelpy vs Uber — Mapa de Completude (Linha por Linha)
 
 **Data:** 10/09/2026
-**Versão analisada:** VeloDireto v1.0.0 — commit atual
+**Versão analisada:** Kelpy v1.0.0 — commit atual
 **Referência:** Uber (funcionalidades básicas do app Uber para passageiros e motoristas)
 
 ---

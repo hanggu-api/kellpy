@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/auth_service.dart';
+import '../services/auth_token_store.dart';
 import '../services/push_service.dart';
 import '../services/active_service_storage.dart';
 import '../services/ride_location_sync.dart';
@@ -10,9 +13,10 @@ import '../models/user_model.dart';
 import '../utils/app_logger.dart';
 
 class AuthProvider with ChangeNotifier {
-  AuthProvider({this.client});
+  AuthProvider({this.client, this.tokenStore});
 
   final http.Client? client;
+  final AuthTokenStore? tokenStore;
   AuthService? _authService;
   User? _user;
   bool _loading = false;
@@ -26,6 +30,8 @@ class AuthProvider with ChangeNotifier {
   String? get error => _error;
   bool get isAuthenticated => _user != null;
   bool get isProvider => _user?.role == 'PROVIDER';
+  bool get isStoreOwner => _user?.role == 'STORE_OWNER';
+  bool get isDeliveryDriver => _user?.role == 'DELIVERY_DRIVER';
   bool get isAdmin => _user?.role == 'ADMIN';
 
   @override
@@ -41,13 +47,27 @@ class AuthProvider with ChangeNotifier {
       error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
 
   Future<void> init() async {
-    final prefs = await SharedPreferences.getInstance();
-    _authService = AuthService(prefs, client: client);
-    _user = await _authService!.loadCurrentUser() ?? _authService!.user;
-    if (_user != null) {
-      syncFcmToken();
+    _loading = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _authService = AuthService(prefs, client: client, tokenStore: tokenStore);
+      _user = await _authService!.loadCurrentUser() ?? _authService!.user;
+      if (_user != null) {
+        unawaited(syncFcmToken());
+      }
+    } catch (error, stack) {
+      _user = null;
+      _error = _message(error);
+      AppLogger.error(
+        'AuthProvider',
+        'Não foi possível restaurar a sessão segura.',
+        error: error,
+        stack: stack,
+      );
+    } finally {
+      _loading = false;
+      notifyListeners();
     }
-    notifyListeners();
   }
 
   /// Envia um token FCM já obtido ao backend. Usado pelo PushService.init
@@ -99,6 +119,13 @@ class AuthProvider with ChangeNotifier {
     required String email,
     required String password,
     required String role,
+    String? vehicleType,
+    String? vehicleBrand,
+    String? vehicleModel,
+    String? vehicleColor,
+    String? vehicleYear,
+    String? vehiclePlate,
+    String? referralCode,
   }) async {
     _loading = true;
     _error = null;
@@ -110,6 +137,27 @@ class AuthProvider with ChangeNotifier {
           phone: phone,
           email: email,
           password: password,
+          vehicleType: vehicleType,
+          vehicleBrand: vehicleBrand,
+          vehicleModel: vehicleModel,
+          vehicleColor: vehicleColor,
+          vehicleYear: vehicleYear,
+          vehiclePlate: vehiclePlate,
+          referralCode: referralCode,
+        );
+      } else if (role == 'STORE_OWNER') {
+        _user = await _authService!.registerStoreOwner(
+          name: name,
+          phone: phone,
+          email: email,
+          password: password,
+        );
+      } else if (role == 'DELIVERY_DRIVER') {
+        _user = await _authService!.registerDeliveryDriver(
+          name: name,
+          phone: phone,
+          email: email,
+          password: password,
         );
       } else {
         _user = await _authService!.register(
@@ -117,8 +165,10 @@ class AuthProvider with ChangeNotifier {
           phone: phone,
           email: email,
           password: password,
+          referralCode: referralCode,
         );
       }
+
       syncFcmToken();
       notifyListeners();
     } catch (e) {
@@ -128,6 +178,10 @@ class AuthProvider with ChangeNotifier {
       _loading = false;
       notifyListeners();
     }
+  }
+
+  Future<void> trackReferralClick(String code) async {
+    await _authService?.trackReferralClick(code);
   }
 
   Future<void> login({
@@ -233,17 +287,18 @@ class AuthProvider with ChangeNotifier {
     required String name,
     String? phone,
     String? email,
+    bool? pushNotificationsEnabled,
   }) async {
     _user = await _authService!.updateProfile(
       name: name,
       phone: phone,
       email: email,
+      pushNotificationsEnabled: pushNotificationsEnabled,
     );
     notifyListeners();
   }
 
-  /// Atualiza a foto do usuário em memória após upload no perfil
-  /// (PUT /providers/me/avatar). Evita recarregar a sessão inteira.
+  /// Atualiza a foto do usuário em memória após upload no perfil.
   void updateUserAvatar(String? avatarUrl) {
     final current = _user;
     if (current == null) return;
@@ -256,8 +311,14 @@ class AuthProvider with ChangeNotifier {
       role: current.role,
       active: current.active,
       createdAt: current.createdAt,
+      pushNotificationsEnabled: current.pushNotificationsEnabled,
     );
     notifyListeners();
+  }
+
+  Future<void> saveUserAvatar(String? avatarUrl) async {
+    final savedAvatarUrl = await _authService!.updateAvatar(avatarUrl);
+    updateUserAvatar(savedAvatarUrl);
   }
 
   Future<void> changePassword({

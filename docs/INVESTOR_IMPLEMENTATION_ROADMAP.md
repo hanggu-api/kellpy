@@ -1,4 +1,4 @@
-# Roadmap de Evolucao do VeloDireto
+# Roadmap de Evolucao do Kelpy
 
 Este plano organiza a entrega por dependencias. Cada etapa deve ter criterio de
 aceite, teste e evidencias antes de ser apresentada como concluida.
@@ -85,7 +85,7 @@ bucket S3 privado de homologacao, fluxo de Face Liveness no backend, upload
 pre-assinado para documentos/veiculo, build web sem segredo no repositorio e
 AAB Android de release assinado localmente. O painel admin
 tambem recebeu uma camada visual responsiva de operacao, com identidade
-VeloDireto, navegacao por contexto e tabela de auditoria legivel. Foram
+Kelpy, navegacao por contexto e tabela de auditoria legivel. Foram
 verificados lint, typecheck, testes unitarios, E2E da corrida, build React,
 analise Flutter e build APK debug.
 

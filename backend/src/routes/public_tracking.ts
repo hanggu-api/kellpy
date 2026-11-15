@@ -1,62 +1,67 @@
 import { Router } from 'express';
 import { asyncHandler } from '../lib/asyncHandler';
+import { hashRideShareToken } from '../lib/ride_safety';
 import { prisma } from '../lib/prisma';
 
 const router = Router();
 
-/**
- * Acompanhamento Público da Corrida (Link Compartilhado para Amigos/Família)
- */
-router.get('/track/:serviceRequestId', asyncHandler(async (req, res) => {
-  const { serviceRequestId } = req.params;
+router.get('/track/:token', asyncHandler(async (req, res) => {
+  const token = req.params.token;
+  if (!/^[a-f0-9]{64}$/i.test(token)) {
+    res.status(404).json({ error: 'Link de acompanhamento inválido ou expirado.' });
+    return;
+  }
 
-  const serviceRequest = await prisma.serviceRequest.findUnique({
-    where: { id: serviceRequestId },
+  const access = await prisma.rideShareAccess.findFirst({
+    where: {
+      tokenHash: hashRideShareToken(token),
+      expiresAt: { gt: new Date() },
+      revokedAt: null,
+    },
     include: {
-      client: { select: { name: true } },
-      provider: {
+      serviceRequest: {
         include: {
-          user: { select: { name: true, avatarUrl: true } },
-          locations: true,
+          provider: {
+            include: { locations: true },
+          },
+          stops: { orderBy: { sequence: 'asc' } },
         },
       },
     },
   });
-
-  if (!serviceRequest) {
-    res.status(404).json({ error: 'Viagem nao encontrada' });
+  if (!access) {
+    res.status(404).json({ error: 'Link de acompanhamento inválido ou expirado.' });
     return;
   }
 
-  if (serviceRequest.status === 'COMPLETED' || serviceRequest.status === 'CANCELLED') {
-    res.json({
-      id: serviceRequest.id,
-      status: serviceRequest.status,
-      driver: null,
-    });
+  const service = access.serviceRequest;
+  if (service.status === 'COMPLETED' || service.status === 'CANCELLED') {
+    res.json({ id: service.id, status: service.status, driver: null, stops: [] });
     return;
   }
 
   res.json({
-    id: serviceRequest.id,
-    passengerName: serviceRequest.client?.name || 'Passageiro',
-    originAddress: serviceRequest.originAddress,
-    originLat: serviceRequest.originLat,
-    originLng: serviceRequest.originLng,
-    destAddress: serviceRequest.destAddress,
-    destLat: serviceRequest.destLat,
-    destLng: serviceRequest.destLng,
-    status: serviceRequest.status,
-    driver: serviceRequest.provider ? {
-      name: serviceRequest.provider.user.name,
-      avatarUrl: serviceRequest.provider.user.avatarUrl,
-      vehicleModel: serviceRequest.provider.vehicleModel,
-      vehicleColor: serviceRequest.provider.vehicleColor,
-      vehiclePlate: serviceRequest.provider.vehiclePlate,
-      ratingAvg: serviceRequest.provider.ratingAvg,
-      currentLat: serviceRequest.provider.locations?.lat,
-      currentLng: serviceRequest.provider.locations?.lng,
-      heading: serviceRequest.provider.locations?.heading,
+    id: service.id,
+    originAddress: service.originAddress,
+    originLat: service.originLat,
+    originLng: service.originLng,
+    destAddress: service.destAddress,
+    destLat: service.destLat,
+    destLng: service.destLng,
+    status: service.status,
+    stops: service.stops.map((stop) => ({
+      address: stop.address,
+      lat: stop.lat,
+      lng: stop.lng,
+      completed: stop.completedAt != null,
+    })),
+    driver: service.provider ? {
+      vehicleModel: service.provider.vehicleModel,
+      vehicleColor: service.provider.vehicleColor,
+      vehiclePlate: service.provider.vehiclePlate,
+      currentLat: service.provider.locations?.lat,
+      currentLng: service.provider.locations?.lng,
+      heading: service.provider.locations?.heading,
     } : null,
   });
 }));

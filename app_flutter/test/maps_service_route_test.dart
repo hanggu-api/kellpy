@@ -89,7 +89,7 @@ void main() {
           expect(request.url.path, '/api/v1/geo/places/autocomplete');
           expect(
             request.url.origin,
-            Uri.parse(ApiConfig.edgeApiBaseUrl).origin,
+            Uri.parse(ApiConfig.autocompleteBaseUrl).origin,
           );
           expect(request.url.queryParameters['placeOffset'], '10');
           return http.Response(
@@ -153,6 +153,41 @@ void main() {
     expect(service.lastPlaceOffset, 1);
     expect(service.lastPlaceCount, 0);
   });
+
+  test('exposes an expired-session error for failed autocomplete', () async {
+    final service = MapsService(
+      tokenProvider: () => 'test-token',
+      client: MockClient((_) async => http.Response('{}', 401)),
+    );
+    addTearDown(service.dispose);
+
+    final results = await service.searchPlaces('restaurante');
+
+    expect(results, isEmpty);
+    expect(
+      service.lastSearchError,
+      'Sua sessão expirou. Entre novamente para buscar endereços.',
+    );
+  });
+
+  test(
+    'exposes a temporary service error for unavailable autocomplete',
+    () async {
+      final service = MapsService(
+        tokenProvider: () => 'test-token',
+        client: MockClient((_) async => http.Response('{}', 503)),
+      );
+      addTearDown(service.dispose);
+
+      final results = await service.searchPlaces('restaurante');
+
+      expect(results, isEmpty);
+      expect(
+        service.lastSearchError,
+        'A busca de endereços está temporariamente indisponível. Tente novamente.',
+      );
+    },
+  );
 
   test('loads a place menu and parses its items and image paths', () async {
     final service = MapsService(

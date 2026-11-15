@@ -3,6 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import { api, logout } from '../api';
 import AddressAutocomplete, { type RideAddress } from '../components/AddressAutocomplete';
 
+type PaymentSelection = 'POINT_PIX' | 'POINT_DEBIT' | 'POINT_CREDIT' | 'CASH';
+
+const pointPaymentOptions = [
+  { key: 'POINT_PIX', label: 'PIX', subtitle: 'Escolha na maquininha após embarcar', icon: '◇' },
+  { key: 'POINT_DEBIT', label: 'Débito', subtitle: 'Escolha na maquininha após embarcar', icon: '💳' },
+  { key: 'POINT_CREDIT', label: 'Crédito', subtitle: 'Escolha na maquininha após embarcar', icon: '💳' },
+] as const;
+
 export default function ClientHome() {
   const navigate = useNavigate();
   const [user, setUser] = useState<{ name: string; email: string | null; phone: string | null } | null>(null);
@@ -10,115 +18,145 @@ export default function ClientHome() {
   const [origin, setOrigin] = useState<RideAddress>({ address: '', lat: null, lng: null });
   const [destination, setDestination] = useState<RideAddress>({ address: '', lat: null, lng: null });
   const [category, setCategory] = useState('carro');
+  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'MERCADOPAGO_POINT'>('MERCADOPAGO_POINT');
+  const [paymentSelection, setPaymentSelection] = useState<PaymentSelection>('POINT_PIX');
+  const [paymentPickerOpen, setPaymentPickerOpen] = useState(false);
+  const [availablePaymentMethods, setAvailablePaymentMethods] = useState<string[]>([]);
+  const [quoting, setQuoting] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fareQuote, setFareQuote] = useState<{
+    fingerprint: string;
+    amount: number;
+    token: string;
+  } | null>(null);
   const rideRequestAttempt = useRef<{ fingerprint: string; key: string } | null>(null);
 
   useEffect(() => {
+    let active = true;
     const loadData = async () => {
       try {
-        const userData = await api.get<{ id: string; name: string; email: string | null; phone: string | null }>('/auth/me');
+        const [userData, pricing] = await Promise.all([
+          api.get<{ id: string; name: string; email: string | null; phone: string | null }>('/auth/me'),
+          api.get<{ availablePaymentMethods?: string[] }>('/services/pricing-config'),
+        ]);
+        if (!active) return;
+        const methods = (pricing.availablePaymentMethods ?? []).filter(
+          (method): method is 'CASH' | 'MERCADOPAGO_POINT' =>
+            method === 'CASH' || method === 'MERCADOPAGO_POINT',
+        );
+        if (methods.length === 0) {
+          throw new Error('Não há forma de pagamento disponível para solicitar corridas pela web.');
+        }
+        const defaultMethod = methods.includes('MERCADOPAGO_POINT') ? 'MERCADOPAGO_POINT' : 'CASH';
         setUser(userData);
+        setAvailablePaymentMethods(methods);
+        setPaymentMethod(defaultMethod);
+        setPaymentSelection(defaultMethod === 'MERCADOPAGO_POINT' ? 'POINT_PIX' : 'CASH');
       } catch (err) {
         console.error('[ClientHome] Erro:', err);
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Não foi possível preparar a página de corridas.');
+        }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
-    loadData();
+    void loadData();
+    return () => { active = false; };
   }, []);
 
-  const handleCreateRequest = async () => {
+  const ridePayload = () => ({
+    title: 'Corrida Flowai',
+    category,
+    originAddress: origin.address,
+    originLat: origin.lat,
+    originLng: origin.lng,
+    destAddress: destination.address,
+    destLat: destination.lat,
+    destLng: destination.lng,
+    paymentMethod,
+  });
+
+  const rideFingerprint = () => JSON.stringify(ridePayload());
+
+  const clearFareQuote = () => {
+    setFareQuote(null);
+    rideRequestAttempt.current = null;
+  };
+
+  const paymentOptions = [
+    ...(availablePaymentMethods.includes('MERCADOPAGO_POINT') ? pointPaymentOptions : []),
+    ...(availablePaymentMethods.includes('CASH')
+      ? [{ key: 'CASH' as const, label: 'Dinheiro', subtitle: 'Direto com o motorista após a corrida', icon: '💵' }]
+      : []),
+  ];
+  const selectedPaymentOption = paymentOptions.find((option) => option.key === paymentSelection)
+    ?? paymentOptions[0];
+
+  const handlePaymentSelection = (selection: PaymentSelection) => {
+    const nextMethod = selection === 'CASH' ? 'CASH' : 'MERCADOPAGO_POINT';
+    if (nextMethod !== paymentMethod) clearFareQuote();
+    setPaymentMethod(nextMethod);
+    setPaymentSelection(selection);
+    setPaymentPickerOpen(false);
+  };
+
+  const handleQuoteRide = async () => {
     if (!origin.address || origin.lat == null || origin.lng == null ||
         !destination.address || destination.lat == null || destination.lng == null) {
       setError('Selecione origem e destino nas sugestões de endereço');
       return;
     }
-    setCreating(true); setError(null);
+    setQuoting(true);
+    setError(null);
+    setFareQuote(null);
     try {
-      const payload = {
-        title: 'Corrida Flowai',
-        category,
-        originAddress: origin.address,
-        originLat: origin.lat,
-        originLng: origin.lng,
-        destAddress: destination.address,
-        destLat: destination.lat,
-        destLng: destination.lng,
-        paymentMethod: 'CASH',
-      };
-      const fingerprint = JSON.stringify(payload);
-      if (rideRequestAttempt.current?.fingerprint !== fingerprint) {
-        rideRequestAttempt.current = { fingerprint, key: crypto.randomUUID() };
+      const payload = ridePayload();
+      const quote = await api.post<{ amount: number; fareQuoteToken: string }>(
+        '/services/quote',
+        payload,
+      );
+      if (!Number.isFinite(quote.amount) || typeof quote.fareQuoteToken !== 'string') {
+        throw new Error('O servidor retornou uma cotação inválida.');
       }
-      const response = await api.post<{ id: string }>('/services', payload, {
-        'Idempotency-Key': rideRequestAttempt.current.key,
+      setFareQuote({
+        fingerprint: JSON.stringify(payload),
+        amount: quote.amount,
+        token: quote.fareQuoteToken,
       });
-      rideRequestAttempt.current = null;
-      navigate(`/client/ride/${response.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao criar pedido');
+      setError(err instanceof Error ? err.message : 'Não foi possível calcular a corrida.');
     } finally {
-      setCreating(false);
+      setQuoting(false);
     }
   };
 
-  const handleCardRideRequest = async (
-    card: {
-      token: string;
-      payment_method_id: string;
-      payer?: { identification?: { number?: string } };
-    },
-    details?: { paymentTypeId?: string },
-  ) => {
-    if (creating) return;
-    if (details?.paymentTypeId !== 'credit_card') {
-      const invalidType = new Error('Corridas aceitam somente cartão de crédito.');
-      setError(invalidType.message);
-      throw invalidType;
+  const handleCreateRequest = async () => {
+    const payload = ridePayload();
+    const fingerprint = JSON.stringify(payload);
+    if (!fareQuote || fareQuote.fingerprint !== fingerprint) {
+      setError('Calcule novamente o valor antes de confirmar a corrida.');
+      setFareQuote(null);
+      return;
     }
+    if (creating) return;
     setCreating(true);
     setError(null);
-    const payload = {
-      title: 'Corrida Flowai',
-      category,
-      originAddress: origin.address,
-      originLat: origin.lat,
-      originLng: origin.lng,
-      destAddress: destination.address,
-      destLat: destination.lat,
-      destLng: destination.lng,
-      paymentMethod: 'CARD',
-    };
-    const fingerprint = JSON.stringify(payload);
     if (rideRequestAttempt.current?.fingerprint !== fingerprint) {
       rideRequestAttempt.current = { fingerprint, key: crypto.randomUUID() };
     }
     try {
       const response = await api.post<{ id: string }>('/services', {
         ...payload,
-        cardToken: card.token,
-        paymentMethodId: card.payment_method_id,
-        paymentMethodType: 'credit_card',
-        identificationNumber: card.payer?.identification?.number?.replace(/\D/g, ''),
-        installments: 1,
+        fareQuoteToken: fareQuote.token,
       }, {
         'Idempotency-Key': rideRequestAttempt.current.key,
       });
       rideRequestAttempt.current = null;
       navigate(`/client/ride/${response.id}`);
     } catch (err) {
-      if (
-        err instanceof ApiError &&
-        err.details?.code === 'CARD_PREAUTHORIZATION_FAILED' &&
-        typeof err.details.serviceId === 'string'
-      ) {
-        rideRequestAttempt.current = null;
-        navigate(`/client/ride/${err.details.serviceId}/payment`);
-        return;
-      }
-      setError(err instanceof Error ? err.message : 'Não foi possível autorizar o cartão.');
-      throw err;
+      setError(err instanceof Error ? err.message : 'Erro ao criar pedido.');
     } finally {
       setCreating(false);
     }
@@ -163,8 +201,12 @@ export default function ClientHome() {
             id="ride-origin"
             label="Origem"
             value={origin.address}
-            onChange={(address) => setOrigin({ address, lat: null, lng: null })}
+            onChange={(address) => {
+              clearFareQuote();
+              setOrigin({ address, lat: null, lng: null });
+            }}
             onSelect={(address) => {
+              clearFareQuote();
               setOrigin(address);
             }}
           />
@@ -172,25 +214,103 @@ export default function ClientHome() {
             id="ride-destination"
             label="Destino"
             value={destination.address}
-            onChange={(address) => setDestination({ address, lat: null, lng: null })}
+            onChange={(address) => {
+              clearFareQuote();
+              setDestination({ address, lat: null, lng: null });
+            }}
             onSelect={(address) => {
+              clearFareQuote();
               setDestination(address);
             }}
           />
           <div className="form-group">
             <label>Tipo de veículo</label>
             <div className="radio-group">
-              <label className="radio-option"><input type="radio" name="vehicle" value="carro" checked={category === 'carro'} onChange={(e) => { setCardQuote(null); setCategory(e.target.value); }} /><span className="radio-content"><span className="radio-icon">🚗</span><span className="radio-label">Carro</span></span></label>
-              <label className="radio-option"><input type="radio" name="vehicle" value="moto" checked={category === 'moto'} onChange={(e) => { setCardQuote(null); setCategory(e.target.value); }} /><span className="radio-content"><span className="radio-icon">🏍️</span><span className="radio-label">Moto</span></span></label>
+              <label className="radio-option"><input type="radio" name="vehicle" value="carro" checked={category === 'carro'} onChange={(e) => { clearFareQuote(); setCategory(e.target.value); }} /><span className="radio-content"><span className="radio-icon">🚗</span><span className="radio-label">Carro</span></span></label>
+              <label className="radio-option"><input type="radio" name="vehicle" value="moto" checked={category === 'moto'} onChange={(e) => { clearFareQuote(); setCategory(e.target.value); }} /><span className="radio-content"><span className="radio-icon">🏍️</span><span className="radio-label">Moto</span></span></label>
             </div>
           </div>
-          <div className="payment-notice">
-            <strong>Pagamento em dinheiro</strong>
-            <p>O pagamento é feito diretamente ao motorista após a corrida.</p>
+          <div className="form-group">
+            <label>Forma de pagamento</label>
+            {selectedPaymentOption ? (
+              <div className="ride-payment-selector">
+                <div className="ride-payment-card">
+                  <span className="ride-payment-icon" aria-hidden="true">{selectedPaymentOption.icon}</span>
+                  <span className="ride-payment-summary">
+                    <strong>{selectedPaymentOption.label}</strong>
+                    <small>{selectedPaymentOption.subtitle}</small>
+                    {fareQuote?.fingerprint === rideFingerprint() && (
+                      <b>{fareQuote.amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</b>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="payment-change-btn"
+                    aria-expanded={paymentPickerOpen}
+                    onClick={() => setPaymentPickerOpen((open) => !open)}
+                  >
+                    {paymentPickerOpen ? 'Fechar' : 'Alterar'}
+                  </button>
+                </div>
+                {paymentPickerOpen && (
+                  <div className="ride-payment-options" role="group" aria-label="Opções de pagamento">
+                    {paymentOptions.map((option) => (
+                      <button
+                        type="button"
+                        className={`ride-payment-option${option.key === paymentSelection ? ' selected' : ''}`}
+                        key={option.key}
+                        aria-pressed={option.key === paymentSelection}
+                        onClick={() => handlePaymentSelection(option.key)}
+                      >
+                        <span className="ride-payment-icon" aria-hidden="true">{option.icon}</span>
+                        <span className="ride-payment-summary">
+                          <strong>{option.label}</strong>
+                          <small>{option.subtitle}</small>
+                        </span>
+                        {option.key === paymentSelection && <span className="payment-selected-mark" aria-hidden="true">✓</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="payment-notice">Nenhuma forma de pagamento disponível.</p>
+            )}
           </div>
+          {fareQuote?.fingerprint === rideFingerprint() && (
+            <div className="price-estimate" role="status">
+              <span className="price-label">Valor estimado</span>
+              <span className="price-value">
+                {fareQuote.amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+              </span>
+              <span className="price-note">A cotação expira em cinco minutos.</span>
+            </div>
+          )}
           {error && <div className="error-msg">{error}</div>}
-          <button className="btn btn-primary btn-full" disabled={creating || origin.lat == null || destination.lat == null} onClick={handleCreateRequest}>
-            {creating ? 'Preparando...' : 'Solicitar Corrida'}
+          <button
+            className="btn btn-primary btn-full"
+            disabled={
+              quoting ||
+              creating ||
+              availablePaymentMethods.length === 0 ||
+              origin.lat == null ||
+              destination.lat == null
+            }
+            onClick={() => {
+              if (fareQuote?.fingerprint === rideFingerprint()) {
+                void handleCreateRequest();
+              } else {
+                void handleQuoteRide();
+              }
+            }}
+          >
+            {quoting
+              ? 'Calculando valor...'
+              : creating
+                ? 'Solicitando corrida...'
+                : fareQuote?.fingerprint === rideFingerprint()
+                  ? 'Confirmar e procurar motorista'
+                  : 'Calcular valor da corrida'}
           </button>
         </div>
       </div>

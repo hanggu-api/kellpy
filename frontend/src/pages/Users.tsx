@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api, setToken } from '../api';
+import { api, getTokenRole, setToken } from '../api';
 import type { AdminUsersResponse, AdminUser, Pagination } from '../api';
+import Stores from './Stores';
 
 function fmtDate(iso: string) {
   return new Date(iso).toLocaleDateString('pt-BR');
@@ -11,6 +12,7 @@ const ROLE_LABEL: Record<string, string> = {
   CLIENT: 'Passageiro',
   PROVIDER: 'Motorista',
   ADMIN: 'Administrador',
+  STORE_ADMIN: 'Administrador da loja',
 };
 
 export default function Users() {
@@ -30,6 +32,11 @@ export default function Users() {
   const [draft, setDraft] = useState({ name: '', email: '', phone: '', role: 'CLIENT' });
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [activeTab, setActiveTab] = useState<'users' | 'stores'>(() => (
+    getTokenRole() === 'STORE_ADMIN' || new URLSearchParams(window.location.search).get('tab') === 'stores'
+      ? 'stores'
+      : 'users'
+  ));
 
   const load = useCallback((pageNum: number) => {
     const params = new URLSearchParams({ page: String(pageNum), take: '50' });
@@ -98,8 +105,24 @@ export default function Users() {
 
   const totalPages = pagination ? Math.max(1, Math.ceil(pagination.total / pagination.take)) : 1;
 
+  if (activeTab === 'stores') {
+    return (
+      <>
+        <div className="tabs" role="tablist" aria-label="Cadastro administrativo">
+          <button className="tab" role="tab" aria-selected="false" onClick={() => setActiveTab('users')}>Usuários</button>
+          <button className="tab active" role="tab" aria-selected="true">Lojas</button>
+        </div>
+        <Stores />
+      </>
+    );
+  }
+
   return (
     <>
+      <div className="tabs" role="tablist" aria-label="Cadastro administrativo">
+        <button className="tab active" role="tab" aria-selected="true">Usuários</button>
+        <button className="tab" role="tab" aria-selected="false" onClick={() => setActiveTab('stores')}>Lojas</button>
+      </div>
       <h1 className="page-title">Usuários</h1>
 
       <div className="filter-bar">

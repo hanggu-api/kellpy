@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import '../theme/app_appearance.dart';
 import 'package:flutter/services.dart';
 import '../theme/brand_theme.dart';
+import '../theme/provider_theme.dart';
 
 class SwipeToConfirmButton extends StatefulWidget {
   const SwipeToConfirmButton({
@@ -8,6 +10,8 @@ class SwipeToConfirmButton extends StatefulWidget {
     required this.onConfirmed,
     this.enabled = true,
     this.disabledHint = 'Comando temporariamente bloqueado',
+    this.idleTrackColor = AppAppearance.rideStatusWhite,
+    this.idleThumbColor,
     super.key,
   });
 
@@ -15,35 +19,23 @@ class SwipeToConfirmButton extends StatefulWidget {
   final VoidCallback onConfirmed;
   final bool enabled;
   final String disabledHint;
+  final Color idleTrackColor;
+  final Color? idleThumbColor;
 
   @override
   State<SwipeToConfirmButton> createState() => _SwipeToConfirmButtonState();
 }
 
 class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
-  static const double _thumbSize = 52;
-  static const double _edgePadding = 4;
-  static const double _completionThreshold = 0.92;
+  static const double _thumbSize = AppAppearance.swipeConfirmThumbSize;
+  static const double _edgePadding = AppAppearance.swipeConfirmEdgePadding;
+  static const double _completionThreshold =
+      AppAppearance.swipeConfirmCompletionThreshold;
 
-  /// Cor do trilho e do punho conforme o dedo avança: verde parado, amarelo
+  /// Cor do trilho e do punho conforme o dedo avança: amarelo parado, âmbar
   /// no meio do caminho e preto quando a ação está confirmada. O degradê é
   /// feito em dois trechos porque `Color.lerp` só interpola um par por vez.
-  static const Color _idleColor = BrandColors.primary;
-  static const Color _midColor = Color(0xFFEAB308);
-  static const Color _doneColor = Colors.black87;
-
-  static Color _progressColor(double progress) {
-    if (progress <= 0.5) {
-      return Color.lerp(_idleColor, _midColor, progress * 2)!;
-    }
-    return Color.lerp(_midColor, _doneColor, (progress - 0.5) * 2)!;
-  }
-
-  /// Texto claro sobre trilho escuro (preto no fim), escuro sobre trilho claro.
-  static Color _labelColor(Color background) {
-    return background.computeLuminance() < 0.45 ? Colors.white : Colors.black87;
-  }
-
+  static const Color _idleColor = AppAppearance.primary;
   double _progress = 0;
   bool _dragging = false;
   bool _confirmed = false;
@@ -68,7 +60,7 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
     _tickHaptics();
   }
 
-  /// Um pulso por trecho (verde -> amarelo -> preto), para o dedo "sentir" que
+  /// Um pulso por trecho (amarelo -> âmbar -> preto), para o dedo "sentir" que
   /// avançou sem precisar olhar para a tela.
   void _tickHaptics() {
     final step = _progress >= 1 ? 3 : (_progress >= 0.5 ? 2 : 1);
@@ -126,20 +118,28 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final providerTokens = Theme.of(context).extension<ProviderThemeTokens>();
     final enabled = widget.enabled && !_confirmed;
     return LayoutBuilder(
       builder: (context, constraints) {
         final travel = (constraints.maxWidth - _thumbSize - _edgePadding * 2)
             .clamp(1.0, double.infinity)
             .toDouble();
-        final accent = _progressColor(_progress);
+        final accent = AppAppearance.swipeConfirmProgressColor(
+          _progress,
+          providerTokens?.primary ?? _idleColor,
+        );
         // Parado o trilho fica branco para o texto escuro ler; ao mover, ele
         // assume a cor do degradê para que o botão "aqueça" junto.
         final trackColor = enabled
-            ? Color.lerp(Colors.white, accent, _progress * 0.92)!
+            ? Color.lerp(widget.idleTrackColor, accent, _progress * 0.92)!
             : colors.surfaceContainerHighest;
-        final thumbColor = enabled ? accent : colors.outline;
-        final labelColor = enabled ? _labelColor(trackColor) : colors.onSurfaceVariant;
+        final thumbColor = enabled
+            ? (_progress == 0 ? widget.idleThumbColor ?? accent : accent)
+            : colors.outline;
+        final labelColor = enabled
+            ? AppAppearance.swipeConfirmLabelColor(trackColor)
+            : colors.onSurfaceVariant;
 
         return Semantics(
           slider: true,
@@ -156,7 +156,7 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
           onDecrease: enabled ? () => _adjustSemantics(-0.34) : null,
           child: ExcludeSemantics(
             child: SizedBox(
-              height: 64,
+              height: AppAppearance.layoutSize64,
               width: double.infinity,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
@@ -171,14 +171,18 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
                       : const Duration(milliseconds: 180),
                   decoration: BoxDecoration(
                     color: trackColor,
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusLarge,
+                    ),
                   ),
                   child: Stack(
                     alignment: Alignment.centerLeft,
                     children: [
                       Positioned.fill(
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(18),
+                          borderRadius: BorderRadius.circular(
+                            AppAppearance.radiusLarge,
+                          ),
                           child: Align(
                             alignment: Alignment.centerLeft,
                             child: FractionallySizedBox(
@@ -192,7 +196,9 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
                       ),
                       Center(
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 62),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppAppearance.spacing62,
+                          ),
                           child: Text(
                             enabled ? widget.label : widget.disabledHint,
                             maxLines: 1,
@@ -200,7 +206,7 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: labelColor,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: AppAppearance.fontWeightExtraBold,
                             ),
                           ),
                         ),
@@ -213,14 +219,18 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
                           height: _thumbSize,
                           decoration: BoxDecoration(
                             color: thumbColor,
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(
+                              AppAppearance.radiusButton,
+                            ),
                           ),
                           child: Icon(
                             enabled
                                 ? Icons.chevron_right_rounded
                                 : Icons.lock_outline_rounded,
                             color: enabled
-                                ? _labelColor(thumbColor)
+                                ? AppAppearance.swipeConfirmLabelColor(
+                                    thumbColor,
+                                  )
                                 : colors.onPrimary,
                           ),
                         ),

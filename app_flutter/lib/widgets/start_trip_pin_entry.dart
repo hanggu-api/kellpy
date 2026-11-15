@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme/app_appearance.dart';
 import 'package:flutter/services.dart';
 
 class StartTripPinEntry extends StatefulWidget {
@@ -60,22 +61,23 @@ class _StartTripPinEntryState extends State<StartTripPinEntry> {
         counterText: '',
         border: const OutlineInputBorder(),
         contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 10,
+          horizontal: AppAppearance.spacing12,
+          vertical: AppAppearance.spacing10,
         ),
         suffixIconConstraints: const BoxConstraints(
-          minWidth: 108,
-          maxWidth: 108,
-          minHeight: 56,
-          maxHeight: 56,
+          minWidth: AppAppearance.rideStartPinButtonWidthLimit,
+          maxWidth: AppAppearance.rideStartPinButtonMaxWidth,
+          minHeight: AppAppearance.rideStartPinButtonMinHeight,
+          maxHeight: AppAppearance.rideStartPinButtonMaxHeight,
         ),
         suffixIcon: Padding(
-          padding: const EdgeInsets.all(4),
+          padding: const EdgeInsets.all(AppAppearance.spacing4),
           child: FilledButton.icon(
             key: const Key('start-trip-pin-submit'),
             onPressed: canSubmit ? _submit : null,
             icon: const Icon(Icons.play_arrow_rounded),
-            label: const Text('Iniciar'),
+            label: const Text('Iniciar', maxLines: 1, softWrap: false),
+            style: AppAppearance.rideStartPinSubmitButtonStyle(),
           ),
         ),
       ),

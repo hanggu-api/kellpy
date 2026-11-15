@@ -49,6 +49,11 @@ describe('provider earnings', () => {
           paymentStatus: 'PAID',
           updatedAt: new Date('2026-09-30T12:00:00.000Z'),
           finalAmount: 15.25,
+          rideLocations: [
+            { lat: 0, lng: 0, capturedAt: new Date('2026-09-30T08:00:00.000Z') },
+            { lat: 0, lng: 0.01, capturedAt: new Date('2026-09-30T08:30:00.000Z') },
+            { lat: 0, lng: 0.02, capturedAt: new Date('2026-09-30T09:00:00.000Z') },
+          ],
         },
       },
       {
@@ -59,6 +64,7 @@ describe('provider earnings', () => {
           paymentStatus: 'PENDING',
           updatedAt: new Date('2026-09-30T12:00:00.000Z'),
           finalAmount: 20,
+          rideLocations: [],
         },
       },
     ] as never);
@@ -71,8 +77,67 @@ describe('provider earnings', () => {
         pending: 20,
         completedTrips: 2,
         todayNet: 34.37,
+        todayReceived: 15.25,
+        todayCompletedTrips: 2,
+        todayTrackedTrips: 1,
+        todayWorkedSeconds: 3600,
+        todayDistanceKm: 2.22,
         method: 'CASH',
       });
+      expect(prismaMock.serviceOffer.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            serviceRequest: expect.objectContaining({
+              select: expect.objectContaining({
+                rideLocations: expect.objectContaining({
+                  where: {
+                    role: 'PROVIDER',
+                    capturedAt: { gte: new Date('2026-09-30T00:00:00.000Z') },
+                  },
+                }),
+              }),
+            }),
+          }),
+        }),
+      );
     });
+  });
+
+  it('does not load GPS histories when daily metrics are not requested', async () => {
+    prismaMock.serviceOffer.findMany.mockResolvedValueOnce([
+      {
+        id: 'offer-paid',
+        price: 15.25,
+        serviceRequest: {
+          acceptedOfferId: 'offer-paid',
+          paymentStatus: 'PAID',
+          updatedAt: new Date('2026-09-30T12:00:00.000Z'),
+          finalAmount: 15.25,
+        },
+      },
+    ] as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/earnings`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        received: 15.25,
+        todayReceived: 0,
+        todayCompletedTrips: 0,
+        todayTrackedTrips: 0,
+        todayWorkedSeconds: 0,
+        todayDistanceKm: 0,
+      });
+    });
+
+    expect(prismaMock.serviceOffer.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          serviceRequest: expect.objectContaining({
+            select: expect.objectContaining({ rideLocations: false }),
+          }),
+        }),
+      }),
+    );
   });
 });

@@ -34,6 +34,10 @@ void main() {
           'divider': (context, b) => LayoutBlocks.divider(context, b),
           'banner': (context, b) => LayoutBlocks.banner(context, b),
           'list_row': (context, b) => LayoutBlocks.listRow(context, b),
+          'section': LayoutBlocks.section,
+          'card': LayoutBlocks.card,
+          'key_value': LayoutBlocks.keyValue,
+          'status_badge': LayoutBlocks.statusBadge,
           'field': (context, b) => TextFormField(
             maxLength: (b.props['maxLength'] as num?)?.toInt(),
             maxLines: (b.props['maxLines'] as num?)?.toInt(),
@@ -77,6 +81,23 @@ void main() {
     expect(find.text('so com destino'), findsNothing);
   });
 
+  test('oculta a descoberta quando há um destino escolhido', () {
+    final discovery = block(
+      'client_discovery',
+      const {},
+      visible: const {'requiresNoDestination': true},
+    );
+
+    expect(
+      discovery.isVisible(hasDestination: true, isAvailable: true),
+      isFalse,
+    );
+    expect(
+      discovery.isVisible(hasDestination: false, isAvailable: true),
+      isTrue,
+    );
+  });
+
   testWidgets('aplica texto e estilo vindos do servidor', (tester) async {
     await tester.pumpWidget(
       host(
@@ -106,6 +127,39 @@ void main() {
 
     expect(find.text('Aviso'), findsOneWidget);
     expect(find.text('Atualização de serviço'), findsOneWidget);
+  });
+
+  testWidgets('renderiza componentes declarativos de tela', (tester) async {
+    await tester.pumpWidget(
+      host(
+        layoutOf([
+          block('section', {'subtitle': 'Subtítulo'}, visible: const {}),
+          LayoutBlock(
+            id: 'card',
+            type: 'card',
+            order: 1,
+            title: 'Aviso',
+            props: {'text': 'Mensagem configurada'},
+            visibleWhen: const {},
+          ),
+          LayoutBlock(
+            id: 'details',
+            type: 'key_value',
+            order: 2,
+            title: 'Viagens',
+            props: {'value': '12'},
+            visibleWhen: const {},
+          ),
+          block('status_badge', {'text': 'Disponível'}),
+        ]),
+      ),
+    );
+
+    expect(find.text('Subtítulo'), findsOneWidget);
+    expect(find.text('Mensagem configurada'), findsOneWidget);
+    expect(find.text('12'), findsOneWidget);
+    expect(find.text('Disponível'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

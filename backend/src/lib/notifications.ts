@@ -18,6 +18,7 @@ export type RideNotificationInput = {
     vehiclePlate?: string | null;
   } | null;
   metadata?: Record<string, unknown>;
+  pushData?: Record<string, string>;
 };
 
 export async function createRideNotification(input: RideNotificationInput): Promise<void> {
@@ -59,6 +60,7 @@ export async function createRideNotification(input: RideNotificationInput): Prom
       vehicleColor: input.vehicle?.vehicleColor ?? '',
       vehicleYear: input.vehicle?.vehicleYear ?? '',
       vehiclePlate: input.vehicle?.vehiclePlate ?? '',
+      ...input.pushData,
     },
   });
 }

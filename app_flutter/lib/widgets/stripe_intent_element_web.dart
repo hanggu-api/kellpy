@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_stripe/flutter_stripe.dart';
 import 'package:flutter_stripe_web/flutter_stripe_web.dart';
 
+import '../theme/app_appearance.dart';
+
 Future<bool> showStripeIntentElementDialog(
   BuildContext context, {
   required String publishableKey,
@@ -21,7 +23,12 @@ Future<bool> showStripeIntentElementDialog(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
+                  padding: const EdgeInsets.fromLTRB(
+                    AppAppearance.spacing24,
+                    AppAppearance.spacing20,
+                    AppAppearance.spacing24,
+                    AppAppearance.spacing8,
+                  ),
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
@@ -33,18 +40,26 @@ Future<bool> showStripeIntentElementDialog(
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  padding: const EdgeInsets.fromLTRB(
+                    AppAppearance.spacing16,
+                    AppAppearance.spacing0,
+                    AppAppearance.spacing16,
+                    AppAppearance.spacing8,
+                  ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
                       TextButton(
                         onPressed: () => Navigator.of(dialogContext).pop(false),
-                        child: const Text('Cancelar'),
+                        child: const CancelActionLabel('Cancelar'),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: AppAppearance.layoutSize8),
                       FilledButton(
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(132, 48),
+                        style: AppAppearance.filledButtonStyle(
+                          minimumSize: const Size(
+                            AppAppearance.layoutSize132,
+                            AppAppearance.layoutSize48,
+                          ),
                         ),
                         onPressed: () => formKey.currentState?.confirm(),
                         child: Text(
@@ -56,7 +71,12 @@ Future<bool> showStripeIntentElementDialog(
                 ),
                 Flexible(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+                    padding: const EdgeInsets.fromLTRB(
+                      AppAppearance.spacing24,
+                      AppAppearance.spacing0,
+                      AppAppearance.spacing24,
+                      AppAppearance.spacing20,
+                    ),
                     child: _StripeIntentElement(
                       key: formKey,
                       publishableKey: publishableKey,
@@ -193,27 +213,30 @@ class _StripeIntentElementState extends State<_StripeIntentElement> {
           const Text(
             'Modo de teste: use 4242 4242 4242 4242, uma validade futura e qualquer CVC de 3 dígitos. Nenhuma cobrança real será feita.',
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: AppAppearance.layoutSize16),
         ],
         if (_initializing)
           const Center(child: CircularProgressIndicator())
         else if (_stripeReady)
           PaymentElement(
             clientSecret: widget.clientSecret,
-            height: 440,
+            height: AppAppearance.layoutSize440,
             onCardChanged: (_) {},
           ),
         if (_error != null && _error!.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          Text(_error!, style: const TextStyle(color: Colors.red)),
+          const SizedBox(height: AppAppearance.layoutSize12),
+          Text(
+            _error!,
+            style: const TextStyle(color: AppAppearance.paletteRed),
+          ),
         ],
         if (_submitting) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: AppAppearance.layoutSize12),
           const LinearProgressIndicator(),
-          const SizedBox(height: 6),
+          const SizedBox(height: AppAppearance.layoutSize6),
           const Text('Confirmando com a Stripe...'),
         ],
-        const SizedBox(height: 16),
+        const SizedBox(height: AppAppearance.layoutSize16),
       ],
     );
   }

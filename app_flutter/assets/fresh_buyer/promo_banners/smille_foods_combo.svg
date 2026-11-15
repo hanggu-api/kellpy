@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#F9F4FF"/>
+      <stop offset="1" stop-color="#E9D9FF"/>
+    </linearGradient>
+    <linearGradient id="bun" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFC963"/>
+      <stop offset="1" stop-color="#E58A32"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="450" rx="38" fill="url(#background)"/>
+  <circle cx="702" cy="72" r="118" fill="#D9C0FF" opacity=".62"/>
+  <circle cx="608" cy="393" r="104" fill="#F6D99A" opacity=".56"/>
+  <path d="M56 59h178a19 19 0 0 1 19 19v36a19 19 0 0 1-19 19H56a19 19 0 0 1-19-19V78a19 19 0 0 1 19-19Z" fill="#fff" opacity=".88"/>
+  <text x="60" y="98" fill="#6426D6" font-family="sans-serif" font-size="24" font-weight="700" letter-spacing="2">SMILLE FOODS</text>
+  <text x="48" y="210" fill="#241B31" font-family="sans-serif" font-size="52" font-weight="800">Combo que</text>
+  <text x="48" y="270" fill="#6426D6" font-family="sans-serif" font-size="52" font-weight="800">dá sorriso</text>
+  <text x="52" y="321" fill="#716A7A" font-family="sans-serif" font-size="25">Seu lanche favorito com</text>
+  <text x="52" y="355" fill="#716A7A" font-family="sans-serif" font-size="25">batata crocante.</text>
+  <path d="m295 161 17 20m-29 17 25 3m-17 24 13-16" fill="none" stroke="#6426D6" stroke-linecap="round" stroke-width="9"/>
+  <ellipse cx="568" cy="360" rx="165" ry="22" fill="#6F4A8D" opacity=".16"/>
+  <path d="M428 255h271l-25 79H455z" fill="#E84E3D" stroke="#B9362F" stroke-width="8" stroke-linejoin="round"/>
+  <path d="m463 250 5-94 32 1 2 93m20 0 3-112 34 1-3 111m23 0 12-102 34 4-10 101m26 0 23-83 31 9-21 77" fill="#F7B844" stroke="#D77B20" stroke-linejoin="round" stroke-width="7"/>
+  <path d="M493 285h141" stroke="#FFF8E9" stroke-linecap="round" stroke-width="13" opacity=".9"/>
+  <path d="m483 306 8 18m49-18 2 19m51-19-5 18m48-18-8 17" stroke="#F8C0A2" stroke-linecap="round" stroke-width="9"/>
+  <path d="M482 229c4-26 35-45 82-45s78 19 82 45v12H482z" fill="url(#bun)" stroke="#B96A25" stroke-width="7"/>
+  <path d="M480 244h171l-13 18H491z" fill="#7BBD52" stroke="#45863D" stroke-width="5"/>
+  <path d="M487 263h158l-10 16H496z" fill="#E84E3D"/>
+  <path d="M486 282h155c-12 15-35 22-78 22s-65-7-77-22Z" fill="#F7C957" stroke="#D89A2F" stroke-width="5"/>
+  <path d="M490 309c9-22 35-35 77-35s68 13 77 35v9H490z" fill="url(#bun)" stroke="#B96A25" stroke-width="7"/>
+  <g fill="#FFF1C7">
+    <ellipse cx="520" cy="204" rx="4" ry="7" transform="rotate(-25 520 204)"/>
+    <ellipse cx="552" cy="194" rx="4" ry="7" transform="rotate(18 552 194)"/>
+    <ellipse cx="586" cy="198" rx="4" ry="7" transform="rotate(-12 586 198)"/>
+    <ellipse cx="618" cy="209" rx="4" ry="7" transform="rotate(25 618 209)"/>
+  </g>
+  <circle cx="708" cy="358" r="11" fill="#6426D6"/>
+  <circle cx="387" cy="112" r="8" fill="#E84E3D"/>
+</svg>

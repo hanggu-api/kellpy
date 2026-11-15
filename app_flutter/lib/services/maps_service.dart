@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../constants/api_config.dart';
 import '../utils/app_logger.dart';
+import '../utils/geo_distance.dart';
 import 'fare_calculator.dart';
 import 'package:uuid/uuid.dart';
 
@@ -293,8 +294,7 @@ class PlacePrediction {
   String get distanceLabel {
     final meters = distanceMeters;
     if (meters == null) return '';
-    if (meters < 1000) return '${meters}m';
-    return '${(meters / 1000).toStringAsFixed(1).replaceAll('.', ',')} km';
+    return formatDistanceMeters(meters.toDouble());
   }
 
   int? get durationMinutes {
@@ -620,6 +620,16 @@ class PlaceMenuOptionGroupData {
     required this.options,
   });
 
+  bool get isIngredientRemovalGroup {
+    final normalizedName = name.trim().toLowerCase();
+    return normalizedName == 'ingrediente' ||
+        normalizedName == 'ingredientes' ||
+        normalizedName.contains('retirar') ||
+        normalizedName.contains('tirar') ||
+        normalizedName.contains('remover') ||
+        normalizedName.startsWith('sem ');
+  }
+
   factory PlaceMenuOptionGroupData.fromJson(
     Map<String, dynamic> json,
   ) => PlaceMenuOptionGroupData(
@@ -784,8 +794,7 @@ class PoiResult {
   );
 
   String get distanceLabel {
-    if (distanceM < 1000) return '${distanceM}m';
-    return '${(distanceM / 1000).toStringAsFixed(1).replaceAll('.', ',')} km';
+    return formatDistanceMeters(distanceM.toDouble());
   }
 
   String get emoji {
@@ -830,7 +839,7 @@ class PoiResult {
   }
 }
 
-/// Serviço de mapas do VeloDireto (custo zero por padrão).
+/// Serviço de mapas do Killpy (custo zero por padrão).
 ///
 /// Toda busca passa pelo backend (`/geo/...`), que usa OpenStreetMap
 /// (Nominatim + OSRM) sem chave nem cobrança. O Google Maps é apenas
@@ -859,6 +868,8 @@ class MapsService {
   /// Última resposta NLP do backend (salva para o widget consumir após searchPlaces).
   Map<String, dynamic>? _lastNlp;
   Map<String, dynamic>? get lastNlp => _lastNlp;
+  String? _lastSearchError;
+  String? get lastSearchError => _lastSearchError;
   bool _lastHasMorePlaces = false;
   bool get lastHasMorePlaces => _lastHasMorePlaces;
   int _lastPlaceOffset = 0;
@@ -999,7 +1010,7 @@ class MapsService {
         .post(
           Uri.parse('${ApiConfig.baseUrl}/geo/places/public-links'),
           headers: {
-            'Authorization': '******',
+            'Authorization': 'Bearer $token',
             'Content-Type': 'application/json',
           },
           body: jsonEncode({
@@ -1178,9 +1189,11 @@ class MapsService {
     _lastHasMorePlaces = false;
     _lastPlaceOffset = placeOffset;
     _lastPlaceCount = 0;
+    _lastSearchError = null;
     final token = tokenProvider?.call();
     if (token == null || token.isEmpty) {
       _lastPlaceOffset = 0;
+      _lastSearchError = 'Entre na sua conta para buscar endereços.';
       return [];
     }
     // Garante que bias e radius são sempre enviados — sem isso o backend
@@ -1212,6 +1225,14 @@ class MapsService {
       );
       sw.stop();
       if (response.statusCode != 200) {
+        _lastSearchError = switch (response.statusCode) {
+          401 => 'Sua sessão expirou. Entre novamente para buscar endereços.',
+          403 => 'Você não tem autorização para fazer esta busca.',
+          502 || 503 || 504 =>
+            'A busca de endereços está temporariamente indisponível. Tente novamente.',
+          _ =>
+            'Não foi possível buscar endereços (HTTP ${response.statusCode}).',
+        };
         AppLogger.warn(
           'SMART_SEARCH',
           'HTTP ${response.statusCode} para query "$input" (${sw.elapsedMilliseconds}ms)',
@@ -1229,6 +1250,8 @@ class MapsService {
       final isCatalog = provider == 'catalog';
       final providerLabel = isCatalog
           ? '💚 BANCO LOCAL (Custo Zero)'
+          : provider.startsWith('catalog+')
+          ? '💚 BANCO LOCAL + BUSCA ONLINE'
           : provider == 'google'
           ? '🌐 GOOGLE PLACES API'
           : provider == 'osm'
@@ -1293,6 +1316,8 @@ class MapsService {
         'SMART_SEARCH',
         'Falha na busca para "$input" (${sw.elapsedMilliseconds}ms): $error',
       );
+      _lastSearchError =
+          'Não foi possível conectar à busca de endereços. Verifique sua internet e tente novamente.';
       _lastNlp = null;
       _lastHasMorePlaces = false;
       return [];
@@ -1307,7 +1332,9 @@ class MapsService {
     if (token?.isEmpty ?? true) return null;
     try {
       final response = await _client.get(
-        Uri.parse('${ApiConfig.edgeApiBaseUrl}/geo/places/details').replace(
+        Uri.parse(
+          '${ApiConfig.autocompleteBaseUrl}/geo/places/details',
+        ).replace(
           queryParameters: {
             'placeId': placeId,
             if (sessionToken != null && sessionToken.isNotEmpty)

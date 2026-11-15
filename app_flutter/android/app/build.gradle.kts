@@ -27,7 +27,7 @@ val signingProperties = Properties().apply {
 }
 
 android {
-    namespace = "com.velodireto.app"
+    namespace = "com.flowai.app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -42,7 +42,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.velodireto.app"
+        applicationId = "com.flowai.app"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -51,7 +51,7 @@ android {
         // NUNCA confundir com o token secreto de download (sk.*).
         manifestPlaceholders["MAPBOX_PUBLIC_TOKEN"] = mapboxPublicToken
         manifestPlaceholders["MAPBOX_ACCESS_TOKEN"] = mapboxPublicToken
-        manifestPlaceholders["APP_LABEL"] = "Flowai"
+        manifestPlaceholders["APP_LABEL"] = "Killpy"
     }
 
     buildTypes {

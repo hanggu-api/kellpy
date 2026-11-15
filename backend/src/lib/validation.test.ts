@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { loginSchema, parseBody, registerSchema, serviceRequestSchema, updateMeSchema } from './validation';
+import {
+  loginSchema,
+  parseBody,
+  registerProviderSchema,
+  registerSchema,
+  serviceRequestSchema,
+  updateMeSchema,
+} from './validation';
 
 describe('request validation', () => {
   it('applies the client role by default during registration', () => {
@@ -30,6 +37,38 @@ describe('request validation', () => {
 
     expect(result.data).toBeUndefined();
     expect(result.error).toBeTruthy();
+  });
+
+  it('requires complete vehicle details and a valid real plate when vehicle data is provided', () => {
+    const vehicle = {
+      name: 'Maria Silva',
+      email: 'maria@example.com',
+      phone: '+5598912345678',
+      password: 'secret123',
+      vehicleType: 'moto',
+      vehicleBrand: 'Honda',
+      vehicleModel: 'CG 160 Fan',
+      vehicleColor: 'Preto',
+      vehicleYear: '2022',
+      vehiclePlate: 'abc-1d23',
+    };
+
+    const result = parseBody(registerProviderSchema, vehicle);
+
+    expect(result.error).toBeUndefined();
+    expect(result.data).toMatchObject({ vehiclePlate: 'ABC1D23' });
+    expect(
+      parseBody(registerProviderSchema, {
+        ...vehicle,
+        vehiclePlate: 'ABC12D3',
+      }).data,
+    ).toBeUndefined();
+    expect(
+      parseBody(registerProviderSchema, {
+        ...vehicle,
+        vehiclePlate: undefined,
+      }).data,
+    ).toBeUndefined();
   });
 
   it('accepts a valid FCM token on profile update', () => {

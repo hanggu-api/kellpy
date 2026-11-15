@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/service_provider.dart';
 import '../../theme/brand_theme.dart';
+import '../../theme/app_appearance.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/stripe_intent_element.dart';
 
@@ -73,7 +74,7 @@ class _WalletScreenState extends State<WalletScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancelar'),
+            child: const CancelActionLabel('Cancelar'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
@@ -161,6 +162,10 @@ class _WalletScreenState extends State<WalletScreen> {
       body: ScreenLayoutBody(
         screenKey: 'client_wallet',
         tokenProvider: () => context.read<AuthProvider>().token,
+        bindings: {
+          'wallet.cards.count': _cards.length,
+          'wallet.cards.hasSavedCard': _cards.isNotEmpty,
+        },
         renderScreenTitle: false,
         onLayoutLoaded: (layout) {
           final title = layout.screenTitle;
@@ -169,43 +174,54 @@ class _WalletScreenState extends State<WalletScreen> {
           }
         },
         actions: {
+          'wallet.card.add': (_) => _addCard(),
           'navigation.client.home': (_) async => context.go('/client/home'),
         },
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing20,
+            AppAppearance.spacing16,
+            AppAppearance.spacing20,
+            AppAppearance.spacing32,
+          ),
           children: [
-            const SizedBox(height: 24),
+            const SizedBox(height: AppAppearance.layoutSize24),
             const Text(
               'Formas de pagamento',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+              style: TextStyle(
+                fontSize: AppAppearance.fontSizeBody,
+                fontWeight: AppAppearance.fontWeightBlack,
+              ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppAppearance.layoutSize12),
             if (_testMode) ...[
               const Card(
                 child: Padding(
-                  padding: EdgeInsets.all(14),
+                  padding: EdgeInsets.all(AppAppearance.spacing14),
                   child: Text(
                     'Ambiente de teste Stripe: use 4242 4242 4242 4242, uma validade futura e qualquer CVC de 3 dígitos. Nenhuma cobrança real será feita.',
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: AppAppearance.layoutSize12),
             ],
             SizedBox(
-              height: 52,
+              height: AppAppearance.layoutSize52,
               child: FilledButton.icon(
                 onPressed: _busy ? null : _addCard,
                 icon: _busy
                     ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                        width: AppAppearance.layoutSize20,
+                        height: AppAppearance.layoutSize20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: AppAppearance.layoutSize2,
+                        ),
                       )
                     : const Icon(Icons.add_card_rounded),
                 label: Text(_busy ? 'Processando cartão' : 'Adicionar cartão'),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: AppAppearance.layoutSize16),
             if (_loading)
               const Center(child: CircularProgressIndicator())
             else if (_cards.isEmpty)
@@ -224,7 +240,9 @@ class _WalletScreenState extends State<WalletScreen> {
                 final expYear = card['expYear'];
                 final isDefault = card['isDefault'] == true;
                 return Card(
-                  margin: const EdgeInsets.only(bottom: 10),
+                  margin: const EdgeInsets.only(
+                    bottom: AppAppearance.spacing10,
+                  ),
                   child: ListTile(
                     leading: Icon(
                       Icons.credit_card_rounded,
@@ -257,17 +275,20 @@ class _WalletScreenState extends State<WalletScreen> {
                 );
               }),
             if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(_error!, style: const TextStyle(color: Colors.red)),
+              const SizedBox(height: AppAppearance.layoutSize10),
+              Text(
+                _error!,
+                style: const TextStyle(color: AppAppearance.paletteRed),
+              ),
             ],
-            const SizedBox(height: 24),
+            const SizedBox(height: AppAppearance.layoutSize24),
             const _PaymentMethodCard(
               icon: Icons.lock_outline_rounded,
               title: 'Pagamento seguro',
               description:
                   'Os dados do cartão são enviados diretamente ao Stripe. O app não recebe nem armazena o número ou o código de segurança.',
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppAppearance.layoutSize12),
             const Text(
               'A autorização para cobranças automáticas é opcional e pode ser alterada no Perfil. Sem essa autorização, cada pagamento deverá ser confirmado por você.',
               style: TextStyle(color: BrandColors.muted),
@@ -293,11 +314,11 @@ class _PaymentMethodCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(AppAppearance.spacing16),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE8ECF4)),
+        color: AppAppearance.paletteWhite,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+        border: Border.all(color: AppAppearance.borderSoft),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -305,19 +326,28 @@ class _PaymentMethodCard extends StatelessWidget {
           CircleAvatar(
             radius: 18,
             backgroundColor: BrandColors.primary.withValues(alpha: 0.12),
-            child: Icon(icon, color: BrandColors.primary, size: 22),
+            child: Icon(
+              icon,
+              color: BrandColors.primary,
+              size: AppAppearance.layoutSize22,
+            ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: AppAppearance.layoutSize12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   title,
-                  style: const TextStyle(fontWeight: FontWeight.w800),
+                  style: const TextStyle(
+                    fontWeight: AppAppearance.fontWeightExtraBold,
+                  ),
                 ),
-                const SizedBox(height: 4),
-                Text(description, style: const TextStyle(height: 1.4)),
+                const SizedBox(height: AppAppearance.layoutSize4),
+                Text(
+                  description,
+                  style: const TextStyle(height: AppAppearance.layoutSize1_4),
+                ),
               ],
             ),
           ),

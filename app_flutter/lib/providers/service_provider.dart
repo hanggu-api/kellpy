@@ -165,6 +165,9 @@ class ServiceProvider with ChangeNotifier {
     required String paymentMethod,
     required String fareQuoteToken,
     String? idempotencyKey,
+    String pointTender = 'PIX',
+    bool quietRide = false,
+    bool extraLuggage = false,
   }) async {
     final generation = _sessionGeneration;
     final requestUserId = _userIdProvider?.call();
@@ -189,7 +192,10 @@ class ServiceProvider with ChangeNotifier {
         'destLat': destLat,
         'destLng': destLng,
         'paymentMethod': paymentMethod,
+        if (paymentMethod == 'MERCADOPAGO_POINT') 'pointTender': pointTender,
         'fareQuoteToken': fareQuoteToken,
+        'quietRide': quietRide,
+        'extraLuggage': extraLuggage,
       };
       final resp = await _client
           .post(
@@ -348,6 +354,38 @@ class ServiceProvider with ChangeNotifier {
     return updated;
   }
 
+  Future<bool> retryRideDispatch(String serviceId) async {
+    final generation = _sessionGeneration;
+    final response = await _client
+        .post(
+          Uri.parse('${ApiConfig.baseUrl}/services/$serviceId/redispatch'),
+          headers: _headers,
+          body: jsonEncode(const <String, dynamic>{}),
+        )
+        .timeout(requestTimeout);
+    if (generation != _sessionGeneration) {
+      throw StateError('A sessão mudou durante a nova busca por motorista');
+    }
+
+    final decoded = jsonDecode(response.body);
+    final body = decoded is Map<String, dynamic>
+        ? decoded
+        : <String, dynamic>{};
+    if (response.statusCode != 202) {
+      throw Exception(
+        body['error'] ?? 'Não foi possível buscar outro motorista',
+      );
+    }
+
+    final updated = await refreshService(serviceId);
+    if (updated == null) {
+      throw Exception(
+        'A nova busca foi iniciada, mas não foi possível atualizar a corrida',
+      );
+    }
+    return body['dispatchQueued'] == true;
+  }
+
   Future<Map<String, dynamic>> quoteService({
     required String category,
     required String originAddress,
@@ -379,8 +417,15 @@ class ServiceProvider with ChangeNotifier {
         ? decoded
         : <String, dynamic>{};
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      final code = body['code'];
+      final error = body['error'];
+      final details = [
+        if (code is String && code.isNotEmpty) code,
+        if (error is String && error.isNotEmpty) error,
+      ].join(': ');
       throw Exception(
-        body['error'] ?? 'Não foi possível estimar o valor da corrida',
+        'HTTP ${response.statusCode}'
+        '${details.isEmpty ? '' : ' - $details'}',
       );
     }
     return body;
@@ -467,31 +512,93 @@ class ServiceProvider with ChangeNotifier {
     await updateStatus(serviceId, 'CANCELLED', reason: reason);
   }
 
+  Future<ServiceRequest> addRideStop({
+    required String serviceId,
+    required String address,
+    required double lat,
+    required double lng,
+  }) async {
+    final response = await _client
+        .post(
+          Uri.parse('${ApiConfig.baseUrl}/services/$serviceId/stops'),
+          headers: _headers,
+          body: jsonEncode({
+            'destAddress': address,
+            'destLat': lat,
+            'destLng': lng,
+          }),
+        )
+        .timeout(requestTimeout);
+    final decoded = jsonDecode(response.body);
+    final body = decoded is Map<String, dynamic>
+        ? decoded
+        : <String, dynamic>{};
+    if (response.statusCode != 201) {
+      throw Exception(body['error'] ?? 'Não foi possível adicionar a parada.');
+    }
+    final updated = ServiceRequest.fromJson(body);
+    final index = _requests.indexWhere((request) => request.id == serviceId);
+    if (index >= 0) _requests[index] = updated;
+    if (_currentRequest?.id == serviceId) _currentRequest = updated;
+    notifyListeners();
+    return updated;
+  }
+
   void updateDriverLocationLocally(
     String serviceId,
     double lat,
     double lng, {
+    double? heading,
     double? speedKmh,
     DateTime? locationUpdatedAt,
   }) {
-    final index = _requests.indexWhere((r) => r.id == serviceId);
-    if (index >= 0) {
-      final req = _requests[index];
-      if (req.assignedDriver != null) {
-        _requests[index] = req.copyWith(
-          assignedDriver: req.assignedDriver!.copyWith(
-            lat: lat,
-            lng: lng,
-            speedKmh: speedKmh,
-            locationUpdatedAt: locationUpdatedAt,
-          ),
-        );
-        if (_currentRequest?.id == serviceId) {
-          _currentRequest = _requests[index];
-        }
-        notifyListeners();
-      }
+    final index = _requests.indexWhere((request) => request.id == serviceId);
+    final request = index >= 0
+        ? _requests[index]
+        : _currentRequest?.id == serviceId
+        ? _currentRequest
+        : null;
+    final driver = request?.assignedDriver;
+    if (request == null || driver == null) return;
+    if (locationUpdatedAt != null &&
+        driver.locationUpdatedAt != null &&
+        !locationUpdatedAt.isAfter(driver.locationUpdatedAt!)) {
+      return;
     }
+
+    final updated = request.copyWith(
+      assignedDriver: driver.copyWith(
+        lat: lat,
+        lng: lng,
+        heading: heading,
+        speedKmh: speedKmh,
+        locationUpdatedAt: locationUpdatedAt,
+      ),
+    );
+    if (index >= 0) _requests[index] = updated;
+    if (_currentRequest?.id == serviceId) _currentRequest = updated;
+    notifyListeners();
+  }
+
+  void updateRideStatusLocally(String serviceId, String status) {
+    final index = _requests.indexWhere((request) => request.id == serviceId);
+    final current = index >= 0
+        ? _requests[index]
+        : _currentRequest?.id == serviceId
+        ? _currentRequest
+        : null;
+    if (current == null || current.status == status) return;
+
+    final updated = current.copyWith(status: status);
+    if (index >= 0) {
+      _requests[index] = updated;
+    } else {
+      _requests.insert(0, updated);
+    }
+    if (_currentRequest?.id == serviceId) {
+      _currentRequest = updated;
+    }
+    notifyListeners();
   }
 
   /// Recarrega uma corrida para refletir aceite e avanço do motorista.
@@ -535,6 +642,10 @@ class ServiceProvider with ChangeNotifier {
         );
     if (generation != _sessionGeneration) return null;
     if (response.statusCode != 200) {
+      AppLogger.warn(
+        'ServiceProvider',
+        'GET /services/$serviceId HTTP ${response.statusCode}',
+      );
       if (response.statusCode == 404) {
         await _clearPersistedActiveService(userId: requestUserId);
         final hadCachedRequest = _requests.any(
@@ -549,7 +660,22 @@ class ServiceProvider with ChangeNotifier {
       return null;
     }
 
-    final updated = ServiceRequest.fromJson(jsonDecode(response.body));
+    var updated = ServiceRequest.fromJson(jsonDecode(response.body));
+    final previousRequest = _requests.firstWhere(
+      (request) => request.id == serviceId,
+      orElse: () =>
+          _currentRequest?.id == serviceId ? _currentRequest! : updated,
+    );
+    final previousDriver = previousRequest.assignedDriver;
+    final updatedDriver = updated.assignedDriver;
+    if (previousDriver?.locationUpdatedAt != null &&
+        updatedDriver != null &&
+        (updatedDriver.locationUpdatedAt == null ||
+            updatedDriver.locationUpdatedAt!.isBefore(
+              previousDriver!.locationUpdatedAt!,
+            ))) {
+      updated = updated.copyWith(assignedDriver: previousDriver);
+    }
     final index = _requests.indexWhere((request) => request.id == serviceId);
     if (index >= 0) {
       _requests[index] = updated;
@@ -813,7 +939,7 @@ class ServiceProvider with ChangeNotifier {
     await Stripe.instance.initPaymentSheet(
       paymentSheetParameters: SetupPaymentSheetParameters(
         setupIntentClientSecret: clientSecret,
-        merchantDisplayName: 'VeloDireto',
+        merchantDisplayName: 'Killpy',
         returnURL: 'flowai://stripe-redirect',
       ),
     );

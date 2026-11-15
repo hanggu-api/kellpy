@@ -32,6 +32,12 @@ type BasicProviderRegistrationInput = {
   phone: string;
   passwordHash: string;
   serviceAreaRadiusKm: number;
+  vehicleType?: 'carro' | 'moto';
+  vehicleBrand?: string;
+  vehicleModel?: string;
+  vehicleColor?: string;
+  vehicleYear?: string;
+  vehiclePlate?: string;
 };
 
 type OnboardingFailure = {
@@ -258,8 +264,30 @@ export async function createProviderUser(input: BasicProviderRegistrationInput) 
       data: {
         userId: user.id,
         serviceAreaRadiusKm: input.serviceAreaRadiusKm,
+        ...(input.vehicleType
+          ? {
+              vehicleType: input.vehicleType,
+              vehicleBrand: input.vehicleBrand,
+              vehicleModel: input.vehicleModel,
+              vehicleColor: input.vehicleColor,
+              vehicleYear: input.vehicleYear,
+              vehiclePlate: input.vehiclePlate,
+            }
+          : {}),
       },
     });
+    if (input.vehicleType) {
+      await tx.providerService.create({
+        data: {
+          providerId: provider.id,
+          category: input.vehicleType,
+          title:
+            input.vehicleType === 'moto'
+              ? 'Viagem de moto'
+              : 'Viagem de carro',
+        },
+      });
+    }
     return { user, provider };
   });
   return { user, provider };

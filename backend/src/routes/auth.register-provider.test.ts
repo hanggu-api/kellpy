@@ -6,11 +6,20 @@ const registerProviderMock = vi.hoisted(() => ({
   findUser: vi.fn(),
   createProviderUser: vi.fn(),
   writeAuditLog: vi.fn(),
+  revokeSessions: vi.fn(async () => ({ count: 0 })),
+  createSession: vi.fn(async () => ({ id: 'session-1' })),
 }));
 
 vi.mock('../lib/prisma', () => ({
   prisma: {
     user: { findFirst: registerProviderMock.findUser },
+    $transaction: (callback: (tx: unknown) => Promise<unknown>) =>
+      callback({
+        userSession: {
+          updateMany: registerProviderMock.revokeSessions,
+          create: registerProviderMock.createSession,
+        },
+      }),
   },
 }));
 vi.mock('../lib/validation', () => ({
@@ -118,6 +127,37 @@ describe('POST /auth/register/provider', () => {
         email: 'maria@example.test',
         passwordHash: 'hashed-password',
         serviceAreaRadiusKm: 20,
+      }),
+    );
+  });
+
+  it('passes the real vehicle plate and vehicle details into registration', async () => {
+    const response = await fetch(`${baseUrl}/register/provider`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Maria Silva',
+        email: 'maria@example.test',
+        phone: '+5598912345678',
+        password: 'secure-password',
+        vehicleType: 'moto',
+        vehicleBrand: 'Honda',
+        vehicleModel: 'CG 160 Fan',
+        vehicleColor: 'Preto',
+        vehicleYear: '2022',
+        vehiclePlate: 'ABC1D23',
+      }),
+    });
+
+    expect(response.status).toBe(201);
+    expect(registerProviderMock.createProviderUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        vehicleType: 'moto',
+        vehicleBrand: 'Honda',
+        vehicleModel: 'CG 160 Fan',
+        vehicleColor: 'Preto',
+        vehicleYear: '2022',
+        vehiclePlate: 'ABC1D23',
       }),
     );
   });

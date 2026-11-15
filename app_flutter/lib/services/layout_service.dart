@@ -2,19 +2,42 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/api_config.dart';
 import '../models/home_layout.dart';
 import '../utils/app_logger.dart';
 
-/// Busca o layout da Home (Server-Driven UI).
+/// Busca a árvore JSON da Home e mantém compatibilidade com layouts legados.
 ///
-/// O backend nunca falha aqui: se a tabela de blocos estiver vazia ou a chamada
-/// der erro, ele responde com o layout padrão. Ainda assim o app tem um
-/// fallback local para ficar com a Home visível offline.
+/// Se a rede ou o documento falhar, usa o último layout compatível salvo e,
+/// depois, a composição local segura.
 class LayoutService {
   static const String _tag = 'LayoutService';
   static const Duration _cacheTtl = Duration(seconds: 60);
+  static const Map<String, Set<String>> _screenSlots = {
+    'client_ride_status': {
+      'ride_map',
+      'ride_status_panel',
+      'ride_pickup_photo',
+      'ride_chat',
+    },
+    'client_ride_chat': {
+      'ride_chat_header',
+      'ride_chat_messages',
+      'ride_chat_composer',
+    },
+  };
+  static const Map<String, Set<String>> _requiredScreenSlots = {
+    'client_ride_status': {'ride_map', 'ride_status_panel', 'ride_chat'},
+    'client_ride_chat': {
+      'ride_chat_header',
+      'ride_chat_messages',
+      'ride_chat_composer',
+    },
+  };
+  static final Future<PackageInfo> _appInfo = PackageInfo.fromPlatform();
   static const Map<String, String> _screenTitles = {
     'login': 'Entrar na sua conta',
     'register': 'Cadastro',
@@ -22,8 +45,10 @@ class LayoutService {
     'client_history': 'Histórico de viagens',
     'client_verification': 'Verificação de identidade',
     'client_ride_status': 'Acompanhar viagem',
+    'client_ride_chat': 'Chat da corrida',
     'client_food': 'Comer em Imperatriz',
     'client_pharmacies': 'Farmácias',
+    'storefront': 'Loja',
     'client_rating': 'Avaliar serviço',
     'client_wallet': 'Carteira',
     'client_card_registration': 'Cadastrar cartão',
@@ -96,7 +121,35 @@ class LayoutService {
     String cacheKey,
     List<LayoutBlock> fallback,
   ) async {
-    final cached = _cache[cacheKey];
+    var cached = _cache[cacheKey];
+    if (cached == null) {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        final stored = preferences.getString('sdui.layout.$cacheKey');
+        if (stored != null) {
+          try {
+            cached = HomeLayout.fromJson(
+              Map<String, dynamic>.from(jsonDecode(stored) as Map),
+            );
+          } catch (error) {
+            AppLogger.warn(_tag, 'cache SDUI inválido $cacheKey: $error');
+            await preferences.remove('sdui.layout.$cacheKey');
+          }
+          if (cached != null) {
+            try {
+              await _ensureCompatible(cached);
+              _cache[cacheKey] = cached;
+            } catch (error) {
+              AppLogger.warn(_tag, 'cache SDUI incompatível $cacheKey: $error');
+              await preferences.remove('sdui.layout.$cacheKey');
+              cached = null;
+            }
+          }
+        }
+      } catch (error) {
+        AppLogger.warn(_tag, 'falha ao ler cache SDUI $cacheKey: $error');
+      }
+    }
     final cachedAt = _cachedAt[cacheKey];
     if (cached != null &&
         cachedAt != null &&
@@ -129,13 +182,29 @@ class LayoutService {
       final layout = HomeLayout.fromJson(
         Map<String, dynamic>.from(jsonDecode(response.body) as Map),
       );
+      await _ensureCompatible(layout);
+      if (cached?.fromDatabase == true && !layout.fromDatabase) {
+        return cached!;
+      }
       if (requireDatabaseLayouts && !layout.fromDatabase) {
         return _unavailable(cacheKey);
       }
+
       // `none` = tela sem layout cadastrado. Guardamos o vazio para nao
       // consultar a cada build; a tela usa a versao fixa em Dart.
       _cache[cacheKey] = layout;
       _cachedAt[cacheKey] = DateTime.now();
+      if (layout.fromDatabase) {
+        try {
+          final preferences = await SharedPreferences.getInstance();
+          await preferences.setString(
+            'sdui.layout.$cacheKey',
+            jsonEncode(jsonDecode(response.body)),
+          );
+        } catch (error) {
+          AppLogger.warn(_tag, 'falha ao persistir layout $cacheKey: $error');
+        }
+      }
       if (layout.blocks.isEmpty) return layout;
 
       AppLogger.debug(
@@ -151,6 +220,75 @@ class LayoutService {
                 ? _unavailable(cacheKey)
                 : (cached ?? _fallback(cacheKey, fallback)));
     }
+  }
+
+  Future<void> _ensureCompatible(HomeLayout layout) async {
+    if (layout.schemaVersion > HomeLayout.supportedSchemaVersion) {
+      throw StateError(
+        'layout ${layout.key} usa schema ${layout.schemaVersion}; '
+        'app suporta ${HomeLayout.supportedSchemaVersion}',
+      );
+    }
+    final minimum = layout.minAppVersion;
+    if (minimum != null && !await _supportsMinimumAppVersion(minimum)) {
+      throw StateError('layout ${layout.key} requer app $minimum ou superior');
+    }
+    if (layout.key == 'client_home' && layout.document != null) {
+      final missing = LayoutDocumentNode.requiredClientHomeSlots.difference(
+        layout.document!.nativeSlots,
+      );
+      if (missing.isNotEmpty) {
+        throw StateError(
+          'layout ${layout.key} não contém componentes obrigatórios: '
+          '${missing.join(', ')}',
+        );
+      }
+    }
+    if (layout.document != null &&
+        layout.key != 'client_home' &&
+        layout.key != 'provider_home') {
+      final slots = layout.document!.nativeSlots;
+      final allowed = _screenSlots[layout.key] ?? const {'native_content'};
+      final required = _requiredScreenSlots[layout.key] ?? allowed;
+      final invalid = slots.difference(allowed);
+      final missing = required.difference(slots);
+      if (slots.isEmpty || invalid.isNotEmpty || missing.isNotEmpty) {
+        throw StateError(
+          'layout ${layout.key} tem componentes nativos inválidos',
+        );
+      }
+    }
+  }
+
+  Future<bool> _supportsMinimumAppVersion(String minimum) async {
+    final minimumParts = _versionParts(minimum);
+    if (minimumParts == null) {
+      throw FormatException('minAppVersion inválida: $minimum');
+    }
+    final info = await _appInfo;
+    final appParts = _versionParts(info.version);
+    if (appParts == null) {
+      throw FormatException('versão instalada inválida: ${info.version}');
+    }
+    for (var index = 0; index < 3; index++) {
+      if (appParts[index] != minimumParts[index]) {
+        return appParts[index] > minimumParts[index];
+      }
+    }
+    return true;
+  }
+
+  List<int>? _versionParts(String value) {
+    final normalized = value.split('+').first;
+    final match = RegExp(
+      r'^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$',
+    ).firstMatch(normalized);
+    if (match == null) return null;
+    return [
+      int.parse(match.group(1)!),
+      int.parse(match.group(2)!),
+      int.parse(match.group(3)!),
+    ];
   }
 
   void clearCache() {
@@ -217,21 +355,20 @@ class LayoutService {
       id: 'default-ride-options',
       type: 'ride_options',
       order: 30,
-      title: 'Escolha seu meio de transporte',
       props: {
         'options': [
           {
             'key': 'carro',
             'label': 'Carro',
             'icon': 'directions_car',
-            'color': '#1565C0',
+            'color': '#111111',
             'enabled': true,
           },
           {
             'key': 'moto',
             'label': 'Moto',
             'icon': 'two_wheeler',
-            'color': '#0B8F72',
+            'color': '#6B6B6B',
             'enabled': true,
           },
         ],

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#F3F8FF"/>
+      <stop offset="1" stop-color="#E5E1FF"/>
+    </linearGradient>
+    <linearGradient id="bun" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFD274"/>
+      <stop offset="1" stop-color="#E99A45"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="450" rx="38" fill="url(#background)"/>
+  <circle cx="684" cy="87" r="126" fill="#CFC0FF" opacity=".58"/>
+  <circle cx="626" cy="374" r="118" fill="#F7D99A" opacity=".5"/>
+  <path d="M56 59h178a19 19 0 0 1 19 19v36a19 19 0 0 1-19 19H56a19 19 0 0 1-19-19V78a19 19 0 0 1 19-19Z" fill="#fff" opacity=".9"/>
+  <text x="60" y="98" fill="#6426D6" font-family="sans-serif" font-size="24" font-weight="700" letter-spacing="2">SMILLE FOODS</text>
+  <text x="48" y="205" fill="#241B31" font-family="sans-serif" font-size="47" font-weight="800">Feito na hora,</text>
+  <text x="48" y="264" fill="#6426D6" font-family="sans-serif" font-size="47" font-weight="800">do seu jeito</text>
+  <text x="52" y="316" fill="#716A7A" font-family="sans-serif" font-size="25">Escolha seus favoritos</text>
+  <text x="52" y="350" fill="#716A7A" font-family="sans-serif" font-size="25">e aproveite cada mordida.</text>
+  <path d="m322 149 14 20m-31 5 25 5m-16 20 15-14" fill="none" stroke="#6426D6" stroke-linecap="round" stroke-width="9"/>
+  <ellipse cx="579" cy="368" rx="165" ry="20" fill="#594A85" opacity=".14"/>
+  <path d="M427 280h285l-19 44H447z" fill="#6426D6"/>
+  <path d="M452 269c8-30 47-49 112-49s104 19 112 49v15H452z" fill="url(#bun)" stroke="#B96A25" stroke-width="7"/>
+  <g fill="#FFF1C7">
+    <ellipse cx="492" cy="249" rx="4" ry="7" transform="rotate(-25 492 249)"/>
+    <ellipse cx="526" cy="231" rx="4" ry="7" transform="rotate(18 526 231)"/>
+    <ellipse cx="566" cy="229" rx="4" ry="7" transform="rotate(-12 566 229)"/>
+    <ellipse cx="604" cy="236" rx="4" ry="7" transform="rotate(25 604 236)"/>
+    <ellipse cx="639" cy="252" rx="4" ry="7" transform="rotate(-12 639 252)"/>
+  </g>
+  <path d="M453 289h222l-13 22H466z" fill="#7BBD52" stroke="#45863D" stroke-width="5"/>
+  <path d="M460 315h208l-10 18H470z" fill="#E84E3D"/>
+  <path d="M470 337h189c-14 17-44 24-94 24s-80-7-95-24Z" fill="#F7C957" stroke="#D89A2F" stroke-width="5"/>
+  <path d="M479 364c9-19 38-29 86-29s77 10 86 29v8H479z" fill="url(#bun)" stroke="#B96A25" stroke-width="7"/>
+  <path d="M699 186c0-22 18-40 40-40m-23 47c12-6 21-17 24-30" fill="none" stroke="#E84E3D" stroke-linecap="round" stroke-width="8"/>
+  <circle cx="724" cy="191" r="6" fill="#E84E3D"/>
+</svg>

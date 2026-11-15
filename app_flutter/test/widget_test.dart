@@ -10,7 +10,29 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flowai/providers/auth_provider.dart';
 import 'package:flowai/screens/shared/login_screen.dart';
+import 'package:flowai/screens/shared/register_screen.dart';
+import 'package:flowai/services/auth_token_store.dart';
 import 'package:flowai/widgets/app_splash_screen.dart';
+
+class _MemoryAuthTokenStore implements AuthTokenStore {
+  String? _value;
+
+  @override
+  Future<String?> read() async => _value;
+
+  @override
+  Future<void> write(String token) async {
+    _value = token;
+  }
+
+  @override
+  Future<void> delete() async {
+    _value = null;
+  }
+}
+
+AuthProvider _createAuthProvider({http.Client? client}) =>
+    AuthProvider(client: client, tokenStore: _MemoryAuthTokenStore());
 
 void main() {
   testWidgets('SplashGate supplies directionality before bootstrap completes', (
@@ -35,9 +57,7 @@ void main() {
   testWidgets('Splash animates a car and motorcycle along its loading track', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(
-      const MaterialApp(home: AppSplashScreen()),
-    );
+    await tester.pumpWidget(const MaterialApp(home: AppSplashScreen()));
 
     final car = find.byIcon(Icons.directions_car_filled_rounded);
     final motorcycle = find.byIcon(Icons.two_wheeler_rounded);
@@ -55,7 +75,7 @@ void main() {
 
   testWidgets('Login screen renders', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
-    final auth = AuthProvider();
+    final auth = _createAuthProvider();
     await auth.init();
 
     await tester.pumpWidget(
@@ -74,11 +94,73 @@ void main() {
     expect(find.byType(TextField), findsNWidgets(2));
   });
 
+  testWidgets('Registration roles scroll on a short phone screen', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final auth = _createAuthProvider();
+    await auth.init();
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: auth,
+        child: const MaterialApp(home: RegisterScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Entregador'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('Entregador'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cadastro de entregador'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    auth.dispose();
+  });
+
+  testWidgets('Registration roles scroll on a short phone screen', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final auth = _createAuthProvider();
+    await auth.init();
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: auth,
+        child: const MaterialApp(home: RegisterScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Entregador'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('Entregador'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cadastro de entregador'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    auth.dispose();
+  });
+
   testWidgets('Login screen não usa IntrinsicHeight (layout em 2 passes)', (
     WidgetTester tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    final auth = AuthProvider();
+    final auth = _createAuthProvider();
     await auth.init();
 
     await tester.pumpWidget(
@@ -102,7 +184,7 @@ void main() {
 
   test('AuthProvider guarda o token FCM quando não há sessão', () async {
     SharedPreferences.setMockInitialValues({});
-    final auth = AuthProvider();
+    final auth = _createAuthProvider();
     await auth.init();
 
     // Sem token salvo, o envio é ignorado (a API exigiria autenticação) em vez
@@ -122,7 +204,7 @@ void main() {
         headers: {'content-type': 'application/json'},
       );
     });
-    final auth = AuthProvider(client: client);
+    final auth = _createAuthProvider(client: client);
     await auth.init();
 
     await auth.login(identifier: 'sem-arroba', password: 'x');

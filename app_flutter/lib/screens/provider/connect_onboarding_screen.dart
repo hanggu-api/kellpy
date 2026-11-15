@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../theme/app_appearance.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -8,7 +9,7 @@ import '../../providers/auth_provider.dart';
 import '../../providers/location_provider.dart';
 import '../../services/maps_service.dart';
 import '../../services/provider_api.dart';
-import '../../theme/brand_theme.dart';
+import '../../theme/provider_theme.dart';
 import '../../utils/stripe_requirement_label.dart';
 
 List<String> _stringValues(Object? value) => value is List
@@ -123,24 +124,24 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
   Widget _requirementSection(String title, List<String> requirements) {
     if (requirements.isEmpty) return const SizedBox.shrink();
     return Padding(
-      padding: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.only(top: AppAppearance.spacing12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             title,
             style: const TextStyle(
-              fontWeight: FontWeight.w700,
-              color: BrandColors.ink,
+              fontWeight: AppAppearance.fontWeightBold,
+              color: DriverColors.ink,
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: AppAppearance.layoutSize6),
           for (final requirement in requirements)
             Padding(
-              padding: const EdgeInsets.only(bottom: 4),
+              padding: const EdgeInsets.only(bottom: AppAppearance.spacing4),
               child: Text(
                 '• ${stripeRequirementLabel(requirement)}',
-                style: const TextStyle(color: BrandColors.muted),
+                style: const TextStyle(color: DriverColors.muted),
               ),
             ),
         ],
@@ -400,7 +401,9 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
     final auth = context.read<AuthProvider>();
     final currentUser = auth.user;
     if (currentUser == null) {
-      setState(() => _error = 'Sua sessão expirou. Entre novamente para continuar.');
+      setState(
+        () => _error = 'Sua sessão expirou. Entre novamente para continuar.',
+      );
       return;
     }
 
@@ -595,7 +598,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
 
   Widget _buildDemoExperience() {
     return Scaffold(
-      backgroundColor: BrandColors.background,
+      backgroundColor: DriverColors.background,
       appBar: AppBar(
         title: const Text('Recebimentos do motorista'),
         leading: IconButton(
@@ -605,25 +608,33 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
       ),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing20,
+            AppAppearance.spacing12,
+            AppAppearance.spacing20,
+            AppAppearance.spacing28,
+          ),
           children: [
             const Text(
               'Demonstração de recebimentos',
               style: TextStyle(
-                color: BrandColors.ink,
-                fontSize: 25,
-                fontWeight: FontWeight.w900,
+                color: DriverColors.ink,
+                fontSize: AppAppearance.fontSizeHeadingLarge,
+                fontWeight: AppAppearance.fontWeightBlack,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppAppearance.layoutSize8),
             const Text(
               'Esta apresentação simula a validação facial e o repasse. Não captura imagem, não confirma sua identidade e não movimenta dinheiro.',
-              style: TextStyle(color: BrandColors.muted, fontSize: 15),
+              style: TextStyle(
+                color: DriverColors.muted,
+                fontSize: AppAppearance.fontSizeBodyCompact,
+              ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: AppAppearance.layoutSize20),
             Card(
               child: Padding(
-                padding: const EdgeInsets.all(18),
+                padding: const EdgeInsets.all(AppAppearance.spacing18),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -631,33 +642,33 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                       _demoFaceVerified
                           ? Icons.verified_user_outlined
                           : Icons.face_retouching_natural,
-                      size: 42,
+                      size: AppAppearance.layoutSize42,
                       color: _demoFaceVerified
-                          ? BrandColors.success
-                          : BrandColors.primary,
+                          ? DriverColors.success
+                          : DriverColors.primary,
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: AppAppearance.layoutSize12),
                     Text(
                       _demoFaceVerified
                           ? 'Etapa facial demonstrativa concluída'
                           : 'Validação facial (demonstração)',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                        color: BrandColors.ink,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 17,
+                        color: DriverColors.ink,
+                        fontWeight: AppAppearance.fontWeightExtraBold,
+                        fontSize: AppAppearance.fontSizeLarge,
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppAppearance.layoutSize8),
                     Text(
                       _demoFaceVerified
                           ? 'Nenhuma imagem foi capturada nem enviada.'
                           : 'Toque abaixo para avançar na demonstração. Nenhuma biometria será coletada.',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: BrandColors.muted),
+                      style: const TextStyle(color: DriverColors.muted),
                     ),
                     if (!_demoFaceVerified) ...[
-                      const SizedBox(height: 16),
+                      const SizedBox(height: AppAppearance.layoutSize16),
                       FilledButton.icon(
                         onPressed: _submitting
                             ? null
@@ -666,7 +677,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                             ? const SizedBox.square(
                                 dimension: 18,
                                 child: CircularProgressIndicator(
-                                  strokeWidth: 2,
+                                  strokeWidth: AppAppearance.layoutSize2,
                                 ),
                               )
                             : const Icon(Icons.face_retouching_natural),
@@ -678,27 +689,27 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
               ),
             ),
             if (_demoFaceVerified) ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: AppAppearance.layoutSize16),
               Card(
                 child: Padding(
-                  padding: const EdgeInsets.all(18),
+                  padding: const EdgeInsets.all(AppAppearance.spacing18),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       const Text(
                         'Repasse para demonstração',
                         style: TextStyle(
-                          color: BrandColors.ink,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
+                          color: DriverColors.ink,
+                          fontSize: AppAppearance.fontSizeTitle,
+                          fontWeight: AppAppearance.fontWeightExtraBold,
                         ),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: AppAppearance.layoutSize8),
                       const Text(
                         'O registro ficará marcado como simulado e não acionará a Stripe.',
-                        style: TextStyle(color: BrandColors.muted),
+                        style: TextStyle(color: DriverColors.muted),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: AppAppearance.layoutSize12),
                       TextField(
                         controller: _demoPayoutAmount,
                         keyboardType: const TextInputType.numberWithOptions(
@@ -709,7 +720,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                           prefixText: 'R\$ ',
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: AppAppearance.layoutSize12),
                       FilledButton.icon(
                         onPressed: _submitting ? null : _simulateDemoPayout,
                         icon: const Icon(Icons.account_balance_wallet_outlined),
@@ -723,27 +734,27 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
               ),
             ],
             if (_error != null) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: AppAppearance.layoutSize12),
               _StatusCard(
                 icon: Icons.error_outline_rounded,
                 message: _error!,
                 isError: true,
               ),
             ],
-            const SizedBox(height: 20),
+            const SizedBox(height: AppAppearance.layoutSize20),
             const Text(
               'Histórico de demonstração',
               style: TextStyle(
-                color: BrandColors.ink,
-                fontWeight: FontWeight.w800,
-                fontSize: 18,
+                color: DriverColors.ink,
+                fontWeight: AppAppearance.fontWeightExtraBold,
+                fontSize: AppAppearance.fontSizeTitle,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppAppearance.layoutSize8),
             if (_demoPayouts.isEmpty)
               const Text(
                 'Nenhum repasse simulado registrado.',
-                style: TextStyle(color: BrandColors.muted),
+                style: TextStyle(color: DriverColors.muted),
               )
             else
               for (final payout in _demoPayouts)
@@ -751,7 +762,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                   child: ListTile(
                     leading: const Icon(
                       Icons.science_outlined,
-                      color: BrandColors.primary,
+                      color: DriverColors.primary,
                     ),
                     title: Text(_demoMoney(payout['amountCents'])),
                     subtitle: Text(
@@ -771,7 +782,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
     if (_demoMode) return _buildDemoExperience();
 
     return Scaffold(
-      backgroundColor: BrandColors.background,
+      backgroundColor: DriverColors.background,
       appBar: AppBar(
         title: const Text('Recebimentos do motorista'),
         leading: IconButton(
@@ -781,7 +792,12 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
       ),
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing20,
+            AppAppearance.spacing12,
+            AppAppearance.spacing20,
+            AppAppearance.spacing28,
+          ),
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 520),
@@ -793,25 +809,28 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                     const Text(
                       'Seus dados para receber pelas corridas',
                       style: TextStyle(
-                        color: BrandColors.ink,
-                        fontSize: 25,
-                        fontWeight: FontWeight.w900,
+                        color: DriverColors.ink,
+                        fontSize: AppAppearance.fontSizeHeadingLarge,
+                        fontWeight: AppAppearance.fontWeightBlack,
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppAppearance.layoutSize8),
                     const Text(
-                      'Preencha aqui no VeloDireto. A Stripe verifica as informações para habilitar as transferências.',
-                      style: TextStyle(color: BrandColors.muted, fontSize: 15),
+                      'Preencha aqui no Killpy. A Stripe verifica as informações para habilitar as transferências.',
+                      style: TextStyle(
+                        color: DriverColors.muted,
+                        fontSize: AppAppearance.fontSizeBodyCompact,
+                      ),
                     ),
-                    const SizedBox(height: 22),
+                    const SizedBox(height: AppAppearance.layoutSize22),
                     if (_loadingSavedProfile) ...[
                       const LinearProgressIndicator(),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: AppAppearance.layoutSize12),
                       const Text(
                         'Carregando os dados salvos com segurança...',
-                        style: TextStyle(color: BrandColors.muted),
+                        style: TextStyle(color: DriverColors.muted),
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: AppAppearance.layoutSize16),
                     ],
                     if (_profileLoadFailed) ...[
                       _StatusCard(
@@ -828,7 +847,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         icon: const Icon(Icons.refresh_rounded),
                         label: const Text('Carregar dados salvos novamente'),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: AppAppearance.layoutSize12),
                     ],
                     if (_statusLoadError != null) ...[
                       _StatusCard(
@@ -842,7 +861,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         icon: const Icon(Icons.refresh_rounded),
                         label: const Text('Atualizar status da Stripe'),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: AppAppearance.layoutSize12),
                     ],
                     if (_pendingConnectPayoutCount > 0) ...[
                       _StatusCard(
@@ -850,7 +869,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         message:
                             'Você tem ${_pendingConnectPayoutCount == 1 ? '1 corrida' : '$_pendingConnectPayoutCount corridas'} com R\$ ${(_pendingConnectPayoutAmountCents / 100).toStringAsFixed(2).replaceAll('.', ',')} aguardando a configuração da conta de recebimento Stripe.',
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: AppAppearance.layoutSize16),
                     ],
                     if (_error != null) ...[
                       _StatusCard(
@@ -858,7 +877,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         message: _error!,
                         isError: true,
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: AppAppearance.layoutSize16),
                     ],
                     if (_onboardingError != null) ...[
                       _StatusCard(
@@ -866,7 +885,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         message: _onboardingError!,
                         isError: true,
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: AppAppearance.layoutSize16),
                     ],
                     if (_connected) ...[
                       _StatusCard(
@@ -878,21 +897,23 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                             : 'Conta criada. A Stripe ainda precisa analisar ou receber informações.',
                       ),
                       if (_requirementsDue.isNotEmpty) ...[
-                        const SizedBox(height: 12),
+                        const SizedBox(height: AppAppearance.layoutSize12),
                         const Text(
                           'Informações ainda pendentes na Stripe:',
                           style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: BrandColors.ink,
+                            fontWeight: AppAppearance.fontWeightBold,
+                            color: DriverColors.ink,
                           ),
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: AppAppearance.layoutSize6),
                         for (final requirement in _requirementsDue)
                           Padding(
-                            padding: const EdgeInsets.only(bottom: 4),
+                            padding: const EdgeInsets.only(
+                              bottom: AppAppearance.spacing4,
+                            ),
                             child: Text(
                               '• ${stripeRequirementLabel(requirement)}',
-                              style: const TextStyle(color: BrandColors.muted),
+                              style: const TextStyle(color: DriverColors.muted),
                             ),
                           ),
                       ],
@@ -909,26 +930,28 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         _requirementsEventuallyDue,
                       ),
                       if (_requirementErrors.isNotEmpty) ...[
-                        const SizedBox(height: 12),
+                        const SizedBox(height: AppAppearance.layoutSize12),
                         const Text(
                           'A Stripe encontrou estes problemas:',
                           style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: BrandColors.ink,
+                            fontWeight: AppAppearance.fontWeightBold,
+                            color: DriverColors.ink,
                           ),
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: AppAppearance.layoutSize6),
                         for (final error in _requirementErrors)
                           Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.only(
+                              bottom: AppAppearance.spacing6,
+                            ),
                             child: Text(
                               '• ${stripeRequirementLabel(error['requirement'] as String? ?? '')} ${error['reason'] ?? ''}',
-                              style: const TextStyle(color: BrandColors.muted),
+                              style: const TextStyle(color: DriverColors.muted),
                             ),
                           ),
                       ],
                       if (_requiresHostedLiveness) ...[
-                        const SizedBox(height: 12),
+                        const SizedBox(height: AppAppearance.layoutSize12),
                         OutlinedButton.icon(
                           onPressed: _submitting
                               ? null
@@ -949,7 +972,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                           label: const Text('Já concluí; atualizar status'),
                         ),
                       ],
-                      const SizedBox(height: 16),
+                      const SizedBox(height: AppAppearance.layoutSize16),
                       OutlinedButton.icon(
                         onPressed: () => context.go('/provider/verification'),
                         icon: const Icon(Icons.description_outlined),
@@ -957,7 +980,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                           'Continuar para documentos do motorista',
                         ),
                       ),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: AppAppearance.layoutSize24),
                     ],
                     const _SectionHeading('Contato para a conta Stripe'),
                     _field(
@@ -990,7 +1013,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         prefixIcon: Icon(Icons.badge_outlined),
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: AppAppearance.layoutSize12),
                     OutlinedButton.icon(
                       onPressed: _chooseDateOfBirth,
                       icon: const Icon(Icons.calendar_month_outlined),
@@ -999,15 +1022,20 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                             ? 'Data de nascimento'
                             : _dateString(_dateOfBirth!),
                       ),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(52),
+                      style: AppAppearance.outlinedButtonStyle(
+                        minimumSize: const Size.fromHeight(
+                          AppAppearance.layoutSize52,
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: AppAppearance.layoutSize20),
                     const _SectionHeading('Exposição política'),
                     const Text(
                       'Você, familiar ou pessoa próxima ocupa ou já ocupou um cargo público importante?',
-                      style: TextStyle(color: BrandColors.muted, fontSize: 14),
+                      style: TextStyle(
+                        color: DriverColors.muted,
+                        fontSize: AppAppearance.fontSizeBody,
+                      ),
                     ),
                     RadioGroup<String>(
                       groupValue: _politicalExposure,
@@ -1031,13 +1059,16 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: AppAppearance.layoutSize12),
                     const _SectionHeading('Endereço residencial'),
                     const Text(
                       'Use a localização atual para sugerir o endereço e confira se corresponde à sua residência. Se não estiver em casa, edite os campos ou preencha manualmente.',
-                      style: TextStyle(color: BrandColors.muted, fontSize: 13),
+                      style: TextStyle(
+                        color: DriverColors.muted,
+                        fontSize: AppAppearance.fontSizeSmall,
+                      ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppAppearance.layoutSize8),
                     OutlinedButton.icon(
                       onPressed: _locatingAddress || _submitting
                           ? null
@@ -1045,7 +1076,9 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                       icon: _locatingAddress
                           ? const SizedBox.square(
                               dimension: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
+                              child: CircularProgressIndicator(
+                                strokeWidth: AppAppearance.layoutSize2,
+                              ),
                             )
                           : const Icon(Icons.my_location_rounded),
                       label: Text(
@@ -1055,16 +1088,16 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                       ),
                     ),
                     if (_addressSuggestionMessage != null) ...[
-                      const SizedBox(height: 4),
+                      const SizedBox(height: AppAppearance.layoutSize4),
                       Text(
                         _addressSuggestionMessage!,
                         style: const TextStyle(
-                          color: BrandColors.muted,
-                          fontSize: 12,
+                          color: DriverColors.muted,
+                          fontSize: AppAppearance.fontSizeCaption,
                         ),
                       ),
                     ],
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppAppearance.layoutSize8),
                     _field(
                       _addressLine,
                       'Rua ou avenida',
@@ -1079,7 +1112,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                             validator: (v) => _required(v, 'o número'),
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: AppAppearance.layoutSize12),
                         Expanded(
                           child: _field(_complement, 'Complemento (opcional)'),
                         ),
@@ -1103,7 +1136,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                                 : null,
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: AppAppearance.layoutSize12),
                         Expanded(
                           child: _field(
                             _postalCode,
@@ -1119,13 +1152,16 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: AppAppearance.layoutSize20),
                     const _SectionHeading('Conta bancária no Brasil'),
                     const Text(
                       'A conta deve estar em seu nome. Informe o código do banco, a agência e a conta.',
-                      style: TextStyle(color: BrandColors.muted, fontSize: 13),
+                      style: TextStyle(
+                        color: DriverColors.muted,
+                        fontSize: AppAppearance.fontSizeSmall,
+                      ),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: AppAppearance.layoutSize10),
                     _field(
                       _bankCode,
                       'Código do banco (3 dígitos)',
@@ -1152,7 +1188,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                                 _digits(v, 'a agência', min: 1, max: 5),
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: AppAppearance.layoutSize12),
                         Expanded(
                           child: _field(
                             _accountNumber,
@@ -1173,9 +1209,9 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: AppAppearance.layoutSize12),
                         SizedBox(
-                          width: 80,
+                          width: AppAppearance.layoutSize80,
                           child: _field(
                             _accountDigit,
                             'Dígito',
@@ -1197,7 +1233,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppAppearance.layoutSize16),
                     CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
                       controlAffinity: ListTileControlAffinity.leading,
@@ -1205,8 +1241,11 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                       onChanged: (value) =>
                           setState(() => _consent = value == true),
                       title: const Text(
-                        'Autorizo o envio dos dados preenchidos à Stripe e, somente se ela exigir, de uma cópia dos documentos de identidade para verificar minha conta. Os originais permanecem no armazenamento privado do VeloDireto. Li e aceito o contrato da Stripe.',
-                        style: TextStyle(fontSize: 13, color: BrandColors.ink),
+                        'Autorizo o envio dos dados preenchidos à Stripe e, somente se ela exigir, de uma cópia dos documentos de identidade para verificar minha conta. Os originais permanecem no armazenamento privado do Killpy. Li e aceito o contrato da Stripe.',
+                        style: TextStyle(
+                          fontSize: AppAppearance.fontSizeSmall,
+                          color: DriverColors.ink,
+                        ),
                       ),
                     ),
                     Align(
@@ -1216,14 +1255,16 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                         child: const Text('Ler contrato da Stripe'),
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppAppearance.layoutSize16),
                     FilledButton.icon(
                       onPressed: _submitting ? null : _submit,
                       icon: _submitting
                           ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
+                              width: AppAppearance.layoutSize18,
+                              height: AppAppearance.layoutSize18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: AppAppearance.layoutSize2,
+                              ),
                             )
                           : const Icon(Icons.lock_outline_rounded),
                       label: Text(
@@ -1231,15 +1272,20 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                             ? 'Enviando com segurança…'
                             : 'Salvar e conectar',
                       ),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(54),
+                      style: AppAppearance.filledButtonStyle(
+                        minimumSize: const Size.fromHeight(
+                          AppAppearance.layoutSize54,
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: AppAppearance.layoutSize12),
                     const Text(
-                      'CPF, endereço e dados bancários são criptografados no servidor. Os documentos enviados para análise ficam no armazenamento privado do VeloDireto.',
+                      'CPF, endereço e dados bancários são criptografados no servidor. Os documentos enviados para análise ficam no armazenamento privado do Killpy.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: BrandColors.muted, fontSize: 12),
+                      style: TextStyle(
+                        color: DriverColors.muted,
+                        fontSize: AppAppearance.fontSizeCaption,
+                      ),
                     ),
                   ],
                 ),
@@ -1261,7 +1307,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
     List<TextInputFormatter>? formatters,
   }) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: AppAppearance.spacing12),
       child: TextFormField(
         controller: controller,
         validator: validator,
@@ -1281,13 +1327,13 @@ class _SectionHeading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
+    padding: const EdgeInsets.only(bottom: AppAppearance.spacing10),
     child: Text(
       title,
       style: const TextStyle(
-        fontSize: 17,
-        fontWeight: FontWeight.w800,
-        color: BrandColors.ink,
+        fontSize: AppAppearance.fontSizeLarge,
+        fontWeight: AppAppearance.fontWeightExtraBold,
+        color: DriverColors.ink,
       ),
     ),
   );
@@ -1305,22 +1351,22 @@ class _StatusCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(14),
+    padding: const EdgeInsets.all(AppAppearance.spacing14),
     decoration: BoxDecoration(
-      color: isError ? BrandColors.errorSurface : BrandColors.surfaceLow,
-      borderRadius: BorderRadius.circular(14),
+      color: isError ? DriverColors.errorSurface : DriverColors.surfaceLow,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusButton),
     ),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, color: isError ? BrandColors.error : BrandColors.primary),
-        const SizedBox(width: 10),
+        Icon(icon, color: isError ? DriverColors.error : DriverColors.primary),
+        const SizedBox(width: AppAppearance.layoutSize10),
         Expanded(
           child: Text(
             message,
             style: TextStyle(
-              color: isError ? BrandColors.error : BrandColors.ink,
-              fontWeight: FontWeight.w600,
+              color: isError ? DriverColors.error : DriverColors.ink,
+              fontWeight: AppAppearance.fontWeightSemiBold,
             ),
           ),
         ),

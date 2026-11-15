@@ -2,18 +2,26 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import '../../theme/app_appearance.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/auth_provider.dart';
 import '../../providers/service_provider.dart';
+import '../../services/card_flow_navigation.dart';
 import '../../services/mercado_pago_card_service.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/mercado_pago_card_fields.dart';
 import '../../widgets/mercado_pago_card_form_html.dart';
+import '../../widgets/screen_layout_body.dart';
 
 class MercadoPagoCardManagementScreen extends StatefulWidget {
-  const MercadoPagoCardManagementScreen({super.key});
+  const MercadoPagoCardManagementScreen({
+    super.key,
+    this.returnAfterSave = false,
+  });
+
+  final bool returnAfterSave;
 
   @override
   State<MercadoPagoCardManagementScreen> createState() =>
@@ -29,9 +37,8 @@ class _MercadoPagoCardManagementScreenState
   bool _ready = false;
   bool _removing = false;
   int _formGeneration = 0;
+  int _saveAttempt = 0;
   String? _publicKey;
-  late final String _saveIdempotencyKey =
-      'mp-card-${DateTime.now().microsecondsSinceEpoch}';
   Map<String, dynamic>? _card;
   String? _error;
 
@@ -91,7 +98,17 @@ class _MercadoPagoCardManagementScreenState
       case 'save_card':
         final token = decoded['token'];
         final methodId = decoded['paymentMethodId'];
-        if (token is! String || methodId is! String || _saving) return;
+        final cardholderName = decoded['cardholderName'];
+        final identificationNumber = decoded['identificationNumber'];
+        if (token is! String ||
+            methodId is! String ||
+            cardholderName is! String ||
+            identificationNumber is! String ||
+            _saving) {
+          return;
+        }
+        final idempotencyKey =
+            'mp-card-${DateTime.now().microsecondsSinceEpoch}-${_saveAttempt++}';
         setState(() {
           _saving = true;
           _error = null;
@@ -100,7 +117,9 @@ class _MercadoPagoCardManagementScreenState
           final result = await _cards.saveCard(
             token: token,
             paymentMethodId: methodId,
-            idempotencyKey: _saveIdempotencyKey,
+            cardholderName: cardholderName,
+            identificationNumber: identificationNumber,
+            idempotencyKey: idempotencyKey,
           );
           if (!mounted) return;
           final card = result['card'];
@@ -110,6 +129,14 @@ class _MercadoPagoCardManagementScreenState
             _formProcessing = false;
             _error = null;
           });
+          if (widget.returnAfterSave) {
+            completeCardFlowRoute(
+              context: context,
+              result: true,
+              fallbackRoute: '/client/home',
+            );
+            return;
+          }
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Cartão salvo com segurança.')),
           );
@@ -180,82 +207,99 @@ class _MercadoPagoCardManagementScreenState
           onPressed: () => context.pop(),
         ),
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-              children: [
-                if (_error != null) _errorCard(_error!),
-                if (_card case final card?) ...[
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(
-                        Icons.credit_card_rounded,
-                        color: BrandColors.primary,
-                      ),
-                      title: Text('Cartão •••• ${card['last4'] ?? '----'}'),
-                      subtitle: const Text(
-                        'Salvo na carteira segura do Mercado Pago',
+      body: ScreenLayoutBody(
+        screenKey: 'client_card_registration',
+        tokenProvider: () => context.read<AuthProvider>().token,
+        renderScreenTitle: false,
+        useChildWhenUnconfigured: true,
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : ListView(
+                padding: const EdgeInsets.fromLTRB(
+                  AppAppearance.spacing20,
+                  AppAppearance.spacing16,
+                  AppAppearance.spacing20,
+                  AppAppearance.spacing32,
+                ),
+                children: [
+                  if (_error != null) _errorCard(_error!),
+                  if (_card case final card?) ...[
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(
+                          Icons.credit_card_rounded,
+                          color: BrandColors.primary,
+                        ),
+                        title: Text('Cartão •••• ${card['last4'] ?? '----'}'),
+                        subtitle: const Text(
+                          'Salvo na carteira segura do Mercado Pago',
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: _removing ? null : _removeCard,
-                    icon: _removing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.delete_outline_rounded),
-                    label: Text(_removing ? 'Removendo...' : 'Remover cartão'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(52),
-                      foregroundColor: Colors.black,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Para cadastrar outro cartão, remova primeiro o atual.',
-                    style: TextStyle(color: BrandColors.muted),
-                  ),
-                ] else if (_publicKey == null) ...[
-                  _errorCard(
-                    _error ??
-                        'O pagamento por cartão Mercado Pago não está configurado.',
-                  ),
-                ] else ...[
-                  const Text(
-                    'Os dados do cartão são capturados diretamente pelos campos seguros do Mercado Pago.',
-                    style: TextStyle(color: BrandColors.muted),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 500,
-                    child: MercadoPagoCardFields(
-                      key: ValueKey(_formGeneration),
-                      html: mercadoPagoCardFormHtml(
-                        publicKey: _publicKey!,
-                        mode: 'save',
+                    const SizedBox(height: AppAppearance.layoutSize12),
+                    OutlinedButton.icon(
+                      onPressed: _removing ? null : _removeCard,
+                      icon: _removing
+                          ? const SizedBox(
+                              width: AppAppearance.layoutSize18,
+                              height: AppAppearance.layoutSize18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: AppAppearance.layoutSize2,
+                              ),
+                            )
+                          : const Icon(Icons.delete_outline_rounded),
+                      label: Text(
+                        _removing ? 'Removendo...' : 'Remover cartão',
                       ),
-                      onMessage: _handleFormMessage,
+                      style: AppAppearance.outlinedButtonStyle(
+                        minimumSize: const Size.fromHeight(
+                          AppAppearance.layoutSize52,
+                        ),
+                        foregroundColor: BrandColors.primary,
+                      ),
                     ),
-                  ),
-                  if (_saving || _formProcessing) ...[
-                    const SizedBox(height: 8),
-                    const LinearProgressIndicator(),
-                  ],
-                  if (!_ready && !_saving) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppAppearance.layoutSize12),
                     const Text(
-                      'Carregando campos seguros...',
+                      'Para cadastrar outro cartão, remova primeiro o atual.',
                       style: TextStyle(color: BrandColors.muted),
                     ),
+                  ] else if (_publicKey == null) ...[
+                    _errorCard(
+                      _error ??
+                          'O pagamento por cartão Mercado Pago não está configurado.',
+                    ),
+                  ] else ...[
+                    const Text(
+                      'Os dados do cartão são capturados diretamente pelos campos seguros do Mercado Pago.',
+                      style: TextStyle(color: BrandColors.muted),
+                    ),
+                    const SizedBox(height: AppAppearance.layoutSize12),
+                    SizedBox(
+                      height: AppAppearance.layoutSize500,
+                      child: MercadoPagoCardFields(
+                        key: ValueKey(_formGeneration),
+                        html: mercadoPagoCardFormHtml(
+                          publicKey: _publicKey!,
+                          mode: 'save',
+                        ),
+                        onMessage: _handleFormMessage,
+                      ),
+                    ),
+                    if (_saving || _formProcessing) ...[
+                      const SizedBox(height: AppAppearance.layoutSize8),
+                      const LinearProgressIndicator(),
+                    ],
+                    if (!_ready && !_saving) ...[
+                      const SizedBox(height: AppAppearance.layoutSize8),
+                      const Text(
+                        'Carregando campos seguros...',
+                        style: TextStyle(color: BrandColors.muted),
+                      ),
+                    ],
                   ],
                 ],
-              ],
-            ),
+              ),
+      ),
     );
   }
 }
@@ -278,12 +322,14 @@ class _MercadoPagoRidePaymentScreenState
   bool _paying = false;
   bool _formProcessing = false;
   bool _waitingForStatus = false;
+  bool _cashFallbackAvailable = false;
   int _statusPollCount = 0;
   int _formGeneration = 0;
   Map<String, dynamic>? _card;
   String? _publicKey;
   String? _error;
   String? _statusMessage;
+  String? _serviceStatus;
   double? _amount;
   String? _idempotencyKey;
 
@@ -308,15 +354,25 @@ class _MercadoPagoRidePaymentScreenState
       if (!mounted) return;
       final request = await serviceProvider.refreshService(widget.serviceId);
       if (!mounted) return;
+      final paymentResult =
+          request?.paymentMethod == 'MERCADOPAGO_CARD' &&
+              request?.paymentStatus != 'PAID'
+          ? await _cards.ridePaymentStatus(widget.serviceId)
+          : const <String, dynamic>{};
+      if (!mounted) return;
       setState(() {
         _publicKey = cardData['publicKey'] as String?;
         final savedCard = cardData['card'];
         _card = savedCard is Map<String, dynamic> ? savedCard : null;
         _amount = request?.finalAmount;
+        _serviceStatus = request?.status;
+        _cashFallbackAvailable =
+            request?.paymentStatus == 'FAILED' ||
+            paymentResult['paymentStatus'] == 'FAILED';
         _loading = false;
       });
       if (request?.paymentStatus == 'PAID') {
-        _openRating();
+        _returnAfterPayment();
       }
     } catch (error) {
       if (!mounted) return;
@@ -325,6 +381,35 @@ class _MercadoPagoRidePaymentScreenState
         _error = error.toString().replaceFirst('Exception: ', '');
       });
     }
+  }
+
+  bool _isPaymentOutcomeUncertain(Object error) {
+    if (error is MercadoPagoCardApiException) {
+      return error.code == 'MERCADOPAGO_CARD_PAYMENT_PROCESSING' ||
+          error.code == 'MERCADOPAGO_PAYMENT_OUTCOME_UNCERTAIN' ||
+          error.statusCode == 408 ||
+          error.statusCode >= 500;
+    }
+    final message = error.toString().toLowerCase();
+    return message.contains('resultado') ||
+        message.contains('aguardando confirmação') ||
+        message.contains('aguarde a confirmação') ||
+        message.contains('em processamento') ||
+        message.contains('confirmando') ||
+        message.contains('timeout') ||
+        message.contains('clientexception') ||
+        message.contains('socketexception') ||
+        message.contains('connection');
+  }
+
+  Future<void> _manageCard() async {
+    await context.push('/client/mercadopago-card');
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    await _load();
   }
 
   Future<void> _handleFormMessage(String rawMessage) async {
@@ -348,18 +433,17 @@ class _MercadoPagoRidePaymentScreenState
         final token = decoded['token'];
         final cardId = decoded['cardId'];
         final methodId = decoded['paymentMethodId'];
-        final cpf = decoded['identificationNumber'];
         if ((_paying && !_formProcessing) ||
             token is! String ||
             cardId is! String ||
-            methodId is! String ||
-            cpf is! String) {
+            methodId is! String) {
           return;
         }
         setState(() {
           _paying = true;
           _formProcessing = false;
           _waitingForStatus = false;
+          _cashFallbackAvailable = false;
           _error = null;
           _statusMessage = null;
           _idempotencyKey =
@@ -371,7 +455,6 @@ class _MercadoPagoRidePaymentScreenState
             cardId: cardId,
             cardToken: token,
             paymentMethodId: methodId,
-            identificationNumber: cpf,
             idempotencyKey: _idempotencyKey!,
           );
           if (!mounted) return;
@@ -386,6 +469,7 @@ class _MercadoPagoRidePaymentScreenState
             if (status != 'PAID' && status != 'PENDING') {
               _error =
                   'O pagamento não foi aprovado. Confira o cartão e tente novamente.';
+              _cashFallbackAvailable = status == 'FAILED';
               _formGeneration++;
             }
           });
@@ -393,7 +477,7 @@ class _MercadoPagoRidePaymentScreenState
             await context.read<ServiceProvider>().refreshService(
               widget.serviceId,
             );
-            _openRating();
+            _returnAfterPayment();
           } else if (status == 'PENDING') {
             _startStatusPolling();
           }
@@ -402,12 +486,16 @@ class _MercadoPagoRidePaymentScreenState
           setState(() {
             _paying = false;
             _formProcessing = false;
-            _waitingForStatus =
-                error.toString().contains('resultado') ||
-                error.toString().contains('confirmando');
+            _waitingForStatus = _isPaymentOutcomeUncertain(error);
+            _statusMessage = _waitingForStatus
+                ? 'A tentativa ainda pode estar em processamento. Consulte o status antes de tentar outra cobrança.'
+                : null;
             _error = _waitingForStatus
                 ? null
                 : error.toString().replaceFirst('Exception: ', '');
+            _cashFallbackAvailable =
+                error is MercadoPagoCardApiException &&
+                error.code == 'MERCADOPAGO_CARD_PAYMENT_REJECTED';
             if (!_waitingForStatus) _formGeneration++;
           });
           if (_waitingForStatus) _startStatusPolling();
@@ -434,7 +522,7 @@ class _MercadoPagoRidePaymentScreenState
       if (status == 'PAID') {
         _statusTimer?.cancel();
         await context.read<ServiceProvider>().refreshService(widget.serviceId);
-        _openRating();
+        _returnAfterPayment();
       } else if (status == 'FAILED' || status == 'REFUNDED') {
         _statusTimer?.cancel();
         setState(() {
@@ -442,6 +530,7 @@ class _MercadoPagoRidePaymentScreenState
           _statusMessage = null;
           _error =
               'O pagamento não foi aprovado. Confira o cartão e tente novamente.';
+          _cashFallbackAvailable = status == 'FAILED';
           _formGeneration++;
         });
       } else if (_statusPollCount >= 15) {
@@ -457,7 +546,9 @@ class _MercadoPagoRidePaymentScreenState
       _statusTimer?.cancel();
       setState(() {
         _waitingForStatus = false;
-        _error = error.toString().replaceFirst('Exception: ', '');
+        _statusMessage =
+            'Não foi possível confirmar o pagamento. Consulte novamente antes de tentar outra cobrança.';
+        _error = null;
       });
     }
   }
@@ -477,6 +568,34 @@ class _MercadoPagoRidePaymentScreenState
     context.go('/client/rating/${widget.serviceId}');
   }
 
+  void _returnAfterPayment() {
+    if (_serviceStatus == 'COMPLETED') {
+      _openRating();
+    } else if (mounted) {
+      context.go('/client/home');
+    }
+  }
+
+  Future<void> _useCashFallback() async {
+    final serviceProvider = context.read<ServiceProvider>();
+    setState(() {
+      _paying = true;
+      _error = null;
+    });
+    try {
+      await _cards.useCashAfterRideCardDecline(widget.serviceId);
+      await serviceProvider.refreshService(widget.serviceId);
+      if (!mounted) return;
+      context.go('/client/home');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _paying = false;
+        _error = error.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final card = _card;
@@ -493,7 +612,12 @@ class _MercadoPagoRidePaymentScreenState
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+              padding: const EdgeInsets.fromLTRB(
+                AppAppearance.spacing20,
+                AppAppearance.spacing16,
+                AppAppearance.spacing20,
+                AppAppearance.spacing32,
+              ),
               children: [
                 if (_amount != null)
                   Card(
@@ -506,13 +630,15 @@ class _MercadoPagoRidePaymentScreenState
                       subtitle: Text('R\$ ${_amount!.toStringAsFixed(2)}'),
                     ),
                   ),
-                const SizedBox(height: 8),
+                const SizedBox(height: AppAppearance.layoutSize8),
                 if (_error != null) _errorCard(_error!),
                 if (_statusMessage != null) ...[
                   _errorCard(_statusMessage!),
                   if (!_waitingForStatus)
                     Padding(
-                      padding: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.only(
+                        top: AppAppearance.spacing8,
+                      ),
                       child: OutlinedButton(
                         onPressed: _manualStatusCheck,
                         child: const Text('Consultar pagamento'),
@@ -525,26 +651,30 @@ class _MercadoPagoRidePaymentScreenState
                         ? 'Nenhum cartão está salvo para esta conta.'
                         : 'O pagamento com cartão Mercado Pago não está configurado.',
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppAppearance.layoutSize8),
                   FilledButton(
-                    onPressed: () => context.push('/client/mercadopago-card'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size.fromHeight(52),
-                      backgroundColor: Colors.black,
+                    onPressed: _manageCard,
+                    style: AppAppearance.filledButtonStyle(
+                      minimumSize: const Size.fromHeight(
+                        AppAppearance.layoutSize52,
+                      ),
+                      backgroundColor: BrandColors.primary,
+                      foregroundColor: AppAppearance.paletteWhite,
+                      disabledForegroundColor: AppAppearance.paletteWhite,
                     ),
                     child: const Text('Gerenciar cartão'),
                   ),
-                ] else if (!_waitingForStatus) ...[
+                ] else if (!_waitingForStatus && _statusMessage == null) ...[
                   Card(
                     child: ListTile(
                       leading: const Icon(Icons.credit_card_rounded),
                       title: Text('Cartão •••• ${card['last4'] ?? '----'}'),
-                      subtitle: const Text('Informe o CVV e o CPF do titular'),
+                      subtitle: const Text('Informe o CVV do cartão'),
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppAppearance.layoutSize8),
                   SizedBox(
-                    height: 310,
+                    height: AppAppearance.layoutSize210,
                     child: MercadoPagoCardFields(
                       key: ValueKey(_formGeneration),
                       html: mercadoPagoCardFormHtml(
@@ -557,14 +687,40 @@ class _MercadoPagoRidePaymentScreenState
                     ),
                   ),
                   if (_paying || _formProcessing) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppAppearance.layoutSize8),
                     const LinearProgressIndicator(),
                   ],
                 ],
-                const SizedBox(height: 12),
+                if (_cashFallbackAvailable) ...[
+                  const SizedBox(height: AppAppearance.layoutSize12),
+                  OutlinedButton.icon(
+                    onPressed: _paying ? null : _useCashFallback,
+                    icon: const Icon(Icons.payments_outlined),
+                    label: const Text('Trocar para dinheiro'),
+                    style: AppAppearance.outlinedButtonStyle(
+                      minimumSize: const Size.fromHeight(
+                        AppAppearance.layoutSize48,
+                      ),
+                    ),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.only(top: AppAppearance.spacing8),
+                    child: Text(
+                      'O motorista confirmará o recebimento do dinheiro no app. Pagamentos pendentes não podem ser trocados para evitar cobrança dupla.',
+                      style: TextStyle(
+                        color: BrandColors.muted,
+                        fontSize: AppAppearance.fontSizeCaption,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: AppAppearance.layoutSize12),
                 const Text(
                   'A cobrança é processada pela conta Mercado Pago do motorista. A plataforma retém R\$ 0,50 da corrida.',
-                  style: TextStyle(color: BrandColors.muted, fontSize: 12),
+                  style: TextStyle(
+                    color: BrandColors.muted,
+                    fontSize: AppAppearance.fontSizeCaption,
+                  ),
                 ),
               ],
             ),
@@ -574,11 +730,14 @@ class _MercadoPagoRidePaymentScreenState
 
 Widget _errorCard(String message) => Container(
   width: double.infinity,
-  padding: const EdgeInsets.all(14),
+  padding: const EdgeInsets.all(AppAppearance.spacing14),
   decoration: BoxDecoration(
-    color: const Color(0xFFFFF4E5),
-    borderRadius: BorderRadius.circular(16),
-    border: Border.all(color: const Color(0xFFFFD591)),
+    color: AppAppearance.warningSurface,
+    borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+    border: Border.all(color: AppAppearance.rideWarningBorder),
   ),
-  child: Text(message, style: const TextStyle(color: Color(0xFF7A4B00))),
+  child: Text(
+    message,
+    style: const TextStyle(color: AppAppearance.rideWarningText),
+  ),
 );

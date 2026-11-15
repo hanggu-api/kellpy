@@ -15,6 +15,7 @@ import '../../services/maps_service.dart';
 import '../../constants/api_config.dart';
 import '../../widgets/notifying_driver_card.dart';
 import '../../widgets/payment_method_info.dart';
+import '../../widgets/remote_asset_image.dart';
 import '../../utils/address_format.dart';
 import '../../utils/avatar_image.dart';
 import '../../utils/geo_distance.dart';
@@ -924,8 +925,8 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Image.asset(
-                  isMoto
+                child: RemoteAssetImage(
+                  assetPath: isMoto
                       ? 'assets/map_markers/motorcycle.png'
                       : 'assets/map_markers/car.png',
                   fit: BoxFit.contain,

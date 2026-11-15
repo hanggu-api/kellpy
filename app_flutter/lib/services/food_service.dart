@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../constants/api_config.dart';
+import '../utils/geo_distance.dart';
 
 const foodCategories = <String, String>{
   '': 'Todos',
@@ -28,9 +29,7 @@ class FoodPlace {
   double? get lat => (data['lat'] as num?)?.toDouble();
   double? get lng => (data['lng'] as num?)?.toDouble();
   double get distanceKm => (data['distanceKm'] as num).toDouble();
-  String get distanceLabel => distanceKm < 1
-      ? '${(distanceKm * 1000).round()} m'
-      : '${distanceKm.toStringAsFixed(1).replaceAll('.', ',')} km';
+  String get distanceLabel => formatDistanceMeters(distanceKm * 1000);
 }
 
 class FoodService {

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flowai/theme/app_appearance.dart';
+
 String mercadoPagoCardFormHtml({
   required String publicKey,
   required String mode,
@@ -17,21 +19,7 @@ String mercadoPagoCardFormHtml({
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
   <script src="https://sdk.mercadopago.com/js/v2"></script>
-  <style>
-    * { box-sizing: border-box; }
-    html, body { min-height: 100%; background: #fff; }
-    body { margin: 0; padding: 12px; color: #1D2433; font-family: Arial, sans-serif; }
-    form { display: flex; flex-direction: column; gap: 10px; }
-    label { font-size: 13px; font-weight: 600; }
-    .field, input, select { width: 100%; min-height: 46px; padding: 0 10px; border: 1px solid #D5D9E2; border-radius: 10px; background: #F7F7FA; color: #1D2433; font: 16px Arial, sans-serif; }
-    .field { display: flex; align-items: center; overflow: hidden; }
-    input:focus-visible, select:focus-visible { outline: 2px solid #000; outline-offset: 2px; }
-    button { min-height: 52px; border: 0; border-radius: 12px; color: #fff; background: #000; font: 700 15px Arial, sans-serif; }
-    button:disabled { opacity: .55; }
-    #message { margin: 0; color: #9B1C1C; font-size: 13px; line-height: 19px; }
-    #message:empty { display: none; }
-    [hidden] { display: none !important; }
-  </style>
+  <style>${AppAppearance.mercadoPagoCardFormCss}</style>
 </head>
 <body>
   <form id="card-form" autocomplete="off">
@@ -52,8 +40,6 @@ String mercadoPagoCardFormHtml({
     <div id="saved-card-fields" hidden>
       <label for="saved-security-code">Código de segurança do cartão</label>
       <div id="saved-security-code" class="field"></div>
-      <label for="saved-identification-number">CPF do titular</label>
-      <input id="saved-identification-number" inputmode="numeric" autocomplete="off" maxlength="14">
     </div>
     <button id="submit" type="submit" disabled>Carregando campos seguros...</button>
     <p id="message" role="alert"></p>
@@ -169,7 +155,9 @@ String mercadoPagoCardFormHtml({
             .getElementById('identification-number').value.replace(/\\D/g, '');
           if (identificationNumber.length !== 11) throw new Error('Informe um CPF válido.');
           const cardholderName = document.getElementById('cardholder-name').value.trim();
-          if (!cardholderName) throw new Error('Informe o nome impresso no cartão.');
+          if (cardholderName.length < 3) {
+            throw new Error('Informe o nome impresso no cartão.');
+          }
           if (!selectedPaymentMethod) throw new Error('Não foi possível identificar a bandeira.');
           const token = await mp.fields.createCardToken({
             cardholderName,
@@ -182,12 +170,11 @@ String mercadoPagoCardFormHtml({
             type: 'save_card',
             token: token.id,
             paymentMethodId: selectedPaymentMethod.id,
+            cardholderName,
+            identificationNumber,
           });
           return;
         }
-        const identificationNumber = document
-          .getElementById('saved-identification-number').value.replace(/\\D/g, '');
-        if (identificationNumber.length !== 11) throw new Error('Informe um CPF válido.');
         if (!cardId || !savedPaymentMethodId) throw new Error('Cartão salvo inválido.');
         const token = await mp.fields.createCardToken({ cardId });
         if (!token || !token.id) throw new Error('Não foi possível validar o cartão salvo.');
@@ -196,7 +183,6 @@ String mercadoPagoCardFormHtml({
           token: token.id,
           cardId,
           paymentMethodId: savedPaymentMethodId,
-          identificationNumber,
         });
       } catch (error) {
         fail(error);

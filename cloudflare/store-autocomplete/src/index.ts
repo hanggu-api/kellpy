@@ -1,7 +1,8 @@
 export interface WorkerEnvironment {
+  DB: D1Database;
+  MENU_IMAGES: R2Bucket;
   VPS_API_BASE_URL: string;
-  VPS_AUTOCOMPLETE_API_URL: string;
-  VPS_AUTOCOMPLETE_SECRET: string;
+  PRIMARY_API: Fetcher;
   ALLOWED_ORIGINS: string;
 }
 
@@ -36,8 +37,53 @@ type ContentRoute = {
   queryKeys: readonly string[];
   requiresAuth: boolean;
   validate: (params: URLSearchParams) => string | null;
+  cloudflareApi?: boolean;
   publicAsset?: boolean;
+  assetPath?: string;
 };
+
+interface PlaceMenuCatalog {
+  placeKey: string;
+  name: string;
+  lat: number | null;
+  lng: number | null;
+  source: string;
+  sourceLabel: string | null;
+}
+
+interface PlaceMenuCatalogChunk {
+  payload: string;
+}
+
+interface ImportedPlace {
+  id: string;
+  name: string;
+  address: string | null;
+  category: string | null;
+  lat: number;
+  lng: number;
+  phone: string | null;
+  website: string | null;
+  openNow: number | boolean | null;
+  storeImageUrl: string | null;
+}
+
+interface PlaceMenuItem {
+  productKey: string;
+  name: string;
+  description: string;
+  price: string;
+  priceCents: number | null;
+  priceOriginal: string | null;
+  imageUrl: string | null;
+  optionGroups: Array<{
+    id: string;
+    name: string;
+    required: boolean;
+    maxSelections: number;
+    options: Array<{ id: string; name: string; priceCents: number }>;
+  }>;
+}
 
 const contentRoutes: Record<string, ContentRoute> = {
   [`${apiPrefix}/geo/places/menu`]: {
@@ -51,12 +97,14 @@ const contentRoutes: Record<string, ContentRoute> = {
     queryKeys: ['placeId', 'name', 'address', 'lat', 'lng'],
     requiresAuth: true,
     validate: validatePlaceQuery,
+    cloudflareApi: true,
   },
   [`${apiPrefix}/geo/places/details`]: {
     upstreamPath: '/geo/places/details',
     queryKeys: ['placeId', 'sessionToken'],
     requiresAuth: true,
     validate: validatePlaceDetailsQuery,
+    cloudflareApi: true,
   },
   [`${apiPrefix}/food/nearby`]: {
     upstreamPath: '/food/nearby',
@@ -234,6 +282,220 @@ function validateMedicineSearchQuery(params: URLSearchParams): string | null {
   return null;
 }
 
+function normalizePlaceName(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function placeNameSimilarity(left: string, right: string): number {
+  const a = normalizePlaceName(left);
+  const b = normalizePlaceName(right);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.includes(b) || b.includes(a)) return 0.85;
+  const leftTokens = new Set(a.split(' ').filter((word) => word.length >= 3));
+  const rightTokens = new Set(b.split(' ').filter((word) => word.length >= 3));
+  if (leftTokens.size === 0 || rightTokens.size === 0) return 0;
+  let intersection = 0;
+  for (const word of leftTokens) {
+    if (rightTokens.has(word)) intersection++;
+  }
+  return intersection / Math.min(leftTokens.size, rightTokens.size);
+}
+
+function distanceKm(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+): number {
+  const radians = (degrees: number) => degrees * Math.PI / 180;
+  const latDelta = radians(lat2 - lat1);
+  const lngDelta = radians(lng2 - lng1);
+  const value =
+    Math.sin(latDelta / 2) ** 2 +
+    Math.cos(radians(lat1)) *
+      Math.cos(radians(lat2)) *
+      Math.sin(lngDelta / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+}
+
+function parsePriceCents(raw: string): number | null {
+  const normalized = raw.trim().replace(/^R\$\s*/i, '').replace(/\s/g, '');
+  if (!/^\d+(?:\.\d{3})*(?:,\d{1,2})?$/.test(normalized)) return null;
+  const cents = Number(normalized.replace(/\./g, '').replace(',', '.')) * 100;
+  return Number.isSafeInteger(Math.round(cents)) && cents > 0
+    ? Math.round(cents)
+    : null;
+}
+
+function parseMenuOptionGroups(
+  raw: unknown,
+  categoryIndex: number,
+  itemIndex: number,
+): PlaceMenuItem['optionGroups'] {
+  if (!Array.isArray(raw)) return [];
+  const groups: PlaceMenuItem['optionGroups'] = [];
+  for (const [groupIndex, rawGroup] of raw.entries()) {
+    if (!rawGroup || typeof rawGroup !== 'object') continue;
+    const group = rawGroup as Record<string, unknown>;
+    if (typeof group.name !== 'string' || !Array.isArray(group.options)) continue;
+    const options: PlaceMenuItem['optionGroups'][number]['options'] = [];
+    for (const [optionIndex, rawOption] of group.options.entries()) {
+      if (!rawOption || typeof rawOption !== 'object') continue;
+      const option = rawOption as Record<string, unknown>;
+      if (typeof option.name !== 'string') continue;
+      options.push({
+        id: `${categoryIndex}:${itemIndex}:${groupIndex}:${optionIndex}`,
+        name: option.name,
+        priceCents: parsePriceCents(
+          typeof option.price === 'string' ? option.price : 'R$ 0,00',
+        ) ?? 0,
+      });
+    }
+    if (options.length === 0) continue;
+    const maxSelections =
+      typeof group.maxSelections === 'number' &&
+      Number.isInteger(group.maxSelections) &&
+      group.maxSelections > 0
+        ? Math.min(group.maxSelections, options.length)
+        : 1;
+    groups.push({
+      id: `${categoryIndex}:${itemIndex}:${groupIndex}`,
+      name: group.name,
+      required: group.required === true,
+      maxSelections,
+      options,
+    });
+  }
+  return groups;
+}
+
+function parseMenuCategories(raw: unknown) {
+  if (!Array.isArray(raw)) return [];
+  const categories: Array<{ name: string; items: PlaceMenuItem[] }> = [];
+  for (const [categoryIndex, rawCategory] of raw.entries()) {
+    if (!rawCategory || typeof rawCategory !== 'object') continue;
+    const category = rawCategory as Record<string, unknown>;
+    if (typeof category.name !== 'string' || !Array.isArray(category.items)) {
+      continue;
+    }
+    const items: PlaceMenuItem[] = [];
+    for (const [itemIndex, rawItem] of category.items.entries()) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const item = rawItem as Record<string, unknown>;
+      if (typeof item.name !== 'string') continue;
+      const price = typeof item.price === 'string' ? item.price : '';
+      const imageFile =
+        typeof item.imageFile === 'string' && item.imageFile
+          ? item.imageFile
+          : null;
+      items.push({
+        productKey: `${categoryIndex}:${itemIndex}`,
+        name: item.name,
+        description:
+          typeof item.description === 'string' ? item.description : '',
+        price,
+        priceCents: parsePriceCents(price),
+        priceOriginal:
+          typeof item.priceOriginal === 'string' && item.priceOriginal
+            ? item.priceOriginal
+            : null,
+        imageUrl: imageFile
+          ? `/geo/places/menu/photo/${encodeURIComponent(imageFile)}`
+          : null,
+        optionGroups: parseMenuOptionGroups(
+          item.optionGroups,
+          categoryIndex,
+          itemIndex,
+        ),
+      });
+    }
+    if (items.length > 0) categories.push({ name: category.name, items });
+  }
+  return categories;
+}
+
+async function getPlaceMenu(
+  env: WorkerEnvironment,
+  params: URLSearchParams,
+): Promise<Record<string, unknown>> {
+  const catalogsResult = await env.DB.prepare(
+    'SELECT "placeKey", "name", "lat", "lng", "source", "sourceLabel" ' +
+      'FROM "PlaceMenuCatalog" WHERE "active" = 1',
+  ).all<PlaceMenuCatalog>();
+  const catalogs = catalogsResult.results;
+  const placeId = queryValue(params, 'placeId') ?? '';
+  const fallbackName = queryValue(params, 'name') ?? '';
+  const lat = queryValue(params, 'lat');
+  const lng = queryValue(params, 'lng');
+  const catalogMatch = /^catalog:place:(.+)$/.exec(placeId);
+  const bareId = catalogMatch ? catalogMatch[1] : placeId;
+  let match =
+    catalogs.find((catalog) => catalog.placeKey === placeId) ??
+    catalogs.find((catalog) => catalog.placeKey === `catalog:place:${bareId}`) ??
+    catalogs.find((catalog) => catalog.placeKey.endsWith(`:${bareId}`)) ??
+    null;
+
+  if (!match && fallbackName && lat !== null && lng !== null) {
+    const requestedLat = Number(lat);
+    const requestedLng = Number(lng);
+    let best: { catalog: PlaceMenuCatalog; score: number } | null = null;
+    for (const catalog of catalogs) {
+      if (catalog.lat === null || catalog.lng === null) continue;
+      if (
+        distanceKm(requestedLat, requestedLng, catalog.lat, catalog.lng) >
+        0.2
+      ) {
+        continue;
+      }
+      const score = placeNameSimilarity(fallbackName, catalog.name);
+      if (score >= 0.6 && (best === null || score > best.score)) {
+        best = { catalog, score };
+      }
+    }
+    match = best?.catalog ?? null;
+  }
+
+  if (!match) {
+    return {
+      placeKey: null,
+      source: null,
+      sourceLabel: null,
+      categories: [],
+      itemCount: 0,
+    };
+  }
+
+  const chunkResult = await env.DB.prepare(
+    'SELECT "payload" FROM "PlaceMenuCatalogChunk" ' +
+      'WHERE "placeKey" = ? ORDER BY "chunkIndex" ASC',
+  ).bind(match.placeKey).all<PlaceMenuCatalogChunk>();
+  if (chunkResult.results.length === 0) {
+    throw new Error('Catálogo sem conteúdo no D1');
+  }
+  const payload = JSON.parse(
+    chunkResult.results.map((chunk) => chunk.payload).join(''),
+  ) as { source?: unknown; sourceLabel?: unknown; categories?: unknown };
+  const categories = parseMenuCategories(payload.categories);
+
+  return {
+    placeKey: match.placeKey,
+    name: match.name,
+    source: typeof payload.source === 'string' ? payload.source : match.source,
+    sourceLabel:
+      typeof payload.sourceLabel === 'string'
+        ? payload.sourceLabel
+        : match.sourceLabel,
+    categories,
+    itemCount: categories.reduce((count, category) => count + category.items.length, 0),
+  };
+}
+
 function getPharmacyMedicineRoute(pathname: string): ContentRoute | null {
   const prefix = `${apiPrefix}/pharmacies/medicines/`;
   const suffix = '/nearby';
@@ -279,13 +541,14 @@ function getMenuPhotoRoute(pathname: string): ContentRoute | null {
     queryKeys: [],
     requiresAuth: false,
     publicAsset: true,
+    assetPath: `menu-images/${file}`,
     validate: () => null,
   };
 }
 
-function buildApiUrl(env: WorkerEnvironment, path: string): URL | null {
+function buildApiUrl(base: string, path: string): URL | null {
   try {
-    const baseUrl = new URL(env.VPS_API_BASE_URL);
+    const baseUrl = new URL(base);
     if (
       baseUrl.protocol !== 'https:' ||
       baseUrl.username ||
@@ -302,20 +565,109 @@ function buildApiUrl(env: WorkerEnvironment, path: string): URL | null {
   }
 }
 
-function autocompleteUrl(env: WorkerEnvironment): URL | null {
+function primaryApiUrl(path: string): URL | null {
+  return buildApiUrl('https://primary-api.internal/api/v1', path);
+}
+
+async function getLocalPlaceAutocomplete(
+  env: WorkerEnvironment,
+  params: URLSearchParams,
+  cors: Headers,
+): Promise<Response | null> {
+  const input = queryValue(params, 'input')?.trim() ?? '';
+  if (input.length < 3) return null;
+
+  const normalizedInput = input.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const like = `%${normalizedInput}%`;
+  const likeLower = `%${normalizedInput.toLowerCase()}%`;
+  const lat = Number(queryValue(params, 'lat') ?? '-5.5266');
+  const lng = Number(queryValue(params, 'lng') ?? '-47.4777');
+  const radius = Math.min(
+    Math.max(Number(queryValue(params, 'radius') ?? '50000') || 50000, 1000),
+    50000,
+  );
+
   try {
-    const url = new URL(env.VPS_AUTOCOMPLETE_API_URL);
-    if (
-      url.protocol !== 'https:' ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash
-    ) {
-      return null;
-    }
-    return url;
-  } catch {
+    const result = await env.DB.prepare(
+      `SELECT p."id", p."name", p."address", p."category", p."lat", p."lng",
+              p."phone", p."website", p."openNow",
+              COALESCE(NULLIF(TRIM(s."heroImage"), ''), NULLIF(TRIM(s."coverImage"), ''),
+                       NULLIF(TRIM(p."imageUrl"), '')) AS "storeImageUrl"
+       FROM "ImportedPlace" p
+       LEFT JOIN "Store" s ON s."placeId" = p."id" AND s."status" = 'active'
+       WHERE (p."active" = 1 OR p."active" = '1')
+         AND (p."name" LIKE ? OR p."address" LIKE ? OR p."category" LIKE ?
+           OR lower(p."name") LIKE ? OR lower(p."address") LIKE ? OR lower(p."category") LIKE ?)
+       LIMIT 50`,
+    )
+      .bind(like, like, like, likeLower, likeLower, likeLower)
+      .all<ImportedPlace>();
+
+    const predictions = result.results
+      .filter(
+        (place) =>
+          Number.isFinite(Number(place.lat)) &&
+          Number.isFinite(Number(place.lng)) &&
+          distanceKm(lat, lng, Number(place.lat), Number(place.lng)) * 1000 <= radius,
+      )
+      .map((place) => {
+        const placeLat = Number(place.lat);
+        const placeLng = Number(place.lng);
+        const phone = place.phone?.trim() || null;
+        const website = place.website?.trim() || null;
+        const digits = phone?.replace(/\D/g, '') ?? '';
+        const openNow =
+          place.openNow == null
+            ? null
+            : place.openNow === true || Number(place.openNow) === 1;
+        return {
+          place_id: `catalog:place:${place.id}`,
+          description: [place.name, place.address].filter(Boolean).join(', '),
+          structured_formatting: {
+            main_text: place.name,
+            secondary_text: place.address ?? '',
+          },
+          distance_meters: Math.round(distanceKm(lat, lng, placeLat, placeLng) * 1000),
+          types: [place.category ?? 'establishment'],
+          source: 'catalog',
+          meta: {
+            lat: placeLat,
+            lng: placeLng,
+            kind: 'place',
+            phone,
+            website,
+            storeImageUrl: place.storeImageUrl,
+            openNow,
+          },
+          actions: {
+            rideHere: true,
+            ...(digits.length >= 10
+              ? {
+                  whatsapp: `https://wa.me/${digits.startsWith('55') ? digits : `55${digits}`}`,
+                }
+              : {}),
+            ...(phone ? { phone } : {}),
+            ...(website ? { websiteUrl: website } : {}),
+          },
+        };
+      })
+      .sort((left, right) => left.distance_meters - right.distance_meters)
+      .slice(0, 10);
+
+    if (predictions.length === 0) return null;
+    return jsonResponse({
+      predictions,
+      provider: 'catalog',
+      nlp: {
+        kind: 'place',
+        category: predictions[0]?.types[0] ?? null,
+        confidence: 1,
+        source: 'catalog',
+      },
+      notice: null,
+    }, 200, cors);
+  } catch (error) {
+    console.error('Falha ao consultar o catálogo local de lugares', error);
     return null;
   }
 }
@@ -394,15 +746,8 @@ export default {
       if (!authorization.startsWith('Bearer ') || authorization.length <= 7) {
         return jsonResponse({ error: 'Autenticação necessária.' }, 401, cors);
       }
-      if (!env.VPS_AUTOCOMPLETE_SECRET?.trim()) {
-        return jsonResponse(
-          { error: 'Busca indisponível no momento.' },
-          503,
-          cors,
-        );
-      }
 
-      const upstreamUrl = autocompleteUrl(env);
+      const upstreamUrl = primaryApiUrl('/geo/places/autocomplete');
       if (!upstreamUrl) {
         return jsonResponse(
           { error: 'Busca indisponível no momento.' },
@@ -410,22 +755,29 @@ export default {
           cors,
         );
       }
-      if (
-        !forwardQuery(
-          requestUrl.searchParams,
-          upstreamUrl,
-          forwardedAutocompleteKeys,
-        )
-      ) {
+
+      if (!forwardQuery(
+        requestUrl.searchParams,
+        upstreamUrl,
+        forwardedAutocompleteKeys,
+      )) {
         return jsonResponse({ error: 'Parâmetros inválidos.' }, 400, cors);
       }
 
       const upstreamHeaders = new Headers({
         Accept: 'application/json',
         Authorization: authorization,
-        'X-Autocomplete-Worker-Secret': env.VPS_AUTOCOMPLETE_SECRET,
       });
-      return proxy(upstreamUrl, upstreamHeaders, cors, false);
+      return proxy(
+        upstreamUrl,
+        upstreamHeaders,
+        cors,
+        false,
+        undefined,
+        undefined,
+        () => getLocalPlaceAutocomplete(env, requestUrl.searchParams, cors),
+        (input, init) => env.PRIMARY_API.fetch(input, init),
+      );
     }
 
     const route = contentRoute!;
@@ -441,7 +793,59 @@ export default {
       return jsonResponse({ error: 'Autenticação necessária.' }, 401, cors);
     }
 
-    const upstreamUrl = buildApiUrl(env, route.upstreamPath);
+    if (requestUrl.pathname === `${apiPrefix}/geo/places/menu`) {
+      try {
+        return jsonResponse(await getPlaceMenu(env, requestUrl.searchParams), 200, cors);
+      } catch (error) {
+        console.error('Falha ao carregar cardápio do D1', error);
+        return jsonResponse(
+          { error: 'Não foi possível carregar o cardápio agora.' },
+          503,
+          cors,
+        );
+      }
+    }
+
+    if (route.assetPath) {
+      try {
+        const asset = await env.MENU_IMAGES.get(route.assetPath);
+        if (!asset) {
+          return jsonResponse({ error: 'Imagem não encontrada.' }, 404, cors);
+        }
+        const etag = asset.httpEtag;
+        const ifNoneMatch = request.headers.get('If-None-Match');
+        if (etag && ifNoneMatch?.split(',').some((value) =>
+          value.trim().replace(/^W\//, '') === etag
+        )) {
+          const headers = new Headers(cors);
+          headers.set('ETag', etag);
+          headers.set('Cache-Control', 'public, max-age=604800');
+          return new Response(null, { status: 304, headers });
+        }
+        const headers = new Headers(cors);
+        headers.set(
+          'Content-Type',
+          asset.httpMetadata?.contentType ?? 'application/octet-stream',
+        );
+        headers.set('Cache-Control', 'public, max-age=604800');
+        if (etag) headers.set('ETag', etag);
+        if (asset.size !== undefined) {
+          headers.set('Content-Length', String(asset.size));
+        }
+        return new Response(asset.body, { status: 200, headers });
+      } catch (error) {
+        console.error('Falha ao carregar imagem do catálogo', error);
+        return jsonResponse(
+          { error: 'Não foi possível carregar a imagem agora.' },
+          503,
+          cors,
+        );
+      }
+    }
+
+    const upstreamUrl = route.cloudflareApi
+      ? primaryApiUrl(route.upstreamPath)
+      : buildApiUrl(env.VPS_API_BASE_URL, route.upstreamPath);
     if (!upstreamUrl) {
       return jsonResponse(
         { error: 'Conteúdo indisponível no momento.' },
@@ -461,7 +865,20 @@ export default {
         if (value) upstreamHeaders.set(header, value);
       }
     }
-    return proxy(upstreamUrl, upstreamHeaders, cors, route.publicAsset ?? false);
+    const fetcher = route.cloudflareApi
+      ? (input: RequestInfo | URL, init?: RequestInit) =>
+          env.PRIMARY_API.fetch(input, init)
+      : undefined;
+    return proxy(
+      upstreamUrl,
+      upstreamHeaders,
+      cors,
+      route.publicAsset ?? false,
+      undefined,
+      undefined,
+      undefined,
+      fetcher,
+    );
   },
 };
 
@@ -470,20 +887,36 @@ async function proxy(
   requestHeaders: Headers,
   cors: Headers,
   publicAsset: boolean,
+  fallbackUrl?: URL,
+  fallbackHeaders?: Headers,
+  fallbackOnError?: () => Promise<Response | null>,
+  fetcher: typeof fetch = fetch,
 ): Promise<Response> {
   try {
-    const upstream = await fetch(url, {
+    let upstream = await fetcher(url, {
       method: 'GET',
       headers: requestHeaders,
       redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     });
-    if (upstream.status >= 300 && upstream.status < 400 && upstream.status !== 304) {
-      return jsonResponse(
-        { error: 'Conteúdo indisponível no momento.' },
-        502,
-        cors,
-      );
+    if (upstream.status === 404 && fallbackUrl && fallbackHeaders) {
+      upstream = await fetcher(fallbackUrl, {
+        method: 'GET',
+        headers: fallbackHeaders,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10_000),
+      });
+    }
+    if (upstream.status >= 500 && fallbackOnError) {
+      const localResponse = await fallbackOnError();
+      if (localResponse) return localResponse;
+    }
+    if (
+      upstream.status >= 300 &&
+      upstream.status < 400 &&
+      upstream.status !== 304
+    ) {
+      return jsonResponse({ error: 'Conteúdo indisponível no momento.' }, 502, cors);
     }
     return new Response(upstream.body, {
       status: upstream.status,

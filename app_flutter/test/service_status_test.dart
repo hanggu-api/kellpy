@@ -12,4 +12,10 @@ void main() {
     expect(canCancelService('COMPLETED'), isFalse);
     expect(canCancelService('EXPIRED'), isFalse);
   });
+
+  test('provides a passenger message when a ride is cancelled or expires', () {
+    expect(clientRideEndedMessage('CANCELLED'), contains('encerrada'));
+    expect(clientRideEndedMessage('EXPIRED'), contains('terminou'));
+    expect(clientRideEndedMessage('COMPLETED'), isNull);
+  });
 }

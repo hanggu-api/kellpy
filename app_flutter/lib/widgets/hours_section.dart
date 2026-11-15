@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_appearance.dart';
+import '../theme/brand_theme.dart';
+
 // Horarios estilo Google: resumo clicavel que expande a lista dia a dia.
 class HoursSection extends StatefulWidget {
   final List<String> openingHours;
@@ -281,12 +284,14 @@ class HoursSectionState extends State<HoursSection> {
         children: [
           for (final line in flatLines)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3),
+              padding: const EdgeInsets.symmetric(
+                vertical: AppAppearance.spacing3,
+              ),
               child: Text(
                 line,
                 style: const TextStyle(
-                  fontSize: 13.5,
-                  color: Color(0xFF20232B),
+                  fontSize: AppAppearance.fontSizeSmallHalf,
+                  color: AppAppearance.placeStrongInk,
                 ),
               ),
             ),
@@ -301,32 +306,34 @@ class HoursSectionState extends State<HoursSection> {
     final text = status.label ?? 'Ver horarios';
     final isOpen = status.isOpen;
     final color = isOpen == true
-        ? const Color(0xFF2E7D32)
+        ? AppAppearance.colorFF2E7D32
         : isOpen == false
-        ? const Color(0xFFC62828)
-        : const Color(0xFF20232B);
+        ? AppAppearance.colorFFC62828
+        : AppAppearance.placeStrongInk;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         InkWell(
           onTap: () => setState(() => expanded = !expanded),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(AppAppearance.radiusTight),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            padding: const EdgeInsets.symmetric(
+              vertical: AppAppearance.spacing8,
+            ),
             child: Row(
               children: [
                 const Icon(
                   Icons.schedule_rounded,
-                  size: 18,
-                  color: Colors.blueGrey,
+                  size: AppAppearance.layoutSize18,
+                  color: BrandColors.muted,
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: AppAppearance.layoutSize10),
                 Expanded(
                   child: Text(
                     text,
                     style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
+                      fontSize: AppAppearance.fontSizeBodyHalfLarge,
+                      fontWeight: AppAppearance.fontWeightBold,
                       color: color,
                     ),
                   ),
@@ -335,7 +342,7 @@ class HoursSectionState extends State<HoursSection> {
                   expanded
                       ? Icons.expand_less_rounded
                       : Icons.expand_more_rounded,
-                  color: Colors.blueGrey,
+                  color: BrandColors.muted,
                 ),
               ],
             ),
@@ -343,17 +350,25 @@ class HoursSectionState extends State<HoursSection> {
         ),
         if (expanded)
           Container(
-            margin: const EdgeInsets.only(top: 2, bottom: 6),
-            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
+            margin: const EdgeInsets.only(
+              top: AppAppearance.spacing2,
+              bottom: AppAppearance.spacing6,
+            ),
+            padding: const EdgeInsets.symmetric(
+              vertical: AppAppearance.spacing6,
+              horizontal: AppAppearance.spacing12,
+            ),
             decoration: BoxDecoration(
-              color: const Color(0xFFF6F7F9),
-              borderRadius: BorderRadius.circular(12),
+              color: AppAppearance.colorFFF6F7F9,
+              borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
             ),
             child: Column(
               children: [
                 for (final d in ds)
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    padding: const EdgeInsets.symmetric(
+                      vertical: AppAppearance.spacing5,
+                    ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -361,29 +376,29 @@ class HoursSectionState extends State<HoursSection> {
                           child: Text(
                             d.label,
                             style: TextStyle(
-                              fontSize: 13.5,
+                              fontSize: AppAppearance.fontSizeSmallHalf,
                               fontWeight: d.weekday == today
-                                  ? FontWeight.w800
-                                  : FontWeight.w500,
+                                  ? AppAppearance.fontWeightExtraBold
+                                  : AppAppearance.fontWeightMedium,
                               color: d.weekday == today
-                                  ? const Color(0xFF1A1A2E)
-                                  : const Color(0xFF5F6368),
+                                  ? AppAppearance.colorFF1A1A2E
+                                  : AppAppearance.inkDim,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: AppAppearance.layoutSize12),
                         Flexible(
                           child: Text(
                             d.hours,
                             textAlign: TextAlign.end,
                             style: TextStyle(
-                              fontSize: 13.5,
+                              fontSize: AppAppearance.fontSizeSmallHalf,
                               fontWeight: d.weekday == today
-                                  ? FontWeight.w800
-                                  : FontWeight.w400,
+                                  ? AppAppearance.fontWeightExtraBold
+                                  : AppAppearance.fontWeightRegular,
                               color: d.closed
-                                  ? Colors.blueGrey
-                                  : const Color(0xFF20232B),
+                                  ? BrandColors.muted
+                                  : AppAppearance.placeStrongInk,
                             ),
                           ),
                         ),

@@ -10,6 +10,9 @@ const prismaMock = vi.hoisted(() => ({
   provider: {
     findUnique: vi.fn(),
   },
+  verificationAsset: {
+    findFirst: vi.fn(),
+  },
 }));
 
 const awsMock = vi.hoisted(() => ({
@@ -131,9 +134,36 @@ describe('provider verification submission', () => {
     expect(prismaMock.verificationCase.findUnique).not.toHaveBeenCalled();
   });
 
+  it('allows a provider to preview only an asset in their own verification case', async () => {
+    prismaMock.verificationAsset.findFirst.mockResolvedValue({
+      s3Key: 'verification/provider-1/id_front/private-object',
+      contentType: 'image/jpeg',
+      sizeBytes: 4096,
+    } as never);
+    storageMock.verifyVerificationAsset.mockResolvedValue(true);
+    storageMock.createVerificationAssetDownloadUrl.mockResolvedValue('https://private.example.test/signed');
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/provider/assets/ID_FRONT/url`);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        url: 'https://private.example.test/signed',
+        expiresIn: 60,
+      });
+    });
+
+    expect(prismaMock.verificationAsset.findFirst).toHaveBeenCalledWith({
+      where: { type: 'ID_FRONT', case: { userId: 'provider-user-1' } },
+      select: { s3Key: true, contentType: true, sizeBytes: true },
+    });
+  });
+
   it('does not submit until every S3 object matches its recorded metadata', async () => {
     prismaMock.verificationCase.findUnique.mockResolvedValue({ id: 'case-1', assets: requiredAssets } as never);
-    prismaMock.verificationCase.update.mockResolvedValue({ id: 'case-1', status: 'IN_REVIEW' } as never);
+    prismaMock.provider.findUnique.mockResolvedValue({
+      vehicleVerificationStatus: 'APPROVED',
+    } as never);
     storageMock.verifyVerificationAsset
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(true)

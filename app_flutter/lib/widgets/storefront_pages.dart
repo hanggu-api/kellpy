@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../services/store_cart.dart';
 import '../services/maps_service.dart';
+import '../services/store_service.dart';
 import 'place_group_config.dart';
 
 class _StorefrontColors {
@@ -19,6 +20,10 @@ class StoreProductPage extends StatefulWidget {
   final String storeKey;
   final String storeName;
   final String? storePhone;
+  final String? storeSlug;
+  final String? storeType;
+  final bool deliveryEnabled;
+  final bool readOnly;
 
   const StoreProductPage({
     super.key,
@@ -26,6 +31,10 @@ class StoreProductPage extends StatefulWidget {
     required this.storeKey,
     required this.storeName,
     required this.storePhone,
+    this.storeSlug,
+    this.storeType,
+    this.deliveryEnabled = true,
+    this.readOnly = false,
   });
 
   @override
@@ -176,7 +185,15 @@ class _StoreProductPageState extends State<StoreProductPage> {
         child: SizedBox(
           height: 52,
           child: ElevatedButton(
-            onPressed: _hasValidSelections ? _addToCart : null,
+            key: const ValueKey('add-to-cart-button'),
+            onPressed: _hasValidSelections && !widget.readOnly
+                ? _addToCart
+                : null,
+            style: widget.storeType == null
+                ? null
+                : ElevatedButton.styleFrom(
+                    backgroundColor: _storeTypeColor(widget.storeType!),
+                  ),
             child: Text(
               total == null
                   ? 'Adicionar à sacola'
@@ -188,6 +205,15 @@ class _StoreProductPageState extends State<StoreProductPage> {
       ),
     );
   }
+
+  Color _storeTypeColor(String type) => switch (type.toLowerCase()) {
+    'market' => const Color(0xFF2563EB),
+    'food' || 'restaurant' => const Color(0xFFF97316),
+    'pet' => const Color(0xFF7C3AED),
+    'pharmacy' => const Color(0xFFEF4444),
+    'retail' => const Color(0xFF059669),
+    _ => Theme.of(context).colorScheme.primary,
+  };
 
   Widget _optionGroup(PlaceMenuOptionGroupData group) {
     final selected = _selectedOptions[group.id] ?? const <String>{};
@@ -302,6 +328,7 @@ class _StoreProductPageState extends State<StoreProductPage> {
 
     final added = cart.addProduct(
       storeKey: widget.storeKey,
+      storeSlug: widget.storeSlug,
       storeName: widget.storeName,
       storePhone: widget.storePhone,
       product: widget.product,
@@ -320,8 +347,21 @@ class _StoreProductPageState extends State<StoreProductPage> {
 
 class StoreCartBar extends StatelessWidget {
   final String storeKey;
+  final String? storeSlug;
+  final bool deliveryEnabled;
+  final TokenProvider? tokenProvider;
+  final StoreService? storeService;
+  final bool compactFooter;
 
-  const StoreCartBar({super.key, required this.storeKey});
+  const StoreCartBar({
+    super.key,
+    required this.storeKey,
+    this.storeSlug,
+    this.deliveryEnabled = true,
+    this.tokenProvider,
+    this.storeService,
+    this.compactFooter = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -331,12 +371,24 @@ class StoreCartBar extends StatelessWidget {
     }
     final subtotal = cart.subtotalCents;
     return SafeArea(
-      minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      minimum: EdgeInsets.fromLTRB(
+        16,
+        compactFooter ? 4 : 8,
+        16,
+        compactFooter ? 4 : 12,
+      ),
       child: SizedBox(
         height: 54,
         child: ElevatedButton(
           onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => const StoreCartPage()),
+            MaterialPageRoute<void>(
+              builder: (_) => StoreCartPage(
+                storeSlug: storeSlug ?? cart.storeSlug,
+                deliveryEnabled: deliveryEnabled,
+                tokenProvider: tokenProvider,
+                storeService: storeService,
+              ),
+            ),
           ),
           child: Row(
             children: [
@@ -354,8 +406,19 @@ class StoreCartBar extends StatelessWidget {
 
 class StoreCartPage extends StatefulWidget {
   final Future<bool> Function(Uri uri)? launchWhatsApp;
+  final String? storeSlug;
+  final bool deliveryEnabled;
+  final TokenProvider? tokenProvider;
+  final StoreService? storeService;
 
-  const StoreCartPage({super.key, this.launchWhatsApp});
+  const StoreCartPage({
+    super.key,
+    this.launchWhatsApp,
+    this.storeSlug,
+    this.deliveryEnabled = true,
+    this.tokenProvider,
+    this.storeService,
+  });
 
   @override
   State<StoreCartPage> createState() => _StoreCartPageState();
@@ -366,6 +429,12 @@ class _StoreCartPageState extends State<StoreCartPage> {
   final _noteController = TextEditingController();
   bool _delivery = true;
   bool _sending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _delivery = widget.deliveryEnabled;
+  }
 
   @override
   void dispose() {
@@ -412,23 +481,24 @@ class _StoreCartPageState extends State<StoreCartPage> {
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 8),
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(
-                      value: true,
-                      icon: Icon(Icons.delivery_dining),
-                      label: Text('Entrega'),
-                    ),
-                    ButtonSegment(
-                      value: false,
-                      icon: Icon(Icons.storefront_outlined),
-                      label: Text('Retirada'),
-                    ),
-                  ],
-                  selected: {_delivery},
-                  onSelectionChanged: (value) =>
-                      setState(() => _delivery = value.first),
-                ),
+                if (widget.deliveryEnabled)
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(
+                        value: true,
+                        icon: Icon(Icons.delivery_dining),
+                        label: Text('Entrega'),
+                      ),
+                      ButtonSegment(
+                        value: false,
+                        icon: Icon(Icons.storefront_outlined),
+                        label: Text('Retirada'),
+                      ),
+                    ],
+                    selected: {_delivery},
+                    onSelectionChanged: (value) =>
+                        setState(() => _delivery = value.first),
+                  ),
                 if (_delivery) ...[
                   const SizedBox(height: 12),
                   TextField(

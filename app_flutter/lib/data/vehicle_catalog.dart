@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'package:flowai/theme/app_appearance.dart';
+
 /// Catálogo local de veículos usado no cadastro/perfil do motorista.
 ///
 /// Centraliza marcas → modelos, cores (nome + amostra) e anos para que
@@ -16,14 +18,7 @@ class VehicleCatalog {
 
   /// Marcas por tipo de veículo.
   static const Map<String, List<String>> brandsByType = {
-    'moto': [
-      'Honda',
-      'Yamaha',
-      'Suzuki',
-      'Bajaj',
-      'Dafra',
-      'Kawasaki',
-    ],
+    'moto': ['Honda', 'Yamaha', 'Suzuki', 'Bajaj', 'Dafra', 'Kawasaki'],
     'carro': [
       'Chevrolet',
       'Fiat',
@@ -65,12 +60,7 @@ class VehicleCatalog {
       'Neo 125',
       'Fluo 125',
     ],
-    'Suzuki': [
-      'Burgman 125',
-      'GSX 150',
-      'Gixxer 250',
-      'V-Strom 160',
-    ],
+    'Suzuki': ['Burgman 125', 'GSX 150', 'Gixxer 250', 'V-Strom 160'],
     'Bajaj': [
       'Pulsar N150',
       'Pulsar N250',
@@ -78,107 +68,54 @@ class VehicleCatalog {
       'Dominar 200',
       'Dominar 400',
     ],
-    'Dafra': [
-      'NH 150',
-      'NH 190',
-      'Cruisym 150',
-      'Maxsym 400',
-    ],
-    'Kawasaki': [
-      'Ninja 300',
-      'Z400',
-      'Versys-X 300',
-    ],
+    'Dafra': ['NH 150', 'NH 190', 'Cruisym 150', 'Maxsym 400'],
+    'Kawasaki': ['Ninja 300', 'Z400', 'Versys-X 300'],
     // ── Carros ──
-    'Chevrolet': [
-      'Onix',
-      'Onix Plus',
-      'Tracker',
-      'Spin',
-      'Montana',
-    ],
-    'Fiat': [
-      'Argo',
-      'Mobi',
-      'Cronos',
-      'Pulse',
-      'Fastback',
-      'Strada',
-      'Toro',
-    ],
-    'Volkswagen': [
-      'Gol',
-      'Polo',
-      'Virtus',
-      'Nivus',
-      'T-Cross',
-      'Saveiro',
-    ],
-    'Toyota': [
-      'Corolla',
-      'Corolla Cross',
-      'Yaris',
-      'Hilux',
-      'Etios',
-    ],
-    'Hyundai': [
-      'HB20',
-      'HB20S',
-      'Creta',
-      'Tucson',
-    ],
-    'Renault': [
-      'Kwid',
-      'Sandero',
-      'Logan',
-      'Duster',
-      'Oroch',
-    ],
-    'Nissan': [
-      'Versa',
-      'Kicks',
-      'Frontier',
-    ],
-    'Jeep': [
-      'Renegade',
-      'Compass',
-      'Commander',
-    ],
-    'Ford': [
-      'Ka',
-      'EcoSport',
-      'Ranger',
-    ],
+    'Chevrolet': ['Onix', 'Onix Plus', 'Tracker', 'Spin', 'Montana'],
+    'Fiat': ['Argo', 'Mobi', 'Cronos', 'Pulse', 'Fastback', 'Strada', 'Toro'],
+    'Volkswagen': ['Gol', 'Polo', 'Virtus', 'Nivus', 'T-Cross', 'Saveiro'],
+    'Toyota': ['Corolla', 'Corolla Cross', 'Yaris', 'Hilux', 'Etios'],
+    'Hyundai': ['HB20', 'HB20S', 'Creta', 'Tucson'],
+    'Renault': ['Kwid', 'Sandero', 'Logan', 'Duster', 'Oroch'],
+    'Nissan': ['Versa', 'Kicks', 'Frontier'],
+    'Jeep': ['Renegade', 'Compass', 'Commander'],
+    'Ford': ['Ka', 'EcoSport', 'Ranger'],
   };
 
   /// Cores básicas com nome + amostra para exibir bolinha ao lado do nome.
   /// Inclui verde, amarelo e marrom como pedido.
   static const List<VehicleColorOption> colors = [
-    VehicleColorOption('Preto', Color(0xFF111111)),
-    VehicleColorOption('Branco', Color(0xFFFFFFFF)),
-    VehicleColorOption('Prata', Color(0xFFC0C0C0)),
-    VehicleColorOption('Cinza', Color(0xFF808080)),
-    VehicleColorOption('Vermelho', Color(0xFFD32F2F)),
-    VehicleColorOption('Azul', Color(0xFF1976D2)),
-    VehicleColorOption('Verde', Color(0xFF2E7D32)),
-    VehicleColorOption('Amarelo', Color(0xFFFFC107)),
-    VehicleColorOption('Marrom', Color(0xFF795548)),
-    VehicleColorOption('Bege', Color(0xFFD7CCC8)),
-    VehicleColorOption('Dourado', Color(0xFFB8860B)),
-    VehicleColorOption('Laranja', Color(0xFFF57C00)),
-    VehicleColorOption('Rosa', Color(0xFFEC407A)),
-    VehicleColorOption('Roxo', Color(0xFF7B1FA2)),
-    VehicleColorOption('Vinho', Color(0xFF6D1A2D)),
+    VehicleColorOption('Preto', AppAppearance.ink),
+    VehicleColorOption('Branco', AppAppearance.background),
+    VehicleColorOption('Prata', AppAppearance.colorFFC0C0C0),
+    VehicleColorOption('Cinza', AppAppearance.colorFF808080),
+    VehicleColorOption('Vermelho', AppAppearance.deliveryDecline),
+    VehicleColorOption('Azul', AppAppearance.colorFF1976D2),
+    VehicleColorOption('Verde', AppAppearance.colorFF2E7D32),
+    VehicleColorOption('Amarelo', AppAppearance.colorFFFFC107),
+    VehicleColorOption('Marrom', AppAppearance.colorFF795548),
+    VehicleColorOption('Bege', AppAppearance.colorFFD7CCC8),
+    VehicleColorOption('Dourado', AppAppearance.colorFFB8860B),
+    VehicleColorOption('Laranja', AppAppearance.colorFFF57C00),
+    VehicleColorOption('Rosa', AppAppearance.colorFFEC407A),
+    VehicleColorOption('Roxo', AppAppearance.colorFF7B1FA2),
+    VehicleColorOption('Vinho', AppAppearance.colorFF6D1A2D),
   ];
 
   /// Somente os nomes, para dropdowns simples / validação no backend.
   static List<String> get colorNames => colors.map((c) => c.name).toList();
 
-  /// Últimos [count] anos a partir do ano vigente + 1 (cobre modelo novo).
-  /// Padrão 17 anos para garantir "pelo menos 15" (atual+1 até atual-15).
-  static List<String> years({int count = 17}) {
+  /// Anos do modelo a partir do ano vigente + 1 (cobre modelo novo).
+  /// [minimumYear] restringe a lista para não incluir anos anteriores ao mínimo.
+  static List<String> years({int count = 17, int? minimumYear}) {
     final current = DateTime.now().year;
-    return List<String>.generate(count, (i) => '${current + 1 - i}');
+    final newestYear = current + 1;
+    final oldestYear = minimumYear ?? newestYear - count + 1;
+    if (oldestYear > newestYear) return const [];
+    return List<String>.generate(
+      newestYear - oldestYear + 1,
+      (i) => '${newestYear - i}',
+    );
   }
 
   /// Marcas disponíveis para o tipo ('carro' | 'moto'). Fora disso, todas.
@@ -214,8 +151,7 @@ class VehicleCatalog {
     ];
     final isMoto = type == 'moto';
     return all
-        .where((m) =>
-            motoKeywords.any((k) => m.contains(k)) == isMoto)
+        .where((m) => motoKeywords.any((k) => m.contains(k)) == isMoto)
         .toList();
   }
 

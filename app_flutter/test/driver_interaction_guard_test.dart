@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 import 'package:flowai/services/driver_interaction_guard.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
@@ -55,4 +56,25 @@ void main() {
     await guard.stop();
     expect(guard.isLocked, isFalse);
   });
+
+  test(
+    'ignores the proximity plugin no-active-stream cancellation error',
+    () async {
+      final proximityEvents = StreamController<int>(
+        onCancel: () => throw PlatformException(
+          code: 'error',
+          message: 'No active stream to cancel',
+        ),
+      );
+      final guard = DriverInteractionGuard(
+        motionEvents: const Stream<AccelerometerEvent>.empty(),
+        proximityEvents: proximityEvents.stream,
+        proximityAvailable: () async => true,
+      );
+      addTearDown(guard.dispose);
+
+      await guard.start();
+      await expectLater(guard.stop(), completes);
+    },
+  );
 }

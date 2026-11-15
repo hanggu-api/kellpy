@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import '../../theme/app_appearance.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
@@ -9,12 +10,14 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/provider_api.dart';
+import '../../theme/provider_theme.dart';
 import '../../models/home_layout.dart';
 import '../../widgets/block_renderer.dart';
 import '../../widgets/account_deletion_button.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/payment_method_info.dart';
 import '../../widgets/vehicle_form_fields.dart';
+import '../../widgets/driver_profile_header.dart';
 import '../../data/vehicle_catalog.dart';
 import '../../utils/avatar_image.dart';
 
@@ -293,19 +296,19 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
               : 'Desconectar conta Mercado Pago?',
         ),
         content: const Text(
-          'O VeloDireto removerá o vínculo desta conta e da maquininha. '
+          'O Killpy removerá o vínculo desta conta e da maquininha. '
           'A autorização e o histórico continuam na sua conta Mercado Pago. '
           'Você poderá conectar outra conta depois.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancelar'),
+            child: const CancelActionLabel('Cancelar'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
             child: Text(
-              reconnect ? 'Continuar para trocar' : 'Desconectar do VeloDireto',
+              reconnect ? 'Continuar para trocar' : 'Desconectar do Killpy',
             ),
           ),
         ],
@@ -327,7 +330,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
             content: Text(
               reconnect
                   ? 'Conta desvinculada. Conecte a nova conta Mercado Pago.'
-                  : 'Conta Mercado Pago desconectada do VeloDireto.',
+                  : 'Conta Mercado Pago desconectada do Killpy.',
             ),
           ),
         );
@@ -401,12 +404,12 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
       builder: (context) => AlertDialog(
         title: const Text('Ativar maquininha Point'),
         content: const Text(
-          'O terminal selecionado será configurado no modo PDV para receber cobranças iniciadas pelo VeloDireto.',
+          'O terminal selecionado será configurado no modo PDV para receber cobranças iniciadas pelo Killpy.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancelar'),
+            child: const CancelActionLabel('Cancelar'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
@@ -446,12 +449,12 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
         content: const Text(
           'Você ficará offline para novas chamadas. A maquininha será alterada '
           'para o modo independente (STANDALONE) e não receberá cobranças '
-          'Point pelo VeloDireto.',
+          'Point pelo Killpy.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancelar'),
+            child: const CancelActionLabel('Cancelar'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
@@ -495,9 +498,14 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
       child: SizedBox(
         width: double.infinity,
         child: Card(
-          margin: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+          margin: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing20,
+            AppAppearance.spacing4,
+            AppAppearance.spacing20,
+            AppAppearance.spacing8,
+          ),
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(AppAppearance.spacing16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -506,22 +514,24 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                     Icon(
                       complete ? Icons.check_circle : Icons.circle_outlined,
                       color: complete
-                          ? Colors.green
+                          ? AppAppearance.paletteGreen
                           : enabled
                           ? colors.primary
                           : colors.onSurfaceVariant,
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: AppAppearance.layoutSize10),
                     Expanded(
                       child: Text(
                         '$step. $title',
                         style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w700),
+                            ?.copyWith(
+                              fontWeight: AppAppearance.fontWeightBold,
+                            ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: AppAppearance.layoutSize12),
                 content,
               ],
             ),
@@ -552,7 +562,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
           content: !_pointConfigured
               ? const Text(
                   'A integração Mercado Pago ainda não foi configurada pelo suporte.',
-                  style: TextStyle(color: Colors.deepOrange),
+                  style: TextStyle(color: AppAppearance.paletteDeepOrange),
                 )
               : _pointConnected
               ? OutlinedButton.icon(
@@ -561,9 +571,11 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                       : () => _disconnectPoint(reconnect: true),
                   icon: _pointDisconnecting
                       ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          width: AppAppearance.layoutSize18,
+                          height: AppAppearance.layoutSize18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: AppAppearance.layoutSize2,
+                          ),
                         )
                       : const Icon(Icons.sync_rounded),
                   label: const Text('Trocar conta'),
@@ -592,10 +604,12 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                           ? 'Nenhuma maquininha Point encontrada nesta conta.'
                           : _pointError!,
                       style: TextStyle(
-                        color: _pointError == null ? null : Colors.red,
+                        color: _pointError == null
+                            ? null
+                            : AppAppearance.paletteRed,
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppAppearance.layoutSize8),
                     OutlinedButton.icon(
                       onPressed: deviceActionBusy ? null : _loadPointSetup,
                       icon: const Icon(Icons.refresh_rounded),
@@ -610,7 +624,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: const PaymentMachineIcon(
-                          color: Color(0xFF1565C0),
+                          color: DriverColors.ink,
                         ),
                         title: Text(
                           'Maquininha ${_pointDevices.single['id']}',
@@ -623,15 +637,15 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                         ),
                         trailing: selectedDevice == null
                             ? const SizedBox(
-                                width: 20,
-                                height: 20,
+                                width: AppAppearance.layoutSize20,
+                                height: AppAppearance.layoutSize20,
                                 child: CircularProgressIndicator(
-                                  strokeWidth: 2,
+                                  strokeWidth: AppAppearance.layoutSize2,
                                 ),
                               )
                             : const Icon(
                                 Icons.check_circle,
-                                color: Colors.green,
+                                color: AppAppearance.paletteGreen,
                               ),
                       )
                     else
@@ -671,9 +685,11 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                       onPressed: deviceActionBusy ? null : _loadPointSetup,
                       icon: deviceActionBusy
                           ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
+                              width: AppAppearance.layoutSize18,
+                              height: AppAppearance.layoutSize18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: AppAppearance.layoutSize2,
+                              ),
                             )
                           : const Icon(Icons.refresh_rounded),
                       label: const Text('Atualizar lista'),
@@ -696,7 +712,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                           ? 'PDV ativo. Você pode receber cobranças Point.'
                           : 'PDV desativado. Ative para receber chamadas Point.',
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: AppAppearance.layoutSize8),
                     _pointReady
                         ? OutlinedButton.icon(
                             onPressed: deviceActionBusy
@@ -704,10 +720,10 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                                 : _deactivatePointDevice,
                             icon: deviceActionBusy
                                 ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
+                                    width: AppAppearance.layoutSize18,
+                                    height: AppAppearance.layoutSize18,
                                     child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                                      strokeWidth: AppAppearance.layoutSize2,
                                     ),
                                   )
                                 : const Icon(Icons.power_settings_new_rounded),
@@ -719,10 +735,10 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                                 : () => _activatePointDevice(selectedDeviceId),
                             icon: deviceActionBusy
                                 ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
+                                    width: AppAppearance.layoutSize18,
+                                    height: AppAppearance.layoutSize18,
                                     child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                                      strokeWidth: AppAppearance.layoutSize2,
                                     ),
                                   )
                                 : PaymentMachineIcon(
@@ -736,14 +752,21 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                 ),
         ),
         Card(
-          margin: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+          margin: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing20,
+            AppAppearance.spacing0,
+            AppAppearance.spacing20,
+            AppAppearance.spacing10,
+          ),
           child: OutlinedButton.icon(
             onPressed: _readinessLoading ? null : _showReadinessChecklist,
             icon: _readinessLoading
                 ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                    width: AppAppearance.layoutSize18,
+                    height: AppAppearance.layoutSize18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: AppAppearance.layoutSize2,
+                    ),
                   )
                 : const Icon(Icons.checklist_rounded),
             label: const Text('Ver checklist para receber chamadas'),
@@ -756,9 +779,9 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   Widget _readinessCard({VoidCallback? onRefresh}) {
     final colors = Theme.of(context).colorScheme;
     return Card(
-      margin: const EdgeInsets.only(top: 8),
+      margin: const EdgeInsets.only(top: AppAppearance.spacing8),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(AppAppearance.spacing16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -772,7 +795,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                         'Checklist para receber chamadas',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: AppAppearance.layoutSize4),
                       Text(
                         _readinessReady
                             ? 'Pronto para receber chamadas.'
@@ -789,16 +812,18 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                       : onRefresh ?? () => unawaited(_loadReadiness()),
                   icon: _readinessLoading
                       ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          width: AppAppearance.layoutSize20,
+                          height: AppAppearance.layoutSize20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: AppAppearance.layoutSize2,
+                          ),
                         )
                       : const Icon(Icons.refresh_rounded),
                 ),
               ],
             ),
             if (_readinessError != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: AppAppearance.layoutSize8),
               Text(
                 'Não foi possível carregar o checklist: $_readinessError',
                 style: TextStyle(color: colors.error),
@@ -811,11 +836,13 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
               ),
             ] else if (_readinessChecks.isEmpty && _readinessLoading) ...[
               const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
+                padding: EdgeInsets.symmetric(
+                  vertical: AppAppearance.spacing16,
+                ),
                 child: Center(child: CircularProgressIndicator()),
               ),
             ] else ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: AppAppearance.layoutSize8),
               for (final check in _readinessChecks)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -895,7 +922,10 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
             onPressed: _saving
                 ? null
                 : () => setState(() => _editingVehicle = true),
-            icon: const Icon(Icons.edit_rounded, size: 18),
+            icon: const Icon(
+              Icons.edit_rounded,
+              size: AppAppearance.layoutSize18,
+            ),
             label: const Text('Editar veículo'),
           ),
         );
@@ -1067,7 +1097,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
 
   Color get _vehicleColor =>
       VehicleCatalog.colorOf(_vehicleForm.color)?.sample ??
-      const Color(0xFF9AA3B2);
+      AppAppearance.colorFF9AA3B2;
 
   Future<void> _loadEarnings() async {
     try {
@@ -1275,7 +1305,9 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                           child: Form(
                             key: _form,
                             child: Padding(
-                              padding: const EdgeInsets.all(20),
+                              padding: const EdgeInsets.all(
+                                AppAppearance.spacing20,
+                              ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: fallbackWidgets,
@@ -1316,22 +1348,18 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     // Ícones claros (branco/prata/bege) ganham fundo escuro para contraste.
     final vehicleColor = _vehicleColor;
     final luminance = vehicleColor.computeLuminance();
-    final onVehicle = luminance > 0.6 ? const Color(0xFF1F2937) : Colors.white;
+    final onVehicle = luminance > 0.6
+        ? DriverColors.ink
+        : AppAppearance.paletteWhite;
     final avatar = avatarImageProvider(user?.avatarUrl);
     final showAvatar = avatar != null;
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(AppAppearance.spacing16),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x140B1C30),
-            blurRadius: 18,
-            offset: Offset(0, 8),
-          ),
-        ],
+        color: DriverColors.surfaceLow,
+        borderRadius: BorderRadius.circular(DriverColors.radiusCard),
+        border: Border.all(color: DriverColors.inputBorder),
+        boxShadow: const [AppAppearance.componentShadow13],
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -1341,37 +1369,37 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
             children: [
               if (showAvatar)
                 Container(
-                  width: 72,
-                  height: 72,
+                  width: AppAppearance.layoutSize72,
+                  height: AppAppearance.layoutSize72,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: vehicleColor.withValues(alpha: 0.14),
                     border: Border.all(
-                      color: Colors.black.withValues(alpha: 0.12),
-                      width: 2,
+                      color: AppAppearance.paletteBlack.withValues(alpha: 0.12),
+                      width: AppAppearance.layoutSize2,
                     ),
                   ),
                   child: ClipOval(
                     child: Image(
                       image: avatar,
                       fit: BoxFit.cover,
-                      width: 72,
-                      height: 72,
+                      width: AppAppearance.layoutSize72,
+                      height: AppAppearance.layoutSize72,
                       errorBuilder: (context, error, stackTrace) =>
-                          const FlutterLogo(size: 40),
+                          const FlutterLogo(size: AppAppearance.layoutSize40),
                     ),
                   ),
                 )
               else
                 Container(
-                  width: 72,
-                  height: 72,
+                  width: AppAppearance.layoutSize72,
+                  height: AppAppearance.layoutSize72,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: vehicleColor,
                     border: Border.all(
-                      color: Colors.black.withValues(alpha: 0.12),
-                      width: 2,
+                      color: AppAppearance.paletteBlack.withValues(alpha: 0.12),
+                      width: AppAppearance.layoutSize2,
                     ),
                   ),
                   child: SvgPicture.asset(
@@ -1380,28 +1408,28 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                     semanticsLabel: 'Veículo',
                   ),
                 ),
-              const SizedBox(height: 6),
+              const SizedBox(height: AppAppearance.layoutSize6),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
                     ratingLabel,
                     style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 13,
+                      fontWeight: AppAppearance.fontWeightExtraBold,
+                      fontSize: AppAppearance.fontSizeSmall,
                     ),
                   ),
-                  const SizedBox(width: 2),
+                  const SizedBox(width: AppAppearance.layoutSize2),
                   const Icon(
                     Icons.star_rounded,
-                    size: 15,
-                    color: Color(0xFFF2A900),
+                    size: AppAppearance.layoutSize15,
+                    color: DriverColors.warning,
                   ),
                 ],
               ),
             ],
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: AppAppearance.layoutSize16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -1410,43 +1438,43 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                   plate,
                   textAlign: TextAlign.right,
                   style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1.5,
+                    fontSize: AppAppearance.fontSizeHeading,
+                    fontWeight: AppAppearance.fontWeightBlack,
+                    letterSpacing: AppAppearance.letterSpacing1_5,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: AppAppearance.layoutSize4),
                 Text(
                   vehicleLabel,
                   textAlign: TextAlign.right,
                   style: const TextStyle(
-                    fontSize: 14,
-                    color: Color(0xFF4B5563),
-                    fontWeight: FontWeight.w600,
+                    fontSize: AppAppearance.fontSizeBody,
+                    color: DriverColors.muted,
+                    fontWeight: AppAppearance.fontWeightSemiBold,
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: AppAppearance.layoutSize10),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
                     Text(
                       firstName,
                       style: TextStyle(
-                        fontSize: 14,
+                        fontSize: AppAppearance.fontSizeBody,
                         color: onVehicle,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: AppAppearance.fontWeightSemiBold,
                       ),
                     ),
                     const Text(
                       ' · ',
-                      style: TextStyle(color: Color(0xFF6B7280)),
+                      style: TextStyle(color: DriverColors.muted),
                     ),
                     Text(
                       '$_completedTrips trips',
                       style: const TextStyle(
-                        fontSize: 14,
-                        color: Color(0xFF111827),
-                        fontWeight: FontWeight.w500,
+                        fontSize: AppAppearance.fontSizeBody,
+                        color: DriverColors.ink,
+                        fontWeight: AppAppearance.fontWeightMedium,
                       ),
                     ),
                   ],
@@ -1463,71 +1491,12 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   /// contato. A foto é opcional — sem foto mostra um ícone de placeholder.
   Widget _profileHeader(dynamic auth) {
     final avatar = avatarImageProvider(auth.user?.avatarUrl);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Stack(
-          children: [
-            Container(
-              width: 64,
-              height: 64,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: const Color(0xFFEEF2F7),
-                border: Border.all(color: Colors.black.withValues(alpha: 0.08)),
-                image: avatar == null
-                    ? null
-                    : DecorationImage(image: avatar, fit: BoxFit.cover),
-              ),
-              child: avatar == null
-                  ? const Icon(
-                      Icons.person_rounded,
-                      size: 34,
-                      color: Color(0xFF9AA3B2),
-                    )
-                  : null,
-            ),
-            if (_uploadingAvatar)
-              Positioned.fill(
-                child: Container(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.black.withValues(alpha: 0.35),
-                  ),
-                  child: const Center(
-                    child: SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(width: 16),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                auth.user?.name ?? 'Motorista',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 4),
-              Text(auth.user?.phone ?? auth.user?.email ?? ''),
-            ],
-          ),
-        ),
-        IconButton(
-          tooltip: 'Foto do motorista',
-          onPressed: _uploadingAvatar ? null : _changeAvatar,
-          icon: const Icon(Icons.photo_camera_outlined),
-        ),
-      ],
+    return DriverProfileHeader(
+      name: auth.user?.name ?? 'Motorista',
+      subtitle: auth.user?.phone ?? auth.user?.email ?? '',
+      avatar: avatar,
+      uploading: _uploadingAvatar,
+      onChangePhoto: _changeAvatar,
     );
   }
 
@@ -1536,17 +1505,20 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   /// destaque + modelo/cor), com botão para editar.
   List<Widget> _fixedBody(dynamic auth) => [
     _profileHeader(auth),
-    const SizedBox(height: 24),
+    const SizedBox(height: AppAppearance.layoutSize24),
     const Text('Seu veículo determina quais viagens você recebe.'),
-    const SizedBox(height: 16),
+    const SizedBox(height: AppAppearance.layoutSize16),
     if (_showVehicleCard) ...[
       _vehicleCard(auth),
-      const SizedBox(height: 12),
+      const SizedBox(height: AppAppearance.layoutSize12),
       Align(
         alignment: Alignment.centerRight,
         child: TextButton.icon(
           onPressed: () => setState(() => _editingVehicle = true),
-          icon: const Icon(Icons.edit_rounded, size: 18),
+          icon: const Icon(
+            Icons.edit_rounded,
+            size: AppAppearance.layoutSize18,
+          ),
           label: const Text('Editar veículo'),
         ),
       ),
@@ -1571,7 +1543,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
             : 'Informe uma placa válida',
       ),
     ],
-    const SizedBox(height: 8),
+    const SizedBox(height: AppAppearance.layoutSize8),
     TextFormField(
       controller: _radius,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -1583,19 +1555,19 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
             : null;
       },
     ),
-    const SizedBox(height: 16),
+    const SizedBox(height: AppAppearance.layoutSize16),
     TextFormField(
       controller: _bio,
       maxLength: 500,
       maxLines: 3,
       decoration: const InputDecoration(labelText: 'Sobre você'),
     ),
-    const SizedBox(height: 16),
+    const SizedBox(height: AppAppearance.layoutSize16),
     FilledButton(
       onPressed: _saving ? null : _save,
       child: Text(_saving ? 'Salvando…' : 'Salvar perfil e veículo'),
     ),
-    const SizedBox(height: 24),
+    const SizedBox(height: AppAppearance.layoutSize24),
     const AccountDeletionButton(),
   ];
 }

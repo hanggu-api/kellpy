@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import '../../theme/app_appearance.dart';
 
-import '../../theme/brand_theme.dart';
+import '../../theme/provider_theme.dart';
 import '../../widgets/payment_method_info.dart';
+import '../../widgets/driver_navigation_bar.dart';
 
 class ProviderHomeBottomNav extends StatelessWidget {
   const ProviderHomeBottomNav({
@@ -15,6 +17,7 @@ class ProviderHomeBottomNav extends StatelessWidget {
     required this.pointMessage,
     required this.onRadarTap,
     required this.onPointChargeTap,
+    required this.onNetworkTap,
     required this.onSettingsTap,
   });
 
@@ -27,17 +30,18 @@ class ProviderHomeBottomNav extends StatelessWidget {
   final String pointMessage;
   final VoidCallback onRadarTap;
   final VoidCallback onPointChargeTap;
+  final VoidCallback onNetworkTap;
   final VoidCallback onSettingsTap;
 
   @override
   Widget build(BuildContext context) {
     final pointStatusColor = pointLoading
-        ? BrandColors.muted
+        ? DriverColors.muted
         : pointReady
-        ? BrandColors.positive
+        ? DriverColors.positive
         : pointConnected && pointError == null
-        ? BrandColors.warning
-        : BrandColors.error;
+        ? DriverColors.warning
+        : DriverColors.error;
     final pointStatusIcon = pointLoading
         ? null
         : pointReady
@@ -51,201 +55,131 @@ class ProviderHomeBottomNav extends StatelessWidget {
         ? 'Maquininha Point pronta para cobrar'
         : 'Maquininha Point com pendência: $pointMessage';
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(999),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x1F000000),
-            blurRadius: 24,
-            offset: Offset(0, 10),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            flex: 4,
-            child: _NavigationItem(
-              label: 'Radar',
-              icon: Icons.radar,
-              selected: selectedTab == 0,
-              onTap: onRadarTap,
-            ),
-          ),
-          Expanded(
-            flex: 5,
-            child: Semantics(
-              button: true,
-              label: pointStatusLabel,
-              hint: 'Abre a cobrança avulsa na maquininha Point',
-              child: Material(
-                key: const ValueKey('point-charge-nav-button'),
-                color: pointSelected ? Colors.black : Colors.transparent,
-                borderRadius: BorderRadius.circular(18),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(18),
-                  onTap: onPointChargeTap,
-                  child: SizedBox(
-                    width: 110,
-                    height: 66,
-                    child: Stack(
-                      clipBehavior: Clip.none,
-                      alignment: Alignment.center,
-                      children: [
-                        Positioned(
-                          top: -12,
-                          left: 0,
-                          right: 0,
-                          height: 48,
-                          child: Stack(
-                            alignment: Alignment.center,
-                            clipBehavior: Clip.none,
-                            children: [
-                              AnimatedOpacity(
-                                duration: const Duration(milliseconds: 180),
-                                opacity: pointReady ? 1 : 0.5,
-                                child: PaymentMachineIcon(
-                                  color: pointSelected
-                                      ? Colors.white
-                                      : BrandColors.primary,
-                                  size: 45,
-                                ),
+    return DriverNavigationBar(
+      destinations: [
+        DriverNavigationDestination(
+          label: 'Radar',
+          icon: Icons.radar,
+          selected: selectedTab == 0,
+          onTap: onRadarTap,
+          flex: 4,
+        ),
+        DriverNavigationDestination(
+          label: 'Cobrar',
+          icon: Icons.point_of_sale,
+          selected: pointSelected,
+          onTap: onPointChargeTap,
+          semanticLabel: pointStatusLabel,
+          semanticHint: 'Abre a cobrança avulsa na maquininha Point',
+          flex: 5,
+          customChild: Semantics(
+            button: true,
+            label: pointStatusLabel,
+            hint: 'Abre a cobrança avulsa na maquininha Point',
+            child: Material(
+              key: const ValueKey('point-charge-nav-button'),
+              color: pointSelected
+                  ? DriverColors.primary
+                  : AppAppearance.paletteTransparent,
+              borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
+                onTap: onPointChargeTap,
+                child: SizedBox(
+                  width: AppAppearance.driverNavigationPointWidth,
+                  height: AppAppearance.driverNavigationPointHeight,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: AppAppearance.driverNavigationMachineWidth,
+                        height: AppAppearance.driverNavigationMachineHeight,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          clipBehavior: Clip.none,
+                          children: [
+                            AnimatedOpacity(
+                              duration: const Duration(milliseconds: 180),
+                              opacity: pointReady ? 1 : 0.5,
+                              child: PaymentMachineIcon(
+                                color: pointSelected
+                                    ? AppAppearance.background
+                                    : DriverColors.primary,
+                                size: AppAppearance.driverNavigationMachineSize,
                               ),
-                              Positioned(
-                                right: 22,
-                                bottom: 0,
-                                child: Container(
-                                  width: 20,
-                                  height: 20,
-                                  decoration: const BoxDecoration(
-                                    color: Colors.white,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: pointLoading
-                                      ? const SizedBox(
-                                          width: 14,
-                                          height: 14,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : Icon(
-                                          pointStatusIcon,
-                                          size: 13,
-                                          color: pointStatusColor,
-                                        ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: Text(
-                            'Cobrar',
-                            maxLines: 1,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 16.5,
-                              fontWeight: FontWeight.w800,
-                              color: pointSelected
-                                  ? Colors.white
-                                  : pointReady
-                                  ? BrandColors.primary
-                                  : BrandColors.muted,
                             ),
-                          ),
+                            Positioned(
+                              right: AppAppearance.driverNavigationStatusRight,
+                              bottom:
+                                  AppAppearance.driverNavigationStatusBottom,
+                              child: Container(
+                                width: AppAppearance.driverNavigationStatusSize,
+                                height:
+                                    AppAppearance.driverNavigationStatusSize,
+                                decoration: const BoxDecoration(
+                                  color: AppAppearance.background,
+                                  shape: BoxShape.circle,
+                                ),
+                                alignment: Alignment.center,
+                                child: pointLoading
+                                    ? const SizedBox(
+                                        width: AppAppearance
+                                            .driverNavigationStatusProgressSize,
+                                        height: AppAppearance
+                                            .driverNavigationStatusProgressSize,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: AppAppearance
+                                              .driverNavigationStatusProgressStroke,
+                                        ),
+                                      )
+                                    : Icon(
+                                        pointStatusIcon,
+                                        size: AppAppearance
+                                            .driverNavigationStatusIconSize,
+                                        color: pointStatusColor,
+                                      ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(
+                        height: AppAppearance.driverNavigationPointLabelGap,
+                      ),
+                      Text(
+                        'Cobrar',
+                        maxLines: 1,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: AppAppearance.fontSizeMicro,
+                          fontWeight: AppAppearance.fontWeightBold,
+                          color: pointSelected
+                              ? AppAppearance.background
+                              : DriverColors.muted,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
           ),
-          Expanded(
-            flex: 4,
-            child: _NavigationItem(
-              label: 'Ajustes',
-              icon: Icons.tune,
-              selected: selectedTab == 3,
-              onTap: onSettingsTap,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _NavigationItem extends StatelessWidget {
-  const _NavigationItem({
-    required this.label,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final IconData icon;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: Semantics(
-            button: true,
-            selected: selected,
-            label: label,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOut,
-                  width: 48,
-                  height: 48,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: selected ? Colors.black : Colors.transparent,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    icon,
-                    size: 22,
-                    color: selected ? Colors.white : BrandColors.muted,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.clip,
-                  softWrap: false,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                    color: selected ? Colors.black : BrandColors.muted,
-                  ),
-                ),
-              ],
-            ),
-          ),
         ),
-      ),
+        DriverNavigationDestination(
+          label: 'Rede',
+          icon: Icons.groups_rounded,
+          selected: selectedTab == 4,
+          onTap: onNetworkTap,
+          flex: 4,
+        ),
+        DriverNavigationDestination(
+          label: 'Ajustes',
+          icon: Icons.tune,
+          selected: selectedTab == 3,
+          onTap: onSettingsTap,
+          flex: 4,
+        ),
+      ],
     );
   }
 }

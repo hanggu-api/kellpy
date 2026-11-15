@@ -1,7 +1,7 @@
 name: flowai
 description: "Flowai - Mobilidade local"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+4
 environment:
   sdk: ^3.12.2
 
@@ -40,6 +40,12 @@ dependencies:
   flutter_stripe_web: ^8.1.0
   webview_flutter: ^4.14.1
   geocoding: ^5.0.0
+  camera: ^0.12.2
+  file_picker: ^13.3.2
+  flutter_secure_storage: ^11.2.0
+  just_audio: ^0.10.6
+  record: ^7.1.2
+  video_player: ^2.14.1
 
 dev_dependencies:
   flutter_test:
@@ -58,16 +64,13 @@ flutter:
   uses-material-design: true
   assets:
     - .env
-    - assets/map_markers/car.png
-    - assets/map_markers/motorcycle.png
-    - assets/login/login_background.jpeg
     - assets/login/embarque.avif
     - assets/branding/flowai_logo.png
     - assets/branding/flowai_app_icon.png
     - assets/branding/flowai_splash_logo.png
-    - assets/icon/drop_pin.png
-    - assets/icon/pin_user.png
-    - assets/icon/taxi.png
-    - assets/icon/maquina.png
-    - assets/icon/icons8-whatsapp-50.png
+    - assets/icon/remedio.webp
+    - assets/icon/comida-rapida.webp
+    - assets/icon/image_9965be09.webp
     - assets/icon/vehicle_car_front.svg
+    - assets/fresh_buyer/category_fallbacks/
+    - assets/fresh_buyer/promo_banners/

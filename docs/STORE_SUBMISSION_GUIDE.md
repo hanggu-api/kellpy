@@ -1,8 +1,8 @@
-# Guia de Submissão às Lojas — VeloDireto v1.0.0
+# Guia de Submissão às Lojas — Kelpy v1.1.0
 
-> Status do código (validado): app sem SDK pago de mapas, bundle `com.velodireto.app`,
-> versão `1.0.0+1`, exclusão de conta no app + `DELETE /auth/me`, Privacy Manifest iOS,
-> política alinhada ao OSM e ícone/splash VeloDireto.
+> Status do código: pacote Android `com.flowai.app`, versão `1.1.0+4`, exclusão
+> de conta no app + `DELETE /auth/me`, Privacy Manifest iOS,
+> política alinhada ao OSM e ícone/splash Kelpy.
 > Este guia cobre o que é feito nos consoles (fora do código) para enviar sem erro.
 
 ## 1. Ativos prontos neste repositório
@@ -16,8 +16,8 @@
 | Splash iOS | `app_flutter/ios/Runner/Assets.xcassets/LaunchImage.imageset/` |
 | Privacy Manifest | `app_flutter/ios/Runner/PrivacyInfo.xcprivacy` (também registrada no `project.pbxproj`) |
 | Política de privacidade (texto-base) | `docs/PRIVACY_POLICY.md` |
-| Bundle id | `com.velodireto.app` (Android `build.gradle.kts` + iOS `project.pbxproj`) |
-| Versão | `1.0.0+1` (`app_flutter/pubspec.yaml`) |
+| Android applicationId | `com.flowai.app` (`app_flutter/android/app/build.gradle.kts`) |
+| Versão Android | `1.1.0+4` (`app_flutter/pubspec.yaml`) |
 
 Sobre o iOS: `Info.plist` usa **apenas** localização "quando em uso" + câmera +
 fotos, com textos claros; `ITSAppUsesNonExemptEncryption=false`; sem chave de
@@ -25,48 +25,46 @@ mapas, sem "Always", sem push nesta versão.
 
 ## 2. Pré-requisitos (contas e domínios)
 
-1. **Google Play Console** — conta ativa (taxa única US$ 25). Criar o app com o
-   nome **VeloDireto** e vincular o package `com.velodireto.app`.
-2. **Apple Developer Program** — inscrição ativa (US$ 99/ano). Criar o App ID
-   `com.velodireto.app` e o registro no App Store Connect.
+1. **Google Play Console** — conta ativa (taxa única US$ 25). Criar uma nova
+   listagem para **Kelpy** com o package `com.flowai.app`.
+2. **iOS** — publicação adiada, conforme solicitado; bundle ID será tratado
+   numa etapa própria.
 3. **URL pública HTTPS** da política de privacidade e dos termos de uso
    (ex.: `https://velodireto.com.br/privacidade`). O texto-base está em
    `docs/PRIVACY_POLICY.md` — precisa de revisão legal antes de publicar.
 4. **E-mail de suporte/privacidade** operacional
    (ex.: `privacidade@velodireto.com.br`).
-5. **API de produção HTTPS + WSS**: o app de release usa
-   `https://api-flowai.101service.com.br/api/v1` e
-   `wss://api-flowai.101service.com.br/ws`.
+5. **API de produção HTTPS + WSS**: todos os builds usam
+   `https://uber-backend.carrobomebarato.workers.dev/api/v1` e
+   `wss://uber-backend.carrobomebarato.workers.dev/ws`.
 6. **Contas demo para os revisores** (obrigatório Apple): 1 passageiro + 1
    motorista, com credenciais e roteiro passo a passo. O app tem exclusão de
    conta acessível ao usuário (item obrigatório Apple 5.1.1 v).
 
 ## 3. Builds de loja (comandos)
 
-Builds de release sempre usam a API da VPS, mesmo que variáveis ou
-`--dart-define` apontem para outro ambiente. Overrides são aceitos somente em
-debug para desenvolvimento local. O helper Web rejeita URLs diferentes das de
-produção:
+Todos os builds do app, inclusive debug, usam a API de produção Cloudflare.
+Não há seleção de staging nem substituição da URL via `--dart-define`.
+O helper Web também gera somente o build de produção:
 
 ```bash
+# Web de produção
 ./tools/build_flutter_web.sh
+
 ```
 
 ```bash
 # Android — AAB de release assinado (usa android/key.properties, NÃO versionado)
+# Usa a API de produção, igual aos builds debug.
 cd app_flutter
-flutter build appbundle --release \
-   --dart-define=API_BASE_URL=https://api-flowai.101service.com.br/api/v1 \
-   --dart-define=WS_BASE_URL=wss://api-flowai.101service.com.br/ws
+flutter build appbundle --release
 
-# Android — APK debug para teste interno
+# Android — APK debug para teste no mesmo ambiente de produção
 flutter build apk --debug
 
 # iOS — requer macOS + Xcode (não é possível nesta máquina Linux)
 cd app_flutter
-flutter build ipa --release \
-   --dart-define=API_BASE_URL=https://api-flowai.101service.com.br/api/v1 \
-   --dart-define=WS_BASE_URL=wss://api-flowai.101service.com.br/ws
+flutter build ipa --release
 ```
 
 A assinatura Android usa `android/key.properties` (modelo em

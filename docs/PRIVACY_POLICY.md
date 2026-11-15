@@ -1,8 +1,8 @@
-# Politica de Privacidade do VeloDireto
+# Politica de Privacidade do Kelpy
 
 Ultima atualizacao: 29/09/2026
 
-O VeloDireto e uma plataforma de mobilidade em validacao local. Esta politica
+O Kelpy e uma plataforma de mobilidade em validacao local. Esta politica
 explica, de forma resumida, quais dados sao usados para operar o aplicativo.
 
 ## Dados utilizados

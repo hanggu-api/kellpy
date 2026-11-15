@@ -1,20 +1,34 @@
 import 'package:flutter/material.dart';
+import '../theme/app_appearance.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/auth_provider.dart';
+import '../models/store.dart';
 import '../services/maps_service.dart';
 import '../services/route_recovery.dart';
+import '../services/store_service.dart';
+import '../utils/app_logger.dart';
+import 'backend_storefront_page.dart';
 import 'food_place_page.dart';
 import 'fuel_place_page.dart';
 import 'hotel_place_page.dart';
 import 'pharmacy_place_page.dart';
-import 'place_page.dart';
+import 'group_place_page.dart';
 
 class PublicPlaceRoute extends StatefulWidget {
-  const PublicPlaceRoute({required this.slug, super.key});
+  const PublicPlaceRoute({
+    required this.slug,
+    this.initialStore,
+    this.storeService,
+    this.fallbackToClientHome = false,
+    super.key,
+  });
 
   final String slug;
+  final StoreData? initialStore;
+  final StoreService? storeService;
+  final bool fallbackToClientHome;
 
   @override
   State<PublicPlaceRoute> createState() => _PublicPlaceRouteState();
@@ -22,7 +36,10 @@ class PublicPlaceRoute extends StatefulWidget {
 
 class _PublicPlaceRouteState extends State<PublicPlaceRoute> {
   late final MapsService _maps;
+  late final StoreService _stores;
+  late final bool _ownsStoreService;
   PublicPlaceLinkData? _link;
+  StoreData? _store;
   Object? _error;
   bool _loading = true;
 
@@ -30,16 +47,83 @@ class _PublicPlaceRouteState extends State<PublicPlaceRoute> {
   void initState() {
     super.initState();
     _maps = MapsService();
+    _ownsStoreService = widget.storeService == null;
+    _stores =
+        widget.storeService ??
+        StoreService(tokenProvider: () => context.read<AuthProvider>().token);
     _load();
   }
 
   @override
   void dispose() {
     _maps.dispose();
+    if (_ownsStoreService) _stores.dispose();
     super.dispose();
   }
 
+  void _returnToClientHome() {
+    if (!mounted) return;
+    context.go('/client/home?cartCatalogUnavailable=1');
+  }
+
   Future<void> _load() async {
+    final initialStore = widget.initialStore;
+    if (initialStore != null && initialStore.slug == widget.slug) {
+      if (widget.fallbackToClientHome &&
+          initialStore.status.trim().toLowerCase() != 'active') {
+        _returnToClientHome();
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _store = initialStore;
+        _loading = false;
+        _error = null;
+      });
+      return;
+    }
+
+    try {
+      final store = await _stores.getStore(widget.slug);
+      if (!mounted) return;
+      if (widget.fallbackToClientHome &&
+          store.status.trim().toLowerCase() != 'active') {
+        _returnToClientHome();
+        return;
+      }
+      setState(() {
+        _store = store;
+        _loading = false;
+        _error = null;
+      });
+      return;
+    } on StoreApiException catch (error, stack) {
+      if (error.statusCode != 404) {
+        AppLogger.warn(
+          'PublicPlaceRoute',
+          widget.fallbackToClientHome
+              ? 'Não foi possível consultar o catálogo ${widget.slug}.'
+              : 'Não foi possível consultar a vitrine ${widget.slug}; '
+                    'tentando o perfil público do local.',
+          error: error,
+          stack: stack,
+        );
+      }
+    } catch (error, stack) {
+      AppLogger.warn(
+        'PublicPlaceRoute',
+        'Falha ao consultar a vitrine ${widget.slug}; '
+            'tentando o perfil público do local.',
+        error: error,
+        stack: stack,
+      );
+    }
+
+    if (widget.fallbackToClientHome) {
+      _returnToClientHome();
+      return;
+    }
+
     try {
       final link = await _maps.getPublicPlaceLink(widget.slug);
       if (!mounted) return;
@@ -126,18 +210,29 @@ class _PublicPlaceRouteState extends State<PublicPlaceRoute> {
           onRideHere: onRide,
         );
       case PlaceGroup.generic:
-        return PlacePage(
+        return GroupPlacePage(
           prediction: prediction,
+          group: link.group,
           publicSlug: link.slug,
           onRideHere: location == null
               ? null
-              : () => _requestRide(location.lat, location.lng),
+              : (lat, lng) => _requestRide(lat, lng),
         );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final store = _store;
+    if (store != null) {
+      return BackendStorefrontPage(
+        slug: store.slug,
+        initialStore: store,
+        storeService: _stores,
+        fallbackToClientHomeOnLoadError: widget.fallbackToClientHome,
+        tokenProvider: () => context.read<AuthProvider>().token,
+      );
+    }
     if (_loading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
@@ -146,12 +241,15 @@ class _PublicPlaceRouteState extends State<PublicPlaceRoute> {
       return Scaffold(
         body: Center(
           child: Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(AppAppearance.spacing24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.store_mall_directory_outlined, size: 48),
-                const SizedBox(height: 12),
+                const Icon(
+                  Icons.store_mall_directory_outlined,
+                  size: AppAppearance.layoutSize48,
+                ),
+                const SizedBox(height: AppAppearance.layoutSize12),
                 Text(
                   link == null && _error == null
                       ? 'Esta página de loja não existe.'
@@ -159,13 +257,13 @@ class _PublicPlaceRouteState extends State<PublicPlaceRoute> {
                   textAlign: TextAlign.center,
                 ),
                 if (_error != null) ...[
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppAppearance.layoutSize8),
                   Text(
                     'Tente novamente. ${_error.toString()}',
                     textAlign: TextAlign.center,
                   ),
                 ],
-                const SizedBox(height: 16),
+                const SizedBox(height: AppAppearance.layoutSize16),
                 FilledButton(
                   onPressed: _load,
                   child: const Text('Tentar novamente'),

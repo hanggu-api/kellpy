@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'package:flowai/theme/app_appearance.dart';
 import '../data/vehicle_catalog.dart';
 
 /// Formulário de veículo compartilhado (cadastro, verificação, perfil).
@@ -11,7 +12,14 @@ class VehicleFormValues {
   String? color;
   String? year;
   String? plate;
-  VehicleFormValues({this.type, this.brand, this.model, this.color, this.year, this.plate});
+  VehicleFormValues({
+    this.type,
+    this.brand,
+    this.model,
+    this.color,
+    this.year,
+    this.plate,
+  });
 }
 
 class VehicleFormFields extends StatefulWidget {
@@ -50,8 +58,10 @@ class _VehicleFormFieldsState extends State<VehicleFormFields> {
   void _emit() => widget.onChanged?.call(widget.values);
 
   List<String> get _brands => VehicleCatalog.brandsForType(widget.values.type);
-  List<String> get _models =>
-      VehicleCatalog.modelsForBrand(widget.values.brand, type: widget.values.type);
+  List<String> get _models => VehicleCatalog.modelsForBrand(
+    widget.values.brand,
+    type: widget.values.type,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -68,14 +78,14 @@ class _VehicleFormFieldsState extends State<VehicleFormFields> {
           onChanged: !widget.enabled
               ? null
               : (next) => setState(() {
-                    v.type = next;
-                    v.brand = null;
-                    v.model = null;
-                    _emit();
-                  }),
+                  v.type = next;
+                  v.brand = null;
+                  v.model = null;
+                  _emit();
+                }),
           validator: (val) => val == null ? 'Selecione carro ou moto' : null,
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: AppAppearance.layoutSize12),
         DropdownButtonFormField<String>(
           key: ValueKey('brand-${v.type}'),
           initialValue: _brands.contains(v.brand) ? v.brand : null,
@@ -86,13 +96,13 @@ class _VehicleFormFieldsState extends State<VehicleFormFields> {
           onChanged: !widget.enabled
               ? null
               : (next) => setState(() {
-                    v.brand = next;
-                    v.model = null;
-                    _emit();
-                  }),
+                  v.brand = next;
+                  v.model = null;
+                  _emit();
+                }),
           validator: (val) => val == null ? 'Selecione a marca' : null,
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: AppAppearance.layoutSize12),
         DropdownButtonFormField<String>(
           key: ValueKey('model-${v.brand}-${v.type}'),
           initialValue: _models.contains(v.model) ? v.model : null,
@@ -101,8 +111,8 @@ class _VehicleFormFieldsState extends State<VehicleFormFields> {
             helperText: v.brand == null
                 ? 'Escolha a marca primeiro'
                 : _models.isEmpty
-                    ? 'Sem modelos para esta marca'
-                    : null,
+                ? 'Sem modelos para esta marca'
+                : null,
           ),
           items: _models
               .map((m) => DropdownMenuItem(value: m, child: Text(m)))
@@ -110,64 +120,32 @@ class _VehicleFormFieldsState extends State<VehicleFormFields> {
           onChanged: (!widget.enabled || v.brand == null)
               ? null
               : (next) => setState(() {
-                    v.model = next;
-                    _emit();
-                  }),
+                  v.model = next;
+                  _emit();
+                }),
           validator: (val) => val == null ? 'Selecione o modelo' : null,
         ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<String>(
-          initialValue:
-              VehicleCatalog.colorNames.contains(v.color) ? v.color : null,
-          decoration: const InputDecoration(labelText: 'Cor'),
-          items: VehicleCatalog.colors
-              .map(
-                (c) => DropdownMenuItem(
-                  value: c.name,
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 16,
-                        height: 16,
-                        decoration: BoxDecoration(
-                          color: c.sample,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: const Color(0x33000000)),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(c.name),
-                    ],
-                  ),
-                ),
-              )
-              .toList(),
-
-          onChanged: !widget.enabled
-              ? null
-              : (next) => setState(() {
-                    v.color = next;
-                    _emit();
-                  }),
-          validator: (val) => val == null ? 'Selecione a cor' : null,
+        const SizedBox(height: AppAppearance.layoutSize12),
+        VehicleColorField(
+          selectedColor: v.color,
+          enabled: widget.enabled,
+          onChanged: (next) => setState(() {
+            v.color = next;
+            _emit();
+          }),
         ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<String>(
-          initialValue: VehicleCatalog.years().contains(v.year) ? v.year : null,
-          decoration: const InputDecoration(labelText: 'Ano'),
-          items: VehicleCatalog.years()
-              .map((y) => DropdownMenuItem(value: y, child: Text(y)))
-              .toList(),
-          onChanged: !widget.enabled
-              ? null
-              : (next) => setState(() {
-                    v.year = next;
-                    _emit();
-                  }),
-          validator: (val) => val == null ? 'Selecione o ano' : null,
+        const SizedBox(height: AppAppearance.layoutSize12),
+        VehicleYearField(
+          selectedYear: v.year,
+          motorcycle: v.type == 'moto',
+          enabled: widget.enabled,
+          onChanged: (next) => setState(() {
+            v.year = next;
+            _emit();
+          }),
         ),
         if (widget.showPlate) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: AppAppearance.layoutSize12),
           TextFormField(
             controller: _plateCtrl,
             enabled: widget.enabled,
@@ -176,14 +154,248 @@ class _VehicleFormFieldsState extends State<VehicleFormFields> {
             decoration: const InputDecoration(labelText: 'Placa'),
             validator: (val) =>
                 RegExp(r'^[A-Za-z0-9-]{4,10}$').hasMatch((val ?? '').trim())
-                    ? null
-                    : 'Informe uma placa válida',
+                ? null
+                : 'Informe uma placa válida',
             onChanged: (next) {
               v.plate = next;
               _emit();
             },
           ),
         ],
+      ],
+    );
+  }
+}
+
+class VehicleColorField extends StatelessWidget {
+  const VehicleColorField({
+    super.key,
+    required this.selectedColor,
+    required this.onChanged,
+    this.enabled = true,
+  });
+
+  final String? selectedColor;
+  final ValueChanged<String?> onChanged;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    return DropdownButtonFormField<String>(
+      key: ValueKey('vehicle-color-$selectedColor'),
+      initialValue: VehicleCatalog.colorNames.contains(selectedColor)
+          ? selectedColor
+          : null,
+      decoration: const InputDecoration(labelText: 'Cor'),
+      items: VehicleCatalog.colors
+          .map(
+            (color) => DropdownMenuItem(
+              value: color.name,
+              child: Row(
+                children: [
+                  Container(
+                    width: AppAppearance.layoutSize18,
+                    height: AppAppearance.layoutSize18,
+                    decoration: BoxDecoration(
+                      color: color.sample,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: AppAppearance.color55000000),
+                    ),
+                  ),
+                  const SizedBox(width: AppAppearance.layoutSize12),
+                  Text(color.name),
+                ],
+              ),
+            ),
+          )
+          .toList(),
+      onChanged: enabled ? onChanged : null,
+      validator: (value) => value == null ? 'Selecione a cor' : null,
+    );
+  }
+}
+
+class VehicleYearField extends StatelessWidget {
+  const VehicleYearField({
+    super.key,
+    required this.selectedYear,
+    required this.onChanged,
+    this.motorcycle = false,
+    this.enabled = true,
+  });
+
+  final String? selectedYear;
+  final ValueChanged<String?> onChanged;
+  final bool motorcycle;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final years = VehicleCatalog.years(
+      minimumYear: motorcycle ? DateTime.now().year : null,
+    );
+    return DropdownButtonFormField<String>(
+      key: ValueKey('vehicle-year-$selectedYear'),
+      initialValue: years.contains(selectedYear) ? selectedYear : null,
+      decoration: const InputDecoration(labelText: 'Ano'),
+      items: years
+          .map((year) => DropdownMenuItem(value: year, child: Text(year)))
+          .toList(),
+      onChanged: enabled ? onChanged : null,
+      validator: (value) => value == null ? 'Selecione o ano' : null,
+    );
+  }
+}
+
+class VehicleBrandModelFields extends StatefulWidget {
+  const VehicleBrandModelFields({
+    super.key,
+    required this.type,
+    required this.brandController,
+    required this.modelController,
+    required this.onChanged,
+    this.enabled = true,
+  });
+
+  final String? type;
+  final TextEditingController brandController;
+  final TextEditingController modelController;
+  final VoidCallback onChanged;
+  final bool enabled;
+
+  @override
+  State<VehicleBrandModelFields> createState() =>
+      _VehicleBrandModelFieldsState();
+}
+
+class _VehicleBrandModelFieldsState extends State<VehicleBrandModelFields> {
+  static const _other = '__other_vehicle_value__';
+
+  bool _customBrand = false;
+  bool _customModel = false;
+
+  @override
+  void didUpdateWidget(covariant VehicleBrandModelFields oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.type != widget.type) {
+      final brands = VehicleCatalog.brandsForType(widget.type);
+      _customBrand =
+          widget.brandController.text.isNotEmpty &&
+          !brands.contains(widget.brandController.text);
+      final models = VehicleCatalog.modelsForBrand(
+        _customBrand ? null : widget.brandController.text,
+        type: widget.type,
+      );
+      _customModel =
+          widget.modelController.text.isNotEmpty &&
+          !models.contains(widget.modelController.text);
+    }
+  }
+
+  String? _selectedValue(List<String> values, String text) {
+    if (text.isEmpty) return null;
+    return values.contains(text) ? text : _other;
+  }
+
+  String? _validate(String? value, String label) =>
+      (value?.trim().length ?? 0) < 2 ? 'Informe $label' : null;
+
+  @override
+  Widget build(BuildContext context) {
+    final brands = VehicleCatalog.brandsForType(widget.type);
+    final isBicycle = widget.type == 'bicicleta';
+    final brandSelection = _selectedValue(brands, widget.brandController.text);
+    final customBrand = _customBrand || brandSelection == _other;
+    final models = VehicleCatalog.modelsForBrand(
+      customBrand ? null : widget.brandController.text,
+      type: widget.type,
+    );
+    final modelSelection = _selectedValue(models, widget.modelController.text);
+    final customModel = customBrand || _customModel || modelSelection == _other;
+
+    return Column(
+      children: [
+        if (isBicycle || customBrand)
+          TextFormField(
+            controller: widget.brandController,
+            enabled: widget.enabled,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(labelText: 'Marca'),
+            validator: (value) => _validate(value, 'a marca'),
+            onChanged: (_) => widget.onChanged(),
+          )
+        else
+          DropdownButtonFormField<String>(
+            key: ValueKey(
+              'vehicle-brand-${widget.type}-${widget.brandController.text}',
+            ),
+            initialValue: brandSelection,
+            decoration: const InputDecoration(labelText: 'Marca'),
+            items: [
+              ...brands.map(
+                (brand) => DropdownMenuItem(value: brand, child: Text(brand)),
+              ),
+              const DropdownMenuItem(value: _other, child: Text('Outro')),
+            ],
+            onChanged: widget.enabled
+                ? (value) {
+                    setState(() {
+                      if (value == _other) {
+                        _customBrand = true;
+                        widget.brandController.clear();
+                      } else {
+                        _customBrand = false;
+                        widget.brandController.text = value ?? '';
+                      }
+                      _customModel = false;
+                      widget.modelController.clear();
+                    });
+                    widget.onChanged();
+                  }
+                : null,
+            validator: (value) => value == null ? 'Selecione a marca' : null,
+          ),
+        const SizedBox(height: AppAppearance.layoutSize8),
+        if (isBicycle || customModel)
+          TextFormField(
+            controller: widget.modelController,
+            enabled: widget.enabled,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(labelText: 'Modelo'),
+            validator: (value) => _validate(value, 'o modelo'),
+            onChanged: (_) => widget.onChanged(),
+          )
+        else
+          DropdownButtonFormField<String>(
+            key: ValueKey(
+              'vehicle-model-${widget.brandController.text}-$modelSelection',
+            ),
+            initialValue: modelSelection,
+            decoration: InputDecoration(
+              labelText: 'Modelo',
+              helperText: widget.brandController.text.isEmpty
+                  ? 'Escolha a marca primeiro'
+                  : null,
+            ),
+            items: [
+              ...models.map(
+                (model) => DropdownMenuItem(value: model, child: Text(model)),
+              ),
+              const DropdownMenuItem(value: _other, child: Text('Outro')),
+            ],
+            onChanged: !widget.enabled || models.isEmpty
+                ? null
+                : (value) {
+                    setState(() {
+                      _customModel = value == _other;
+                      widget.modelController.text = _customModel
+                          ? ''
+                          : value ?? '';
+                    });
+                    widget.onChanged();
+                  },
+            validator: (value) => value == null ? 'Selecione o modelo' : null,
+          ),
       ],
     );
   }

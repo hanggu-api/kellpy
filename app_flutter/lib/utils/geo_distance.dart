@@ -19,6 +19,15 @@ double distanceBetweenMeters(LatLng first, LatLng second) {
       math.asin(math.sqrt(haversine.clamp(0.0, 1.0)));
 }
 
-String formatDistanceMeters(double distanceMeters) => distanceMeters < 1000
-    ? '${distanceMeters.round()} m'
-    : '${(distanceMeters / 1000).toStringAsFixed(1)} km';
+bool isWithinDistanceMeters(LatLng first, LatLng second, double radiusMeters) =>
+    distanceBetweenMeters(first, second) <= radiusMeters;
+
+String formatDistanceMeters(double distanceMeters) {
+  if (distanceMeters < 1000) {
+    final kilometers = (distanceMeters / 1000)
+        .toStringAsFixed(3)
+        .replaceAll('.', ',');
+    return '${distanceMeters.round()} m · $kilometers km';
+  }
+  return '${(distanceMeters / 1000).toStringAsFixed(1).replaceAll('.', ',')} km';
+}

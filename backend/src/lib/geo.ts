@@ -95,6 +95,7 @@ export async function findNearbyProviders(
     where: {
       available: true,
       active: true,
+      vehicleVerificationStatus: 'APPROVED',
       ...(requireMercadoPagoPoint
         ? {
             mercadoPagoPointAccountId: { not: null },
@@ -113,6 +114,12 @@ export async function findNearbyProviders(
         active: true,
         verification: { is: { status: 'APPROVED' } },
       },
+      locations: {
+        is: {
+          updatedAt: { gte: freshSince },
+          OR: [{ h3Cell: { in: cells } }, { h3Cell: null }],
+        },
+      },
     },
     include: {
       user: { select: { id: true, name: true } },
@@ -126,7 +133,7 @@ export async function findNearbyProviders(
   let categoryMismatchCount = 0;
   for (const p of providers) {
     const loc = p.locations;
-    if (!loc) continue;
+    if (!loc || loc.updatedAt < freshSince) continue;
     const distance = haversineKm({ lat, lng }, { lat: loc.lat, lng: loc.lng });
     if (distance <= Math.min(radiusKm, p.serviceAreaRadiusKm)) {
       withinRadiusCount++;

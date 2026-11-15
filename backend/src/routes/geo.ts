@@ -86,7 +86,7 @@ async function autocomplete(
       .filter((prediction) => prediction.meta.kind === 'product' || prediction.meta.kind === 'service')
       .slice(0, 4);
     const places = result.predictions.filter((prediction) => prediction.meta.kind === 'place');
-    const pageSize = 10;
+    const pageSize = 20;
     const placePage = places.slice(placeOffset, placeOffset + pageSize);
     res.json({
       ...result,
@@ -118,6 +118,11 @@ router.get('/providers/nearby', requireAuth, asyncHandler(async (req, res) => {
     where: {
       available: true,
       active: true,
+      vehicleVerificationStatus: 'APPROVED',
+      user: {
+        active: true,
+        verification: { is: { status: 'APPROVED' } },
+      },
       locations: { h3Cell: { in: cells }, updatedAt: { gte: freshSince } },
     },
     include: {

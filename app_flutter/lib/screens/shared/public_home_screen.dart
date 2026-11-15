@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../theme/brand_theme.dart';
+import '../../widgets/remote_asset_image.dart';
 
 class PublicHomeScreen extends StatelessWidget {
   const PublicHomeScreen({super.key});
@@ -269,8 +270,8 @@ class _Hero extends StatelessWidget {
         color: surface,
         child: Padding(
           padding: const EdgeInsets.all(18),
-          child: Image.asset(
-            'assets/icon/taxi.png',
+          child: RemoteAssetImage(
+            assetPath: 'assets/icon/taxi.png',
             semanticLabel: 'Ilustração de um táxi para viagens locais',
             fit: BoxFit.contain,
             height: compact ? 250 : 360,

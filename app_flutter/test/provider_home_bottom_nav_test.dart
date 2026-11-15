@@ -1,13 +1,15 @@
+import 'package:flowai/theme/provider_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flowai/screens/provider/provider_home_bottom_nav.dart';
 
 void main() {
-  testWidgets('shows Radar, prominent Point charge and Ajustes only', (
+  testWidgets('shows Radar, Point charge, Rede and Ajustes', (
     tester,
   ) async {
     var radarTaps = 0;
     var chargeTaps = 0;
+    var networkTaps = 0;
     var settingsTaps = 0;
 
     await tester.pumpWidget(
@@ -23,6 +25,7 @@ void main() {
             pointMessage: 'Pronta para receber pagamentos',
             onRadarTap: () => radarTaps++,
             onPointChargeTap: () => chargeTaps++,
+            onNetworkTap: () => networkTaps++,
             onSettingsTap: () => settingsTaps++,
           ),
         ),
@@ -31,26 +34,18 @@ void main() {
 
     expect(find.text('Radar'), findsOneWidget);
     expect(find.text('Cobrar'), findsOneWidget);
+    expect(find.text('Rede'), findsOneWidget);
     expect(find.text('Ajustes'), findsOneWidget);
     expect(find.text('Carteira'), findsNothing);
     expect(find.text('Atividade'), findsNothing);
     expect(find.byIcon(Icons.check_circle), findsOneWidget);
     expect(
-      tester.widget<Image>(find.byKey(const ValueKey('payment-machine-icon'))).width,
-      45,
+      tester
+          .widget<Image>(find.byKey(const ValueKey('payment-machine-icon')))
+          .width,
+      29,
     );
-    expect(
-      tester.widget<Text>(find.text('Cobrar')).style!.fontSize,
-      16.5,
-    );
-    expect(
-      tester.getRect(find.byKey(const ValueKey('payment-machine-icon'))).top,
-      lessThan(
-        tester
-            .getRect(find.byKey(const ValueKey('point-charge-nav-button')))
-            .top,
-      ),
-    );
+    expect(tester.widget<Text>(find.text('Cobrar')).style!.fontSize, 10);
     expect(
       tester
           .widget<Material>(
@@ -62,10 +57,12 @@ void main() {
 
     await tester.tap(find.text('Radar'));
     await tester.tap(find.text('Cobrar'));
+    await tester.tap(find.text('Rede'));
     await tester.tap(find.text('Ajustes'));
 
     expect(radarTaps, 1);
     expect(chargeTaps, 1);
+    expect(networkTaps, 1);
     expect(settingsTaps, 1);
   });
 
@@ -85,6 +82,7 @@ void main() {
             pointMessage: 'Ative o PDV e reinicie a maquininha',
             onRadarTap: () {},
             onPointChargeTap: () {},
+            onNetworkTap: () {},
             onSettingsTap: () {},
           ),
         ),
@@ -99,7 +97,8 @@ void main() {
             find.byKey(const ValueKey('point-charge-nav-button')),
           )
           .color,
-      Colors.black,
+      DriverColors.primary,
     );
+    expect(tester.widget<Text>(find.text('Cobrar')).style!.color, Colors.white);
   });
 }

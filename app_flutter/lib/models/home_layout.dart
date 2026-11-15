@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'package:flowai/theme/app_appearance.dart';
 /// Bloco de layout recebido do servidor (Server-Driven UI).
 ///
 /// O app não conhece o conteúdo: ele só sabe renderizar os [type]s
@@ -51,11 +52,13 @@ class LayoutBlock {
     return value is bool ? value : fallback;
   }
 
-  /// Avalia `visibleWhen`. Regras suportadas: `requiresDestination` e
-  /// `requiresAvailable`. Regras desconhecidas não escondem o bloco, para o
-  /// servidor nunca apagar a Home.
+  /// Regras desconhecidas não escondem o bloco, para o servidor nunca apagar
+  /// a Home.
   bool isVisible({required bool hasDestination, required bool isAvailable}) {
     if (visibleWhen['requiresDestination'] == true && !hasDestination) {
+      return false;
+    }
+    if (visibleWhen['requiresNoDestination'] == true && hasDestination) {
       return false;
     }
     if (visibleWhen['requiresAvailable'] == true && !isAvailable) {
@@ -65,26 +68,221 @@ class LayoutBlock {
   }
 }
 
-/// Payload completo do layout de uma Home.
+class LayoutDocumentNode {
+  const LayoutDocumentNode({
+    required this.type,
+    required this.props,
+    required this.children,
+    required this.visibleWhen,
+  });
+
+  static const supportedTypes = {
+    'column',
+    'row',
+    'stack',
+    'scroll_view',
+    'padding',
+    'container',
+    'expanded',
+    'positioned',
+    'safe_area',
+    'spacer',
+    'divider',
+    'text',
+    'native_slot',
+  };
+  static const supportedNativeSlots = {
+    'map',
+    'destination',
+    'destination_search',
+    'route_summary',
+    'ride_options',
+    'payment_selector',
+    'ride_preferences',
+    'ride_actions',
+    'destination_panel',
+    'notifications',
+    'bottom_navigation',
+    'client_discovery',
+    'native_content',
+    'ride_map',
+    'ride_status_panel',
+    'ride_pickup_photo',
+    'ride_chat',
+    'ride_chat_header',
+    'ride_chat_messages',
+    'ride_chat_composer',
+  };
+  static const requiredClientHomeSlots = {
+    'map',
+    'destination',
+    'destination_search',
+    'route_summary',
+    'ride_options',
+    'payment_selector',
+    'ride_preferences',
+    'ride_actions',
+    'destination_panel',
+    'notifications',
+    'bottom_navigation',
+  };
+  static const supportedVisibilityStates = {
+    'destinationSearchOpen',
+    'destinationPanelOpen',
+    'hasDestination',
+    'editingLocations',
+    'showBottomNavigation',
+    'trackingChatOpen',
+    'pickupPhotoVisible',
+  };
+
+  final String type;
+  final Map<String, dynamic> props;
+  final List<LayoutDocumentNode> children;
+  final Map<String, dynamic> visibleWhen;
+
+  factory LayoutDocumentNode.fromJson(Object? value) {
+    return _parse(value, depth: 0, parentType: null, counter: _NodeCounter());
+  }
+
+  static LayoutDocumentNode _parse(
+    Object? value, {
+    required int depth,
+    required String? parentType,
+    required _NodeCounter counter,
+  }) {
+    if (depth > 16 || ++counter.value > 180 || value is! Map) {
+      throw const FormatException(
+        'Documento de layout inválido ou muito grande',
+      );
+    }
+
+    final json = Map<String, dynamic>.from(value);
+    final type = json['type'];
+    if (type is! String || !supportedTypes.contains(type)) {
+      throw const FormatException('Componente de layout não suportado');
+    }
+    if (type == 'positioned' && parentType != 'stack') {
+      throw const FormatException('positioned deve ser filho de stack');
+    }
+    if (type == 'expanded' && parentType != 'column' && parentType != 'row') {
+      throw const FormatException('expanded deve ser filho de row ou column');
+    }
+
+    final propsRaw = json['props'];
+    if (propsRaw != null && propsRaw is! Map) {
+      throw const FormatException('props do layout deve ser um objeto');
+    }
+    final props = LayoutBlock.mapOrEmpty(propsRaw);
+    final visibleRaw = json['visibleWhen'];
+    if (visibleRaw != null && visibleRaw is! Map) {
+      throw const FormatException('visibleWhen do layout deve ser um objeto');
+    }
+    final visibleWhen = LayoutBlock.mapOrEmpty(visibleRaw);
+    if (visibleWhen.keys.any(
+      (key) =>
+          !supportedVisibilityStates.contains(key) || visibleWhen[key] is! bool,
+    )) {
+      throw const FormatException('Condição de visibilidade não suportada');
+    }
+
+    final childrenRaw = json['children'];
+    if (childrenRaw != null && childrenRaw is! List) {
+      throw const FormatException('children do layout deve ser uma lista');
+    }
+    final childValues = childrenRaw as List? ?? const [];
+    if (childValues.length > 80) {
+      throw const FormatException('Layout excede o limite de componentes');
+    }
+    if ((type == 'native_slot' ||
+            type == 'spacer' ||
+            type == 'divider' ||
+            type == 'text') &&
+        childValues.isNotEmpty) {
+      throw const FormatException('Componente não aceita children');
+    }
+    if ((type == 'padding' ||
+            type == 'expanded' ||
+            type == 'positioned' ||
+            type == 'safe_area' ||
+            type == 'scroll_view') &&
+        childValues.length != 1) {
+      throw const FormatException('Componente exige exatamente um filho');
+    }
+    if (type == 'native_slot' &&
+        !supportedNativeSlots.contains(props['name'])) {
+      throw const FormatException('Componente nativo não registrado');
+    }
+    if (type == 'native_slot' && !counter.slots.add(props['name'] as String)) {
+      throw const FormatException('Componente nativo duplicado');
+    }
+
+    return LayoutDocumentNode(
+      type: type,
+      props: props,
+      visibleWhen: visibleWhen,
+      children: [
+        for (final child in childValues)
+          _parse(child, depth: depth + 1, parentType: type, counter: counter),
+      ],
+    );
+  }
+
+  bool isVisible(Map<String, bool> states) {
+    for (final condition in visibleWhen.entries) {
+      if (states[condition.key] != condition.value) return false;
+    }
+    return true;
+  }
+
+  Set<String> get nativeSlots => {
+    if (type == 'native_slot') props['name'] as String,
+    for (final child in children) ...child.nativeSlots,
+  };
+
+  LayoutDocumentNode? findNativeSlot(String name) {
+    if (type == 'native_slot' && props['name'] == name) return this;
+    for (final child in children) {
+      final match = child.findNativeSlot(name);
+      if (match != null) return match;
+    }
+    return null;
+  }
+}
+
+class _NodeCounter {
+  int value = 0;
+  final slots = <String>{};
+}
+
+/// Payload da Home com árvore JSON opcional e blocos legados.
 class HomeLayout {
+  static const int supportedSchemaVersion = 2;
+
   const HomeLayout({
     required this.key,
     required this.title,
     required this.version,
+    this.schemaVersion = supportedSchemaVersion,
+    this.minAppVersion,
     required this.source,
     required this.blocks,
+    this.document,
     this.updatedAt,
   });
 
   final String key;
   final String title;
   final int version;
+  final int schemaVersion;
+  final String? minAppVersion;
 
   /// `db` quando veio do banco; `default` quando o backend usou o padrão;
   /// `none` quando a tela não tem layout cadastrado (app usa a versão fixa).
   final String source;
   final DateTime? updatedAt;
   final List<LayoutBlock> blocks;
+  final LayoutDocumentNode? document;
 
   bool get fromDatabase => source == 'db';
 
@@ -133,9 +331,15 @@ class HomeLayout {
       key: json['key'] as String? ?? '',
       title: json['title'] as String? ?? '',
       version: (json['version'] as num?)?.toInt() ?? 0,
+      schemaVersion:
+          (json['schemaVersion'] as num?)?.toInt() ?? supportedSchemaVersion,
+      minAppVersion: json['minAppVersion'] as String?,
       source: json['source'] as String? ?? 'default',
       updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? ''),
       blocks: blocks,
+      document: json['document'] == null
+          ? null
+          : LayoutDocumentNode.fromJson(json['document']),
     );
   }
 }
@@ -190,7 +394,7 @@ class RideOption {
 
   static Color parseHex(
     String raw, {
-    Color fallback = const Color(0xFF1565C0),
+    Color fallback = AppAppearance.ink,
   }) {
     final hex = raw.replaceFirst('#', '');
     final value = int.tryParse(hex, radix: 16);
@@ -205,8 +409,8 @@ class RideOption {
       label: json['label'] as String? ?? '',
       icon: json['icon'] as String? ?? 'directions_car',
       color: rawColor == null
-          ? const Color(0xFF1565C0)
-          : parseHex(rawColor, fallback: const Color(0xFF1565C0)),
+          ? AppAppearance.ink
+          : parseHex(rawColor, fallback: AppAppearance.ink),
     );
   }
 

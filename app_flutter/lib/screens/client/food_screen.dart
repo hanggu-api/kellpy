@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
+import '../../theme/app_appearance.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -9,6 +11,8 @@ import '../../services/food_service.dart';
 import '../../services/maps_service.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/food_place_page.dart';
+import '../../widgets/fresh_buyer_search_overlay.dart';
+import '../../widgets/place_distance_time_metrics.dart';
 import '../../widgets/screen_layout_body.dart';
 
 class FoodScreen extends StatefulWidget {
@@ -20,8 +24,8 @@ class FoodScreen extends StatefulWidget {
 class _FoodScreenState extends State<FoodScreen> {
   final _search = TextEditingController();
   final _location = LocationProvider();
+  final Completer<void> _locationReady = Completer<void>();
   late final FoodService _service;
-  Timer? _debounce;
   List<FoodPlace> _places = [];
   String _category = '';
   String? _error;
@@ -48,6 +52,7 @@ class _FoodScreenState extends State<FoodScreen> {
       _fallback = true;
     }
     _locating = false;
+    if (!_locationReady.isCompleted) _locationReady.complete();
     if (mounted) await _load();
   }
 
@@ -80,9 +85,104 @@ class _FoodScreenState extends State<FoodScreen> {
     }
   }
 
+  Future<void> _scheduleSearch(String query) async {
+    if (_search.text != query) _search.text = query;
+    if (_locating) await _locationReady.future;
+    if (!mounted || _search.text != query) return;
+    final request = ++_request;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    if (!mounted || request != _request) return;
+    await _load();
+  }
+
+  Future<void> _openFoodSearch() async {
+    final selected = await showFreshBuyerSearch<FoodPlace>(
+      context: context,
+      controller: _search,
+      hint: 'Buscar loja ou tipo de comida',
+      onChanged: _scheduleSearch,
+      resultsBuilder: _foodSearchResults,
+    );
+    if (selected != null) _openStore(selected);
+  }
+
+  Widget _foodSearchResults(
+    BuildContext context,
+    String query,
+    VoidCallback onRetry,
+  ) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(AppAppearance.spacing24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_error!, textAlign: TextAlign.center),
+              TextButton(
+                onPressed: onRetry,
+                child: const Text('Tentar novamente'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_places.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(AppAppearance.spacing24),
+          child: Text(
+            query.trim().isEmpty
+                ? 'Nenhuma loja próxima foi encontrada.'
+                : 'Nenhuma loja corresponde à busca nesta região.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.symmetric(vertical: AppAppearance.spacing8),
+      itemCount: _places.length,
+      separatorBuilder: (_, _) =>
+          const Divider(height: AppAppearance.layoutSize1, indent: 72),
+      itemBuilder: (context, index) {
+        final place = _places[index];
+        return ListTile(
+          minVerticalPadding: 12,
+          leading: CircleAvatar(
+            backgroundColor: AppAppearance.foodPrimarySurface,
+            foregroundColor: AppAppearance.foodPrimary,
+            child: Icon(_icon(place)),
+          ),
+          title: Text(
+            place.name,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: AppAppearance.fontWeightBold),
+          ),
+          subtitle: Text(
+            place.category,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => Navigator.of(context).pop(place),
+        );
+      },
+    );
+  }
+
   @override
   void dispose() {
-    _debounce?.cancel();
     _search.dispose();
     _location.dispose();
     _service.dispose();
@@ -154,40 +254,54 @@ class _FoodScreenState extends State<FoodScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              padding: const EdgeInsets.fromLTRB(
+                AppAppearance.spacing16,
+                AppAppearance.spacing12,
+                AppAppearance.spacing16,
+                AppAppearance.spacing0,
+              ),
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
                   Row(
                     children: [
-                      const Icon(Icons.location_on_outlined, size: 18),
-                      const SizedBox(width: 6),
+                      const Icon(
+                        Icons.location_on_outlined,
+                        size: AppAppearance.layoutSize18,
+                      ),
+                      const SizedBox(width: AppAppearance.layoutSize6),
                       Expanded(
                         child: Text(
                           _fallback
                               ? 'Imperatriz e região'
                               : 'Lojas perto de você',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
+                          style: const TextStyle(
+                            fontWeight: AppAppearance.fontWeightBold,
+                          ),
                         ),
                       ),
                       if (_locating)
                         const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          width: AppAppearance.layoutSize18,
+                          height: AppAppearance.layoutSize18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: AppAppearance.layoutSize2,
+                          ),
                         ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: AppAppearance.layoutSize16),
                   Text(
                     'O que você quer pedir?',
                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w900,
+                      fontWeight: AppAppearance.fontWeightBlack,
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: AppAppearance.layoutSize12),
                   TextField(
                     controller: _search,
                     maxLength: 100,
+                    readOnly: true,
+                    onTap: _openFoodSearch,
                     textInputAction: TextInputAction.search,
                     decoration: InputDecoration(
                       hintText: 'Buscar loja ou tipo de comida',
@@ -204,44 +318,58 @@ class _FoodScreenState extends State<FoodScreen> {
                             ),
                       counterText: '',
                       filled: true,
-                      fillColor: Colors.white,
+                      fillColor: AppAppearance.paletteWhite,
                       border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius: BorderRadius.circular(
+                          AppAppearance.radiusCardSmall,
+                        ),
                         borderSide: BorderSide.none,
                       ),
                     ),
-                    onChanged: (_) {
-                      setState(() {});
-                      _debounce?.cancel();
-                      ++_request;
-                      _debounce = Timer(
-                        const Duration(milliseconds: 350),
-                        _load,
-                      );
-                    },
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: AppAppearance.layoutSize18),
                   const Text(
                     'Categorias',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                    style: TextStyle(
+                      fontSize: AppAppearance.fontSizeLarge,
+                      fontWeight: AppAppearance.fontWeightExtraBold,
+                    ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: AppAppearance.layoutSize8),
                   SizedBox(
-                    height: 48,
+                    height: AppAppearance.layoutSize48,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       itemCount: foodCategories.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      separatorBuilder: (_, _) =>
+                          const SizedBox(width: AppAppearance.layoutSize8),
                       itemBuilder: (context, index) {
                         final category = foodCategories.entries.elementAt(
                           index,
                         );
                         return ChoiceChip(
-                          avatar: Icon(_categoryIcon(category.key), size: 17),
+                          avatar: Icon(
+                            _categoryIcon(category.key),
+                            size: AppAppearance.layoutSize17,
+                            color: _category == category.key
+                                ? AppAppearance.paletteWhite
+                                : AppAppearance.inkDim,
+                          ),
                           label: Text(category.value),
                           selected: _category == category.key,
+                          selectedColor: AppAppearance.foodPrimary,
+                          labelStyle: TextStyle(
+                            color: _category == category.key
+                                ? AppAppearance.paletteWhite
+                                : AppAppearance.ink,
+                            fontWeight: AppAppearance.fontWeightBold,
+                          ),
+                          side: BorderSide(
+                            color: _category == category.key
+                                ? AppAppearance.foodPrimary
+                                : AppAppearance.borderSoft,
+                          ),
                           onSelected: (_) {
-                            _debounce?.cancel();
                             setState(() => _category = category.key);
                             _load();
                           },
@@ -249,26 +377,26 @@ class _FoodScreenState extends State<FoodScreen> {
                       },
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: AppAppearance.layoutSize18),
                   _orderInfoBanner(),
-                  const SizedBox(height: 22),
+                  const SizedBox(height: AppAppearance.layoutSize22),
                   Text(
                     _search.text.trim().isEmpty
                         ? 'Lojas perto de você'
                         : 'Resultados da busca',
                     style: const TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.w900,
+                      fontSize: AppAppearance.fontSizeTitleLarge,
+                      fontWeight: AppAppearance.fontWeightBlack,
                     ),
                   ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: AppAppearance.layoutSize4),
                   Text(
                     _fallback
                         ? 'Distâncias a partir do centro de Imperatriz.'
                         : 'Mais próximos primeiro • até 30 km',
-                    style: const TextStyle(color: Colors.black54),
+                    style: const TextStyle(color: AppAppearance.paletteBlack54),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: AppAppearance.layoutSize10),
                 ]),
               ),
             ),
@@ -282,7 +410,7 @@ class _FoodScreenState extends State<FoodScreen> {
                 hasScrollBody: false,
                 child: Center(
                   child: Padding(
-                    padding: const EdgeInsets.all(24),
+                    padding: const EdgeInsets.all(AppAppearance.spacing24),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -301,7 +429,7 @@ class _FoodScreenState extends State<FoodScreen> {
                 hasScrollBody: false,
                 child: Center(
                   child: Padding(
-                    padding: EdgeInsets.all(24),
+                    padding: EdgeInsets.all(AppAppearance.spacing24),
                     child: Text(
                       'Nenhuma loja corresponde à busca nesta região.',
                       textAlign: TextAlign.center,
@@ -311,20 +439,31 @@ class _FoodScreenState extends State<FoodScreen> {
               )
             else
               SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppAppearance.spacing16,
+                ),
                 sliver: SliverList.separated(
                   itemCount: _places.length,
                   itemBuilder: (context, index) => _card(_places[index]),
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
+                  separatorBuilder: (_, _) =>
+                      const SizedBox(height: AppAppearance.layoutSize10),
                 ),
               ),
             const SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(16, 18, 16, 26),
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.spacing16,
+                  AppAppearance.spacing18,
+                  AppAppearance.spacing16,
+                  AppAppearance.spacing26,
+                ),
                 child: Text(
                   '© Colaboradores do OpenStreetMap • ODbL 1.0\n'
                   'Confirme preços, horários e disponibilidade diretamente com a loja.',
-                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                  style: TextStyle(
+                    fontSize: AppAppearance.fontSizeCaption,
+                    color: AppAppearance.paletteBlack54,
+                  ),
                 ),
               ),
             ),
@@ -335,96 +474,152 @@ class _FoodScreenState extends State<FoodScreen> {
   );
 
   Widget _card(FoodPlace place) {
-    final image = place.text('logoUrl') ?? place.text('imageUrl');
+    final imageUrl = place.text('imageUrl')?.trim();
+    final image = imageUrl != null && imageUrl.isNotEmpty
+        ? imageUrl
+        : place.text('logoUrl')?.trim();
     return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
+        side: const BorderSide(color: AppAppearance.borderSoft),
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => _openStore(place),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: SizedBox(
-                  width: 76,
-                  height: 76,
-                  child: image == null || image.isEmpty
-                      ? ColoredBox(
-                          color: Colors.black12,
-                          child: Icon(_icon(place), size: 36),
-                        )
-                      : Image.network(
-                          image,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => ColoredBox(
-                            color: Colors.black12,
-                            child: Icon(_icon(place), size: 36),
-                          ),
-                        ),
-                ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 1.8,
+              child: image == null || image.isEmpty
+                  ? _placeImageFallback(place)
+                  : Image.network(
+                      image,
+                      fit: BoxFit.cover,
+                      cacheWidth: 720,
+                      cacheHeight: 400,
+                      errorBuilder: (_, _, _) => _placeImageFallback(place),
+                    ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppAppearance.spacing14,
+                AppAppearance.spacing12,
+                AppAppearance.spacing8,
+                AppAppearance.spacing14,
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              place.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: AppAppearance.fontSizeBodyLarge,
+                                fontWeight: AppAppearance.fontWeightExtraBold,
+                              ),
+                            ),
+                            const SizedBox(height: AppAppearance.layoutSize4),
+                            Text(
+                              place.category,
+                              style: const TextStyle(
+                                color: AppAppearance.inkDim,
+                                fontSize: AppAppearance.fontSizeSmall,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Informações da loja',
+                        onPressed: () => _details(place),
+                        icon: const Icon(Icons.info_outline_rounded),
+                        color: AppAppearance.inkDim,
+                      ),
+                    ],
+                  ),
+                  if (place.text('neighborhood')?.isNotEmpty == true) ...[
+                    const SizedBox(height: AppAppearance.layoutSize3),
                     Text(
-                      place.name,
-                      maxLines: 2,
+                      place.text('neighborhood')!,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
+                        color: AppAppearance.inkDim,
+                        fontSize: AppAppearance.fontSizeSmall,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${place.category} • ${place.distanceLabel}',
-                      style: const TextStyle(color: Colors.black54),
-                    ),
-                    if (place.text('neighborhood')?.isNotEmpty == true)
-                      Text(
-                        place.text('neighborhood')!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.black54),
-                      ),
                   ],
-                ),
+                  const SizedBox(height: AppAppearance.layoutSize10),
+                  Row(
+                    children: [
+                      PlaceDistanceMetric(
+                        label: place.distanceLabel,
+                        color: AppAppearance.ink,
+                        fontSize: AppAppearance.fontSizeSmall,
+                        iconSize: 18,
+                      ),
+                    ],
+                  ),
+                ],
               ),
-              IconButton(
-                tooltip: 'Informações da loja',
-                onPressed: () => _details(place),
-                icon: const Icon(Icons.info_outline_rounded),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
   }
 
+  Widget _placeImageFallback(FoodPlace place) => ColoredBox(
+    color: AppAppearance.foodPrimarySurface,
+    child: Center(
+      child: Icon(
+        _icon(place),
+        size: AppAppearance.layoutSize40,
+        color: AppAppearance.foodPrimary,
+      ),
+    ),
+  );
+
   Widget _orderInfoBanner() => Container(
-    padding: const EdgeInsets.all(16),
+    padding: const EdgeInsets.all(AppAppearance.spacing16),
     decoration: BoxDecoration(
-      color: const Color(0xFFF3D247),
-      borderRadius: BorderRadius.circular(18),
+      color: AppAppearance.foodPrimarySurface,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
     ),
     child: const Row(
       children: [
-        Icon(Icons.chat_bubble_outline_rounded, size: 30),
-        SizedBox(width: 12),
+        Icon(
+          Icons.chat_bubble_outline_rounded,
+          size: AppAppearance.layoutSize26,
+          color: AppAppearance.foodPrimary,
+        ),
+        SizedBox(width: AppAppearance.layoutSize12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Peça direto para a loja',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+                'Prazo e taxa de entrega',
+                style: TextStyle(
+                  fontSize: AppAppearance.fontSizeBodyLarge,
+                  fontWeight: AppAppearance.fontWeightBlack,
+                  color: AppAppearance.ink,
+                ),
               ),
-              SizedBox(height: 4),
-              Text('Monte sua sacola e envie o pedido pelo WhatsApp.'),
+              SizedBox(height: AppAppearance.layoutSize4),
+              Text(
+                'A loja informa esses valores pelo WhatsApp.',
+                style: TextStyle(color: AppAppearance.inkDim),
+              ),
             ],
           ),
         ),
@@ -462,6 +657,7 @@ class _FoodScreenState extends State<FoodScreen> {
       mainText: place.name,
       group: PlaceGroup.food,
       kind: PlacePredictionKind.place,
+      distanceMeters: (place.distanceKm * 1000).round(),
       meta: {'lat': place.lat, 'lng': place.lng},
     );
     Navigator.of(context).push(
@@ -480,13 +676,22 @@ class _FoodScreenState extends State<FoodScreen> {
       isScrollControlled: true,
       builder: (context) => SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(AppAppearance.spacing24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(place.name, style: Theme.of(context).textTheme.titleLarge),
-              Text('${place.category} • ${place.distanceLabel} em linha reta'),
-              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(child: Text(place.category)),
+                  PlaceDistanceMetric(
+                    label: place.distanceLabel,
+                    color: AppAppearance.inkDim,
+                    fontSize: AppAppearance.fontSizeSmall,
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppAppearance.layoutSize16),
               for (final entry in const {
                 'address': 'Endereço',
                 'neighborhood': 'Bairro',

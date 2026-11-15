@@ -484,7 +484,7 @@ describe("Stripe payments API", () => {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            "user-agent": "VeloDireto/1.0",
+            "user-agent": "Kelpy/1.0",
           },
           body: JSON.stringify(payload),
         });
@@ -529,7 +529,7 @@ describe("Stripe payments API", () => {
             business_url:
               "https://feat-ride-flow-investor-demo.velodireto-passageiro.pages.dev/",
             product_description:
-              "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma VeloDireto.",
+              "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma Kelpy.",
           },
         }),
         identity: expect.objectContaining({
@@ -918,7 +918,7 @@ describe("Stripe payments API", () => {
             business_url:
               "https://feat-ride-flow-investor-demo.velodireto-passageiro.pages.dev/",
             product_description:
-              "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma VeloDireto.",
+              "Serviços de transporte de passageiros prestados por motorista parceiro da plataforma Kelpy.",
           },
         }),
         identity: expect.objectContaining({

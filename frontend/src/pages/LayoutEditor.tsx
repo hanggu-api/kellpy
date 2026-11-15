@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, setToken } from '../api';
 import type { HomeLayout, LayoutBlock, ScreenDefinition } from '../api';
+import AppAppearanceEditor from './AppAppearanceEditor';
+import PushNotificationComposer from './PushNotificationComposer';
 
 /** Blocos que o app Flutter sabe renderizar, com a descrição para o admin. */
 const CLIENT_BLOCK_TYPES: Record<string, string> = {
@@ -47,9 +49,7 @@ const SCREEN_FIELDS: Record<string, Array<{ name: string; label: string; keyboar
     { name: 'subject', label: 'Assunto' },
     { name: 'message', label: 'Mensagem' },
   ],
-  client_ride_status: [
-    { name: 'cancelReason', label: 'Motivo do cancelamento' },
-  ],
+  client_ride_status: [{ name: 'cancelReason', label: 'Motivo do cancelamento' }],
   client_food: [
     { name: 'query', label: 'Buscar estabelecimento' },
     { name: 'category', label: 'Categoria' },
@@ -63,9 +63,7 @@ const SCREEN_FIELDS: Record<string, Array<{ name: string; label: string; keyboar
     { name: 'rating', label: 'Nota' },
     { name: 'comment', label: 'Comentário' },
   ],
-  client_notifications: [
-    { name: 'filter', label: 'Filtro' },
-  ],
+  client_notifications: [{ name: 'filter', label: 'Filtro' }],
   provider_verification: [
     { name: 'vehicleType', label: 'Tipo de veículo' },
     { name: 'vehicleModel', label: 'Modelo do veículo' },
@@ -85,34 +83,80 @@ const SCREEN_FIELDS: Record<string, Array<{ name: string; label: string; keyboar
 
 const SCREEN_SELECTS: Record<string, Record<string, { label: string; options: Array<{ key: string; label: string }> }>> = {
   register: {
-    role: { label: 'Tipo de conta', options: [
-      { key: 'CLIENT', label: 'Passageiro' }, { key: 'PROVIDER', label: 'Motorista' },
-    ] },
-    vehicleType: { label: 'Tipo de veículo', options: [
-      { key: 'carro', label: 'Carro' }, { key: 'moto', label: 'Moto' },
-    ] },
+    role: {
+      label: 'Tipo de conta',
+      options: [
+        { key: 'CLIENT', label: 'Passageiro' },
+        { key: 'PROVIDER', label: 'Motorista' },
+      ],
+    },
+    vehicleType: {
+      label: 'Tipo de veículo',
+      options: [
+        { key: 'carro', label: 'Carro' },
+        { key: 'moto', label: 'Moto' },
+      ],
+    },
   },
-  client_rating: { rating: { label: 'Nota', options: [1, 2, 3, 4, 5].map((value) => ({ key: String(value), label: `${value} estrelas` })) } },
-  client_food: { category: { label: 'Categoria', options: [
-    { key: '', label: 'Todas' }, { key: 'restaurant', label: 'Restaurante' },
-    { key: 'pizza', label: 'Pizza' }, { key: 'burger', label: 'Hambúrguer' },
-    { key: 'cafe', label: 'Café' }, { key: 'bakery', label: 'Padaria' },
-  ] } },
-  client_notifications: { filter: { label: 'Filtro', options: [
-    { key: 'all', label: 'Todas' }, { key: 'ride', label: 'Viagens' }, { key: 'system', label: 'Sistema' },
-  ] } },
+  client_rating: {
+    rating: {
+      label: 'Nota',
+      options: [1, 2, 3, 4, 5].map((value) => ({
+        key: String(value),
+        label: `${value} estrelas`,
+      })),
+    },
+  },
+  client_food: {
+    category: {
+      label: 'Categoria',
+      options: [
+        { key: '', label: 'Todas' },
+        { key: 'restaurant', label: 'Restaurante' },
+        { key: 'pizza', label: 'Pizza' },
+        { key: 'burger', label: 'Hambúrguer' },
+        { key: 'cafe', label: 'Café' },
+        { key: 'bakery', label: 'Padaria' },
+      ],
+    },
+  },
+  client_notifications: {
+    filter: {
+      label: 'Filtro',
+      options: [
+        { key: 'all', label: 'Todas' },
+        { key: 'ride', label: 'Viagens' },
+        { key: 'system', label: 'Sistema' },
+      ],
+    },
+  },
   provider_verification: {
-    vehicleType: { label: 'Tipo de veículo', options: [
-      { key: 'carro', label: 'Carro' }, { key: 'moto', label: 'Moto' },
-    ] },
-    assetType: { label: 'Documento', options: [
-      { key: 'ID_FRONT', label: 'Documento — frente' }, { key: 'ID_BACK', label: 'Documento — verso' },
-      { key: 'VEHICLE_PHOTO', label: 'Foto do veículo' }, { key: 'VEHICLE_VIDEO', label: 'Vídeo do veículo' },
-    ] },
+    vehicleType: {
+      label: 'Tipo de veículo',
+      options: [
+        { key: 'carro', label: 'Carro' },
+        { key: 'moto', label: 'Moto' },
+      ],
+    },
+    assetType: {
+      label: 'Documento',
+      options: [
+        { key: 'ID_FRONT', label: 'Documento — frente' },
+        { key: 'ID_BACK', label: 'Documento — verso' },
+        { key: 'VEHICLE_PHOTO', label: 'Foto do veículo' },
+        { key: 'VEHICLE_VIDEO', label: 'Vídeo do veículo' },
+      ],
+    },
   },
-  provider_profile: { vehicleType: { label: 'Tipo de veículo', options: [
-    { key: 'carro', label: 'Carro' }, { key: 'moto', label: 'Moto' },
-  ] } },
+  provider_profile: {
+    vehicleType: {
+      label: 'Tipo de veículo',
+      options: [
+        { key: 'carro', label: 'Carro' },
+        { key: 'moto', label: 'Moto' },
+      ],
+    },
+  },
 };
 const SCREEN_BLOCK_TYPES: Record<string, string> = {
   screen_title: 'Título da tela',
@@ -125,6 +169,10 @@ const SCREEN_BLOCK_TYPES: Record<string, string> = {
   banner: 'Banner informativo',
   spacer: 'Espaçamento',
   divider: 'Separador',
+  section: 'Seção',
+  card: 'Cartão informativo',
+  key_value: 'Rótulo e valor',
+  status_badge: 'Indicador de status',
 };
 
 type EditableBlock = {
@@ -161,12 +209,7 @@ function toInt(raw: string, fallback: number, min = 1, max = 12): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function createBlock(
-  type: string,
-  order: number,
-  actionIds: readonly string[] = [],
-  screenKey = '',
-): EditableBlock {
+function createBlock(type: string, order: number, actionIds: readonly string[] = [], screenKey = ''): EditableBlock {
   const titles: Record<string, string> = { 
     destination: 'Para onde vamos?',
     route_summary: 'Resumo da rota',
@@ -180,38 +223,78 @@ function createBlock(
     offer_modal: 'Modal de oferta',
     login: 'Tela de Login',
     register: 'Tela de Registro',
+    section: 'Seção',
+    card: 'Informação',
+    key_value: 'Detalhe',
+    status_badge: 'Status',
   };
   const props: Record<string, unknown> = {
     ...(type === 'destination' ? { placeholder: 'Digite o destino' } : {}),
     ...(type === 'route_summary' ? { showDistance: true, showDuration: true } : {}),
-    ...(type === 'ride_options' ? { options: [
-      { key: 'carro', label: 'Carro', icon: 'directions_car', color: '#1565C0', enabled: true },
-      { key: 'moto', label: 'Moto', icon: 'two_wheeler', color: '#0B8F72', enabled: true },
-    ] } : {}),
-    ...(type === 'payment_selector' ? { defaultMethod: 'PIX', methods: [
+    ...(type === 'ride_options'
+      ? {
+          options: [
+            {
+              key: 'carro',
+              label: 'Carro',
+              icon: 'directions_car',
+              color: '#1565C0',
+              enabled: true,
+            },
+            {
+              key: 'moto',
+              label: 'Moto',
+              icon: 'two_wheeler',
+              color: '#0B8F72',
+              enabled: true,
+            },
+          ],
+        }
+      : {}),
+    ...(type === 'payment_selector'
+      ? {
+          defaultMethod: 'PIX',
+          methods: [
       { key: 'PIX', label: 'Pix', icon: 'pix', enabled: true },
-      { key: 'CARD', label: 'Cartão', icon: 'credit_card', enabled: true },
-    ] } : {}),
-    ...(type === 'map_appearance' ? {
+            {
+              key: 'CARD',
+              label: 'Cartão',
+              icon: 'credit_card',
+              enabled: true,
+            },
+          ],
+        }
+      : {}),
+    ...(type === 'map_appearance'
+      ? {
       originIcon: 'trip_origin_rounded',
       originColor: '#1565C0',
       destinationIcon: 'flag_rounded',
       destinationColor: '#D32F2F',
       routeColor: '#1565C0',
       routeWidth: 5,
-    } : {}),
+        }
+      : {}),
     ...(type === 'banner' ? { text: '', backgroundColor: '#E8F2FF', textColor: '#123B66' } : {}),
     ...(type === 'availability_toggle' ? { onlineLabel: 'VOCÊ ESTÁ ONLINE', offlineLabel: 'VOCÊ ESTÁ OFFLINE' } : {}),
     ...(type === 'earnings_summary' ? { showTrips: true, showAverage: true } : {}),
     ...(type === 'offer_feed' ? { searchingText: 'Procurando corridas na sua área…' } : {}),
-    ...(type === 'offer_modal' ? {
-      mapFlex: 5, cardFlex: 1, cardAtTop: false, declineWidth: 110,
-      buttonHeight: 54, showFareCard: true, showFinancialSummary: true,
-    } : {}),
+    ...(type === 'offer_modal'
+      ? {
+          mapFlex: 5,
+          cardFlex: 1,
+          cardAtTop: false,
+          declineWidth: 110,
+          buttonHeight: 54,
+          showFareCard: true,
+          showFinancialSummary: true,
+        }
+      : {}),
     ...(type === 'text_block' ? { text: '', style: 'body' } : {}),
-    ...(type === 'field' ? (() => {
-      const field = SCREEN_FIELDS[screenKey]?.find((candidate) =>
-        !['role', 'vehicleType', 'rating', 'category', 'filter', 'assetType'].includes(candidate.name),
+    ...(type === 'field'
+      ? (() => {
+          const field = SCREEN_FIELDS[screenKey]?.find(
+            (candidate) => !['role', 'vehicleType', 'rating', 'category', 'filter', 'assetType'].includes(candidate.name),
       ) ?? { name: 'custom', label: 'Campo' };
       return {
         name: field.name,
@@ -222,19 +305,35 @@ function createBlock(
         maxLength: field.name === 'message' ? 1000 : 120,
         maxLines: field.name === 'message' ? 4 : 1,
       };
-    })() : {}),
-    ...(type === 'select' ? (() => {
+        })()
+      : {}),
+    ...(type === 'select'
+      ? (() => {
       const firstSelection = Object.entries(SCREEN_SELECTS[screenKey] ?? {})[0];
       const [name, selection] = firstSelection ?? ['custom', { label: 'Opção', options: [] }];
       return {
         name,
         label: selection.label,
         required: true,
-        options: selection.options.map((option) => ({ ...option, enabled: true })),
+            options: selection.options.map((option) => ({
+              ...option,
+              enabled: true,
+            })),
       };
-    })() : {}),
-    ...(type === 'action_button' ? { actionId: actionIds[0] ?? '', label: 'Continuar', labelSaving: 'Aguarde…' } : {}),
+        })()
+      : {}),
+    ...(type === 'action_button'
+      ? {
+          actionId: actionIds[0] ?? '',
+          label: 'Continuar',
+          labelSaving: 'Aguarde…',
+        }
+      : {}),
     ...(type === 'list_row' ? { text: '', subtitle: '', icon: 'info', showChevron: false } : {}),
+    ...(type === 'section' ? { subtitle: '' } : {}),
+    ...(type === 'card' ? { text: '', subtitle: '', backgroundColor: '#FFFFFF' } : {}),
+    ...(type === 'key_value' ? { label: 'Rótulo', value: '' } : {}),
+    ...(type === 'status_badge' ? { text: 'Ativo', backgroundColor: '#E8F5E9', textColor: '#1B5E20' } : {}),
     ...(type === 'spacer' ? { size: 16 } : {}),
     ...(type === 'divider' ? { height: 1 } : {}),
   };
@@ -246,12 +345,15 @@ function createBlock(
     props,
     visibleWhen: ['route_summary', 'ride_options', 'payment_selector'].includes(type)
       ? { requiresDestination: true }
-      : type === 'offer_feed' ? { requiresAvailable: true } : {},
+      : type === 'offer_feed'
+        ? { requiresAvailable: true }
+        : {},
   };
 }
 
 export default function LayoutEditor() {
   const navigate = useNavigate();
+  const [mode, setMode] = useState<'LAYOUT' | 'APPEARANCE' | 'PUSH'>('LAYOUT');
   const [audience, setAudience] = useState<'CLIENT' | 'PROVIDER' | 'SCREEN'>('CLIENT');
   const [newBlockType, setNewBlockType] = useState('banner');
   const [screenKey, setScreenKey] = useState('login');
@@ -263,22 +365,22 @@ export default function LayoutEditor() {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
 
-  const load = useCallback(async (target: 'CLIENT' | 'PROVIDER' | 'SCREEN') => {
+  const load = useCallback(
+    async (target: 'CLIENT' | 'PROVIDER' | 'SCREEN') => {
     setLoading(true);
     setError(null);
     try {
       let data: HomeLayout;
       if (target === 'SCREEN') {
-        const definitions = screens.length > 0
-          ? screens
-          : await api.get<ScreenDefinition[]>('/layout/screens');
+          const definitions = screens.length > 0 ? screens : await api.get<ScreenDefinition[]>('/layout/screens');
         if (screens.length === 0) setScreens(definitions);
-        const selectedKey = definitions.some((screen) => screen.key === screenKey)
-          ? screenKey
-          : definitions[0]?.key;
+          const selectedKey = definitions.some((screen) => screen.key === screenKey) ? screenKey : definitions[0]?.key;
         if (!selectedKey) throw new Error('O backend não publicou telas configuráveis.');
         if (selectedKey !== screenKey) setScreenKey(selectedKey);
-        const query = new URLSearchParams({ key: selectedKey, includeDisabled: 'true' });
+          const query = new URLSearchParams({
+            key: selectedKey,
+            includeDisabled: 'true',
+          });
         data = await api.get<HomeLayout>(`/layout/screen?${query}`);
       } else {
         data = await api.get<HomeLayout>(`/layout/home?audience=${target}&includeDisabled=true`);
@@ -290,10 +392,15 @@ export default function LayoutEditor() {
     } finally {
       setLoading(false);
     }
-  }, [screenKey, screens]);
+    },
+    [screenKey, screens],
+  );
 
-  useEffect(() => { load(audience); }, [audience, load]);
+  useEffect(() => {
+    if (mode === 'LAYOUT') load(audience);
+  }, [audience, load, mode]);
   const selectedScreen = screens.find((screen) => screen.key === screenKey);
+  const bindingListId = `sdui-bindings-${screenKey}`;
 
   function patch(index: number, changes: Partial<EditableBlock>) {
     setBlocks((prev) => prev.map((b, i) => (i === index ? { ...b, ...changes } : b)));
@@ -310,11 +417,13 @@ export default function LayoutEditor() {
 
   /** Atualiza um item de props.options / props.methods sem perder os demais campos. */
   function patchListItem(index: number, listKey: string, itemKey: string, changes: Record<string, unknown>) {
-    setBlocks((prev) => prev.map((b, i) => {
+    setBlocks((prev) =>
+      prev.map((b, i) => {
       if (i !== index) return b;
       const list = readList(b.props, listKey).map((o) => (o.key === itemKey ? { ...o, ...changes } : o));
       return { ...b, props: { ...b.props, [listKey]: list } };
-    }));
+      }),
+    );
   }
 
   function move(index: number, delta: number) {
@@ -347,16 +456,17 @@ export default function LayoutEditor() {
           visibleWhen: b.visibleWhen,
         })),
       };
-      const updated = await api.put<HomeLayout>(
-        audience === 'SCREEN' ? '/layout/screen' : '/layout/home',
-        payload,
-      );
+      const updated = await api.put<HomeLayout>(audience === 'SCREEN' ? '/layout/screen' : '/layout/home', payload);
       setLayout(updated);
       setBlocks([...updated.blocks].sort((a, b) => a.order - b.order).map(toEditable));
       setSaved(`Salvo. Versão ${updated.version} — o app recebe em até 60s.`);
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Erro ao salvar';
-      if (message.includes('401')) { setToken(null); navigate('/login', { replace: true }); return; }
+      if (message.includes('401')) {
+        setToken(null);
+        navigate('/login', { replace: true });
+        return;
+      }
       setError(message);
     } finally {
       setSaving(false);
@@ -365,91 +475,126 @@ export default function LayoutEditor() {
   return (
     <>
       <h1 className="page-title">Layout do App</h1>
-      <p className="page-subtitle">
-        O conteúdo das telas do aplicativo vem daqui. Salvar publica uma nova versão —
-        nenhum build é necessário.
-      </p>
+      <p className="page-subtitle">Gerencie conteúdo e aparência dos apps de passageiro e motorista por aqui.</p>
+
+      <div className="layout-mode-switch audience-switch">
+        <button className={mode === 'LAYOUT' ? 'active' : ''} onClick={() => setMode('LAYOUT')}>
+          Conteúdo das telas
+        </button>
+        <button
+          className={mode === 'APPEARANCE' ? 'active' : ''}
+          onClick={() => {
+            if (audience === 'SCREEN') setAudience('CLIENT');
+            setMode('APPEARANCE');
+          }}
+        >
+          Aparência geral
+        </button>
+        <button
+          className={mode === 'PUSH' ? 'active' : ''}
+          onClick={() => {
+            if (audience === 'SCREEN') setAudience('CLIENT');
+            setMode('PUSH');
+          }}
+        >
+          Notificações push
+        </button>
+      </div>
 
       <div className="layout-toolbar">
+        {mode !== 'PUSH' && (
         <div className="audience-switch">
           {(['CLIENT', 'PROVIDER'] as const).map((value) => (
-            <button
-              key={value}
-              className={audience === value ? 'active' : ''}
-              onClick={() => setAudience(value)}
-            >
+              <button key={value} className={audience === value ? 'active' : ''} onClick={() => setAudience(value)}>
               {value === 'CLIENT' ? 'Passageiro' : 'Motorista'}
             </button>
           ))}
-          <button
-            className={audience === 'SCREEN' ? 'active' : ''}
-            onClick={() => setAudience('SCREEN')}
-          >
+            {mode === 'LAYOUT' && (
+              <button className={audience === 'SCREEN' ? 'active' : ''} onClick={() => setAudience('SCREEN')}>
             Perfil do motorista
           </button>
+            )}
         </div>
-        {audience === 'SCREEN' && screens.length > 0 && (
+        )}
+        {mode === 'LAYOUT' && audience === 'SCREEN' && screens.length > 0 && (
           <label className="field">
             <span>Tela</span>
             <select value={screenKey} onChange={(event) => setScreenKey(event.target.value)}>
               {screens.map((screen) => (
-                <option key={screen.key} value={screen.key}>{screen.title}</option>
+                <option key={screen.key} value={screen.key}>
+                  {screen.title}
+                </option>
               ))}
             </select>
           </label>
         )}
-        {layout && (
+        {mode === 'LAYOUT' && layout && (
           <span className={`layout-source ${layout.source}`}>
             {layout.source === 'db'
-              ? `No banco · v${layout.version}`
+              ? `No banco · v${layout.version} · schema ${layout.schemaVersion ?? 1}`
               : 'Padrão do servidor (ainda sem layout salvo)'}
           </span>
         )}
       </div>
+      {mode === 'LAYOUT' && audience === 'SCREEN' && (
+        <datalist id={bindingListId}>
+          {(selectedScreen?.bindings ?? []).map((binding) => (
+            <option key={binding} value={binding} />
+          ))}
+        </datalist>
+      )}
 
-      {!loading && layout && (
+      {mode === 'APPEARANCE' && audience !== 'SCREEN' && <AppAppearanceEditor audience={audience} />}
+      {mode === 'PUSH' && <PushNotificationComposer />}
+
+      {mode === 'LAYOUT' && !loading && layout && (
         <div className="block-actions">
           <select value={newBlockType} onChange={(event) => setNewBlockType(event.target.value)}>
-            {Object.entries(audience === 'SCREEN'
-              ? SCREEN_BLOCK_TYPES
-              : audience === 'PROVIDER' ? PROVIDER_BLOCK_TYPES : CLIENT_BLOCK_TYPES).map(([type, label]) => (
-              <option key={type} value={type}>{label}</option>
+            {Object.entries(
+              audience === 'SCREEN' ? SCREEN_BLOCK_TYPES : audience === 'PROVIDER' ? PROVIDER_BLOCK_TYPES : CLIENT_BLOCK_TYPES,
+            ).map(([type, label]) => (
+              <option key={type} value={type}>
+                {label}
+              </option>
             ))}
           </select>
-          <button type="button" onClick={addBlock}>Adicionar bloco</button>
+          <button type="button" onClick={addBlock}>
+            Adicionar bloco
+          </button>
         </div>
       )}
 
-      {error && <div className="error-msg">{error}</div>}
-      {saved && <div className="success-msg">{saved}</div>}
-      {loading && <div className="loading">Carregando layout…</div>}
-      {!loading && blocks.length === 0 && <div className="empty">Nenhum bloco para esta tela.</div>}
+      {mode === 'LAYOUT' && error && <div className="error-msg">{error}</div>}
+      {mode === 'LAYOUT' && saved && <div className="success-msg">{saved}</div>}
+      {mode === 'LAYOUT' && loading && <div className="loading">Carregando layout…</div>}
+      {mode === 'LAYOUT' && !loading && blocks.length === 0 && <div className="empty">Nenhum bloco para esta tela.</div>}
 
-      {blocks.map((block, index) => (
+      {mode === 'LAYOUT' &&
+        blocks.map((block, index) => (
         <div key={`${block.type}-${index}`} className={`block-card${block.enabled ? '' : ' disabled'}`}>
           <div className="block-head">
             <div className="block-id">
               <span className="block-order">{index + 1}</span>
-              <b>{(audience === 'SCREEN'
-                ? SCREEN_BLOCK_TYPES
-                : audience === 'PROVIDER' ? PROVIDER_BLOCK_TYPES : CLIENT_BLOCK_TYPES)[block.type] ?? block.type}</b>
+                <b>
+                  {(audience === 'SCREEN' ? SCREEN_BLOCK_TYPES : audience === 'PROVIDER' ? PROVIDER_BLOCK_TYPES : CLIENT_BLOCK_TYPES)[
+                    block.type
+                  ] ?? block.type}
+                </b>
               <code>{block.type}</code>
             </div>
             <div className="block-actions">
-              <button onClick={() => move(index, -1)} disabled={index === 0} title="Subir">↑</button>
-              <button
-                onClick={() => move(index, 1)}
-                disabled={index === blocks.length - 1}
-                title="Descer"
-              >
+                <button onClick={() => move(index, -1)} disabled={index === 0} title="Subir">
+                  ↑
+                </button>
+                <button onClick={() => move(index, 1)} disabled={index === blocks.length - 1} title="Descer">
                 ↓
               </button>
               <button
                 onClick={() => patch(index, { enabled: !block.enabled })}
                 disabled={audience === 'SCREEN' && selectedScreen?.nativeContentRequired === true && block.type === 'native_content'}
-                title={selectedScreen?.nativeContentRequired && block.type === 'native_content'
-                  ? 'Conteúdo seguro obrigatório'
-                  : undefined}
+                  title={
+                    selectedScreen?.nativeContentRequired && block.type === 'native_content' ? 'Conteúdo seguro obrigatório' : undefined
+                  }
               >
                 {block.enabled ? 'Desativar' : 'Ativar'}
               </button>
@@ -458,11 +603,7 @@ export default function LayoutEditor() {
 
           <label className="field">
             <span>Título exibido</span>
-            <input
-              value={block.title}
-              onChange={(e) => patch(index, { title: e.target.value })}
-              placeholder="Sem título"
-            />
+              <input value={block.title} onChange={(e) => patch(index, { title: e.target.value })} placeholder="Sem título" />
           </label>
           {block.type === 'ride_options' && (
             <div className="option-list">
@@ -471,20 +612,30 @@ export default function LayoutEditor() {
                 <div key={String(opt.key)} className="option-row">
                   <input
                     value={String(opt.label ?? '')}
-                    onChange={(e) => patchListItem(index, 'options', String(opt.key), { label: e.target.value })}
+                      onChange={(e) =>
+                        patchListItem(index, 'options', String(opt.key), {
+                          label: e.target.value,
+                        })
+                      }
                   />
                   <input
                     type="color"
                     value={String(opt.color ?? '#1565C0')}
-                    onChange={(e) => patchListItem(index, 'options', String(opt.key), { color: e.target.value })}
+                      onChange={(e) =>
+                        patchListItem(index, 'options', String(opt.key), {
+                          color: e.target.value,
+                        })
+                      }
                     title="Cor do card"
                   />
                   <code>{String(opt.key)}</code>
                   <button
                     type="button"
-                    onClick={() => patchListItem(index, 'options', String(opt.key), {
+                      onClick={() =>
+                        patchListItem(index, 'options', String(opt.key), {
                       enabled: opt.enabled === false,
-                    })}
+                        })
+                      }
                   >
                     {opt.enabled === false ? 'Ativar' : 'Desativar'}
                   </button>
@@ -515,14 +666,20 @@ export default function LayoutEditor() {
                 <div key={String(opt.key)} className="option-row">
                   <input
                     value={String(opt.label ?? '')}
-                    onChange={(e) => patchListItem(index, 'methods', String(opt.key), { label: e.target.value })}
+                      onChange={(e) =>
+                        patchListItem(index, 'methods', String(opt.key), {
+                          label: e.target.value,
+                        })
+                      }
                   />
                   <code>{String(opt.key)}</code>
                   <button
                     type="button"
-                    onClick={() => patchListItem(index, 'methods', String(opt.key), {
+                      onClick={() =>
+                        patchListItem(index, 'methods', String(opt.key), {
                       enabled: opt.enabled === false,
-                    })}
+                        })
+                      }
                   >
                     {opt.enabled === false ? 'Ativar' : 'Desativar'}
                   </button>
@@ -541,11 +698,22 @@ export default function LayoutEditor() {
                     onChange={(event) => patchProps(index, { originIcon: event.target.value })}
                   >
                     {[
-                      'trip_origin_rounded', 'location_on_rounded', 'flag_rounded', 'place_rounded',
-                      'home_rounded', 'store_rounded', 'local_taxi_rounded', 'pin_drop_rounded',
-                      'navigation_rounded', 'my_location_rounded', 'gps_fixed_rounded', 'map_rounded',
+                        'trip_origin_rounded',
+                        'location_on_rounded',
+                        'flag_rounded',
+                        'place_rounded',
+                        'home_rounded',
+                        'store_rounded',
+                        'local_taxi_rounded',
+                        'pin_drop_rounded',
+                        'navigation_rounded',
+                        'my_location_rounded',
+                        'gps_fixed_rounded',
+                        'map_rounded',
                     ].map((icon) => (
-                      <option key={icon} value={icon}>{icon}</option>
+                        <option key={icon} value={icon}>
+                          {icon}
+                        </option>
                     ))}
                   </select>
                 </label>
@@ -563,14 +731,29 @@ export default function LayoutEditor() {
                   <span>Ícone de destino</span>
                   <select
                     value={String(block.props.destinationIcon ?? 'flag_rounded')}
-                    onChange={(event) => patchProps(index, { destinationIcon: event.target.value })}
+                      onChange={(event) =>
+                        patchProps(index, {
+                          destinationIcon: event.target.value,
+                        })
+                      }
                   >
                     {[
-                      'trip_origin_rounded', 'location_on_rounded', 'flag_rounded', 'place_rounded',
-                      'home_rounded', 'store_rounded', 'local_taxi_rounded', 'pin_drop_rounded',
-                      'navigation_rounded', 'my_location_rounded', 'gps_fixed_rounded', 'map_rounded',
+                        'trip_origin_rounded',
+                        'location_on_rounded',
+                        'flag_rounded',
+                        'place_rounded',
+                        'home_rounded',
+                        'store_rounded',
+                        'local_taxi_rounded',
+                        'pin_drop_rounded',
+                        'navigation_rounded',
+                        'my_location_rounded',
+                        'gps_fixed_rounded',
+                        'map_rounded',
                     ].map((icon) => (
-                      <option key={icon} value={icon}>{icon}</option>
+                        <option key={icon} value={icon}>
+                          {icon}
+                        </option>
                     ))}
                   </select>
                 </label>
@@ -579,7 +762,11 @@ export default function LayoutEditor() {
                   <input
                     type="color"
                     value={String(block.props.destinationColor ?? '#D32F2F')}
-                    onChange={(event) => patchProps(index, { destinationColor: event.target.value })}
+                      onChange={(event) =>
+                        patchProps(index, {
+                          destinationColor: event.target.value,
+                        })
+                      }
                   />
                 </label>
               </div>
@@ -600,7 +787,11 @@ export default function LayoutEditor() {
                     max={12}
                     step={0.5}
                     value={Number(block.props.routeWidth ?? 5)}
-                    onChange={(event) => patchProps(index, { routeWidth: Number(event.target.value) || 5 })}
+                      onChange={(event) =>
+                        patchProps(index, {
+                          routeWidth: Number(event.target.value) || 5,
+                        })
+                      }
                   />
                 </label>
               </div>
@@ -623,7 +814,11 @@ export default function LayoutEditor() {
                   <input
                     type="color"
                     value={String(block.props.backgroundColor ?? '#E8F2FF')}
-                    onChange={(event) => patchProps(index, { backgroundColor: event.target.value })}
+                      onChange={(event) =>
+                        patchProps(index, {
+                          backgroundColor: event.target.value,
+                        })
+                      }
                   />
                 </label>
                 <label className="field">
@@ -655,10 +850,21 @@ export default function LayoutEditor() {
                   onChange={(event) => patchProps(index, { style: event.target.value })}
                 >
                   {['body', 'headline', 'subtitle', 'caption', 'button'].map((style) => (
-                    <option key={style} value={style}>{style}</option>
+                      <option key={style} value={style}>
+                        {style}
+                      </option>
                   ))}
                 </select>
               </label>
+                <label className="field">
+                  <span>Vincular a dado do app (opcional)</span>
+                  <input
+                    value={String(block.props.binding ?? '')}
+                    list={bindingListId}
+                    onChange={(event) => patchProps(index, { binding: event.target.value })}
+                    placeholder="provider.name"
+                  />
+                </label>
             </div>
           )}
 
@@ -666,27 +872,21 @@ export default function LayoutEditor() {
             <div className="two-fields">
               <label className="field">
                 <span>Campo do formulário</span>
-                <select
-                  value={String(block.props.name ?? 'bio')}
-                  onChange={(event) => patchProps(index, { name: event.target.value })}
-                >
-                  {(SCREEN_FIELDS[screenKey] ?? [{ name: 'custom', label: 'Campo livre' }])
-                    .map(({ name, label }) => <option key={name} value={name}>{label}</option>)}
+                  <select value={String(block.props.name ?? 'bio')} onChange={(event) => patchProps(index, { name: event.target.value })}>
+                    {(SCREEN_FIELDS[screenKey] ?? [{ name: 'custom', label: 'Campo livre' }]).map(({ name, label }) => (
+                      <option key={name} value={name}>
+                        {label}
+                      </option>
+                    ))}
                 </select>
               </label>
               <label className="field">
                 <span>Rótulo</span>
-                <input
-                  value={String(block.props.label ?? '')}
-                  onChange={(event) => patchProps(index, { label: event.target.value })}
-                />
+                  <input value={String(block.props.label ?? '')} onChange={(event) => patchProps(index, { label: event.target.value })} />
               </label>
               <label className="field">
                 <span>Texto de ajuda</span>
-                <input
-                  value={String(block.props.helper ?? '')}
-                  onChange={(event) => patchProps(index, { helper: event.target.value })}
-                />
+                  <input value={String(block.props.helper ?? '')} onChange={(event) => patchProps(index, { helper: event.target.value })} />
               </label>
               <label className="field">
                 <span>Máximo de caracteres</span>
@@ -695,7 +895,11 @@ export default function LayoutEditor() {
                   min={1}
                   max={500}
                   value={Number(block.props.maxLength ?? 120)}
-                  onChange={(event) => patchProps(index, { maxLength: toInt(event.target.value, 120, 1, 500) })}
+                    onChange={(event) =>
+                      patchProps(index, {
+                        maxLength: toInt(event.target.value, 120, 1, 500),
+                      })
+                    }
                 />
               </label>
               <label className="check-inline">
@@ -721,7 +925,9 @@ export default function LayoutEditor() {
                   onChange={(event) => patchProps(index, { keyboard: event.target.value })}
                 >
                   {['text', 'number', 'email', 'phone', 'plate'].map((keyboard) => (
-                    <option key={keyboard} value={keyboard}>{keyboard}</option>
+                      <option key={keyboard} value={keyboard}>
+                        {keyboard}
+                      </option>
                   ))}
                 </select>
               </label>
@@ -736,25 +942,28 @@ export default function LayoutEditor() {
                   value={String(block.props.name ?? '')}
                   onChange={(event) => {
                     const selection = SCREEN_SELECTS[screenKey]?.[event.target.value];
-                    if (selection) patchProps(index, {
+                      if (selection)
+                        patchProps(index, {
                       name: event.target.value,
                       label: selection.label,
-                      options: selection.options.map((option) => ({ ...option, enabled: true })),
+                          options: selection.options.map((option) => ({
+                            ...option,
+                            enabled: true,
+                          })),
                       defaultValue: '',
                     });
                   }}
                 >
                   {Object.entries(SCREEN_SELECTS[screenKey] ?? {}).map(([name, selection]) => (
-                    <option key={name} value={name}>{selection.label}</option>
+                      <option key={name} value={name}>
+                        {selection.label}
+                      </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>Rótulo</span>
-                <input
-                  value={String(block.props.label ?? '')}
-                  onChange={(event) => patchProps(index, { label: event.target.value })}
-                />
+                  <input value={String(block.props.label ?? '')} onChange={(event) => patchProps(index, { label: event.target.value })} />
               </label>
               <label className="field">
                 <span>Valor inicial</span>
@@ -778,12 +987,20 @@ export default function LayoutEditor() {
                   <div className="option-row" key={String(option.key)}>
                     <input
                       value={String(option.label ?? option.key)}
-                      onChange={(event) => patchListItem(index, 'options', String(option.key), { label: event.target.value })}
+                        onChange={(event) =>
+                          patchListItem(index, 'options', String(option.key), {
+                            label: event.target.value,
+                          })
+                        }
                     />
                     <code>{String(option.key)}</code>
                     <button
                       type="button"
-                      onClick={() => patchListItem(index, 'options', String(option.key), { enabled: option.enabled === false })}
+                        onClick={() =>
+                          patchListItem(index, 'options', String(option.key), {
+                            enabled: option.enabled === false,
+                          })
+                        }
                     >
                       {option.enabled === false ? 'Ativar' : 'Desativar'}
                     </button>
@@ -802,15 +1019,114 @@ export default function LayoutEditor() {
                   onChange={(event) => patchProps(index, { actionId: event.target.value })}
                 >
                   {(screens.find((screen) => screen.key === screenKey)?.actions ?? []).map((action) => (
-                    <option key={action} value={action}>{action}</option>
+                      <option key={action} value={action}>
+                        {action}
+                      </option>
                   ))}
                 </select>
               </label>
               <label className="field">
                 <span>Texto do botão</span>
+                  <input value={String(block.props.label ?? '')} onChange={(event) => patchProps(index, { label: event.target.value })} />
+                </label>
+                <label className="field">
+                  <span>Estilo do botão</span>
+                  <select
+                    value={String(block.props.style ?? 'filled')}
+                    onChange={(event) => patchProps(index, { style: event.target.value })}
+                  >
+                    <option value="filled">Preenchido</option>
+                    <option value="outlined">Contornado</option>
+                    <option value="text">Texto</option>
+                  </select>
+                </label>
+              </div>
+            )}
+
+            {block.type === 'section' && (
+              <label className="field">
+                <span>Complemento</span>
                 <input
-                  value={String(block.props.label ?? '')}
-                  onChange={(event) => patchProps(index, { label: event.target.value })}
+                  value={String(block.props.subtitle ?? '')}
+                  onChange={(event) => patchProps(index, { subtitle: event.target.value })}
+                />
+              </label>
+            )}
+
+            {(block.type === 'card' || block.type === 'status_badge') && (
+              <div className="two-fields">
+                <label className="field">
+                  <span>{block.type === 'card' ? 'Texto do cartão' : 'Texto do status'}</span>
+                  <input value={String(block.props.text ?? '')} onChange={(event) => patchProps(index, { text: event.target.value })} />
+                </label>
+                {block.type === 'card' && (
+                  <label className="field">
+                    <span>Complemento</span>
+                    <input
+                      value={String(block.props.subtitle ?? '')}
+                      onChange={(event) => patchProps(index, { subtitle: event.target.value })}
+                    />
+                  </label>
+                )}
+                {block.type === 'card' && (
+                  <label className="field">
+                    <span>Vincular texto a dado do app (opcional)</span>
+                    <input
+                      value={String(block.props.binding ?? '')}
+                      list={bindingListId}
+                      onChange={(event) => patchProps(index, { binding: event.target.value })}
+                      placeholder="provider.name"
+                    />
+                  </label>
+                )}
+                <label className="field">
+                  <span>Cor de fundo</span>
+                <input
+                    type="color"
+                    value={String(block.props.backgroundColor ?? '#FFFFFF')}
+                    onChange={(event) => patchProps(index, { backgroundColor: event.target.value })}
+                  />
+                </label>
+                {block.type === 'status_badge' && (
+                  <label className="field">
+                    <span>Cor do texto</span>
+                    <input
+                      type="color"
+                      value={String(block.props.textColor ?? '#1B5E20')}
+                      onChange={(event) => patchProps(index, { textColor: event.target.value })}
+                    />
+                  </label>
+                )}
+                {block.type === 'status_badge' && (
+                  <label className="field">
+                    <span>Vincular a dado do app (opcional)</span>
+                    <input
+                      value={String(block.props.binding ?? '')}
+                      list={bindingListId}
+                      onChange={(event) => patchProps(index, { binding: event.target.value })}
+                      placeholder="provider.available"
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+
+            {block.type === 'key_value' && (
+              <div className="two-fields">
+                <label className="field">
+                  <span>Rótulo</span>
+                  <input value={String(block.props.label ?? '')} onChange={(event) => patchProps(index, { label: event.target.value })} />
+                </label>
+                <label className="field">
+                  <span>Valor</span>
+                  <input value={String(block.props.value ?? '')} onChange={(event) => patchProps(index, { value: event.target.value })} />
+                </label>
+                <label className="field">
+                  <span>Vincular valor a dado do app (opcional)</span>
+                  <input
+                    value={String(block.props.binding ?? '')}
+                    onChange={(event) => patchProps(index, { binding: event.target.value })}
+                    placeholder="history.count"
                 />
               </label>
             </div>
@@ -820,10 +1136,7 @@ export default function LayoutEditor() {
             <>
               <label className="field">
                 <span>Texto</span>
-                <input
-                  value={String(block.props.text ?? '')}
-                  onChange={(event) => patchProps(index, { text: event.target.value })}
-                />
+                  <input value={String(block.props.text ?? '')} onChange={(event) => patchProps(index, { text: event.target.value })} />
               </label>
               <label className="field">
                 <span>Complemento</span>
@@ -843,9 +1156,11 @@ export default function LayoutEditor() {
                 min={1}
                 max={200}
                 value={Number(block.props[block.type === 'spacer' ? 'size' : 'height'] ?? (block.type === 'spacer' ? 16 : 1))}
-                onChange={(event) => patchProps(index, {
+                  onChange={(event) =>
+                    patchProps(index, {
                   [block.type === 'spacer' ? 'size' : 'height']: toInt(event.target.value, block.type === 'spacer' ? 16 : 1, 1, 200),
-                })}
+                    })
+                  }
               />
             </label>
           )}
@@ -911,7 +1226,11 @@ export default function LayoutEditor() {
                     min={1}
                     max={12}
                     value={Number(block.props.cardFlex ?? 6)}
-                    onChange={(e) => patchProps(index, { cardFlex: toInt(e.target.value, 6) })}
+                      onChange={(e) =>
+                        patchProps(index, {
+                          cardFlex: toInt(e.target.value, 6),
+                        })
+                      }
                   />
                 </label>
               </div>
@@ -931,7 +1250,11 @@ export default function LayoutEditor() {
                     min={60}
                     max={200}
                     value={Number(block.props.declineWidth ?? 110)}
-                    onChange={(e) => patchProps(index, { declineWidth: toInt(e.target.value, 110, 60, 200) })}
+                      onChange={(e) =>
+                        patchProps(index, {
+                          declineWidth: toInt(e.target.value, 110, 60, 200),
+                        })
+                      }
                   />
                 </label>
                 <label className="field">
@@ -941,7 +1264,11 @@ export default function LayoutEditor() {
                     min={40}
                     max={80}
                     value={Number(block.props.buttonHeight ?? 54)}
-                    onChange={(e) => patchProps(index, { buttonHeight: toInt(e.target.value, 54, 40, 80) })}
+                      onChange={(e) =>
+                        patchProps(index, {
+                          buttonHeight: toInt(e.target.value, 54, 40, 80),
+                        })
+                      }
                   />
                 </label>
               </div>
@@ -966,7 +1293,11 @@ export default function LayoutEditor() {
                   <input
                     type="checkbox"
                     checked={block.props.showFinancialSummary !== false}
-                    onChange={(e) => patchProps(index, { showFinancialSummary: e.target.checked })}
+                      onChange={(e) =>
+                        patchProps(index, {
+                          showFinancialSummary: e.target.checked,
+                        })
+                      }
                   />
                   Mostrar resumo financeiro
                 </label>
@@ -989,14 +1320,16 @@ export default function LayoutEditor() {
             <input
               type="checkbox"
               checked={block.visibleWhen.requiresAvailable === true}
-              onChange={(e) => patch(index, {
+                onChange={(e) =>
+                  patch(index, {
                 visibleWhen: e.target.checked
                   ? { ...block.visibleWhen, requiresAvailable: true }
                   : (() => {
                     const { requiresAvailable, ...rest } = block.visibleWhen;
                     return rest;
                   })(),
-              })}
+                  })
+                }
             />
             Exibir somente quando o motorista estiver disponível
           </label>
@@ -1004,14 +1337,16 @@ export default function LayoutEditor() {
             <input
               type="checkbox"
               checked={block.visibleWhen.requiresDestination === true}
-              onChange={(e) => patch(index, {
+                onChange={(e) =>
+                  patch(index, {
                 visibleWhen: e.target.checked
                   ? { ...block.visibleWhen, requiresDestination: true }
                   : (() => {
                     const { requiresDestination, ...rest } = block.visibleWhen;
                     return rest;
                   })(),
-              })}
+                  })
+                }
             />
             Exibir somente após escolher destino
           </label>

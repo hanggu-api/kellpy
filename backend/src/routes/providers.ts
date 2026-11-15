@@ -35,6 +35,7 @@ async function getAvailabilityReadiness(
     userId: string;
     active: boolean;
     vehicleType: string | null;
+    vehicleVerificationStatus: string;
     mercadoPagoPointAccountId: string | null;
     mercadoPagoPointCredentialsEncrypted: string | null;
     mercadoPagoPointDeviceId: string | null;
@@ -93,7 +94,7 @@ async function getAvailabilityReadiness(
     }
   }
 
-  const pointRequired = config.ridePointOnly;
+  const pointRequired = config.ridePointOnly && !config.rideCashEnabled;
   const checks: AvailabilityCheck[] = [
     {
       key: 'identity',
@@ -104,10 +105,12 @@ async function getAvailabilityReadiness(
     },
     {
       key: 'vehicle',
-      label: 'Veículo cadastrado',
-      ready: Boolean(provider.vehicleType),
+      label: 'Veículo aprovado',
+      ready: Boolean(provider.vehicleType) && provider.vehicleVerificationStatus === 'APPROVED',
       required: true,
-      message: 'Cadastre seu veículo em Ajustes.',
+      message: provider.vehicleType
+        ? 'Aguarde a aprovação dos documentos do veículo.'
+        : 'Cadastre seu veículo em Ajustes.',
     },
     {
       key: 'location',
@@ -230,6 +233,7 @@ router.get('/readiness', requireRole('PROVIDER'), asyncHandler(async (req, res) 
       userId: true,
       active: true,
       vehicleType: true,
+      vehicleVerificationStatus: true,
       mercadoPagoPointAccountId: true,
       mercadoPagoPointCredentialsEncrypted: true,
       mercadoPagoPointDeviceId: true,
@@ -271,12 +275,38 @@ router.get('/earnings', requireRole('PROVIDER'), asyncHandler(async (req, res) =
   const offers = await prisma.serviceOffer.findMany({
     where: { providerId: req.auth!.userId, status: 'ACCEPTED',
       serviceRequest: { provider: { userId: req.auth!.userId }, status: 'COMPLETED' } },
-    select: { id: true, price: true, serviceRequest: { select: { acceptedOfferId: true, paymentStatus: true, updatedAt: true, finalAmount: true } } },
+    select: {
+      id: true,
+      price: true,
+      serviceRequest: {
+        select: {
+          acceptedOfferId: true,
+          paymentStatus: true,
+          updatedAt: true,
+          finalAmount: true,
+          rideLocations: dayStart
+            ? {
+                where: {
+                  role: 'PROVIDER',
+                  capturedAt: { gte: dayStart },
+                },
+                orderBy: { capturedAt: 'asc' },
+                select: { lat: true, lng: true, capturedAt: true },
+              }
+            : false,
+        },
+      },
+    },
   });
   let paidCents = 0;
   let pendingCents = 0;
   let completedTrips = 0;
   let todayNetCents = 0;
+  let todayReceivedCents = 0;
+  let todayCompletedTrips = 0;
+  let todayTrackedTrips = 0;
+  let todayWorkedSeconds = 0;
+  let todayDistanceKm = 0;
   for (const offer of offers) {
     if (offer.serviceRequest.acceptedOfferId !== offer.id) continue;
     completedTrips++;
@@ -284,11 +314,45 @@ router.get('/earnings', requireRole('PROVIDER'), asyncHandler(async (req, res) =
     const cents = Math.round(fare * 100);
     if (dayStart && offer.serviceRequest.updatedAt >= dayStart) {
       todayNetCents += Math.round(fare * (1 - FARE_CONFIG.platformFeeRate) * 100);
+      todayCompletedTrips++;
+      if (offer.serviceRequest.paymentStatus === 'PAID') {
+        todayReceivedCents += cents;
+      }
+
+      const locations = offer.serviceRequest.rideLocations;
+      if (locations.length > 1) {
+        todayTrackedTrips++;
+        todayWorkedSeconds += Math.max(
+          0,
+          Math.round(
+            (locations[locations.length - 1].capturedAt.getTime() -
+              locations[0].capturedAt.getTime()) /
+              1000,
+          ),
+        );
+        for (let index = 1; index < locations.length; index++) {
+          todayDistanceKm += haversineKm(
+            locations[index - 1],
+            locations[index],
+          );
+        }
+      }
     }
     if (offer.serviceRequest.paymentStatus === 'PAID') paidCents += cents;
     else pendingCents += cents;
   }
-  res.json({ received: paidCents / 100, pending: pendingCents / 100, completedTrips, todayNet: todayNetCents / 100, method: 'CASH' });
+  res.json({
+    received: paidCents / 100,
+    pending: pendingCents / 100,
+    completedTrips,
+    todayNet: todayNetCents / 100,
+    todayReceived: todayReceivedCents / 100,
+    todayCompletedTrips,
+    todayTrackedTrips,
+    todayWorkedSeconds,
+    todayDistanceKm: Math.round(todayDistanceKm * 100) / 100,
+    method: 'CASH',
+  });
 }));
 
 router.put('/me', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
@@ -296,8 +360,25 @@ router.put('/me', requireRole('PROVIDER'), asyncHandler(async (req, res) => {
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados invalidos' }); return; }
   const provider = await prisma.provider.findUnique({ where: { userId: req.auth!.userId } });
   if (!provider) { res.status(404).json({ error: 'Prestador nao encontrado' }); return; }
+  const vehicleFields = ['vehicleType', 'vehicleBrand', 'vehicleModel', 'vehicleColor', 'vehicleYear', 'vehiclePlate'] as const;
+  const vehicleChanged = vehicleFields.some((field) =>
+    parsed.data![field] !== undefined && parsed.data![field] !== provider[field],
+  );
   const updated = await prisma.$transaction(async (tx) => {
-    const updatedProvider = await tx.provider.update({ where: { id: provider.id }, data: parsed.data! });
+    const updatedProvider = await tx.provider.update({
+      where: { id: provider.id },
+      data: {
+        ...parsed.data!,
+        ...(vehicleChanged
+          ? {
+              vehicleVerificationStatus: 'PENDING',
+              vehicleVerificationRejectionReason: null,
+              vehicleVerificationReviewedAt: null,
+              available: false,
+            }
+          : {}),
+      },
+    });
     if (parsed.data!.vehicleType) {
       const category = parsed.data!.vehicleType;
       await tx.providerService.updateMany({
@@ -478,6 +559,14 @@ router.patch('/availability', requireRole('PROVIDER'), asyncHandler(async (req, 
       res.status(403).json({ error: 'Verificação de identidade precisa estar aprovada' });
       return;
     }
+    if (provider.vehicleVerificationStatus !== 'APPROVED') {
+      await prisma.provider.updateMany({
+        where: { id: provider.id, available: true },
+        data: { available: false },
+      });
+      res.status(403).json({ error: 'A aprovação do veículo é necessária para ficar disponível' });
+      return;
+    }
 
     const readiness = await getAvailabilityReadiness(provider, true);
     if (!readiness.ready) {
@@ -500,6 +589,7 @@ router.patch('/availability', requireRole('PROVIDER'), asyncHandler(async (req, 
 
     const stripeTransfersReady =
       config.ridePointOnly ||
+      config.rideCashEnabled ||
       Boolean(
         provider.stripeAccountId &&
           (await stripeAccountTransfersEnabled(provider.stripeAccountId)),
@@ -709,13 +799,27 @@ router.get('/active-requests', requireRole('PROVIDER'), asyncHandler(async (req,
           OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
         { status: 'ACCEPTED', serviceRequest: { providerId: provider.id,
           OR: [{ status: { in: ['ACCEPTED', 'MISSED_PICKUP', 'ARRIVED', 'IN_PROGRESS'] } },
-            { status: 'COMPLETED', paymentStatus: 'PENDING' }] } },
+            { status: 'COMPLETED', paymentStatus: 'PENDING' },
+            { status: 'COMPLETED', paymentStatus: 'PAID',
+              reviews: { none: { reviewerId: req.auth!.userId } } }] } },
       ],
     },
     include: {
       serviceRequest: {
         include: {
-          client: { select: { name: true, avatarUrl: true } },
+          client: {
+            select: {
+              id: true,
+              name: true,
+              avatarUrl: true,
+              createdAt: true,
+              _count: {
+                select: {
+                  requests: { where: { status: 'COMPLETED' } },
+                },
+              },
+            },
+          },
           reviews: {
             where: { reviewerId: req.auth!.userId },
             select: { id: true },
@@ -726,12 +830,40 @@ router.get('/active-requests', requireRole('PROVIDER'), asyncHandler(async (req,
     orderBy: { createdAt: 'desc' },
     take: 50,
   });
+  const clientIds = [...new Set(offers.map((offer) => offer.serviceRequest.clientId))];
+  const passengerRatings = clientIds.length > 0
+    ? await prisma.review.groupBy({
+        by: ['targetUserId'],
+        where: {
+          targetUserId: { in: clientIds },
+          subject: 'PROVIDER_TO_CLIENT',
+        },
+        _avg: { rating: true },
+        _count: { _all: true },
+      })
+    : [];
+  const passengerRatingById = new Map(
+    passengerRatings
+      .filter((rating) => rating.targetUserId != null)
+      .map((rating) => [rating.targetUserId!, {
+        average: rating._avg.rating,
+        count: rating._count._all,
+      }]),
+  );
   res.json(offers.map(o => {
     const { reviews, ...service } = o.serviceRequest;
+    const passengerRating = passengerRatingById.get(service.clientId);
+    const { _count, ...client } = service.client;
     return {
       offerId: o.id,
       service: {
         ...service,
+        client: {
+          ...client,
+          completedTrips: _count.requests,
+          ratingAvg: passengerRating?.average ?? 0,
+          ratingCount: passengerRating?.count ?? 0,
+        },
         hasProviderReview: reviews.length > 0,
         startPin: undefined,
         suggestedPrice: dec(o.serviceRequest.suggestedPrice),

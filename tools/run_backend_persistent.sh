@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Arranque PERSISTENTE del backend VeloDireto.
+# Arranque PERSISTENTE del backend Kelpy.
 # Corre con setsid+nohup para que NO muera al cerrar la terminal (SIGHUP).
 # Uso: bash tools/run_backend_persistent.sh
 set -euo pipefail

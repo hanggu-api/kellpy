@@ -1,427 +1,828 @@
-import 'package:flutter/material.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
-import 'package:flutter_svg/flutter_svg.dart';
-import 'package:provider/provider.dart';
-import 'package:go_router/go_router.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:provider/provider.dart';
+
+import '../../models/store.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/location_provider.dart';
-import '../../services/pharmacy_service.dart';
-import '../../theme/brand_theme.dart';
-import '../../widgets/screen_layout_body.dart';
+import '../../services/maps_service.dart' show TokenProvider;
+import '../../services/store_cart.dart';
+import '../../services/store_service.dart';
+import '../../theme/app_appearance.dart';
+import '../../utils/app_logger.dart';
+import '../../widgets/client_section_navigation_bar.dart';
+import '../../widgets/backend_storefront_page.dart';
+import '../../widgets/place_group_config.dart';
+import '../../widgets/storefront_pages.dart' show StoreCartBar, StoreCartPage;
 
-/// Tela "Remédios / Farmácias": busca o remédio, clica e vê as
-/// farmácias de Imperatriz ordenadas por distância (haversine no backend).
 class PharmacyScreen extends StatefulWidget {
-  const PharmacyScreen({super.key});
+  const PharmacyScreen({super.key, this.storeService, this.locationProvider});
+
+  final StoreService? storeService;
+  final LocationProvider? locationProvider;
 
   @override
   State<PharmacyScreen> createState() => _PharmacyScreenState();
 }
 
 class _PharmacyScreenState extends State<PharmacyScreen> {
-  final _searchCtrl = TextEditingController();
-  late final PharmacyService _service;
-  final LocationProvider _location = LocationProvider();
+  static const _defaultLatitude = -5.5266;
+  static const _defaultLongitude = -47.4777;
+  static const _nearbySearchRadiusKm = 20.0;
+  static const _pageSize = 30;
 
-  List<Medicine> _medicines = const [];
-  List<MedicineOffer> _offers = const [];
-  List<Pharmacy> _nearby = const [];
-  Medicine? _selected;
+  final _searchController = TextEditingController();
+  final _scrollController = ScrollController();
+  late final StoreService _storeService;
+  late final LocationProvider _locationProvider;
+  late final TokenProvider _tokenProvider;
+  late final bool _ownsStoreService;
+
+  final List<PharmacyProductSearchResult> _products = [];
+  List<StoreData> _nearbyPharmacies = const [];
+  Timer? _searchDebounce;
+  String? _error;
+  String? _nearbyError;
+  String? _cartStoreError;
+  String? _cartStoreSlug;
+  bool? _cartDeliveryEnabled;
   bool _loading = false;
-  String _screenTitle = 'Farmácias';
-  double? _lat;
-  double? _lng;
+  bool _loadingNearby = false;
+  bool _loadingMore = false;
+  bool _hasMore = false;
+  bool _usingFallbackLocation = true;
+  int _nextOffset = 0;
+  int _request = 0;
+  int _nearbyRequest = 0;
+  String? _addingProductId;
+  ({double latitude, double longitude})? _lastSearchCenter;
+  ({double latitude, double longitude})? _lastNearbySearchCenter;
+  double _latitude = _defaultLatitude;
+  double _longitude = _defaultLongitude;
 
   @override
   void initState() {
     super.initState();
-    _service = PharmacyService(
-      tokenProvider: () => context.read<AuthProvider>().token,
-    );
-    WidgetsBinding.instance.addPostFrameCallback((_) => _init());
+    final auth = Provider.of<AuthProvider?>(context, listen: false);
+    _tokenProvider = () => auth?.token;
+    _ownsStoreService = widget.storeService == null;
+    _storeService =
+        widget.storeService ?? StoreService(tokenProvider: _tokenProvider);
+    _locationProvider =
+        widget.locationProvider ?? context.read<LocationProvider>();
+    _locationProvider.addListener(_onLocationChanged);
+    _scrollController.addListener(_loadMoreWhenNearEnd);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_locate());
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final cart = Provider.of<StoreCart?>(context);
+    final slug = cart == null || cart.isEmpty ? null : cart.storeSlug;
+    if (slug == _cartStoreSlug) return;
+    _cartStoreSlug = slug;
+    _cartStoreError = null;
+    _cartDeliveryEnabled = slug == null ? false : null;
+    if (slug != null) unawaited(_loadCartStore(slug));
   }
 
   @override
   void dispose() {
-    _searchCtrl.dispose();
-    _service.dispose();
+    _searchDebounce?.cancel();
+    _scrollController
+      ..removeListener(_loadMoreWhenNearEnd)
+      ..dispose();
+    _searchController.dispose();
+    _locationProvider.removeListener(_onLocationChanged);
+    unawaited(_locationProvider.stopMonitoring());
+    if (_ownsStoreService) _storeService.dispose();
     super.dispose();
   }
 
-  Future<void> _init() async {
+  Future<void> _locate() async {
     try {
-      final pos = await _location.getCurrentPosition();
-      _lat = pos.latitude;
-      _lng = pos.longitude;
-    } catch (_) {
-      _lat = -5.5266;
-      _lng = -47.4777;
+      await _locationProvider.startMonitoring();
+      if (!mounted) return;
+      _onLocationChanged();
+      if (_searchController.text.trim().runes.length >= 2 &&
+          _locationMovedSinceSearch) {
+        await _loadProducts();
+      } else if (_searchController.text.trim().isEmpty &&
+          _locationMovedSinceNearbySearch) {
+        await _loadNearbyPharmacies();
+      }
+    } catch (error, stack) {
+      _onLocationChanged();
+      if (_searchController.text.trim().isEmpty &&
+          _locationMovedSinceNearbySearch) {
+        unawaited(_loadNearbyPharmacies());
+      }
+      AppLogger.warn(
+        'PharmacyScreen',
+        'Localização indisponível; usando o centro de Imperatriz.',
+        error: error,
+        stack: stack,
+      );
     }
-    if (!mounted || _lat == null) return;
-    setState(() => _loading = true);
-    final nearby = await _service.nearby(lat: _lat!, lng: _lng!);
-    if (!mounted) return;
-    setState(() {
-      _nearby = nearby;
-      _loading = false;
-    });
   }
 
-  Future<void> _search(String q) async {
-    if (q.trim().length < 2) {
-      setState(() => _medicines = const []);
+  void _onLocationChanged() {
+    final position = _locationProvider.position;
+    if (!mounted || position == null) return;
+    setState(() {
+      _latitude = position.latitude;
+      _longitude = position.longitude;
+      _usingFallbackLocation = false;
+    });
+    if (_locationMovedSinceSearch &&
+        _searchController.text.trim().runes.length >= 2) {
+      unawaited(_loadProducts());
+    } else if (_locationMovedSinceNearbySearch &&
+        _searchController.text.trim().isEmpty) {
+      unawaited(_loadNearbyPharmacies());
+    }
+  }
+
+  bool get _locationMovedSinceSearch {
+    final center = _lastSearchCenter;
+    return center == null ||
+        Geolocator.distanceBetween(
+              center.latitude,
+              center.longitude,
+              _latitude,
+              _longitude,
+            ) >=
+            500;
+  }
+
+  bool get _locationMovedSinceNearbySearch {
+    final center = _lastNearbySearchCenter;
+    return center == null ||
+        Geolocator.distanceBetween(
+              center.latitude,
+              center.longitude,
+              _latitude,
+              _longitude,
+            ) >=
+            500;
+  }
+
+  Future<void> _loadCartStore(String slug) async {
+    try {
+      final store = await _storeService.getStore(slug);
+      if (!mounted || _cartStoreSlug != slug) return;
+      setState(() {
+        _cartDeliveryEnabled = store.deliveryEnabled;
+        _cartStoreError = null;
+      });
+    } catch (error, stack) {
+      if (!mounted || _cartStoreSlug != slug) return;
+      AppLogger.error(
+        'PharmacyScreen',
+        'Não foi possível carregar as informações da loja da cesta.',
+        error: error,
+        stack: stack,
+      );
+      setState(() => _cartStoreError = error.toString());
+    }
+  }
+
+  void _onSearchChanged() {
+    _searchDebounce?.cancel();
+    final query = _searchController.text.trim();
+    if (query.runes.length < 2) {
+      _request++;
+      setState(() {
+        _products.clear();
+        _error = null;
+        _loading = false;
+        _loadingMore = false;
+        _hasMore = false;
+        _nextOffset = 0;
+      });
+      if (query.isEmpty) {
+        unawaited(_loadNearbyPharmacies());
+      } else {
+        _nearbyRequest++;
+        setState(() {
+          _nearbyPharmacies = const [];
+          _nearbyError = null;
+          _loadingNearby = false;
+        });
+      }
       return;
     }
-    final results = await _service.searchMedicines(q);
-    if (!mounted) return;
-    setState(() => _medicines = results);
+    _nearbyRequest++;
+    setState(() {
+      _nearbyPharmacies = const [];
+      _nearbyError = null;
+      _loadingNearby = false;
+    });
+    _searchDebounce = Timer(
+      const Duration(milliseconds: 350),
+      () => unawaited(_loadProducts()),
+    );
   }
 
-  Future<void> _selectMedicine(Medicine med) async {
-    FocusScope.of(context).unfocus();
+  Future<void> _loadNearbyPharmacies() async {
+    if (_searchController.text.trim().isNotEmpty) return;
+    final request = ++_nearbyRequest;
+    _lastNearbySearchCenter = (latitude: _latitude, longitude: _longitude);
     setState(() {
-      _selected = med;
-      _medicines = const [];
-      _searchCtrl.text = med.name;
-      _loading = true;
+      _nearbyPharmacies = const [];
+      _loadingNearby = true;
+      _nearbyError = null;
     });
-    final offers = await _service.pharmaciesForMedicine(
-      medicineId: med.id,
-      lat: _lat ?? -5.5266,
-      lng: _lng ?? -47.4777,
+    try {
+      final snapshot = await _storeService.searchNearbyStores(
+        lat: _latitude,
+        lng: _longitude,
+        type: 'pharmacy',
+        radiusKm: _nearbySearchRadiusKm,
+        limit: 50,
+      );
+      if (!mounted || request != _nearbyRequest) return;
+      setState(() {
+        _nearbyPharmacies = snapshot.stores
+            .where((store) => store.type.toLowerCase() == 'pharmacy')
+            .toList(growable: false);
+        _loadingNearby = false;
+      });
+    } catch (error, stack) {
+      if (!mounted || request != _nearbyRequest) return;
+      AppLogger.error(
+        'PharmacyScreen',
+        'Não foi possível carregar as farmácias próximas.',
+        error: error,
+        stack: stack,
+      );
+      setState(() {
+        _loadingNearby = false;
+        _nearbyError =
+            'Não foi possível carregar as farmácias próximas. Verifique a conexão e tente novamente.';
+      });
+    }
+  }
+
+  Future<void> _loadProducts({bool append = false}) async {
+    final query = _searchController.text.trim();
+    if (query.runes.length < 2) return;
+    final request = ++_request;
+    if (!append) {
+      _lastSearchCenter = (latitude: _latitude, longitude: _longitude);
+    }
+    setState(() {
+      if (append) {
+        _loadingMore = true;
+      } else {
+        _loading = true;
+        _products.clear();
+        _nextOffset = 0;
+      }
+      _error = null;
+    });
+    try {
+      final page = await _storeService.searchPharmacyProducts(
+        query: query,
+        lat: _latitude,
+        lng: _longitude,
+        limit: _pageSize,
+        offset: append ? _nextOffset : 0,
+      );
+      if (!mounted || request != _request) return;
+      setState(() {
+        _products.addAll(page.products);
+        _hasMore = page.hasMore;
+        _nextOffset = page.nextOffset;
+      });
+    } catch (error, stack) {
+      if (!mounted || request != _request) return;
+      AppLogger.error(
+        'PharmacyScreen',
+        'Não foi possível buscar medicamentos nas farmácias.',
+        error: error,
+        stack: stack,
+      );
+      setState(() {
+        _error =
+            'Não foi possível carregar os resultados. Verifique a conexão e tente novamente.';
+      });
+    } finally {
+      if (mounted && request == _request) {
+        setState(() {
+          _loading = false;
+          _loadingMore = false;
+        });
+      }
+    }
+  }
+
+  void _loadMoreWhenNearEnd() {
+    if (!_scrollController.hasClients ||
+        !_hasMore ||
+        _loading ||
+        _loadingMore ||
+        _error != null) {
+      return;
+    }
+    if (_scrollController.position.extentAfter < 300) {
+      unawaited(_loadProducts(append: true));
+    }
+  }
+
+  Future<void> _addProduct(PharmacyProductSearchResult result) async {
+    final cart = context.read<StoreCart?>();
+    if (cart == null) {
+      _showMessage('A cesta de compras não está disponível.');
+      return;
+    }
+
+    if (cart.storeKey != null && cart.storeKey != result.store.id) {
+      final replace = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Trocar de farmácia?'),
+          content: Text(
+            'A cesta atual contém itens de ${cart.storeName}. '
+            'Deseja esvaziá-la e continuar com ${result.store.name}?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Manter cesta'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Trocar'),
+            ),
+          ],
+        ),
+      );
+      if (replace != true || !mounted) return;
+      cart.clear();
+    }
+
+    setState(() => _addingProductId = result.product.id);
+    final product = result.product;
+    final added = cart.addProduct(
+      storeKey: result.store.id,
+      storeSlug: result.store.slug,
+      storeName: result.store.name,
+      storePhone: result.store.location.phone,
+      product: PlaceCatalogItem(
+        productKey: product.id,
+        name: product.name,
+        description: product.description,
+        image: product.imageUrl ?? '',
+        price: formatStorePrice(product.priceCents),
+        priceOriginal: product.compareAtPriceCents == null
+            ? null
+            : formatStorePrice(product.compareAtPriceCents!),
+        category: product.category ?? 'Medicamentos',
+        priceCents: product.priceCents,
+        ratingAvg: product.ratingAvg,
+        ratingCount: product.ratingCount,
+      ),
+      selectedOptions: const [],
+      quantity: 1,
+      note: '',
     );
     if (!mounted) return;
     setState(() {
-      _offers = offers;
-      _loading = false;
+      _addingProductId = null;
+      _cartStoreSlug = result.store.slug;
+      _cartDeliveryEnabled = result.store.deliveryEnabled;
+      _cartStoreError = null;
     });
+    if (!added) {
+      _showMessage('Não foi possível adicionar o medicamento à cesta.');
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('Medicamento adicionado à cesta.'),
+        action: SnackBarAction(label: 'Ver cesta', onPressed: _openCart),
+      ),
+    );
+  }
+
+  void _openCart() {
+    final cart = context.read<StoreCart?>();
+    final slug = cart?.storeSlug;
+    if (cart == null || cart.isEmpty || slug == null) {
+      _showMessage('A cesta está vazia ou indisponível.');
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => StoreCartPage(
+          storeSlug: slug,
+          deliveryEnabled: _cartDeliveryEnabled ?? false,
+          tokenProvider: _tokenProvider,
+          storeService: _storeService,
+        ),
+      ),
+    );
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: BrandColors.background,
-      appBar: AppBar(
-        title: Text(_screenTitle),
-        backgroundColor: BrandColors.surface,
-      ),
-      body: ScreenLayoutBody(
-        screenKey: 'client_pharmacies',
-        tokenProvider: () => context.read<AuthProvider>().token,
-        renderScreenTitle: false,
-        onLayoutLoaded: (layout) {
-          final title = layout.screenTitle;
-          if (mounted && title != null && title != _screenTitle) {
-            setState(() => _screenTitle = title);
-          }
-        },
-        controllers: {'query': _searchCtrl},
-        actions: {
-          'pharmacy.search_medicine': (values) =>
-              _search(values['query']?.toString() ?? _searchCtrl.text),
-          'pharmacy.select_medicine': (values) async {
-            final id = values['medicineId']?.toString();
-            final medicine = _medicines
-                .where((item) => item.id == id)
-                .firstOrNull;
-            if (medicine != null) await _selectMedicine(medicine);
-          },
-          'pharmacy.order_whatsapp': (values) async {
-            final id = values['pharmacyId']?.toString();
-            final pharmacy = [
-              ..._nearby,
-              ..._offers.map((offer) => offer.pharmacy),
-            ].where((item) => item.id == id).firstOrNull;
-            if (pharmacy != null) await _orderOnWhatsApp(pharmacy);
-          },
-          'navigation.client.home': (_) async => context.go('/client/home'),
-        },
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-          children: [
-            TextField(
-              controller: _searchCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Buscar remédio',
-                hintText: 'Ex: dipirona, paracetamol...',
-                prefixIcon: Icon(Icons.medication_rounded),
-              ),
-              onChanged: _search,
-            ),
-            if (_medicines.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Card(
-                child: Column(
-                  children: [
-                    for (final m in _medicines)
-                      ListTile(
-                        leading: const Icon(Icons.medication_outlined),
-                        title: Text(m.name),
-                        subtitle: Text(m.category),
-                        onTap: () => _selectMedicine(m),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            if (_loading) const Center(child: CircularProgressIndicator()),
-            if (!_loading && _selected != null) ...[
-              Text(
-                '${_selected!.name} — por distância',
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w900,
-                  color: BrandColors.ink,
-                ),
-              ),
-              const SizedBox(height: 8),
-              _pharmacyGrid([
-                for (final offer in _offers)
-                  _pharmacyCard(offer.pharmacy, trailing: offer.priceLabel),
-              ]),
-            ],
-            if (!_loading && _selected == null) ...[
-              const Text(
-                'Farmácias próximas',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w900,
-                  color: BrandColors.ink,
-                ),
-              ),
-              const SizedBox(height: 8),
-              _pharmacyGrid([for (final p in _nearby) _pharmacyCard(p)]),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  String? _whatsappPhone(Pharmacy pharmacy) {
-    var number = (pharmacy.phone ?? '').replaceAll(RegExp(r'\D'), '');
-    if (number.length == 10 || number.length == 11) number = '55$number';
-    return RegExp(r'^55\d{10,11}$').hasMatch(number) ? number : null;
-  }
-
-  Future<void> _orderOnWhatsApp(Pharmacy pharmacy) async {
-    final phone = _whatsappPhone(pharmacy);
-    if (phone == null) return;
-    final medicine = _selected;
-    final message = medicine == null
-        ? 'Olá! Gostaria de fazer um pedido na ${pharmacy.name}.'
-        : 'Olá! Gostaria de consultar o preço e a disponibilidade de '
-              '${medicine.name}${medicine.dosage == null ? '' : ' ${medicine.dosage}'}.';
-    try {
-      final opened = await launchUrl(
-        Uri.https('wa.me', '/$phone', {'text': message}),
-        mode: LaunchMode.externalApplication,
-      );
-      if (opened) return;
-    } catch (_) {
-      // Mostra a mesma orientação se o aplicativo não puder ser aberto.
-    }
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Não foi possível abrir o WhatsApp.')),
-    );
-  }
-
-  Widget _pharmacyLogo(Pharmacy pharmacy) {
-    final url = pharmacy.logoUrl;
-    if (url == null || url.isEmpty) return _fallbackIcon();
-    final isSvg =
-        Uri.tryParse(url)?.path.toLowerCase().endsWith('.svg') ?? false;
-    return Container(
-      width: 96,
-      height: 52,
-      padding: const EdgeInsets.all(6),
-      color: Colors.white,
-      child: isSvg
-          ? SvgPicture.network(
-              url,
-              semanticsLabel: 'Logotipo de ${pharmacy.name}',
-              placeholderBuilder: (_) => _fallbackIcon(),
-              errorBuilder: (_, _, _) => _fallbackIcon(),
-            )
-          : Image.network(
-              url,
-              fit: BoxFit.contain,
-              semanticLabel: 'Logotipo de ${pharmacy.name}',
-              errorBuilder: (_, _, _) => _fallbackIcon(),
-            ),
-    );
-  }
-
-  /// Grade com 2 colunas: cada linha da tela contém 2 cards lado a lado.
-  Widget _pharmacyGrid(List<Widget> cards) => LayoutBuilder(
-        builder: (context, constraints) {
-          const gap = 10.0;
-          final width = (constraints.maxWidth - gap) / 2;
-          return Wrap(
-            spacing: gap,
-            runSpacing: gap,
-            children: [
-              for (final card in cards) SizedBox(width: width, child: card),
-            ],
-          );
-        },
-      );
-
-  /// Card compacto (meia largura): foto/logo, nome, endereço,
-  /// distância + preço e as ações (carro, moto, WhatsApp).
-  Widget _pharmacyCard(Pharmacy p, {String? trailing}) => Card(
-        margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (p.imageUrl != null && p.imageUrl!.isNotEmpty)
-              Image.network(
-                p.imageUrl!,
-                height: 92,
-                width: double.infinity,
-                fit: BoxFit.cover,
-                semanticLabel: 'Foto de ${p.name}',
-                errorBuilder: (_, _, _) => const SizedBox.shrink(),
-              )
-            else if (p.logoUrl != null && p.logoUrl!.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
-                child: Center(child: _pharmacyLogo(p)),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    p.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      color: BrandColors.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${p.address}${p.neighborhood != null ? ' — ${p.neighborhood}' : ''}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: BrandColors.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      if (p.distanceLabel.isNotEmpty)
-                        Text(
-                          p.distanceLabel,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: BrandColors.muted,
+  Widget build(BuildContext context) => FreshBuyerStorefrontTheme.wrap(
+    context,
+    Scaffold(
+      appBar: AppBar(title: const Text('Pedir remédio')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: _searchController,
+                  maxLength: 120,
+                  textInputAction: TextInputAction.search,
+                  onChanged: (_) => _onSearchChanged(),
+                  onSubmitted: (_) => unawaited(_loadProducts()),
+                  decoration: InputDecoration(
+                    hintText: 'Nome do remédio ou da farmácia',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _searchController.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Limpar busca',
+                            onPressed: () {
+                              _searchController.clear();
+                              _onSearchChanged();
+                            },
+                            icon: const Icon(Icons.close_rounded),
                           ),
+                    counterText: '',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _usingFallbackLocation
+                      ? 'Busca em até 20 km do centro de Imperatriz.'
+                      : 'Busca em até 20 km da sua localização.',
+                  style: const TextStyle(
+                    color: FreshBuyerStorefrontTheme.muted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(child: _buildResults()),
+        ],
+      ),
+      bottomNavigationBar: _buildBottomNavigation(),
+    ),
+  );
+
+  Widget _buildResults() {
+    final query = _searchController.text.trim();
+    if (query.isEmpty) return _buildNearbyPharmacies();
+    if (query.runes.length < 2 && !_loading) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Digite pelo menos 2 caracteres para buscar medicamentos ou farmácias.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+    if (_loading && _products.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null && _products.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_error!, textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: () => unawaited(_loadProducts()),
+                child: const Text('Tentar novamente'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_products.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Nenhum medicamento encontrado em farmácias próximas.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: _loadProducts,
+      child: ListView.separated(
+        controller: _scrollController,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+        itemCount:
+            _products.length +
+            (_loadingMore || (_error != null && _hasMore) ? 1 : 0),
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          if (index >= _products.length) {
+            if (_error != null) {
+              return TextButton.icon(
+                onPressed: () => unawaited(_loadProducts(append: true)),
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text(
+                  'Não foi possível carregar mais. Tentar novamente',
+                ),
+              );
+            }
+            return const Padding(
+              padding: EdgeInsets.all(16),
+              child: Center(child: CircularProgressIndicator()),
+            );
+          }
+          return _productCard(_products[index]);
+        },
+      ),
+    );
+  }
+
+  Widget _buildNearbyPharmacies() {
+    if (_loadingNearby && _nearbyPharmacies.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_nearbyError != null && _nearbyPharmacies.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_nearbyError!, textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: () => unawaited(_loadNearbyPharmacies()),
+                child: const Text('Tentar novamente'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_nearbyPharmacies.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Nenhuma farmácia encontrada em até 20 km da sua localização.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: _loadNearbyPharmacies,
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+        itemCount: _nearbyPharmacies.length + 1,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Text(
+                'Farmácias próximas',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            );
+          }
+          return _nearbyPharmacyCard(_nearbyPharmacies[index - 1]);
+        },
+      ),
+    );
+  }
+
+  Widget _nearbyPharmacyCard(StoreData store) {
+    final neighborhood = store.location.neighborhood?.trim();
+    final city = store.location.city?.trim();
+    final location = [neighborhood, city]
+        .whereType<String>()
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .join(' • ');
+    final distance = store.distanceKm;
+    final details = [
+      if (distance != null)
+        '${distance.toStringAsFixed(1).replaceAll('.', ',')} km',
+      if (location.isNotEmpty) location,
+    ].join(' • ');
+
+    return Card(
+      child: ListTile(
+        leading: const CircleAvatar(child: Icon(Icons.local_pharmacy_outlined)),
+        title: Text(store.name),
+        subtitle: details.isEmpty ? null : Text(details),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: store.slug.isEmpty
+            ? null
+            : () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => BackendStorefrontPage(
+                    slug: store.slug,
+                    tokenProvider: _tokenProvider,
+                    initialStore: store,
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+
+  Widget _productCard(PharmacyProductSearchResult result) {
+    final product = result.product;
+    final address = [
+      result.store.location.address,
+      result.store.location.neighborhood,
+      result.store.location.city,
+    ].whereType<String>().where((part) => part.trim().isNotEmpty).join(', ');
+    final isAdding = _addingProductId == product.id;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _productImage(product.imageUrl),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        product.name,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        result.store.name,
+                        style: const TextStyle(
+                          color: FreshBuyerStorefrontTheme.muted,
+                          fontWeight: FontWeight.w600,
                         ),
-                      if (trailing != null) ...[
-                        const Spacer(),
-                        Flexible(
-                          child: Text(
-                            trailing,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.end,
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w900,
-                              color: BrandColors.primary,
-                            ),
+                      ),
+                      if (address.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          address,
+                          style: const TextStyle(
+                            color: FreshBuyerStorefrontTheme.muted,
                           ),
                         ),
                       ],
+                      const SizedBox(height: 4),
+                      Text('${result.distanceKm.toStringAsFixed(1)} km'),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
+                ),
+              ],
+            ),
+            if (product.description.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(product.description),
+            ],
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _cardAction(
-                        icon: const Icon(
-                          Icons.directions_car_rounded,
-                          size: 15,
+                      Text(
+                        formatStorePrice(product.priceCents),
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.bold,
                         ),
-                        label: 'Carro',
-                        onTap: () =>
-                            context.pop((pharmacy: p, category: 'carro')),
                       ),
-                      _cardAction(
-                        icon: const Icon(
-                          Icons.two_wheeler_rounded,
-                          size: 15,
+                      if (product.compareAtPriceCents != null)
+                        Text(
+                          formatStorePrice(product.compareAtPriceCents!),
+                          style: const TextStyle(
+                            decoration: TextDecoration.lineThrough,
+                            color: FreshBuyerStorefrontTheme.muted,
+                          ),
                         ),
-                        label: 'Moto',
-                        onTap: () =>
-                            context.pop((pharmacy: p, category: 'moto')),
-                      ),
-                      _cardAction(
-                        icon: const FaIcon(
-                          FontAwesomeIcons.whatsapp,
-                          size: 14,
-                        ),
-                        label: _whatsappPhone(p) == null
-                            ? 'Sem WhatsApp'
-                            : 'WhatsApp',
-                        onTap: () => _orderOnWhatsApp(p),
-                        enabled: _whatsappPhone(p) != null,
-                      ),
                     ],
                   ),
-                ],
-              ),
+                ),
+                FilledButton.icon(
+                  onPressed: isAdding ? null : () => _addProduct(result),
+                  icon: isAdding
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.add_shopping_cart_rounded),
+                  label: const Text('Adicionar'),
+                ),
+              ],
             ),
           ],
         ),
-      );
+      ),
+    );
+  }
 
-  /// Botão de ação reduzido para caber no card de meia largura.
-  Widget _cardAction({
-    required Widget icon,
-    required String label,
-    required VoidCallback onTap,
-    bool enabled = true,
-  }) =>
-      OutlinedButton.icon(
-        onPressed: enabled ? onTap : null,
-        icon: icon,
-        label: Text(label, style: const TextStyle(fontSize: 11.5)),
-        style: OutlinedButton.styleFrom(
-          visualDensity: VisualDensity.compact,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          minimumSize: Size.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          foregroundColor: BrandColors.ink,
+  Widget _productImage(String? imageUrl) {
+    if (imageUrl == null || imageUrl.trim().isEmpty) {
+      return const SizedBox(
+        width: 56,
+        height: 56,
+        child: Icon(Icons.medication_outlined, size: 32),
+      );
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Image.network(
+        imageUrl,
+        width: 56,
+        height: 56,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => const SizedBox(
+          width: 56,
+          height: 56,
+          child: Icon(Icons.medication_outlined, size: 32),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBottomNavigation() {
+    final cart = context.watch<StoreCart?>();
+    final hasCartItems = cart != null && !cart.isEmpty;
+    Widget? cartFooter;
+    if (hasCartItems && cart.storeSlug == null && cart.storeKey != null) {
+      cartFooter = StoreCartBar(
+        storeKey: cart.storeKey!,
+        deliveryEnabled: false,
+        tokenProvider: _tokenProvider,
+      );
+    } else if (hasCartItems &&
+        cart.storeKey != null &&
+        _cartDeliveryEnabled != null) {
+      cartFooter = StoreCartBar(
+        storeKey: cart.storeKey!,
+        storeSlug: cart.storeSlug,
+        deliveryEnabled: _cartDeliveryEnabled!,
+        tokenProvider: _tokenProvider,
+      );
+    } else if (hasCartItems && _cartStoreError != null) {
+      cartFooter = TextButton(
+        onPressed: () {
+          final slug = cart.storeSlug;
+          if (slug != null) unawaited(_loadCartStore(slug));
+        },
+        child: const Text(
+          'Não foi possível carregar a cesta. Tentar novamente',
         ),
       );
+    } else if (hasCartItems) {
+      cartFooter = const Padding(
+        padding: EdgeInsets.all(8),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
 
-  Widget _fallbackIcon() => Container(
-    width: 72,
-    height: 72,
-    decoration: BoxDecoration(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(12),
-    ),
-    child: Icon(
-      Icons.local_pharmacy_rounded,
-      size: 40,
-      color: BrandColors.primary,
-    ),
-  );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ?cartFooter,
+        const ClientSectionNavigationBar(currentLocation: '/client/pharmacies'),
+      ],
+    );
+  }
 }

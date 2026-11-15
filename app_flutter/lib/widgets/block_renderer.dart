@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme/app_appearance.dart';
 
 import '../models/home_layout.dart';
 
@@ -64,7 +65,7 @@ class LayoutBlocks {
     };
     final subtitle = block.props['subtitle'];
     return Material(
-      color: Colors.transparent,
+      color: AppAppearance.paletteTransparent,
       child: ListTile(
         contentPadding: EdgeInsets.zero,
         leading: Icon(icon),
@@ -93,10 +94,10 @@ class LayoutBlocks {
     final message = block.textOr('', 'text');
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(AppAppearance.spacing14),
       decoration: BoxDecoration(
         color: background,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(AppAppearance.radiusSmall),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -106,11 +107,13 @@ class LayoutBlocks {
               block.title!,
               style: theme.textTheme.titleSmall?.copyWith(
                 color: foreground,
-                fontWeight: FontWeight.w700,
+                fontWeight: AppAppearance.fontWeightBold,
               ),
             ),
           if (message.isNotEmpty) ...[
-            if (block.title?.isNotEmpty == true) ...[const SizedBox(height: 4)],
+            if (block.title?.isNotEmpty == true) ...[
+              const SizedBox(height: AppAppearance.layoutSize4),
+            ],
             Text(
               message,
               style: theme.textTheme.bodyMedium?.copyWith(color: foreground),
@@ -127,7 +130,7 @@ class LayoutBlocks {
   }
 
   /// `text_block`: texto estático com um de cinco estilos.
-  static Widget text(BuildContext context, LayoutBlock block) {
+  static Widget text(BuildContext context, LayoutBlock block, {String? text}) {
     final style = switch (block.props['style']) {
       'headline' => Theme.of(context).textTheme.headlineSmall,
       'subtitle' => Theme.of(context).textTheme.titleMedium,
@@ -136,8 +139,135 @@ class LayoutBlocks {
       _ => Theme.of(context).textTheme.bodyMedium,
     };
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Text(block.textOr('', 'text'), style: style),
+      padding: const EdgeInsets.symmetric(vertical: AppAppearance.spacing4),
+      child: Text(text ?? block.textOr('', 'text'), style: style),
+    );
+  }
+
+  static Widget section(BuildContext context, LayoutBlock block) {
+    final theme = Theme.of(context);
+    final subtitle = block.props['subtitle'];
+    return Padding(
+      padding: const EdgeInsets.only(
+        top: AppAppearance.spacing12,
+        bottom: AppAppearance.spacing4,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            block.title ?? block.textOr('', 'text'),
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: AppAppearance.fontWeightBold,
+            ),
+          ),
+          if (subtitle is String && subtitle.isNotEmpty) ...[
+            const SizedBox(height: AppAppearance.layoutSize4),
+            Text(subtitle, style: theme.textTheme.bodySmall),
+          ],
+        ],
+      ),
+    );
+  }
+
+  static Widget card(BuildContext context, LayoutBlock block, {String? text}) {
+    final theme = Theme.of(context);
+    final subtitle = block.props['subtitle'];
+    return Card(
+      color: block.colorOr(theme.colorScheme.surface, 'backgroundColor'),
+      child: Padding(
+        padding: const EdgeInsets.all(AppAppearance.spacing16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (block.title?.isNotEmpty == true)
+              Text(
+                block.title!,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: AppAppearance.fontWeightBold,
+                ),
+              ),
+            if ((text ?? block.props['text']) case final String body
+                when body.isNotEmpty) ...[
+              if (block.title?.isNotEmpty == true)
+                const SizedBox(height: AppAppearance.spacing4),
+              Text(body, style: theme.textTheme.bodyMedium),
+            ],
+            if (subtitle is String && subtitle.isNotEmpty) ...[
+              const SizedBox(height: AppAppearance.spacing4),
+              Text(subtitle, style: theme.textTheme.bodySmall),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  static Widget keyValue(
+    BuildContext context,
+    LayoutBlock block, {
+    String? value,
+  }) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppAppearance.spacing4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Text(
+              block.title ?? block.textOr('', 'label'),
+              style: theme.textTheme.bodyMedium,
+            ),
+          ),
+          const SizedBox(width: AppAppearance.spacing12),
+          Flexible(
+            child: Text(
+              value ?? block.textOr('', 'value'),
+              textAlign: TextAlign.end,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: AppAppearance.fontWeightSemiBold,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static Widget statusBadge(
+    BuildContext context,
+    LayoutBlock block, {
+    String? text,
+  }) {
+    final theme = Theme.of(context);
+    final background = block.colorOr(
+      theme.colorScheme.secondaryContainer,
+      'backgroundColor',
+    );
+    final foreground = block.colorOr(
+      theme.colorScheme.onSecondaryContainer,
+      'textColor',
+    );
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppAppearance.spacing10,
+          vertical: AppAppearance.spacing6,
+        ),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
+        ),
+        child: Text(
+          text ?? block.textOr(block.title ?? '', 'text'),
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: foreground,
+            fontWeight: AppAppearance.fontWeightBold,
+          ),
+        ),
+      ),
     );
   }
 
@@ -155,7 +285,7 @@ class LayoutBlocks {
         ? (block.props['height'] as num).toDouble()
         : 1.0;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: const EdgeInsets.symmetric(vertical: AppAppearance.spacing12),
       child: Divider(
         height: height.clamp(0.0, 20.0),
         color: Theme.of(context).dividerColor,

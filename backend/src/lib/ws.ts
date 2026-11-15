@@ -17,8 +17,15 @@ class LiveHub {
   private serviceRooms = new Map<string, Set<WebSocket>>();
 
   attach(server: Server): void {
-    this.wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
-    logger.info('WebSocket server attached on /ws');
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+    server.on('upgrade', (request, socket, head) => {
+      const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+      if (pathname !== '/ws' && pathname !== '/ws/dispatch') return;
+      this.wss?.handleUpgrade(request, socket, head, (ws) => {
+        this.wss?.emit('connection', ws, request);
+      });
+    });
+    logger.info('WebSocket server attached on /ws and /ws/dispatch');
 
     this.wss.on('connection', async (ws: WebSocket, req: IncomingMessage) => {
       ws.on('error', (err: Error) => {
@@ -61,6 +68,15 @@ class LiveHub {
       const userId = auth.userId;
       const role = user.role;
       const serviceId = url.searchParams.get('serviceId');
+      const dispatchChannel = url.pathname === '/ws/dispatch' ||
+        url.searchParams.get('channel') === 'dispatch';
+      if (
+        (url.pathname === '/ws/dispatch' && url.searchParams.get('channel') !== 'dispatch') ||
+        (dispatchChannel && (role !== 'PROVIDER' || serviceId !== null))
+      ) {
+        ws.close(1008, 'Despacho reservado a motoristas');
+        return;
+      }
 
       if (serviceId && role !== 'ADMIN') {
         try {
@@ -84,6 +100,7 @@ class LiveHub {
         userId: userId || '(anon)',
         role: role || '(none)',
         serviceId: serviceId || '(none)',
+        channel: dispatchChannel ? 'dispatch' : 'service',
         userAgent: req.headers['user-agent'],
       });
 
@@ -161,6 +178,27 @@ class LiveHub {
       }
     }
     logger.debug('WS sent to user', { userId, event, recipients: sent });
+  }
+
+  sendToUsers(messages: Array<{ userId: string; event: string; data: unknown }>): void {
+    const payloadsByUser = new Map<string, string[]>();
+    for (const { userId, event, data } of messages) {
+      const payloads = payloadsByUser.get(userId) ?? [];
+      payloads.push(JSON.stringify({ event, data }));
+      payloadsByUser.set(userId, payloads);
+    }
+
+    let sent = 0;
+    for (const client of this.clients.values()) {
+      if (client.ws.readyState !== WebSocket.OPEN) continue;
+      const payloads = payloadsByUser.get(client.userId);
+      if (!payloads) continue;
+      for (const payload of payloads) {
+        client.ws.send(payload);
+        sent++;
+      }
+    }
+    logger.debug('WS batch sent to users', { users: payloadsByUser.size, recipients: sent });
   }
 }
 

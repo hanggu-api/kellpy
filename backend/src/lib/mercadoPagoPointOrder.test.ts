@@ -19,7 +19,7 @@ describe("Mercado Pago Point order payload", () => {
       type: "point",
       external_reference: "ride-123",
       expiration_time: "PT16M",
-      description: "Corrida VeloDireto carro",
+      description: "Corrida Kelpy carro",
       transactions: { payments: [{ amount: "20.00" }] },
       config: {
         point: {
@@ -51,6 +51,22 @@ describe("Mercado Pago Point order payload", () => {
         terminalId: "device-123",
       }),
     ).toThrow(RangeError);
+  });
+
+  it.each([
+    ["PIX", "qr"],
+    ["DEBIT", "debit_card"],
+    ["CREDIT", "credit_card"],
+  ] as const)("sets the terminal payment type for %s", (pointTender, type) => {
+    const payload = buildPointOrderPayload({
+      serviceId: "ride-123",
+      category: "carro",
+      amountCents: 2000,
+      terminalId: "device-123",
+      pointTender,
+    });
+
+    expect(payload.config.payment_method).toEqual({ default_type: type });
   });
 
   it("builds standalone orders without charging a marketplace fee", () => {

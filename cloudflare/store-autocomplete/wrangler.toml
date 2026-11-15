@@ -1,9 +1,42 @@
-    name = "velodireto-store-autocomplete-staging"
+name = "velodireto-store-autocomplete-staging"
 main = "src/index.ts"
 compatibility_date = "2026-10-16"
 workers_dev = true
 
+[[d1_databases]]
+binding = "DB"
+database_name = "uber-db-staging"
+database_id = "d9ac86c7-3949-4d99-961e-d5c46816ac92"
+
+[[r2_buckets]]
+binding = "MENU_IMAGES"
+bucket_name = "uber-assets-staging"
+
+[[services]]
+binding = "PRIMARY_API"
+service = "uber-backend-staging"
+
 [vars]
 VPS_API_BASE_URL = "https://api-flowai.101service.com.br/api/v1"
-VPS_AUTOCOMPLETE_API_URL = "https://api-flowai.101service.com.br/api/v1/geo/internal/places/autocomplete"
 ALLOWED_ORIGINS = "http://localhost:3000,http://localhost:8080,http://127.0.0.1:3000,http://127.0.0.1:8080,https://velodireto-passageiro.pages.dev"
+
+[env.production]
+name = "velodireto-store-autocomplete"
+workers_dev = true
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "uber-db"
+database_id = "e362e7e2-e142-429b-a9f7-dbcb83a5b1b2"
+
+[[env.production.r2_buckets]]
+binding = "MENU_IMAGES"
+bucket_name = "uber-assets"
+
+[[env.production.services]]
+binding = "PRIMARY_API"
+service = "uber-backend"
+
+[env.production.vars]
+VPS_API_BASE_URL = "https://api-flowai.101service.com.br/api/v1"
+ALLOWED_ORIGINS = "https://velodireto-passageiro.pages.dev"

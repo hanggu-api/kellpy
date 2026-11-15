@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../theme/app_appearance.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
@@ -128,36 +129,44 @@ class _ClientVerificationScreenState extends State<ClientVerificationScreen> {
         },
         child: SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+            padding: const EdgeInsets.fromLTRB(
+              AppAppearance.spacing20,
+              AppAppearance.spacing8,
+              AppAppearance.spacing20,
+              AppAppearance.spacing32,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const SizedBox(height: 16),
+                const SizedBox(height: AppAppearance.layoutSize16),
                 const Text(
                   'Confirmar que é você',
                   style: TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w900,
+                    fontSize: AppAppearance.fontSizeDisplayLarge,
+                    fontWeight: AppAppearance.fontWeightBlack,
                     color: BrandColors.ink,
-                    letterSpacing: -0.6,
+                    letterSpacing: AppAppearance.letterSpacingMinus0_6,
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: AppAppearance.layoutSize8),
                 const Text(
                   'Usamos reconhecimento facial oficial de AWS para garantir que '
                   'a conta é realmente sua. Nenhuma imagem sua fica no app.',
-                  style: TextStyle(fontSize: 14, color: BrandColors.muted),
+                  style: TextStyle(
+                    fontSize: AppAppearance.fontSizeBody,
+                    color: BrandColors.muted,
+                  ),
                 ),
-                const SizedBox(height: 22),
+                const SizedBox(height: AppAppearance.layoutSize22),
                 if (_loading)
                   const Padding(
-                    padding: EdgeInsets.only(top: 40),
+                    padding: EdgeInsets.only(top: AppAppearance.spacing40),
                     child: Center(child: CircularProgressIndicator()),
                   )
                 else if (_error != null)
                   _MessageCard(
                     icon: Icons.cloud_off_rounded,
-                    color: Colors.red.shade700,
+                    color: AppAppearance.paletteRed.shade700,
                     title: 'Não foi possível consultar',
                     body: '$_error\nVerifique sua conexão e tente novamente.',
                     action: TextButton(
@@ -174,9 +183,9 @@ class _ClientVerificationScreenState extends State<ClientVerificationScreen> {
                 else if (_status!.isApproved)
                   _MessageCard(
                     icon: Icons.verified_rounded,
-                    color: BrandColors.success,
+                    color: BrandColors.positive,
                     title: 'Identidade verificada ✓',
-                    body: 'Você pode usar o VeloDireto normalmente.',
+                    body: 'Você pode usar o Killpy normalmente.',
                   )
                 else if (_status!.isPending)
                   _MessageCard(
@@ -192,13 +201,13 @@ class _ClientVerificationScreenState extends State<ClientVerificationScreen> {
                     children: [
                       _MessageCard(
                         icon: Icons.error_rounded,
-                        color: Colors.red.shade700,
+                        color: AppAppearance.paletteRed.shade700,
                         title: 'Verificação não aprovada',
                         body:
                             _status!.rejectionReason ??
                             'Os dados de identidade não puderam ser confirmados.',
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: AppAppearance.layoutSize14),
                       _ConsentCard(
                         notice: _notice,
                         working: _working,
@@ -237,46 +246,49 @@ class _ConsentCard extends StatelessWidget {
         children: [
           const Icon(
             Icons.face_retouching_natural_rounded,
-            size: 44,
+            size: AppAppearance.layoutSize44,
             color: BrandColors.primary,
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: AppAppearance.layoutSize12),
           const Text(
             'Consentimento de verificação',
             style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
+              fontSize: AppAppearance.fontSizeLarge,
+              fontWeight: AppAppearance.fontWeightExtraBold,
               color: BrandColors.ink,
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: AppAppearance.layoutSize8),
           const Text(
             'Autorizo a captura temporária do meu rosto somente para o '
             'desafio de liveness (movimento + luz) e a conferência de '
             'identidade. A imagem não é armazenada no banco e a sessão expira '
             'automaticamente.',
             style: TextStyle(
-              fontSize: 13.5,
-              height: 1.4,
+              fontSize: AppAppearance.fontSizeSmallHalf,
+              height: AppAppearance.layoutSize1_4,
               color: BrandColors.muted,
             ),
           ),
           if (notice != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: AppAppearance.layoutSize10),
             Text(
               notice!,
-              style: const TextStyle(fontSize: 13, color: Colors.orange),
+              style: const TextStyle(
+                fontSize: AppAppearance.fontSizeSmall,
+                color: AppAppearance.paletteOrange,
+              ),
             ),
           ],
-          const SizedBox(height: 16),
+          const SizedBox(height: AppAppearance.layoutSize16),
           if (working)
             const Center(child: CircularProgressIndicator())
           else
             FilledButton.icon(
               onPressed: onStart,
-              style: FilledButton.styleFrom(
+              style: AppAppearance.filledButtonStyle(
                 backgroundColor: BrandColors.primary,
-                minimumSize: const Size.fromHeight(52),
+                minimumSize: const Size.fromHeight(AppAppearance.layoutSize52),
               ),
               icon: const Icon(Icons.face_rounded),
               label: Text(
@@ -312,26 +324,29 @@ class _MessageCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Icon(icon, size: 42, color: color),
-          const SizedBox(height: 10),
+          Icon(icon, size: AppAppearance.layoutSize42, color: color),
+          const SizedBox(height: AppAppearance.layoutSize10),
           Text(
             title,
             style: const TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
+              fontSize: AppAppearance.fontSizeLarge,
+              fontWeight: AppAppearance.fontWeightExtraBold,
               color: BrandColors.ink,
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: AppAppearance.layoutSize6),
           Text(
             body,
             style: const TextStyle(
-              fontSize: 13.5,
-              height: 1.4,
+              fontSize: AppAppearance.fontSizeSmallHalf,
+              height: AppAppearance.layoutSize1_4,
               color: BrandColors.muted,
             ),
           ),
-          if (action != null) ...[const SizedBox(height: 8), action!],
+          if (action != null) ...[
+            const SizedBox(height: AppAppearance.layoutSize8),
+            action!,
+          ],
         ],
       ),
     );

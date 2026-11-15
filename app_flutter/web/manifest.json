@@ -1,11 +1,11 @@
 {
-    "name": "VeloDireto",
-    "short_name": "VeloDireto",
+    "name": "Killpy",
+    "short_name": "Killpy",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#F7F8FC",
     "theme_color": "#070707",
-    "description": "VeloDireto conecta passageiros e motoristas para viagens locais.",
+    "description": "Killpy conecta passageiros e motoristas para viagens locais.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

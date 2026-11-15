@@ -2,13 +2,15 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import '../../theme/app_appearance.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/auth_provider.dart';
 import '../../services/provider_api.dart';
-import '../../theme/brand_theme.dart';
+import '../../theme/provider_theme.dart';
+import '../../utils/brazilian_currency_input_formatter.dart';
 import '../../widgets/payment_method_info.dart';
 
 class ProviderPointChargeScreen extends StatefulWidget {
@@ -353,9 +355,11 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
       builder: (dialogContext) => AlertDialog(
         title: const Text('Cancelar cobrança?'),
         content: const Text(
-          'Se a cobrança ainda não chegou à maquininha, ela será cancelada '
-          'imediatamente. Depois disso, o Mercado Pago mantém a ordem ativa '
-          'por até 5 minutos desde a criação; o app acompanha até encerrar.',
+          'Se a cobrança ainda não chegou à maquininha, o cancelamento é '
+          'imediato. Se já chegou, o Mercado Pago pode recusar o cancelamento '
+          'na hora; nesse caso, a ordem expira em até 5 minutos após a criação '
+          'e o app acompanha até encerrar. Não é preciso desbloquear a '
+          'maquininha manualmente.',
         ),
         actions: [
           TextButton(
@@ -364,7 +368,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Cancelar cobrança'),
+            child: const CancelActionLabel('Cancelar cobrança'),
           ),
         ],
       ),
@@ -448,7 +452,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
             child: Padding(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(AppAppearance.spacing20),
               child: charge == null
                   ? widget.chargeId != null
                         ? _buildExistingChargeError(context)
@@ -474,7 +478,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
           _errorMessageCard(
             _error ?? 'Não foi possível consultar esta cobrança.',
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: AppAppearance.layoutSize12),
           FilledButton.icon(
             onPressed: _busy ? null : _loadExistingCharge,
             icon: const Icon(Icons.refresh),
@@ -496,23 +500,26 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const PaymentMachineIcon(color: BrandColors.primary, size: 48),
-          const SizedBox(height: 12),
+          const PaymentMachineIcon(
+            color: DriverColors.ink,
+            size: AppAppearance.layoutSize48,
+          ),
+          const SizedBox(height: AppAppearance.layoutSize12),
           Text(
             'Digite o valor',
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.headlineSmall,
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: AppAppearance.layoutSize24),
           TextField(
             controller: _amountController,
             autofocus: true,
             keyboardType: TextInputType.number,
-            inputFormatters: const [_BrazilianCurrencyInputFormatter()],
+            inputFormatters: const [BrazilianCurrencyInputFormatter()],
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.displaySmall?.copyWith(
-              fontWeight: FontWeight.w800,
-              color: BrandColors.ink,
+              fontWeight: AppAppearance.fontWeightExtraBold,
+              color: DriverColors.ink,
             ),
             decoration: const InputDecoration(
               prefixText: 'R\$ ',
@@ -521,7 +528,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
             ),
             onChanged: _onInputChanged,
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: AppAppearance.layoutSize20),
           TextField(
             controller: _descriptionController,
             maxLength: 250,
@@ -535,17 +542,19 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
           ),
           if (_error != null) ...[
             _errorMessageCard(_error!),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppAppearance.layoutSize12),
           ],
           SizedBox(
-            height: 60,
+            height: AppAppearance.layoutSize60,
             child: FilledButton.icon(
               onPressed: _busy ? null : _submitCharge,
               icon: _busy
                   ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      width: AppAppearance.layoutSize20,
+                      height: AppAppearance.layoutSize20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: AppAppearance.layoutSize2,
+                      ),
                     )
                   : PaymentMachineIcon(
                       color: Theme.of(context).colorScheme.onPrimary,
@@ -555,7 +564,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: AppAppearance.layoutSize8),
           Text(
             'O pagamento avulso não tem comissão da plataforma.',
             textAlign: TextAlign.center,
@@ -572,28 +581,28 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SizedBox(height: 36),
+            const SizedBox(height: AppAppearance.layoutSize36),
             PaymentMachineIcon(
               color: _pointReadinessError == null
-                  ? BrandColors.warning
-                  : BrandColors.error,
-              size: 56,
+                  ? DriverColors.warning
+                  : DriverColors.error,
+              size: AppAppearance.layoutSize56,
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: AppAppearance.layoutSize16),
             Text(
               'Ajuste sua maquininha',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.titleLarge,
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: AppAppearance.layoutSize12),
             Text(
               _pointReadinessError ?? _pointReadinessMessage,
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodyLarge,
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: AppAppearance.layoutSize24),
             SizedBox(
-              height: 56,
+              height: AppAppearance.layoutSize56,
               child: FilledButton.icon(
                 onPressed: _openPointSetup,
                 icon: const Icon(Icons.settings),
@@ -601,7 +610,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
               ),
             ),
             if (_pointReadinessError != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: AppAppearance.layoutSize8),
               TextButton.icon(
                 onPressed: _pointReadinessLoading ? null : _loadPointReadiness,
                 icon: const Icon(Icons.refresh),
@@ -617,77 +626,88 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
     final canceled = charge['canceledAt'] != null;
     final terminal = _terminalStatus;
     final color = paid
-        ? const Color(0xFF168A4A)
+        ? AppAppearance.colorFF168A4A
         : canceled || charge['status'] == 'FAILED'
-        ? Colors.red.shade700
-        : BrandColors.primary;
+        ? AppAppearance.paletteRed.shade700
+        : DriverColors.primary;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 20),
+        const SizedBox(height: AppAppearance.layoutSize20),
         if (paid)
-          Icon(Icons.check_circle, size: 88, color: color)
+          Icon(
+            Icons.check_circle,
+            size: AppAppearance.layoutSize88,
+            color: color,
+          )
         else if (canceled)
-          Icon(Icons.cancel, size: 88, color: color)
+          Icon(Icons.cancel, size: AppAppearance.layoutSize88, color: color)
         else
-          PaymentMachineIcon(color: color, size: 88),
-        const SizedBox(height: 16),
+          PaymentMachineIcon(color: color, size: AppAppearance.layoutSize88),
+        const SizedBox(height: AppAppearance.layoutSize16),
         Text(
           _money(charge['amount']),
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.displaySmall?.copyWith(
-            fontWeight: FontWeight.w900,
-            color: BrandColors.ink,
+            fontWeight: AppAppearance.fontWeightBlack,
+            color: DriverColors.ink,
           ),
         ),
         if ((charge['description'] as String?)?.isNotEmpty == true) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: AppAppearance.layoutSize8),
           Text(
             charge['description'] as String,
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.titleMedium,
           ),
         ],
-        const SizedBox(height: 18),
+        const SizedBox(height: AppAppearance.layoutSize18),
         Text(
           _statusLabel(charge),
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.titleLarge?.copyWith(
             color: color,
-            fontWeight: FontWeight.w700,
+            fontWeight: AppAppearance.fontWeightBold,
           ),
         ),
         if (!terminal) ...[
-          const SizedBox(height: 14),
-          Text(
-            paid
-                ? 'A cobrança foi confirmada pelo Mercado Pago.'
-                : canceled
-                ? 'A maquininha já pode receber uma nova cobrança.'
-                : charge['status'] == 'REFUNDED'
-                ? 'O Mercado Pago confirmou o estorno.'
-                : 'A maquininha está aguardando este pagamento. Cancele a cobrança para liberá-la.',
-            textAlign: TextAlign.center,
-          ),
+          const SizedBox(height: AppAppearance.layoutSize14),
+          if (paid)
+            const Text(
+              'A cobrança foi confirmada pelo Mercado Pago.',
+              textAlign: TextAlign.center,
+            )
+          else if (canceled)
+            const Text(
+              'A maquininha já pode receber uma nova cobrança.',
+              textAlign: TextAlign.center,
+            )
+          else if (charge['status'] == 'REFUNDED')
+            const Text(
+              'O Mercado Pago confirmou o estorno.',
+              textAlign: TextAlign.center,
+            )
+          else
+            _buildPendingGuidance(context),
         ],
         if (!terminal && _error == null) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: AppAppearance.layoutSize12),
           const Center(child: CircularProgressIndicator()),
         ],
         if (_error != null) ...[
-          const SizedBox(height: 16),
+          const SizedBox(height: AppAppearance.layoutSize16),
           _errorMessageCard(_error!),
-          const SizedBox(height: 8),
+          const SizedBox(height: AppAppearance.layoutSize8),
           OutlinedButton.icon(
             onPressed: _busy ? null : _refreshCharge,
             icon: const Icon(Icons.refresh),
             label: const Text('Tentar atualizar'),
           ),
         ],
-        const SizedBox(height: 20),
+        const SizedBox(height: AppAppearance.layoutSize20),
         if (terminal)
           SizedBox(
-            height: 56,
+            height: AppAppearance.layoutSize56,
             child: FilledButton.icon(
               onPressed: _startAnotherCharge,
               icon: const Icon(Icons.add),
@@ -696,14 +716,14 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
           )
         else ...[
           SizedBox(
-            height: 56,
+            height: AppAppearance.layoutSize56,
             child: OutlinedButton.icon(
               onPressed: _busy ? null : _cancelCharge,
               icon: const Icon(Icons.cancel_outlined),
-              label: const Text('Cancelar cobrança'),
+              label: const CancelActionLabel('Cancelar cobrança'),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: AppAppearance.layoutSize8),
           TextButton.icon(
             onPressed: _busy ? null : _refreshCharge,
             icon: const Icon(Icons.refresh),
@@ -714,38 +734,53 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
     );
   }
 
+  Widget _buildPendingGuidance(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(AppAppearance.spacing16),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline, color: colors.primary),
+          const SizedBox(width: AppAppearance.layoutSize12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Se o cliente desistir',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                const SizedBox(height: AppAppearance.layoutSize4),
+                const Text(
+                  'Toque em “Cancelar cobrança”. Se a ordem já chegou à '
+                  'maquininha, o Mercado Pago pode não cancelá-la na hora: '
+                  'ela expira em até 5 minutos após a criação. O app acompanha '
+                  'a ordem automaticamente; não é preciso desbloquear a '
+                  'maquininha manualmente.',
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _errorMessageCard(String message) => Container(
-    padding: const EdgeInsets.all(12),
+    padding: const EdgeInsets.all(AppAppearance.spacing12),
     decoration: BoxDecoration(
-      color: const Color(0xFFFFF0F0),
-      borderRadius: BorderRadius.circular(12),
+      color: AppAppearance.colorFFFFF0F0,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
     ),
     child: Text(
       message,
-      style: TextStyle(color: Colors.red.shade800),
+      style: TextStyle(color: AppAppearance.paletteRed.shade800),
       textAlign: TextAlign.center,
     ),
   );
-}
-
-class _BrazilianCurrencyInputFormatter extends TextInputFormatter {
-  const _BrazilianCurrencyInputFormatter();
-
-  @override
-  TextEditingValue formatEditUpdate(
-    TextEditingValue oldValue,
-    TextEditingValue newValue,
-  ) {
-    final digits = newValue.text.replaceAll(RegExp(r'\D'), '');
-    final cents = int.tryParse(digits) ?? 0;
-    final whole = (cents ~/ 100).toString().replaceAllMapped(
-      RegExp(r'\B(?=(\d{3})+(?!\d))'),
-      (_) => '.',
-    );
-    final value = '$whole,${(cents % 100).toString().padLeft(2, '0')}';
-    return TextEditingValue(
-      text: value,
-      selection: TextSelection.collapsed(offset: value.length),
-    );
-  }
 }

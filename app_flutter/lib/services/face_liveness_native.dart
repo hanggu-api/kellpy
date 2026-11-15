@@ -10,7 +10,7 @@ import 'verification_service.dart';
 /// "pendente" com mensagem clara. Em Web/desktop não há suporte nativo.
 class FaceLivenessNative {
   static const MethodChannel _channel =
-      MethodChannel('com.velodireto.app/face_liveness');
+      MethodChannel('com.flowai.app/face_liveness');
 
   /// Indica se o desafio nativo está disponível (Android/iOS com SDK embutido).
   static Future<bool> isSupported() async {

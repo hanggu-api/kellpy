@@ -94,13 +94,18 @@ void main() {
     expect(submittedBody, {'amountCents': 2500, 'description': 'Venda'});
     expect(find.text('R\$ 1,50'), findsOneWidget);
     expect(find.text('Aguardando pagamento na maquininha'), findsOneWidget);
+    expect(find.text('Se o cliente desistir'), findsOneWidget);
+    expect(
+      find.textContaining('não é preciso desbloquear a maquininha manualmente'),
+      findsOneWidget,
+    );
 
     await tester.ensureVisible(find.text('Cancelar cobrança'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancelar cobrança'));
     await tester.pump();
     expect(
-      find.textContaining('por até 5 minutos desde a criação'),
+      find.textContaining('pode recusar o cancelamento na hora'),
       findsOneWidget,
     );
     await tester.tap(find.text('Cancelar cobrança').last);

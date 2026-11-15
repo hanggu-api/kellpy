@@ -22,6 +22,34 @@ void main() {
     expect(confirmed, isFalse);
   });
 
+  testWidgets('supports a yellow track and dark thumb for ride offers', (
+    tester,
+  ) async {
+    const offerYellow = Color(0xFFFFE000);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SwipeToConfirmButton(
+            label: 'Deslize para aceitar',
+            idleTrackColor: offerYellow,
+            idleThumbColor: Colors.black,
+            onConfirmed: () {},
+          ),
+        ),
+      ),
+    );
+
+    final track = tester.widget<AnimatedContainer>(
+      find.byType(AnimatedContainer),
+    );
+    final thumb = tester.widget<Container>(
+      find.byKey(const Key('swipe-confirm-thumb')),
+    );
+
+    expect((track.decoration! as BoxDecoration).color, offerYellow);
+    expect((thumb.decoration! as BoxDecoration).color, Colors.black);
+  });
+
   testWidgets('a complete drag confirms the action', (tester) async {
     var confirmed = false;
     await tester.pumpWidget(

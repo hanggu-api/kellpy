@@ -63,4 +63,50 @@ void main() {
     expect(submittedReview?['rating'], 5);
     expect(submittedReview?['comment'], 'Motorista educado');
   });
+
+  testWidgets('provider rates passenger with passenger details', (
+    tester,
+  ) async {
+    Map<String, dynamic>? submittedReview;
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((request) async {
+        submittedReview = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response('{}', 201);
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: provider,
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: RideRatingForm(
+                serviceId: 'ride-2',
+                forPassenger: true,
+                passengerName: 'Mariana Silva',
+                passengerTrips: 12,
+                passengerRating: 4.8,
+                passengerRatingCount: 5,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Mariana Silva'), findsOneWidget);
+    expect(find.text('12 viagens • 4.8 ★'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Enviar avaliação'));
+    await tester.tap(find.text('Pontual'));
+    await tester.tap(find.text('Enviar avaliação'));
+    await tester.pumpAndSettle();
+
+    expect(submittedReview?['subject'], 'PROVIDER_TO_CLIENT');
+    expect(submittedReview?['rating'], 5);
+    expect(submittedReview?['comment'], 'Pontual');
+  });
 }

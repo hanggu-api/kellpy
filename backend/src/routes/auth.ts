@@ -20,7 +20,59 @@ import { ServiceStatus } from '@prisma/client';
 
 const router = Router();
 
-type PublicUser = { id: string; name: string; email: string | null; phone: string | null; avatarUrl: string | null; role: string; active: boolean; createdAt: Date };
+type PublicUser = {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  avatarUrl: string | null;
+  role: string;
+  active: boolean;
+  createdAt: Date;
+  pushNotificationsEnabled: boolean;
+};
+
+async function createDeviceSession(
+  userId: string,
+  deviceId: string | undefined,
+  deviceName: string | undefined,
+) {
+  const resolvedDeviceId = deviceId ?? randomUUID();
+  const resolvedDeviceName = deviceName?.trim().replace(/\s+/g, ' ').slice(0, 80) || 'Dispositivo';
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  return prisma.$transaction(async (tx) => {
+    await tx.userSession.updateMany({
+      where: { userId, deviceId: resolvedDeviceId, revokedAt: null },
+      data: { revokedAt: now },
+    });
+    return tx.userSession.create({
+      data: {
+        userId,
+        deviceId: resolvedDeviceId,
+        deviceName: resolvedDeviceName,
+        expiresAt,
+      },
+      select: { id: true },
+    });
+  });
+}
+
+async function recordReferralSignup(userId: string, referralCode?: string) {
+  if (!referralCode) return;
+  const provider = await prisma.provider.findFirst({
+    where: {
+      referralCode,
+      active: true,
+      user: { active: true },
+    },
+    select: { id: true },
+  });
+  if (!provider) return;
+  await prisma.driverReferralSignup.create({
+    data: { providerId: provider.id, userId },
+  });
+}
 
 function sanitize(user: PublicUser): any {
   return {
@@ -32,13 +84,14 @@ function sanitize(user: PublicUser): any {
     role: user.role,
     active: user.active,
     createdAt: user.createdAt,
+    pushNotificationsEnabled: user.pushNotificationsEnabled,
   };
 }
 
 router.post('/register', asyncHandler(async (req, res) => {
   const { data, error } = parseBody(registerSchema, req.body);
   if (error || !data) { res.status(400).json({ error: error ?? 'Dados invalidos' }); return; }
-  const { name, email, phone, password } = data;
+  const { name, email, phone, password, referralCode, deviceId, deviceName } = data;
   const role = 'CLIENT' as const;
 
   if (!email && !phone) {
@@ -69,6 +122,8 @@ router.post('/register', asyncHandler(async (req, res) => {
       role,
     },
   });
+  const session = await createDeviceSession(user.id, deviceId, deviceName);
+  await recordReferralSignup(user.id, referralCode);
 
   await writeAuditLog({
     actorId: user.id,
@@ -80,7 +135,7 @@ router.post('/register', asyncHandler(async (req, res) => {
   });
 
   res.status(201).json({
-    token: signToken(user.id, user.role as 'CLIENT' | 'PROVIDER', user.sessionVersion),
+    token: signToken(user.id, user.role as 'CLIENT' | 'PROVIDER', user.sessionVersion, session.id),
     user: sanitize(user),
   });
 }));
@@ -92,7 +147,21 @@ router.post('/register/provider', asyncHandler(async (req, res) => {
     return;
   }
 
-  const { name, email, phone, password } = data;
+  const {
+    name,
+    email,
+    phone,
+    password,
+    referralCode,
+    deviceId,
+    deviceName,
+    vehicleType,
+    vehicleBrand,
+    vehicleModel,
+    vehicleColor,
+    vehicleYear,
+    vehiclePlate,
+  } = data;
   const conflicting = await prisma.user.findFirst({
     where: { OR: [{ email }, { phone }] },
     select: { id: true },
@@ -113,6 +182,12 @@ router.post('/register/provider', asyncHandler(async (req, res) => {
       phone,
       passwordHash,
       serviceAreaRadiusKm: 20,
+      vehicleType,
+      vehicleBrand,
+      vehicleModel,
+      vehicleColor,
+      vehicleYear,
+      vehiclePlate,
     });
   } catch (error) {
     if (
@@ -129,6 +204,8 @@ router.post('/register/provider', asyncHandler(async (req, res) => {
     throw error;
   }
 
+  const session = await createDeviceSession(result.user.id, deviceId, deviceName);
+  await recordReferralSignup(result.user.id, referralCode);
   await writeAuditLog({
     actorId: result.user.id,
     action: 'USER_REGISTERED',
@@ -150,6 +227,7 @@ router.post('/register/provider', asyncHandler(async (req, res) => {
       result.user.id,
       'PROVIDER',
       result.user.sessionVersion,
+      session.id,
     ),
     user: sanitize(result.user),
     provider: {
@@ -173,7 +251,7 @@ router.post('/apple', (_req, res) => {
 router.post('/login', asyncHandler(async (req, res) => {
   const { data, error } = parseBody(loginSchema, req.body);
   if (error || !data) { res.status(400).json({ error: error ?? 'Dados invalidos' }); return; }
-  const { identifier, password } = data;
+  const { identifier, password, deviceId, deviceName } = data;
 
   const user = await prisma.user.findFirst({
     where: { OR: [{ email: identifier }, { phone: identifier }] },
@@ -187,6 +265,8 @@ router.post('/login', asyncHandler(async (req, res) => {
     return;
   }
 
+  const session = await createDeviceSession(user.id, deviceId, deviceName);
+
   await writeAuditLog({
     actorId: user.id,
     action: 'USER_LOGGED_IN',
@@ -196,16 +276,23 @@ router.post('/login', asyncHandler(async (req, res) => {
   });
 
   res.json({
-    token: signToken(user.id, user.role as 'CLIENT' | 'PROVIDER' | 'ADMIN', user.sessionVersion),
+    token: signToken(user.id, user.role as 'CLIENT' | 'PROVIDER' | 'ADMIN', user.sessionVersion, session.id),
     user: sanitize(user),
   });
 }));
 
 router.post('/logout', requireAuth, asyncHandler(async (req, res) => {
-  await prisma.user.update({
-    where: { id: req.auth!.userId },
-    data: { sessionVersion: { increment: 1 } },
-  });
+  if (req.auth!.sessionId) {
+    await prisma.userSession.updateMany({
+      where: { id: req.auth!.sessionId, userId: req.auth!.userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  } else {
+    await prisma.user.update({
+      where: { id: req.auth!.userId },
+      data: { sessionVersion: { increment: 1 } },
+    });
+  }
   await writeAuditLog({
     actorId: req.auth!.userId,
     action: 'USER_LOGGED_OUT',
@@ -228,10 +315,48 @@ router.post('/change-password', requireAuth, asyncHandler(async (req, res) => {
     res.status(401).json({ error: 'Senha atual incorreta' });
     return;
   }
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { passwordHash: await hashPassword(newPassword), sessionVersion: { increment: 1 } },
+  const now = new Date();
+  await prisma.$transaction([
+    prisma.userSession.updateMany({
+      where: { userId: user.id, revokedAt: null },
+      data: { revokedAt: now },
+    }),
+    prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash: await hashPassword(newPassword), sessionVersion: { increment: 1 } },
+    }),
+  ]);
+  res.status(204).send();
+}));
+
+router.get('/sessions', requireAuth, asyncHandler(async (req, res) => {
+  const sessions = await prisma.userSession.findMany({
+    where: {
+      userId: req.auth!.userId,
+      revokedAt: null,
+      expiresAt: { gt: new Date() },
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, deviceName: true, createdAt: true, expiresAt: true },
   });
+  res.json(sessions.map((session) => ({
+    id: session.id,
+    deviceName: session.deviceName,
+    createdAt: session.createdAt,
+    expiresAt: session.expiresAt,
+    isCurrent: session.id === req.auth!.sessionId,
+  })));
+}));
+
+router.delete('/sessions/:id', requireAuth, asyncHandler(async (req, res) => {
+  const result = await prisma.userSession.updateMany({
+    where: { id: req.params.id, userId: req.auth!.userId, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+  if (result.count === 0) {
+    res.status(404).json({ error: 'Sessão não encontrada ou já encerrada.' });
+    return;
+  }
   res.status(204).send();
 }));
 

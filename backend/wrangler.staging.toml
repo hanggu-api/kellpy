@@ -7,7 +7,7 @@ compatibility_flags = ["nodejs_compat"]
 binding = "DB"
 database_name = "uber-db-staging"
 database_id = "d9ac86c7-3949-4d99-961e-d5c46816ac92"
-migrations_dir = "migrations"
+migrations_dir = "cloudflare_migrations"
 
 [[r2_buckets]]
 binding = "ASSETS_BUCKET"
@@ -27,3 +27,6 @@ new_sqlite_classes = ["RideRoom"]
 [observability]
 enabled = true
 head_sampling_rate = 1
+
+[triggers]
+crons = ["* * * * *"]

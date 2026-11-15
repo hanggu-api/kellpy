@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- VeloDireto: splash com marca centralizada sobre fundo branco -->
+<!-- Killpy: splash com marca centralizada sobre fundo branco -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@android:color/white" />
 

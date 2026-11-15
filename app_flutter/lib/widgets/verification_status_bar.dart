@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../providers/auth_provider.dart';
 import '../services/verification_service.dart';
+import '../theme/app_appearance.dart';
 import '../theme/brand_theme.dart';
 
 /// Franja compacta de estado de verificación (identidad / documentos / vehículo).
@@ -57,7 +58,9 @@ class _VerificationStatusBarState extends State<VerificationStatusBar> {
   @override
   Widget build(BuildContext context) {
     final auth = context.read<AuthProvider>();
-    if (!auth.isProvider) return const SizedBox.shrink(); // Cliente não precisa de verificação
+    if (!auth.isProvider) {
+      return const SizedBox.shrink(); // Cliente não precisa de verificação
+    }
     if (_loading || _status == null) return const SizedBox.shrink();
     final status = _status!;
     final Color color;
@@ -68,35 +71,46 @@ class _VerificationStatusBarState extends State<VerificationStatusBar> {
     } else if (status.isPending || status.status == null) {
       color = BrandColors.primary;
       icon = Icons.verified_user_rounded;
-      text = status.isPending ? 'Verificación en análisis' : 'Completa tu verificación';
+      text = status.isPending
+          ? 'Verificación en análisis'
+          : 'Completa tu verificación';
     } else {
-      color = Colors.red.shade700;
+      color = AppAppearance.paletteRed.shade700;
       icon = Icons.error_rounded;
       text = 'Verificación rechazada — revisar';
     }
     return GestureDetector(
       onTap: _open,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        padding: const EdgeInsets.fromLTRB(
+          AppAppearance.spacing14,
+          AppAppearance.spacing12,
+          AppAppearance.spacing14,
+          AppAppearance.spacing12,
+        ),
         decoration: BoxDecoration(
           color: color.withValues(alpha: .12),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
         ),
         child: Row(
           children: [
-            Icon(icon, size: 22, color: color),
-            const SizedBox(width: 10),
+            Icon(icon, size: AppAppearance.layoutSize22, color: color),
+            const SizedBox(width: AppAppearance.spacing10),
             Expanded(
               child: Text(
                 text,
                 style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
+                  fontSize: AppAppearance.fontSizeSmallHalf,
+                  fontWeight: AppAppearance.fontWeightBold,
                   color: color,
                 ),
               ),
             ),
-            Icon(Icons.chevron_right_rounded, size: 18, color: color),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: AppAppearance.layoutSize18,
+              color: color,
+            ),
           ],
         ),
       ),

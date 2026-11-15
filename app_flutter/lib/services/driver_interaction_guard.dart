@@ -1,7 +1,14 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show ChangeNotifier, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show
+        ChangeNotifier,
+        ErrorDescription,
+        FlutterError,
+        FlutterErrorDetails,
+        kIsWeb;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:proximity_sensor/proximity_sensor.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
@@ -131,14 +138,40 @@ class DriverInteractionGuard extends ChangeNotifier {
     _proximityNear = false;
     _previousAcceleration = null;
     _previousAccelerationAt = null;
-    final subscriptions = [
-      _motionSubscription?.cancel(),
-      _proximitySubscription?.cancel(),
-    ].whereType<Future<void>>();
+    final motionSubscription = _motionSubscription;
+    final proximitySubscription = _proximitySubscription;
     _motionSubscription = null;
     _proximitySubscription = null;
-    await Future.wait(subscriptions);
+    await Future.wait([
+      _cancelSubscription(motionSubscription),
+      _cancelSubscription(proximitySubscription),
+    ]);
     if (wasLocked && !_disposed) notifyListeners();
+  }
+
+  Future<void> _cancelSubscription(
+    StreamSubscription<dynamic>? subscription,
+  ) async {
+    if (subscription == null) return;
+    try {
+      await subscription.cancel();
+    } on PlatformException catch (error, stackTrace) {
+      if (error.message == 'No active stream to cancel') return;
+      _reportCancellationError(error, stackTrace);
+    } catch (error, stackTrace) {
+      _reportCancellationError(error, stackTrace);
+    }
+  }
+
+  void _reportCancellationError(Object error, StackTrace stackTrace) {
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 'driver interaction guard',
+        context: ErrorDescription('while cancelling a device sensor stream'),
+      ),
+    );
   }
 
   @override
@@ -147,8 +180,12 @@ class DriverInteractionGuard extends ChangeNotifier {
     _generation++;
     _motionTimer?.cancel();
     _proximityTimer?.cancel();
-    unawaited(_motionSubscription?.cancel());
-    unawaited(_proximitySubscription?.cancel());
+    final motionSubscription = _motionSubscription;
+    final proximitySubscription = _proximitySubscription;
+    _motionSubscription = null;
+    _proximitySubscription = null;
+    unawaited(_cancelSubscription(motionSubscription));
+    unawaited(_cancelSubscription(proximitySubscription));
     super.dispose();
   }
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
+import 'package:flowai/theme/app_appearance.dart';
 import '../providers/auth_provider.dart';
 
 class AccountDeletionButton extends StatefulWidget {
@@ -41,13 +42,17 @@ class _AccountDeletionButtonState extends State<AccountDeletionButton> {
     onPressed: _loading ? null : _deleteAccount,
     icon: _loading
         ? const SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(strokeWidth: 2),
+            width: AppAppearance.layoutSize16,
+            height: AppAppearance.layoutSize16,
+            child: CircularProgressIndicator(
+              strokeWidth: AppAppearance.layoutSize2,
+            ),
           )
         : const Icon(Icons.delete_outline_rounded),
     label: const Text('Excluir minha conta'),
-    style: TextButton.styleFrom(foregroundColor: Colors.red.shade700),
+    style: AppAppearance.textButtonStyle(
+      foregroundColor: AppAppearance.paletteRed.shade700,
+    ),
   );
 }
 
@@ -79,10 +84,10 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
       mainAxisSize: MainAxisSize.min,
       children: [
         const Text(
-          'Essa ação remove seus dados pessoais, encerra a sessão e cancela '
-          'corridas ativas. Ela não pode ser desfeita.',
+          'Essa ação exclui sua conta e encerra a sessão. Ela não pode ser '
+          'desfeita.',
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: AppAppearance.layoutSize16),
         TextField(
           controller: _passwordController,
           obscureText: true,
@@ -101,7 +106,9 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
       ),
       FilledButton(
         onPressed: () => Navigator.of(context).pop(_passwordController.text),
-        style: FilledButton.styleFrom(backgroundColor: Colors.red),
+        style: AppAppearance.filledButtonStyle(
+          backgroundColor: AppAppearance.paletteRed,
+        ),
         child: const Text('Excluir conta'),
       ),
     ],

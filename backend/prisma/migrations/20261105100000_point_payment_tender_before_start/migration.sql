@@ -1,0 +1,2 @@
+ALTER TABLE "ServiceRequest"
+ADD COLUMN "pointTender" TEXT NOT NULL DEFAULT 'PIX';

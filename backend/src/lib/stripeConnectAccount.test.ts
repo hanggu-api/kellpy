@@ -46,7 +46,7 @@ const input = {
   },
   acceptedAt: new Date('2026-10-08T12:00:00.000Z'),
   ip: '203.0.113.10',
-  userAgent: 'VeloDireto/1.0',
+  userAgent: 'Kelpy/1.0',
 };
 
 afterEach(() => {

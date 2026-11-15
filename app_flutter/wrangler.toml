@@ -1,3 +1,7 @@
 name = "velodireto-passageiro"
 pages_build_output_dir = "./build/web"
 compatibility_date = "2026-10-01"
+
+[[r2_buckets]]
+binding = "ASSETS_BUCKET"
+bucket_name = "uber-assets"

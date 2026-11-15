@@ -1,9 +1,15 @@
 import { useState } from 'react';
-import { useNavigate, Navigate } from 'react-router-dom';
+import { useLocation, useNavigate, Navigate } from 'react-router-dom';
 import { api, setToken, getToken, getTokenRole } from '../api';
 
 export default function Login() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const requestedReturnTo =
+    typeof location.state?.returnTo === 'string' &&
+    location.state.returnTo.startsWith('/loja/')
+      ? location.state.returnTo
+      : null;
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -11,7 +17,7 @@ export default function Login() {
 
   if (getToken()) {
     const role = getTokenRole();
-    return <Navigate to={role === 'ADMIN' ? '/dashboard' : role === 'PROVIDER' ? '/provider/home' : '/client/home'} replace />;
+    return <Navigate to={role === 'CLIENT' && requestedReturnTo ? requestedReturnTo : role === 'ADMIN' ? '/dashboard' : role === 'PROVIDER' ? '/provider/home' : '/client/home'} replace />;
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -25,7 +31,9 @@ export default function Login() {
       );
       setToken(resp.token);
       console.log(`[Auth] Login OK: ${resp.user.name} (${resp.user.role})`);
-      if (resp.user.role === 'ADMIN') {
+      if (resp.user.role === 'CLIENT' && requestedReturnTo) {
+        navigate(requestedReturnTo, { replace: true, state: location.state });
+      } else if (resp.user.role === 'ADMIN') {
         navigate('/dashboard', { replace: true });
       } else if (resp.user.role === 'PROVIDER') {
         navigate('/provider/home', { replace: true });

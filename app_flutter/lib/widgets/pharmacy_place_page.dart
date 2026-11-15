@@ -1,11 +1,21 @@
 import 'package:flutter/material.dart';
 
 import '../services/maps_service.dart';
+import '../theme/app_appearance.dart';
 import '../theme/brand_theme.dart';
 import 'group_place_page.dart';
 import 'place_detail_scaffold.dart';
 import 'place_group_config.dart';
 import 'storefront_pages.dart';
+import 'fresh_buyer_storefront_widgets.dart';
+import 'app_ui/app_button.dart';
+
+abstract final class _PharmacyColors {
+  static const primary = BrandColors.primary;
+  static const secondary = BrandColors.secondary;
+  static const ink = BrandColors.ink;
+  static const muted = BrandColors.muted;
+}
 
 /// Pagina de FARMACIA (Parte 2), no estilo do app do Drogasil: o catalogo
 /// e agrupado por conteudo e cada categoria vira um CARROSSEL horizontal
@@ -53,10 +63,45 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
       tokenProvider: widget.tokenProvider,
       publicSlug: widget.publicSlug,
       onRideHere: widget.onRideHere,
+      pinnedHeaderBuilder: (catalog, loading, catalogLoadFailed) =>
+          loading || catalogLoadFailed || catalog.isEmpty
+          ? null
+          : _searchField(),
       sectionBuilder: (profile, catalog, loading, catalogLoadFailed) =>
           _productsSection(profile, catalog, loading, catalogLoadFailed),
     );
   }
+
+  Widget _searchField() => TextField(
+    onChanged: (value) => setState(() => _searchQuery = value),
+    textInputAction: TextInputAction.search,
+    decoration: InputDecoration(
+      hintText: 'Buscar produtos, marcas e categorias',
+      prefixIcon: const Icon(Icons.search_rounded),
+      prefixIconColor: _PharmacyColors.primary,
+      filled: true,
+      fillColor: BrandColors.surfaceLow,
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: AppAppearance.spacing16,
+        vertical: AppAppearance.spacing14,
+      ),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
+        borderSide: BorderSide.none,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
+        borderSide: const BorderSide(color: AppAppearance.borderSoft),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
+        borderSide: const BorderSide(
+          color: _PharmacyColors.primary,
+          width: AppAppearance.layoutSize1,
+        ),
+      ),
+    ),
+  );
 
   Widget _productsSection(
     PlaceProfileData? profile,
@@ -103,37 +148,11 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        TextField(
-          onChanged: (value) => setState(() => _searchQuery = value),
-          textInputAction: TextInputAction.search,
-          decoration: InputDecoration(
-            hintText: 'Buscar produtos',
-            prefixIcon: const Icon(Icons.search_rounded),
-            filled: true,
-            fillColor: BrandColors.inputBackground,
-            contentPadding: const EdgeInsets.symmetric(vertical: 12),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(BrandColors.radiusInput),
-              borderSide: const BorderSide(color: BrandColors.inputBorder),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(BrandColors.radiusInput),
-              borderSide: const BorderSide(color: BrandColors.inputBorder),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(BrandColors.radiusInput),
-              borderSide: const BorderSide(
-                color: BrandColors.primary,
-                width: 2,
-              ),
-            ),
-          ),
-        ),
         if (query.isNotEmpty) ...[
-          const SizedBox(height: 14),
+          const SizedBox(height: AppAppearance.layoutSize14),
           if (matches.isEmpty)
             const Padding(
-              padding: EdgeInsets.symmetric(vertical: 18),
+              padding: EdgeInsets.symmetric(vertical: AppAppearance.spacing18),
               child: Text(
                 'Nenhum produto encontrado.',
                 style: TextStyle(color: PlaceDetailColors.muted),
@@ -142,9 +161,11 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
           else
             _grid(matches, config, storeKey, storeName, storePhone),
         ] else if (catalog.isNotEmpty) ...[
-          const SizedBox(height: 14),
+          const SizedBox(height: AppAppearance.layoutSize14),
           _categoryShortcuts(categories),
-          const SizedBox(height: 18),
+          const SizedBox(height: AppAppearance.layoutSize14),
+          _storeHighlights(),
+          const SizedBox(height: AppAppearance.layoutSize20),
           for (final (i, group) in categories.indexed) ...[
             _categorySection(
               group.key,
@@ -154,7 +175,8 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
               storeName,
               storePhone,
             ),
-            if (i < categories.length - 1) const SizedBox(height: 22),
+            if (i < categories.length - 1)
+              const SizedBox(height: AppAppearance.layoutSize22),
           ],
         ],
       ],
@@ -170,16 +192,87 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
       .replaceAll(RegExp('[úùûü]'), 'u')
       .replaceAll('ç', 'c');
 
+  Widget _storeHighlights() => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(
+      horizontal: AppAppearance.spacing16,
+      vertical: AppAppearance.spacing14,
+    ),
+    decoration: BoxDecoration(
+      gradient: const LinearGradient(
+        colors: [BrandColors.surfaceLow, BrandColors.surface],
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+      ),
+      borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
+      border: Border.all(color: BrandColors.inputBorder),
+    ),
+    child: Row(
+      children: [
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'SAÚDE E BEM-ESTAR',
+                style: TextStyle(
+                  color: _PharmacyColors.primary,
+                  fontSize: AppAppearance.fontSizeMicro,
+                  fontWeight: AppAppearance.fontWeightBlack,
+                  letterSpacing: AppAppearance.letterSpacing1,
+                ),
+              ),
+              SizedBox(height: AppAppearance.layoutSize5),
+              Text(
+                'Tudo para cuidar de você',
+                style: TextStyle(
+                  color: _PharmacyColors.ink,
+                  fontSize: AppAppearance.fontSizeLarge,
+                  fontWeight: AppAppearance.fontWeightBlack,
+                  height: AppAppearance.layoutSize1_15,
+                ),
+              ),
+              SizedBox(height: AppAppearance.layoutSize4),
+              Text(
+                'Explore os produtos por categoria.',
+                style: TextStyle(
+                  color: _PharmacyColors.muted,
+                  fontSize: AppAppearance.fontSizeCaption,
+                  height: AppAppearance.layoutSize1_3,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: AppAppearance.layoutSize12),
+        Container(
+          width: AppAppearance.layoutSize58,
+          height: AppAppearance.layoutSize58,
+          decoration: BoxDecoration(
+            color: AppAppearance.paletteWhite.withValues(alpha: 0.8),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.health_and_safety_rounded,
+            color: _PharmacyColors.primary,
+            size: AppAppearance.layoutSize34,
+          ),
+        ),
+      ],
+    ),
+  );
+
   /// Atalhos de categoria com miniatura circular e rótulo.
   Widget _categoryShortcuts(
     List<MapEntry<String, List<PlaceCatalogItem>>> categories,
   ) {
     return SizedBox(
-      height: 90,
+      height: AppAppearance.layoutSize112,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: categories.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 12),
+        separatorBuilder: (_, _) =>
+            const SizedBox(width: AppAppearance.layoutSize10),
         itemBuilder: (context, i) {
           final name = categories[i].key;
           final image = categories[i].value.first.image;
@@ -198,48 +291,45 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                 );
               }
             },
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
             child: SizedBox(
-              width: 88,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CircleAvatar(
-                    radius: 25,
-                    backgroundColor: PlaceDetailColors.greenLight,
-                    child: ClipOval(
-                      child: image.isEmpty
-                          ? Icon(
-                              PlaceGroupConfig.of(PlaceGroup.pharmacy).itemIcon,
-                              color: PlaceDetailColors.greenDark,
-                            )
-                          : Image.network(
-                              image,
-                              width: 50,
-                              height: 50,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) => Icon(
-                                PlaceGroupConfig.of(
-                                  PlaceGroup.pharmacy,
-                                ).itemIcon,
-                                color: PlaceDetailColors.greenDark,
-                              ),
+              width: AppAppearance.layoutSize160,
+              child: AppButtonContent(
+                leading: Container(
+                  width: AppAppearance.layoutSize58,
+                  height: AppAppearance.layoutSize58,
+                  padding: const EdgeInsets.all(AppAppearance.spacing4),
+                  decoration: BoxDecoration(
+                    color: AppAppearance.paletteWhite,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: AppAppearance.borderSoft),
+                  ),
+                  child: ClipOval(
+                    child: image.isEmpty
+                        ? Icon(_categoryIcon(name), color: _categoryColor(name))
+                        : Image.network(
+                            image,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => Icon(
+                              _categoryIcon(name),
+                              color: _categoryColor(name),
                             ),
-                    ),
+                          ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: PlaceDetailColors.ink,
-                    ),
+                ),
+                label: Text(
+                  name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: AppAppearance.fontSizeCaptionCompact,
+                    fontWeight: AppAppearance.fontWeightBold,
+                    color: PlaceDetailColors.ink,
                   ),
-                ],
+                ),
+                gap: AppAppearance.spacing8,
+                expandLabel: true,
               ),
             ),
           );
@@ -247,6 +337,30 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
       ),
     );
   }
+
+  IconData _categoryIcon(String name) {
+    final category = name.toLowerCase();
+    if (category.contains('pele')) return Icons.spa_rounded;
+    if (category.contains('beb')) return Icons.child_care_rounded;
+    if (category.contains('higiene') || category.contains('beleza')) {
+      return Icons.auto_awesome_rounded;
+    }
+    if (category.contains('medic')) return Icons.medication_rounded;
+    if (category.contains('pet')) return Icons.pets_rounded;
+    return Icons.health_and_safety_rounded;
+  }
+
+  Color _categoryColor(String name) {
+    final category = name.toLowerCase();
+    if (category.contains('pele') || category.contains('beleza')) {
+      return _PharmacyColors.secondary;
+    }
+    if (category.contains('beb')) return _PharmacyColors.primary;
+    return _PharmacyColors.primary;
+  }
+
+  Color _categoryTint(String name) =>
+      _categoryColor(name).withValues(alpha: 0.1);
 
   /// Uma secao de categoria com carrossel de destaques e acesso ao catálogo
   /// completo, exibido em uma tela própria com rolagem virtualizada.
@@ -269,13 +383,37 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
         Row(
           children: [
             Expanded(
-              child: Text(
-                name,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w800,
-                  color: PlaceDetailColors.ink,
-                ),
+              child: Row(
+                children: [
+                  Container(
+                    width: AppAppearance.layoutSize34,
+                    height: AppAppearance.layoutSize34,
+                    decoration: BoxDecoration(
+                      color: _categoryTint(name),
+                      borderRadius: BorderRadius.circular(
+                        AppAppearance.radiusSmallPlusFour,
+                      ),
+                    ),
+                    child: Icon(
+                      _categoryIcon(name),
+                      color: _categoryColor(name),
+                      size: AppAppearance.layoutSize19,
+                    ),
+                  ),
+                  const SizedBox(width: AppAppearance.layoutSize9),
+                  Expanded(
+                    child: Text(
+                      name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: AppAppearance.fontSizeBodyLarge,
+                        fontWeight: AppAppearance.fontWeightBlack,
+                        color: _PharmacyColors.ink,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
             if (items.length > _carouselLimit)
@@ -296,22 +434,27 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                     ),
                   ),
                 ),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(0, 48),
+                style: AppAppearance.textButtonStyle(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppAppearance.spacing8,
+                  ),
+                  minimumSize: const Size(
+                    AppAppearance.layoutSize0,
+                    AppAppearance.layoutSize48,
+                  ),
                 ),
                 child: Text(
                   'Ver todos (${items.length})',
                   style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                    color: BrandColors.primary,
+                    fontSize: AppAppearance.fontSizeBodyHalf,
+                    fontWeight: AppAppearance.fontWeightExtraBold,
+                    color: _PharmacyColors.primary,
                   ),
                 ),
               ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: AppAppearance.layoutSize8),
         _carousel(items, config, storeKey, storeName, phone),
       ],
     );
@@ -328,14 +471,18 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
     final count = items.length > _carouselLimit ? _carouselLimit : items.length;
     return SizedBox(
       // Altura fixa: a lista horizontal precisa de limite vertical.
-      height: 270,
+      height: AppAppearance.layoutSize270,
       child: ListView.builder(
         scrollDirection: Axis.horizontal,
         itemCount: count,
         itemBuilder: (context, i) => Padding(
-          padding: EdgeInsets.only(left: i == 0 ? 0 : 10),
+          padding: EdgeInsets.only(
+            left: i == AppAppearance.spacing0
+                ? AppAppearance.spacing0
+                : AppAppearance.spacing10,
+          ),
           child: SizedBox(
-            width: 152,
+            width: AppAppearance.layoutSize152,
             child: _carouselCard(items[i], config, storeKey, storeName, phone),
           ),
         ),
@@ -384,36 +531,23 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
   ) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        color: AppAppearance.paletteWhite,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+        border: Border.all(color: AppAppearance.borderSoft),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
-            child: AspectRatio(
-              aspectRatio: config.imageAspectRatio,
-              child: item.image.isNotEmpty
-                  ? Image.network(
-                      item.image,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => _noImage(config),
-                    )
-                  : _noImage(config),
-            ),
-          ),
+          _productImage(item, config),
           Padding(
             // Card de meia tela: padding e fontes menores que na coluna
             // unica, sem esconder nome, preco ou botao.
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+            padding: const EdgeInsets.fromLTRB(
+              AppAppearance.spacing12,
+              AppAppearance.spacing10,
+              AppAppearance.spacing12,
+              AppAppearance.spacing12,
+            ),
             // spaceBetween: quando a linha estica o card para a altura do
             // par, os textos colam na foto e o botao vai para a base.
             // Sem Spacer/flex aqui: o passe intrinsico do IntrinsicHeight
@@ -431,54 +565,60 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                        height: 1.25,
+                        fontSize: AppAppearance.fontSizeBody,
+                        fontWeight: AppAppearance.fontWeightExtraBold,
+                        height: AppAppearance.layoutSize1_25,
                       ),
                     ),
                     if (item.description.isNotEmpty) ...[
-                      const SizedBox(height: 3),
+                      const SizedBox(height: AppAppearance.layoutSize3),
                       Text(
                         item.description,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 12,
+                          fontSize: AppAppearance.fontSizeCaption,
                           color: PlaceDetailColors.muted,
                         ),
                       ),
                     ],
-                    const SizedBox(height: 6),
+                    const SizedBox(height: AppAppearance.layoutSize6),
                     if (item.price.isNotEmpty)
                       Text(
                         item.price,
                         style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w900,
+                          fontSize: AppAppearance.fontSizeLarge,
+                          fontWeight: AppAppearance.fontWeightBlack,
+                          color: _PharmacyColors.primary,
                         ),
                       ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: AppAppearance.layoutSize8),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
                     onPressed: () =>
                         _openProduct(context, item, storeKey, storeName, phone),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: BrandColors.primary,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size.fromHeight(48),
+                    style: AppAppearance.elevatedButtonStyle(
+                      backgroundColor: _PharmacyColors.primary,
+                      foregroundColor: AppAppearance.paletteWhite,
+                      minimumSize: const Size.fromHeight(
+                        AppAppearance.layoutSize48,
+                      ),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 8,
+                        horizontal: AppAppearance.spacing8,
+                        vertical: AppAppearance.spacing8,
                       ),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.add_shopping_cart_rounded, size: 16),
-                        const SizedBox(width: 6),
+                        const Icon(
+                          Icons.add_shopping_cart_rounded,
+                          size: AppAppearance.layoutSize16,
+                        ),
+                        const SizedBox(width: AppAppearance.layoutSize6),
                         // Flexible: em card estreito o rotulo quebra em
                         // 2 linhas em vez de estourar o botao.
                         Flexible(
@@ -488,8 +628,8 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
+                              fontSize: AppAppearance.fontSizeCaption,
+                              fontWeight: AppAppearance.fontWeightBold,
                             ),
                           ),
                         ),
@@ -516,34 +656,21 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
   ) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        color: AppAppearance.paletteWhite,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+        border: Border.all(color: AppAppearance.borderSoft),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ClipRRect(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
-            child: AspectRatio(
-              aspectRatio: config.imageAspectRatio,
-              child: item.image.isNotEmpty
-                  ? Image.network(
-                      item.image,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => _noImage(config),
-                    )
-                  : _noImage(config),
-            ),
-          ),
+          _productImage(item, config),
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+            padding: const EdgeInsets.fromLTRB(
+              AppAppearance.spacing10,
+              AppAppearance.spacing8,
+              AppAppearance.spacing10,
+              AppAppearance.spacing10,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -552,60 +679,66 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                    height: 1.2,
+                    fontSize: AppAppearance.fontSizeBodyHalf,
+                    fontWeight: AppAppearance.fontWeightExtraBold,
+                    height: AppAppearance.layoutSize1_2,
                   ),
                 ),
                 if (item.description.isNotEmpty) ...[
-                  const SizedBox(height: 3),
+                  const SizedBox(height: AppAppearance.layoutSize3),
                   Text(
                     item.description,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 11,
+                      fontSize: AppAppearance.fontSizeCaptionSmall,
                       color: PlaceDetailColors.muted,
                     ),
                   ),
                 ],
-                const SizedBox(height: 6),
+                const SizedBox(height: AppAppearance.layoutSize6),
                 if (item.price.isNotEmpty)
                   Text(
                     item.price,
                     style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w900,
+                      fontSize: AppAppearance.fontSizeBodyCompact,
+                      fontWeight: AppAppearance.fontWeightBlack,
+                      color: _PharmacyColors.primary,
                     ),
                   ),
-                const SizedBox(height: 8),
+                const SizedBox(height: AppAppearance.layoutSize8),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
                     onPressed: () =>
                         _openProduct(context, item, storeKey, storeName, phone),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: BrandColors.primary,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size.fromHeight(48),
+                    style: AppAppearance.elevatedButtonStyle(
+                      backgroundColor: _PharmacyColors.primary,
+                      foregroundColor: AppAppearance.paletteWhite,
+                      minimumSize: const Size.fromHeight(
+                        AppAppearance.layoutSize48,
+                      ),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 7,
+                        horizontal: AppAppearance.spacing6,
+                        vertical: AppAppearance.spacing7,
                       ),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.add_shopping_cart_rounded, size: 14),
-                        const SizedBox(width: 4),
+                        const Icon(
+                          Icons.add_shopping_cart_rounded,
+                          size: AppAppearance.layoutSize14,
+                        ),
+                        const SizedBox(width: AppAppearance.layoutSize4),
                         const Flexible(
                           child: Text(
                             _shortAction,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
+                              fontSize: AppAppearance.fontSizeCaptionSmall,
+                              fontWeight: AppAppearance.fontWeightBold,
                             ),
                           ),
                         ),
@@ -621,11 +754,29 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
     );
   }
 
-  Widget _noImage(PlaceGroupConfig config) => Container(
-    color: PlaceDetailColors.greenLight,
-    alignment: Alignment.center,
-    child: Icon(config.itemIcon, size: 44, color: PlaceDetailColors.greenDark),
-  );
+  Widget _productImage(PlaceCatalogItem item, PlaceGroupConfig config) =>
+      ClipRRect(
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(AppAppearance.radiusLarge),
+        ),
+        child: AspectRatio(
+          aspectRatio: config.imageAspectRatio,
+          child: ColoredBox(
+            color: BrandColors.surfaceLow,
+            child: Padding(
+              padding: const EdgeInsets.all(AppAppearance.spacing12),
+              child: StorefrontProductImage(
+                productName: item.name,
+                category: item.category.isEmpty
+                    ? config.catalogTitle
+                    : item.category,
+                imageUrl: item.image,
+                fit: BoxFit.contain,
+              ),
+            ),
+          ),
+        ),
+      );
 
   void _openProduct(
     BuildContext context,
@@ -641,6 +792,7 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
           storeKey: storeKey,
           storeName: storeName,
           storePhone: storePhone,
+          storeType: 'pharmacy',
         ),
       ),
     );
@@ -672,8 +824,8 @@ class _PharmacyCategoryCatalogPage extends StatelessWidget {
           Text(
             '${items.length} produtos',
             style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
+              fontSize: AppAppearance.fontSizeSmall,
+              fontWeight: AppAppearance.fontWeightMedium,
               color: PlaceDetailColors.muted,
             ),
           ),
@@ -683,7 +835,7 @@ class _PharmacyCategoryCatalogPage extends StatelessWidget {
     body: SafeArea(
       top: false,
       child: GridView.builder(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(AppAppearance.spacing16),
         gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
           maxCrossAxisExtent: 240,
           mainAxisExtent: _PharmacyPlacePageState._categoryGridItemExtent,

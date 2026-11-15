@@ -117,7 +117,7 @@ export async function sendPushNotification(
         priority: 'high',
         notification: {
           sound: 'default',
-          channelId: 'rides',
+          channelId: 'ride_alerts_v4',
           clickAction: 'FLUTTER_NOTIFICATION_CLICK',
         },
       },
@@ -148,9 +148,9 @@ export async function sendPushToUser(
   try {
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { fcmToken: true },
+      select: { fcmToken: true, pushNotificationsEnabled: true },
     });
-    if (!user?.fcmToken) return false;
+    if (!user?.fcmToken || !user.pushNotificationsEnabled) return false;
     return await sendPushNotification(user.fcmToken, payload);
   } catch (error) {
     logger.error('Erro ao buscar token para push:', error);

@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { to: '/approvals', label: 'Aprovações', icon: '✓' },
   { to: '/audit', label: 'Auditoria', icon: '⎗' },
   { to: '/layout', label: 'Layout do App', icon: '▤' },
+  { to: '/security', label: 'Segurança', icon: '⌑', adminOnly: true },
 ];
 
 interface Props {

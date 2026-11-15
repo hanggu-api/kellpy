@@ -22,6 +22,26 @@ Map<String, dynamic> ride(String status) => {
 };
 
 void main() {
+  test('loads Mercado Pago online card from ride payment methods', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((req) async {
+        expect(req.url.path, endsWith('/services/pricing-config'));
+        return http.Response(
+          jsonEncode({
+            'availablePaymentMethods': ['MERCADOPAGO_CARD', 'CASH'],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final config = await provider.getRidePricingConfig();
+
+    expect(config['availablePaymentMethods'], ['MERCADOPAGO_CARD', 'CASH']);
+  });
+
   test(
     'atualiza corrida restaurada que ainda não está na lista local',
     () async {
@@ -38,6 +58,198 @@ void main() {
       expect(provider.requests.single.id, 'ride-1');
       await provider.updateStatus('ride-1', 'CANCELLED');
       expect(provider.requests.length, 1);
+    },
+  );
+
+  test(
+    'solicita uma nova tentativa de despacho e atualiza a corrida',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((req) async {
+          if (req.method == 'POST') {
+            expect(req.url.path, endsWith('/ride-1/redispatch'));
+            expect(jsonDecode(req.body), isEmpty);
+            return http.Response(
+              jsonEncode({
+                'serviceId': 'ride-1',
+                'status': 'PENDING',
+                'dispatchQueued': true,
+              }),
+              202,
+            );
+          }
+          expect(req.method, 'GET');
+          expect(req.url.path, endsWith('/ride-1'));
+          return http.Response(jsonEncode(ride('PENDING')), 200);
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      expect(await provider.retryRideDispatch('ride-1'), isTrue);
+
+      expect(provider.currentRequest?.id, 'ride-1');
+      expect(provider.currentRequest?.status, 'PENDING');
+    },
+  );
+
+  test(
+    'aceita nova solicitação enquanto outra busca já está em andamento',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((req) async {
+          if (req.method == 'POST') {
+            return http.Response(
+              jsonEncode({
+                'serviceId': 'ride-1',
+                'status': 'PENDING',
+                'dispatchQueued': false,
+                'alreadyQueued': true,
+              }),
+              202,
+            );
+          }
+          return http.Response(jsonEncode(ride('PENDING')), 200);
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      expect(await provider.retryRideDispatch('ride-1'), isFalse);
+      expect(provider.currentRequest?.status, 'PENDING');
+    },
+  );
+
+  test(
+    'continua propagando erros quando a corrida não pode ser redistribuída',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'error': 'Esta corrida não está disponível para nova busca',
+            }),
+            409,
+          ),
+        ),
+      );
+      addTearDown(provider.dispose);
+
+      await expectLater(
+        provider.retryRideDispatch('ride-1'),
+        throwsA(
+          isA<Exception>().having(
+            (error) => error.toString(),
+            'message',
+            contains('não está disponível'),
+          ),
+        ),
+      );
+    },
+  );
+
+  test('aplica localização do motorista e ignora amostras antigas', () async {
+    final body = ride('ACCEPTED')
+      ..['assignedDriver'] = {
+        'id': 'provider-1',
+        'name': 'Motorista',
+        'vehicleType': 'carro',
+        'lat': -7.1,
+        'lng': -48.2,
+        'heading': 90,
+        'locationUpdatedAt': '2026-09-12T12:00:00Z',
+      };
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((_) async => http.Response(jsonEncode(body), 200)),
+    );
+    addTearDown(provider.dispose);
+
+    await provider.refreshService('ride-1');
+    provider.updateDriverLocationLocally(
+      'ride-1',
+      -7.11,
+      -48.21,
+      heading: 180,
+      locationUpdatedAt: DateTime.parse('2026-09-12T12:00:05Z'),
+    );
+    provider.updateDriverLocationLocally(
+      'ride-1',
+      -7.12,
+      -48.22,
+      locationUpdatedAt: DateTime.parse('2026-09-12T12:00:03Z'),
+    );
+
+    expect(provider.currentRequest?.assignedDriver?.lat, -7.11);
+    expect(provider.currentRequest?.assignedDriver?.lng, -48.21);
+    expect(provider.currentRequest?.assignedDriver?.heading, 180);
+  });
+
+  test('aplica aceite recebido pelo WebSocket antes do refresh HTTP', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient(
+        (_) async => http.Response(jsonEncode(ride('OFFERED')), 200),
+      ),
+    );
+    addTearDown(provider.dispose);
+
+    await provider.refreshService('ride-1');
+    provider.updateRideStatusLocally('ride-1', 'ACCEPTED');
+
+    expect(provider.currentRequest?.status, 'ACCEPTED');
+    expect(provider.requests.single.status, 'ACCEPTED');
+  });
+
+  test(
+    'refresh atrasado não substitui posição recebida em tempo real',
+    () async {
+      final staleResponse = Completer<http.Response>();
+      var requestCount = 0;
+      Map<String, dynamic> rideWithDriver(String updatedAt, double lat) =>
+          ride('ACCEPTED')
+            ..['assignedDriver'] = {
+              'id': 'provider-1',
+              'name': 'Motorista',
+              'vehicleType': 'carro',
+              'lat': lat,
+              'lng': -48.2,
+              'locationUpdatedAt': updatedAt,
+            };
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((_) async {
+          requestCount++;
+          if (requestCount == 1) {
+            return http.Response(
+              jsonEncode(rideWithDriver('2026-09-12T12:00:01Z', -7.1)),
+              200,
+            );
+          }
+          return staleResponse.future;
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      await provider.refreshService('ride-1');
+      final refresh = provider.refreshService('ride-1');
+      await Future<void>.delayed(Duration.zero);
+      provider.updateDriverLocationLocally(
+        'ride-1',
+        -7.13,
+        -48.23,
+        locationUpdatedAt: DateTime.parse('2026-09-12T12:00:03Z'),
+      );
+      staleResponse.complete(
+        http.Response(
+          jsonEncode(rideWithDriver('2026-09-12T12:00:02Z', -7.12)),
+          200,
+        ),
+      );
+      await refresh;
+
+      expect(provider.currentRequest?.assignedDriver?.lat, -7.13);
     },
   );
 
@@ -127,8 +339,10 @@ void main() {
       final provider = ServiceProvider(
         () => 'token',
         client: MockClient((req) async {
-          expect(jsonDecode(req.body)['paymentMethod'], 'CASH');
-          expect(jsonDecode(req.body)['fareQuoteToken'], 'signed-fare-quote');
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          expect(body['paymentMethod'], 'CASH');
+          expect(body['fareQuoteToken'], 'signed-fare-quote');
+          expect(body.containsKey('scheduledFor'), isFalse);
           expect(req.headers['idempotency-key'], 'ride:test-key');
           return http.Response(jsonEncode(ride('PENDING')), 200);
         }),

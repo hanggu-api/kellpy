@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FFF8E9"/>
+      <stop offset="1" stop-color="#FFE7C7"/>
+    </linearGradient>
+    <linearGradient id="cup" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FF6A52"/>
+      <stop offset="1" stop-color="#D63836"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="450" rx="38" fill="url(#background)"/>
+  <circle cx="690" cy="82" r="120" fill="#FFCF8F" opacity=".52"/>
+  <circle cx="613" cy="376" r="120" fill="#F6B1A2" opacity=".36"/>
+  <path d="M56 59h178a19 19 0 0 1 19 19v36a19 19 0 0 1-19 19H56a19 19 0 0 1-19-19V78a19 19 0 0 1 19-19Z" fill="#fff" opacity=".9"/>
+  <text x="60" y="98" fill="#6426D6" font-family="sans-serif" font-size="24" font-weight="700" letter-spacing="2">SMILLE FOODS</text>
+  <text x="48" y="210" fill="#241B31" font-family="sans-serif" font-size="50" font-weight="800">Batata que</text>
+  <text x="48" y="270" fill="#E84E3D" font-family="sans-serif" font-size="50" font-weight="800">todo mundo ama</text>
+  <text x="52" y="321" fill="#716A7A" font-family="sans-serif" font-size="25">Douradinha, crocante</text>
+  <text x="52" y="355" fill="#716A7A" font-family="sans-serif" font-size="25">e perfeita pra compartilhar.</text>
+  <path d="m313 156 19 17m-33 10 26 6m-15 24 16-14" fill="none" stroke="#E84E3D" stroke-linecap="round" stroke-width="9"/>
+  <ellipse cx="586" cy="372" rx="150" ry="18" fill="#713B1D" opacity=".14"/>
+  <path d="m486 214 27-118 27 5-10 119m22-9 10-127 28 1-1 129m17-5 28-114 27 7-22 117m22-2 42-91 25 13-37 86" fill="#F7B844" stroke="#D77B20" stroke-linecap="round" stroke-linejoin="round" stroke-width="7"/>
+  <path d="m473 217 238 8-29 131a19 19 0 0 1-19 15H522a19 19 0 0 1-19-15z" fill="url(#cup)" stroke="#B9362F" stroke-width="8"/>
+  <path d="m498 251 190 6-7 32-176-6z" fill="#FFF8E9" opacity=".93"/>
+  <path d="m535 307 8 35m42-34v37m48-36-7 36m48-35-9 33" stroke="#FFC0A5" stroke-linecap="round" stroke-width="12"/>
+  <path d="M510 367h151" stroke="#B9362F" stroke-linecap="round" stroke-width="8"/>
+  <circle cx="706" cy="125" r="15" fill="#6426D6" opacity=".84"/>
+  <path d="M410 125c18-19 38-23 59-14-12 21-31 31-59 30" fill="#7BBD52"/>
+  <path d="M423 132c15-4 29-10 42-20" fill="none" stroke="#45863D" stroke-width="4"/>
+</svg>

@@ -4,6 +4,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart' show Position;
 
 import '../constants/api_config.dart';
+import '../theme/app_appearance.dart';
 import 'mapbox_map_widget.dart' show MapboxMarker, MapboxRouteLine;
 
 /// Fallback Web do mapa Mapbox (raster tiles).
@@ -28,7 +29,7 @@ class MapboxWebFallback extends StatelessWidget {
     this.initialZoom = 14,
     this.markers = const [],
     this.routePoints = const [],
-    this.routeColor = Colors.white,
+    this.routeColor = AppAppearance.origem,
     this.onTap,
     this.myLocationEnabled = false,
     this.myLocation,
@@ -42,14 +43,8 @@ class MapboxWebFallback extends StatelessWidget {
     return LatLng(lat.toDouble(), lng.toDouble());
   }
 
-  String get _tileUrl {
-    // mapboxStyle = 'mapbox://styles/mapbox/light-v11' -> id 'mapbox/light-v11'
-    var styleId = ApiConfig.mapboxStyle.replaceFirst('mapbox://styles/', '');
-    if (styleId.isEmpty) styleId = 'mapbox/light-v11';
-    final token = ApiConfig.mapboxPublicToken;
-    return 'https://api.mapbox.com/styles/v1/$styleId'
-        '/tiles/256/{z}/{x}/{y}@2x?access_token=$token';
-  }
+  String get _tileUrl =>
+      AppAppearance.mapboxTilesUrl(ApiConfig.mapboxPublicToken);
 
   @override
   Widget build(BuildContext context) {
@@ -64,26 +59,22 @@ class MapboxWebFallback extends StatelessWidget {
             : (_, ll) => onTap!(Position(ll.longitude, ll.latitude)),
       ),
       children: [
-        if (ApiConfig.hasMapboxToken)
-          TileLayer(
-            urlTemplate: _tileUrl,
-            userAgentPackageName: 'com.velodireto.app',
-            maxZoom: 19,
-          )
-        else
-          const ColoredBox(
-            color: Colors.white,
-            child: Center(child: Text('Configure MAPBOX_PUBLIC_TOKEN')),
-          ),
+        TileLayer(
+          urlTemplate: ApiConfig.hasMapboxToken
+              ? _tileUrl
+              : AppAppearance.mapFallbackTilesUrl,
+          userAgentPackageName: 'com.flowai.app',
+          maxZoom: 19,
+        ),
         if (routePoints.length >= 2)
           PolylineLayer(
             polylines: [
               Polyline(
                 points: routePoints.map(_ll).toList(),
                 color: routeColor,
-                strokeWidth: 5,
-                borderColor: const Color(0xCC202124),
-                borderStrokeWidth: 2,
+                strokeWidth: AppAppearance.mapRouteWidth,
+                borderColor: AppAppearance.mapRouteBorderColor,
+                borderStrokeWidth: AppAppearance.mapRouteBorderWidth,
               ),
             ],
           ),
@@ -95,27 +86,35 @@ class MapboxWebFallback extends StatelessWidget {
                   Polyline(
                     points: r.points.map(_ll).toList(),
                     color: r.color,
-                    strokeWidth: 5,
-                    borderColor: Colors.white.withValues(alpha: 0.4),
-                    borderStrokeWidth: 2,
+                    strokeWidth: AppAppearance.mapRouteWidth,
+                    borderColor: AppAppearance.mapExtraRouteBorderColor,
+                    borderStrokeWidth: AppAppearance.mapRouteBorderWidth,
                   ),
             ],
           ),
         MarkerLayer(
           markers: [
             if (myLocationEnabled && myLocation != null)
-              _dot(point: _ll(myLocation!), color: Colors.white),
+              _dot(
+                point: _ll(myLocation!),
+                color: AppAppearance.mapMarkerBackgroundColor,
+              ),
             for (final m in markers)
               _dot(
                 point: _ll(m.position),
-                color: m.isDestination ? Colors.red : Colors.white,
+                color: m.isDestination
+                    ? AppAppearance.destino
+                    : AppAppearance.mapMarkerBackgroundColor,
               ),
           ],
         ),
         RichAttributionWidget(
           attributions: [
             if (ApiConfig.hasMapboxToken)
-              const TextSourceAttribution('© Mapbox'),
+              const TextSourceAttribution('© Mapbox')
+            else
+              const TextSourceAttribution('© CARTO'),
+            const TextSourceAttribution('© OpenStreetMap contributors'),
           ],
         ),
       ],
@@ -124,14 +123,17 @@ class MapboxWebFallback extends StatelessWidget {
 
   Marker _dot({required LatLng point, required Color color}) => Marker(
     point: point,
-    width: 28,
-    height: 28,
+    width: AppAppearance.mapMarkerSize,
+    height: AppAppearance.mapMarkerSize,
     child: Container(
       decoration: BoxDecoration(
         color: color,
         shape: BoxShape.circle,
-        border: Border.all(color: const Color(0xFF202124), width: 2),
-        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
+        border: Border.all(
+          color: AppAppearance.mapMarkerBorderColor,
+          width: AppAppearance.mapMarkerBorderWidth,
+        ),
+        boxShadow: const [AppAppearance.componentShadow17],
       ),
     ),
   );

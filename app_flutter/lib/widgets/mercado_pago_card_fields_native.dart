@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import 'package:flowai/theme/app_appearance.dart';
 import '../constants/api_config.dart';
 
 class MercadoPagoCardFields extends StatefulWidget {
@@ -25,7 +26,7 @@ class _MercadoPagoCardFieldsState extends State<MercadoPagoCardFields> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(Colors.white)
+      ..setBackgroundColor(AppAppearance.paletteWhite)
       ..addJavaScriptChannel(
         'CardRegistration',
         onMessageReceived: (message) => widget.onMessage(message.message),

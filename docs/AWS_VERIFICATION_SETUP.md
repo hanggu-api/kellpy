@@ -1,6 +1,6 @@
 # AWS Face Liveness
 
-O VeloDireto usa o Rekognition Face Liveness para a sessão facial. Documentos,
+O Kelpy usa o Rekognition Face Liveness para a sessão facial. Documentos,
 fotos e vídeos de veículos são armazenados em um bucket privado do Cloudflare
 R2; veja [CLOUDFLARE_R2_VERIFICATION_SETUP.md](./CLOUDFLARE_R2_VERIFICATION_SETUP.md).
 O aplicativo não recebe credenciais AWS de longa duração.

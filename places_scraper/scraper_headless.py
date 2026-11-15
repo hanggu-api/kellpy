@@ -319,7 +319,7 @@ class OpenStreetMapClient:
             response = requests.get(
                 "https://nominatim.openstreetmap.org/search",
                 params={"format": "jsonv2", "q": query, "limit": 10, "addressdetails": 1},
-                headers={"User-Agent": "VeloDireto-Scraper/1.0 (contato@velodireto.app)"},
+                headers={"User-Agent": "Kelpy-Scraper/1.0 (contato@velodireto.app)"},
                 timeout=15,
             )
             if response.status_code != 200:

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flowai/theme/app_appearance.dart';
+
 String mercadoPagoSandboxCardFieldsHtml({
   required String publicKey,
   required List<Map<String, dynamic>> cards,
@@ -17,21 +19,7 @@ String mercadoPagoSandboxCardFieldsHtml({
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
   <script src="https://sdk.mercadopago.com/js/v2"></script>
-  <style>
-    * { box-sizing: border-box; }
-    html, body { min-height: 100%; background: #fff; }
-    body { margin: 0; padding: 12px; color: #1D2433; font-family: Arial, sans-serif; }
-    form { display: flex; flex-direction: column; gap: 10px; }
-    label { font-size: 13px; font-weight: 600; }
-    .field, input, select { width: 100%; min-height: 46px; padding: 0 10px; border: 1px solid #D5D9E2; border-radius: 10px; background: #F7F7FA; color: #1D2433; font: 16px Arial, sans-serif; }
-    .field { display: flex; align-items: center; overflow: hidden; }
-    input:focus-visible, select:focus-visible { outline: 2px solid #000; outline-offset: 2px; }
-    button { min-height: 48px; border: 0; border-radius: 12px; color: #fff; background: #000; font: 700 15px Arial, sans-serif; }
-    button:disabled { opacity: .55; }
-    #message { margin: 0; color: #9B1C1C; font-size: 13px; line-height: 19px; }
-    #message:empty { display: none; }
-    [hidden] { display: none !important; }
-  </style>
+  <style>${AppAppearance.mercadoPagoSandboxCardFieldsCss}</style>
 </head>
 <body>
   <form id="card-form" autocomplete="off">

@@ -185,7 +185,7 @@ export async function createMinimalStripeConnectAccount(
           profile: {
             business_url: defaults.businessUrl,
             product_description:
-              'Serviços de transporte de passageiros prestados por motorista parceiro da plataforma VeloDireto.',
+              'Serviços de transporte de passageiros prestados por motorista parceiro da plataforma Kelpy.',
           },
         },
         dashboard: 'express',

@@ -8,6 +8,7 @@ import '../constants/api_config.dart';
 import '../services/maps_service.dart';
 import '../theme/brand_theme.dart';
 import 'hours_section.dart';
+import 'remote_asset_image.dart';
 
 /// Paleta monocromática: amarelo e verde foram substituídos por preto.
 class AccentColors {
@@ -779,8 +780,8 @@ class _PlacePageState extends State<PlacePage>
             const Divider(height: 1, indent: 18, color: Color(0xFF424040)),
           if (phone != null && phone.isNotEmpty)
             _infoTile(
-              icon: Image.asset(
-                'assets/icon/icons8-whatsapp-50.png',
+              icon: const RemoteAssetImage(
+                assetPath: 'assets/icon/icons8-whatsapp-50.png',
                 width: 24,
                 height: 24,
               ),
@@ -1253,8 +1254,8 @@ class _PlacePageState extends State<PlacePage>
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Image.asset(
-                'assets/icon/icons8-whatsapp-50.png',
+              const RemoteAssetImage(
+                assetPath: 'assets/icon/icons8-whatsapp-50.png',
                 width: 18,
                 height: 18,
               ),
@@ -1354,8 +1355,8 @@ class _PlacePageState extends State<PlacePage>
     if (whatsappUrl != null) {
       actions.add(
         _contactCircle(
-          icon: Image.asset(
-            'assets/icon/icons8-whatsapp-50.png',
+          icon: const RemoteAssetImage(
+            assetPath: 'assets/icon/icons8-whatsapp-50.png',
             width: 24,
             height: 24,
           ),

@@ -10,6 +10,7 @@ import { VerificationAssetType } from '@prisma/client';
 import { decodePolylineCoordinates, distanceBetweenCoordinatesMeters, secondsBetween } from '../lib/rideTelemetry';
 import { z } from 'zod';
 import { getStripeConnectAccountStatus } from '../lib/stripeConnectAccount';
+import logger from '../lib/logger';
 
 const router = Router();
 router.use(requireAuth, requireRole('ADMIN'), userRateLimit);
@@ -33,17 +34,54 @@ function parsePage(req: { query: Record<string, unknown> }): { page: number; tak
 
 router.get('/verification/cases', asyncHandler(async (req, res) => {
   const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+  const reviewableStatuses = [VerificationStatus.PENDING, VerificationStatus.IN_REVIEW];
   const statusFilter = status === 'REVIEWABLE'
-    ? { status: { in: [VerificationStatus.PENDING, VerificationStatus.IN_REVIEW] } }
-    : status && status in VerificationStatus
-      ? { status: status as VerificationStatus }
-      : {};
+    ? reviewableStatuses
+    : status && Object.values(VerificationStatus).includes(status as VerificationStatus)
+      ? [status as VerificationStatus]
+      : null;
+  if (status && !statusFilter) {
+    res.status(400).json({ error: 'Status de verificação inválido' });
+    return;
+  }
+  const where: Prisma.VerificationCaseWhereInput = {
+    user: { role: Role.PROVIDER },
+    ...(statusFilter
+      ? {
+          OR: [
+            { status: { in: statusFilter } },
+            { user: { provider: { is: { vehicleVerificationStatus: { in: statusFilter } } } } },
+          ],
+        }
+      : {}),
+  };
   const cases = await prisma.verificationCase.findMany({
-    where: statusFilter,
+    where,
     orderBy: { createdAt: 'desc' },
     take: 100,
     include: {
-      user: { select: { name: true, email: true, phone: true, role: true } },
+      user: {
+        select: {
+          name: true,
+          email: true,
+          phone: true,
+          role: true,
+          provider: {
+            select: {
+              id: true,
+              vehicleType: true,
+              vehicleBrand: true,
+              vehicleModel: true,
+              vehicleColor: true,
+              vehicleYear: true,
+              vehiclePlate: true,
+              vehicleVerificationStatus: true,
+              vehicleVerificationRejectionReason: true,
+              vehicleVerificationReviewedAt: true,
+            },
+          },
+        },
+      },
       assets: { select: { type: true, contentType: true, sizeBytes: true, createdAt: true } },
     },
   });
@@ -75,40 +113,162 @@ router.get('/verification/cases/:id/assets/:type/url', asyncHandler(async (req, 
 }));
 
 router.post('/verification/cases/:id/approve', asyncHandler(async (req, res) => {
-  const verification = await prisma.verificationCase.findUnique({ where: { id: req.params.id } });
+  const scope = req.body?.scope;
+  if (scope !== 'identity' && scope !== 'vehicle') {
+    res.status(400).json({ error: 'Informe se a aprovação é de identidade ou veículo' });
+    return;
+  }
+  const verification = await prisma.verificationCase.findUnique({
+    where: { id: req.params.id },
+    include: {
+      assets: true,
+      user: { select: { provider: { select: { id: true, vehicleVerificationStatus: true } } } },
+    },
+  });
   if (!verification) { res.status(404).json({ error: 'Caso de verificacao nao encontrado' }); return; }
-  const updated = await prisma.verificationCase.update({
-    where: { id: verification.id },
-    data: { status: VerificationStatus.APPROVED, reviewedAt: new Date(), rejectionReason: null },
+  const provider = verification.user.provider;
+  if (!provider) { res.status(409).json({ error: 'O caso não pertence a um prestador' }); return; }
+  const statusToReview = scope === 'identity' ? verification.status : provider.vehicleVerificationStatus;
+  if (
+    statusToReview !== VerificationStatus.IN_REVIEW &&
+    statusToReview !== VerificationStatus.PENDING
+  ) {
+    res.status(409).json({ error: 'Envie os documentos para análise antes de aprovar' });
+    return;
+  }
+  const requiredTypes = scope === 'identity'
+    ? [VerificationAssetType.ID_FRONT, VerificationAssetType.ID_BACK]
+    : [VerificationAssetType.VEHICLE_PHOTO, VerificationAssetType.VEHICLE_VIDEO];
+  const assets = requiredTypes.map((type) => verification.assets.find((asset) => asset.type === type));
+  if (assets.some((asset) => !asset)) {
+    res.status(409).json({ error: 'Faltam arquivos obrigatórios para esta aprovação' });
+    return;
+  }
+  try {
+    const availableAssets = await Promise.all(assets.map((asset) => verifyVerificationAsset(asset!)));
+    if (availableAssets.some((available) => !available)) {
+      res.status(409).json({ error: 'Um ou mais arquivos não estão disponíveis no armazenamento privado' });
+      return;
+    }
+  } catch {
+    logger.error('Private verification assets could not be checked for approval', {
+      caseId: verification.id,
+      scope,
+    });
+    res.status(503).json({ error: 'Não foi possível validar os arquivos no armazenamento privado' });
+    return;
+  }
+  const reviewedAt = new Date();
+  if (scope === 'identity') {
+    const updated = await prisma.verificationCase.update({
+        where: { id: verification.id },
+        data: { status: VerificationStatus.APPROVED, reviewedAt, rejectionReason: null },
+      })
+    await writeAuditLog({
+      actorId: req.auth!.userId,
+      action: 'VERIFICATION_IDENTITY_APPROVED',
+      entityType: 'VerificationCase',
+      entityId: verification.id,
+      metadata: { scope },
+      ip: req.ip,
+    });
+    res.json({ id: verification.id, scope, status: updated.status, reviewedAt: updated.reviewedAt });
+    return;
+  }
+  const updated = await prisma.provider.update({
+    where: { id: provider.id },
+    data: {
+      vehicleVerificationStatus: VerificationStatus.APPROVED,
+      vehicleVerificationReviewedAt: reviewedAt,
+      vehicleVerificationRejectionReason: null,
+    },
   });
   await writeAuditLog({
     actorId: req.auth!.userId,
-    action: 'VERIFICATION_APPROVED',
-    entityType: 'VerificationCase',
-    entityId: updated.id,
+    action: 'VERIFICATION_VEHICLE_APPROVED',
+    entityType: 'Provider',
+    entityId: provider.id,
+    metadata: { scope },
     ip: req.ip,
   });
-  res.json({ id: updated.id, status: updated.status, reviewedAt: updated.reviewedAt });
+  res.json({ id: provider.id, scope, status: updated.vehicleVerificationStatus, reviewedAt: updated.vehicleVerificationReviewedAt });
 }));
 
 router.post('/verification/cases/:id/reject', asyncHandler(async (req, res) => {
+  const scope = req.body?.scope;
+  if (scope !== 'identity' && scope !== 'vehicle') {
+    res.status(400).json({ error: 'Informe se a recusa é de identidade ou veículo' });
+    return;
+  }
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
   if (reason.length < 3) { res.status(400).json({ error: 'Motivo da rejeicao e obrigatorio' }); return; }
-  const verification = await prisma.verificationCase.findUnique({ where: { id: req.params.id } });
+  const verification = await prisma.verificationCase.findUnique({
+    where: { id: req.params.id },
+    include: {
+      assets: true,
+      user: { select: { provider: { select: { id: true, vehicleVerificationStatus: true } } } },
+    },
+  });
   if (!verification) { res.status(404).json({ error: 'Caso de verificacao nao encontrado' }); return; }
-  const updated = await prisma.verificationCase.update({
-    where: { id: verification.id },
-    data: { status: VerificationStatus.REJECTED, reviewedAt: new Date(), rejectionReason: reason },
+  const provider = verification.user.provider;
+  if (!provider) { res.status(409).json({ error: 'O caso não pertence a um prestador' }); return; }
+  const statusToReview = scope === 'identity' ? verification.status : provider.vehicleVerificationStatus;
+  if (
+    statusToReview !== VerificationStatus.IN_REVIEW &&
+    statusToReview !== VerificationStatus.PENDING
+  ) {
+    res.status(409).json({ error: 'Envie os documentos para análise antes de recusar' });
+    return;
+  }
+  const requiredTypes = scope === 'identity'
+    ? [VerificationAssetType.ID_FRONT, VerificationAssetType.ID_BACK]
+    : [VerificationAssetType.VEHICLE_PHOTO, VerificationAssetType.VEHICLE_VIDEO];
+  if (requiredTypes.some((type) => !verification.assets.some((asset) => asset.type === type))) {
+    res.status(409).json({ error: 'Faltam arquivos obrigatórios para revisar esta documentação' });
+    return;
+  }
+  const reviewedAt = new Date();
+  if (scope === 'identity') {
+    const updated = await prisma.$transaction(async (tx) => {
+      const result = await tx.verificationCase.update({
+        where: { id: verification.id },
+        data: { status: VerificationStatus.REJECTED, reviewedAt, rejectionReason: reason },
+      });
+      await tx.provider.update({
+        where: { id: provider.id },
+        data: { available: false },
+      });
+      return result;
+    });
+    await writeAuditLog({
+      actorId: req.auth!.userId,
+      action: 'VERIFICATION_IDENTITY_REJECTED',
+      entityType: 'VerificationCase',
+      entityId: verification.id,
+      metadata: { scope, reason },
+      ip: req.ip,
+    });
+    res.json({ id: verification.id, scope, status: updated.status, reviewedAt: updated.reviewedAt });
+    return;
+  }
+  const updated = await prisma.provider.update({
+    where: { id: provider.id },
+    data: {
+      available: false,
+      vehicleVerificationStatus: VerificationStatus.REJECTED,
+      vehicleVerificationReviewedAt: reviewedAt,
+      vehicleVerificationRejectionReason: reason,
+    },
   });
   await writeAuditLog({
     actorId: req.auth!.userId,
-    action: 'VERIFICATION_REJECTED',
-    entityType: 'VerificationCase',
-    entityId: updated.id,
-    metadata: { reason },
+    action: 'VERIFICATION_VEHICLE_REJECTED',
+    entityType: 'Provider',
+    entityId: provider.id,
+    metadata: { scope, reason },
     ip: req.ip,
   });
-  res.json({ id: updated.id, status: updated.status, reviewedAt: updated.reviewedAt });
+  res.json({ id: provider.id, scope, status: updated.vehicleVerificationStatus, reviewedAt: updated.vehicleVerificationReviewedAt });
 }));
 
 // ── Dashboard ────────────────────────────────────────────────────────────────

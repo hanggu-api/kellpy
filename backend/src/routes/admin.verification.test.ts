@@ -3,7 +3,10 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 
 const prismaMock = vi.hoisted(() => ({
-  verificationAsset: { findUnique: vi.fn() },
+  verificationAsset: { findUnique: vi.fn(), findFirst: vi.fn() },
+  verificationCase: { findUnique: vi.fn(), update: vi.fn() },
+  provider: { update: vi.fn() },
+  $transaction: vi.fn(),
 }));
 
 const storageMock = vi.hoisted(() => ({
@@ -30,6 +33,25 @@ vi.mock('../lib/audit', () => ({ writeAuditLog: vi.fn(async () => undefined) }))
 import adminRoutes from './admin';
 
 afterEach(() => vi.clearAllMocks());
+
+async function requestAdmin(path: string, body?: unknown) {
+  const app = express();
+  app.use(express.json());
+  app.use('/admin', adminRoutes);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/admin${path}`;
+    return await fetch(url, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+}
 
 it('returns a short-lived preview URL to admins without exposing the S3 key', async () => {
   prismaMock.verificationAsset.findUnique.mockResolvedValue({
@@ -68,4 +90,127 @@ it('returns a short-lived preview URL to admins without exposing the S3 key', as
     s3Key: 'verification/provider-1/id_front/private-object',
     contentType: 'image/jpeg',
   });
+});
+
+it('approves identity without changing the independent vehicle status', async () => {
+  prismaMock.verificationCase.findUnique.mockResolvedValue({
+    id: 'case-1',
+    status: 'IN_REVIEW',
+    assets: [
+      { type: 'ID_FRONT', s3Key: 'front', contentType: 'image/jpeg', sizeBytes: 10 },
+      { type: 'ID_BACK', s3Key: 'back', contentType: 'image/jpeg', sizeBytes: 10 },
+    ],
+    user: { provider: { id: 'provider-1', vehicleVerificationStatus: 'PENDING' } },
+  } as never);
+  prismaMock.verificationCase.update.mockResolvedValue({
+    id: 'case-1',
+    status: 'APPROVED',
+    reviewedAt: new Date(),
+  } as never);
+
+  const response = await requestAdmin('/verification/cases/case-1/approve', { scope: 'identity' });
+
+  expect(response.status).toBe(200);
+  expect(prismaMock.verificationCase.update).toHaveBeenCalledWith(expect.objectContaining({
+    where: { id: 'case-1' },
+    data: expect.objectContaining({ status: 'APPROVED' }),
+  }));
+  expect(prismaMock.provider.update).not.toHaveBeenCalled();
+});
+
+it('approves vehicle without changing identity status', async () => {
+  prismaMock.verificationCase.findUnique.mockResolvedValue({
+    id: 'case-1',
+    status: 'APPROVED',
+    assets: [
+      { type: 'VEHICLE_PHOTO', s3Key: 'photo', contentType: 'image/jpeg', sizeBytes: 10 },
+      { type: 'VEHICLE_VIDEO', s3Key: 'video', contentType: 'video/mp4', sizeBytes: 10 },
+    ],
+    user: { provider: { id: 'provider-1', vehicleVerificationStatus: 'IN_REVIEW' } },
+  } as never);
+  prismaMock.provider.update.mockResolvedValue({
+    id: 'provider-1',
+    vehicleVerificationStatus: 'APPROVED',
+    vehicleVerificationReviewedAt: new Date(),
+  } as never);
+
+  const response = await requestAdmin('/verification/cases/case-1/approve', { scope: 'vehicle' });
+
+  expect(response.status).toBe(200);
+  expect(prismaMock.provider.update).toHaveBeenCalledWith(expect.objectContaining({
+    where: { id: 'provider-1' },
+    data: expect.objectContaining({ vehicleVerificationStatus: 'APPROVED' }),
+  }));
+  expect(prismaMock.verificationCase.update).not.toHaveBeenCalled();
+});
+
+it('allows an admin to approve uploaded vehicle documents before the driver submits the case', async () => {
+  prismaMock.verificationCase.findUnique.mockResolvedValue({
+    id: 'case-1',
+    status: 'APPROVED',
+    assets: [
+      { type: 'VEHICLE_PHOTO', s3Key: 'photo', contentType: 'image/jpeg', sizeBytes: 10 },
+      { type: 'VEHICLE_VIDEO', s3Key: 'video', contentType: 'video/mp4', sizeBytes: 10 },
+    ],
+    user: { provider: { id: 'provider-1', vehicleVerificationStatus: 'PENDING' } },
+  } as never);
+  prismaMock.provider.update.mockResolvedValue({
+    id: 'provider-1',
+    vehicleVerificationStatus: 'APPROVED',
+    vehicleVerificationReviewedAt: new Date(),
+  } as never);
+
+  const response = await requestAdmin('/verification/cases/case-1/approve', { scope: 'vehicle' });
+
+  expect(response.status).toBe(200);
+  expect(storageMock.verifyVerificationAsset).toHaveBeenCalledTimes(2);
+  expect(prismaMock.provider.update).toHaveBeenCalledWith(expect.objectContaining({
+    where: { id: 'provider-1' },
+    data: expect.objectContaining({ vehicleVerificationStatus: 'APPROVED' }),
+  }));
+});
+
+it('rejects only the vehicle and deactivates the provider until re-review', async () => {
+  prismaMock.verificationCase.findUnique.mockResolvedValue({
+    id: 'case-1',
+    status: 'APPROVED',
+    assets: [
+      { type: 'VEHICLE_PHOTO', s3Key: 'photo', contentType: 'image/jpeg', sizeBytes: 10 },
+      { type: 'VEHICLE_VIDEO', s3Key: 'video', contentType: 'video/mp4', sizeBytes: 10 },
+    ],
+    user: { provider: { id: 'provider-1', vehicleVerificationStatus: 'IN_REVIEW' } },
+  } as never);
+  prismaMock.provider.update.mockResolvedValue({
+    id: 'provider-1',
+    vehicleVerificationStatus: 'REJECTED',
+    vehicleVerificationReviewedAt: new Date(),
+  } as never);
+
+  const response = await requestAdmin('/verification/cases/case-1/reject', {
+    scope: 'vehicle',
+    reason: 'Placa ilegível',
+  });
+
+  expect(response.status).toBe(200);
+  expect(prismaMock.provider.update).toHaveBeenCalledWith(expect.objectContaining({
+    where: { id: 'provider-1' },
+    data: expect.objectContaining({
+      available: false,
+      vehicleVerificationStatus: 'REJECTED',
+      vehicleVerificationRejectionReason: 'Placa ilegível',
+    }),
+  }));
+  expect(prismaMock.verificationCase.update).not.toHaveBeenCalled();
+});
+
+it('requires a rejection reason and review scope', async () => {
+  const noScope = await requestAdmin('/verification/cases/case-1/reject', { reason: 'Documento ilegível' });
+  expect(noScope.status).toBe(400);
+
+  const noReason = await requestAdmin('/verification/cases/case-1/reject', {
+    scope: 'vehicle',
+    reason: '  ',
+  });
+  expect(noReason.status).toBe(400);
+  expect(prismaMock.verificationCase.findUnique).not.toHaveBeenCalled();
 });

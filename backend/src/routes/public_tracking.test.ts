@@ -3,7 +3,7 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 
 const prismaMock = vi.hoisted(() => ({
-  serviceRequest: { findUnique: vi.fn() },
+  rideShareAccess: { findFirst: vi.fn() },
 }));
 
 vi.mock('../lib/prisma', () => ({ prisma: prismaMock }));
@@ -28,78 +28,103 @@ async function withApi(run: (url: string) => Promise<void>) {
 afterEach(() => vi.clearAllMocks());
 
 describe('public ride tracking', () => {
+  const token = 'a'.repeat(64);
+
+  it('rejects malformed and unknown links without exposing a ride ID lookup', async () => {
+    prismaMock.rideShareAccess.findFirst.mockResolvedValueOnce(null);
+
+    await withApi(async (url) => {
+      const malformed = await fetch(`${url}/track/ride-1`);
+      expect(malformed.status).toBe(404);
+      const unknown = await fetch(`${url}/track/${token}`);
+      expect(unknown.status).toBe(404);
+    });
+    expect(prismaMock.rideShareAccess.findFirst).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['COMPLETED', 'CANCELLED'])(
-    'omits passenger, route, and driver details for %s rides',
+    'omits route and vehicle data after a %s ride',
     async (status) => {
-      prismaMock.serviceRequest.findUnique.mockResolvedValueOnce({
-        id: 'ride-1',
-        status,
-        client: { name: 'Passenger Name' },
-        originAddress: 'Private origin',
-        originLat: 1,
-        originLng: 2,
-        destAddress: 'Private destination',
-        destLat: 3,
-        destLng: 4,
-        provider: {
-          user: { name: 'Driver Name', avatarUrl: 'https://example.test/avatar' },
-          vehicleModel: 'Private vehicle',
-          vehicleColor: 'Private color',
-          vehiclePlate: 'PRIVATE',
-          ratingAvg: 5,
-          locations: { lat: 5, lng: 6, heading: 7 },
+      prismaMock.rideShareAccess.findFirst.mockResolvedValueOnce({
+        serviceRequest: {
+          id: 'ride-1',
+          status,
+          stops: [],
         },
       });
 
       await withApi(async (url) => {
-        const response = await fetch(`${url}/track/ride-1`);
+        const response = await fetch(`${url}/track/${token}`);
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({
           id: 'ride-1',
           status,
           driver: null,
+          stops: [],
         });
       });
     },
   );
 
-  it('continues returning active ride details for shared tracking', async () => {
-    prismaMock.serviceRequest.findUnique.mockResolvedValueOnce({
-      id: 'ride-1',
-      status: 'IN_PROGRESS',
-      client: { name: 'Passenger Name' },
-      originAddress: 'Origin',
-      originLat: 1,
-      originLng: 2,
-      destAddress: 'Destination',
-      destLat: 3,
-      destLng: 4,
-      provider: {
-        user: { name: 'Driver Name', avatarUrl: null },
-        vehicleModel: 'Vehicle',
-        vehicleColor: 'Blue',
-        vehiclePlate: 'ABC123',
-        ratingAvg: 5,
-        locations: { lat: 5, lng: 6, heading: 7 },
+  it('returns minimum live-trip data only for a valid, unexpired token', async () => {
+    prismaMock.rideShareAccess.findFirst.mockResolvedValueOnce({
+      serviceRequest: {
+        id: 'ride-1',
+        status: 'IN_PROGRESS',
+        originAddress: 'Origin',
+        originLat: 1,
+        originLng: 2,
+        destAddress: 'Destination',
+        destLat: 3,
+        destLng: 4,
+        stops: [{
+          address: 'Stop',
+          lat: 2,
+          lng: 3,
+          completedAt: null,
+        }],
+        provider: {
+          user: { name: 'Do not expose', avatarUrl: 'https://example.test/avatar' },
+          vehicleModel: 'Vehicle',
+          vehicleColor: 'Blue',
+          vehiclePlate: 'ABC123',
+          ratingAvg: 5,
+          locations: { lat: 5, lng: 6, heading: 7 },
+        },
       },
     });
 
     await withApi(async (url) => {
-      const response = await fetch(`${url}/track/ride-1`);
+      const response = await fetch(`${url}/track/${token}`);
       expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({
+      expect(await response.json()).toEqual({
         id: 'ride-1',
-        passengerName: 'Passenger Name',
         originAddress: 'Origin',
+        originLat: 1,
+        originLng: 2,
         destAddress: 'Destination',
+        destLat: 3,
+        destLng: 4,
         status: 'IN_PROGRESS',
+        stops: [{ address: 'Stop', lat: 2, lng: 3, completed: false }],
         driver: {
-          name: 'Driver Name',
+          vehicleModel: 'Vehicle',
+          vehicleColor: 'Blue',
           vehiclePlate: 'ABC123',
           currentLat: 5,
           currentLng: 6,
+          heading: 7,
         },
       });
     });
+    expect(prismaMock.rideShareAccess.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          tokenHash: expect.any(String),
+          revokedAt: null,
+          expiresAt: { gt: expect.any(Date) },
+        }),
+      }),
+    );
   });
 });

@@ -61,6 +61,16 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final semantics = tester.ensureSemantics();
+      const weekdays = [
+        'segunda-feira',
+        'terça-feira',
+        'quarta-feira',
+        'quinta-feira',
+        'sexta-feira',
+        'sábado',
+        'domingo',
+      ];
+      final today = weekdays[DateTime.now().weekday - 1];
 
       await http.runWithClient(
         () async {
@@ -81,7 +91,7 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
-          final openStatus = find.textContaining('Aberta - Fecha 22:00');
+          final openStatus = find.textContaining('Aberta - Fecha 23:59');
           expect(openStatus, findsOneWidget);
           final statusContainer = find
               .ancestor(of: openStatus, matching: find.byType(Container))
@@ -110,8 +120,8 @@ void main() {
                 'name': 'Restaurante Smille Foods',
                 'address': 'Av. Pedro Neiva de Santana, Imperatriz',
                 'category': 'restaurant',
-                'openingHours': ['segunda-feira: 11:00 - 22:00'],
-                'openNow': false,
+                'openingHours': ['$today: 00:00 - 23:59'],
+                'openNow': true,
                 'source': 'catalog',
                 'social': {'whatsapp': '5599999999999'},
               }),

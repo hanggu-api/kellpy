@@ -1179,7 +1179,7 @@ describe("Standalone Mercado Pago Point charges", () => {
 });
 
 describe("Mercado Pago Point disconnect", () => {
-  it("removes only the VeloDireto link and preserves Mercado Pago authorization", async () => {
+  it("removes only the Kelpy link and preserves Mercado Pago authorization", async () => {
     await withApi(async (url) => {
       const response = await fetch(`${url}/provider/disconnect`, {
         method: "POST",

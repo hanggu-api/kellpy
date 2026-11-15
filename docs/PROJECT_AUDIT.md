@@ -1,4 +1,4 @@
-# Auditoria do VeloDireto
+# Auditoria do Kelpy
 
 Data da auditoria: 2026-09-06
 

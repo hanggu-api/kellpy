@@ -1,4 +1,4 @@
-# 📚 API — VeloDireto Backend
+# 📚 API — Kelpy Backend
 
 Documentação completa dos endpoints REST e WebSocket.
 
@@ -57,6 +57,8 @@ Respostas incluem os headers `RateLimit-Limit`, `RateLimit-Remaining` e, ao exce
 | Método | Rota | Auth | Descrição |
 |--------|------|------|-----------|
 | PATCH | `/users/me` | ✅ | Atualiza perfil próprio. Body: `{ name?, email?, phone? }` |
+| GET | `/users/me/last-route` | ✅ | Retorna a última página segura salva na conta (`{ route, updatedAt }`) para restauração após login em outro aparelho. |
+| PUT | `/users/me/last-route` | ✅ | Sincroniza a última página segura da própria conta. Body: `{ route }`; envie somente o caminho, sem query string ou fragmento. Rotas de pagamento/autenticação e páginas de outro perfil são rejeitadas. |
 | POST | `/users/me/provider` | ✅ CLIENT | Cria o perfil de motorista sem dados Stripe e retorna uma sessão `PROVIDER`. Body opcional: `{ bio?, serviceAreaRadiusKm? }`. |
 | DELETE | `/users/me` | ✅ | Desativa conta + perfil de prestador (se houver) |
 
@@ -69,13 +71,13 @@ Respostas incluem os headers `RateLimit-Limit`, `RateLimit-Remaining` e, ao exce
 | GET | `/providers/me` | PROVIDER | Perfil completo do prestador (veículo, rating, disponibilidade) |
 | PUT | `/providers/me` | PROVIDER | Atualiza perfil. Body: `{ bio?, serviceAreaRadiusKm?, vehicleType?, vehicleModel?, vehicleColor?, vehiclePlate? }` |
 | GET | `/providers/history` | PROVIDER | Histórico de corridas do prestador (com preço combinado) |
-| GET | `/providers/earnings` | PROVIDER | Ganhos: `{ received, pending, completedTrips, method }` |
+| GET | `/providers/earnings` | PROVIDER | Ganhos: `{ received, pending, completedTrips, method }`. Com `dayStart` (ISO-8601), também retorna `todayNet`, `todayReceived`, `todayCompletedTrips`, `todayTrackedTrips`, `todayWorkedSeconds` e `todayDistanceKm`. Tempo e distância são estimados pelas localizações GPS registradas nas corridas concluídas do período; sem amostras suficientes, os valores são zero. |
 | POST | `/providers/become` | CLIENT | Alternativa de cadastro de motorista sem onboarding Stripe. Body opcional: `{ bio?, serviceAreaRadiusKm? }`. |
 | GET | `/providers/services` | PROVIDER | Serviços ativos publicados pelo prestador |
 | POST | `/providers/services` | PROVIDER | Publica serviço. Body: `{ title, category?, priceHint? }` |
 | PATCH | `/providers/availability` | PROVIDER | Liga/desliga o radar. Body: `{ available: boolean }` |
 | POST | `/providers/location` | PROVIDER | Atualiza posição. Body: `{ lat, lng, heading?, speedKmh? }` (broadcast WS para corridas ativas) |
-| GET | `/providers/active-requests` | PROVIDER | Radar: solicitações PENDING/OFFERED + ofertas do prestador |
+| GET | `/providers/active-requests` | PROVIDER | Radar e corridas aceitas; corridas pagas ficam disponíveis até o motorista avaliar o passageiro |
 
 ---
 
@@ -83,16 +85,22 @@ Respostas incluem os headers `RateLimit-Limit`, `RateLimit-Remaining` e, ao exce
 
 | Método | Rota | Auth | Descrição |
 |--------|------|------|-----------|
-| GET | `/services/pricing-config` | Público | Retorna a tarifa fixa de teste atual em centavos, sem detalhes de gateway. |
+| GET | `/services/pricing-config` | Público | Retorna a tarifa fixa de teste em centavos e as formas de pagamento habilitadas, sem detalhes de gateway. |
 | POST | `/services/quote` | CLIENT | Calcula e assina por 5 minutos a cotação para categoria, endereços, coordenadas e pagamento. Body: `{ category, originAddress, originLat, originLng, destAddress, destLat, destLng, paymentMethod }`. Retorna tarifa-base, saldos anteriores, total, distância/duração e `fareQuoteToken`. |
-| POST | `/services` | CLIENT | Cria solicitação com a cotação confirmada. Com `RIDE_POINT_ONLY=true` (padrão), `paymentMethod` deve ser `MERCADOPAGO_POINT`. O servidor rejeita token expirado ou divergente; a corrida só é despachada com a tarifa e a rota assinadas. |
+| POST | `/services` | CLIENT | Cria solicitação com a cotação confirmada. `RIDE_POINT_ONLY=true` limita novas corridas ao Point, exceto quando `RIDE_CASH_ENABLED=true`, que também permite dinheiro. Motoristas sem integração Point recebem corridas em dinheiro; solicitações Point/cartão são despachadas apenas para motoristas com a integração necessária. O servidor rejeita token expirado ou divergente; a corrida só é despachada com tarifa e rota assinadas. |
 | GET | `/services` | ✅ | Lista por papel: CLIENT vê as próprias, PROVIDER vê PENDING/OFFERED, ADMIN tudo |
 | GET | `/services/:id` | ✅ | Detalhe (participantes e ADMIN) |
+| POST | `/services/:id/redispatch` | CLIENT dono da corrida | Enfileira uma nova tentativa durável para corrida PENDING/OFFERED sem motorista atribuído; limitado a uma tentativa a cada 30 segundos. Retorna `202` quando enfileirada. |
 | POST | `/services/:id/locations` | CLIENT dono ou PROVIDER atribuído | Sincroniza lote de 1–100 pontos `{ points: [{ id, lat, lng, capturedAt }] }`; IDs repetidos são ignorados e pontos fora da janela de 30 dias são rejeitados |
 | POST | `/services/offers/:offerId/accept-provider` | PROVIDER | Motorista aceita oferta do radar (transação serializável, 1 corrida ativa por prestador) |
 | POST | `/services/offers/:offerId/decline` | PROVIDER | Motorista recusa a oferta privada do radar |
 | POST | `/services/:id/route-change` | CLIENT dono da corrida | Altera e registra o destino durante `IN_PROGRESS`; não altera a tarifa confirmada. Body: `{ destAddress, destLat, destLng }` |
 | POST | `/services/:id/stops` | CLIENT dono da corrida | Registra uma parada durante `IN_PROGRESS`; não altera a tarifa confirmada. Body: `{ destAddress, destLat, destLng }` |
+
+Para testes de pagamento, `RIDE_FARE_POC_CENTS=110` define temporariamente o
+total de novas corridas em R$ 1,10 para todos os meios de pagamento habilitados.
+`50` define R$ 0,50 e `0` restaura a tarifa calculada pela rota. Cotações já
+assinadas continuam válidas até expirarem (cinco minutos).
 | POST | `/services/:id/status` | ✅ participantes | Transição de status. Body: `{ status: ARRIVED\|IN_PROGRESS\|COMPLETED\|CANCELLED, reason? }` |
 | POST | `/services/:id/payment-authorization` | CLIENT dono da corrida | Compatibilidade legada para corridas antigas com cartão; não é necessário nem usado por novas corridas Point. |
 | POST | `/services/:id/payment` | PROVIDER | Compatibilidade para registrar dinheiro em fluxos legados. No fluxo Point, use o endpoint de fallback seguro abaixo. |
@@ -109,7 +117,7 @@ PAYMENT_AUTHORIZING → PENDING → OFFERED → ACCEPTED → ARRIVED → IN_PROG
    └── CANCELLED (cancelamento ou NO_DRIVER_FOUND após 5 min)
 ```
 
-Os estados `PAYMENT_AUTHORIZING` e `CARD` permanecem para compatibilidade com corridas Stripe antigas. Novas corridas usam Point e não aguardam autorização de cartão: a ordem é criada depois da validação do PIN e o pagamento acontece no terminal durante a viagem.
+Os estados `PAYMENT_AUTHORIZING` e `CARD` permanecem para compatibilidade com corridas Stripe antigas. Novas corridas podem usar Mercado Pago Point ou cartão online. No cartão online, a cobrança é confirmada pelo passageiro após a conclusão da corrida; nenhum cartão é cobrado automaticamente fora desse fluxo.
 
 Cada resposta de corrida contém `baseFare`, `routeDistanceM`, `routeDurationS`, `fareAdjustments[]` e `finalAmount`. A tarifa confirmada e os saldos anteriores que fazem parte do total ficam fixos na criação. Espera, desvios, paradas e mudança de destino não aumentam o valor desta versão.
 
@@ -121,11 +129,20 @@ Os apps capturam posição a cada 15 segundos enquanto a tela da corrida está a
 
 ## 5b. Payments (`/payments`)
 
-Novos pagamentos usam exclusivamente Mercado Pago Point quando
-`RIDE_POINT_ONLY=true` (padrão). O backend envia a ordem ao terminal depois da
-validação do PIN; o passageiro paga presencialmente. A cobrança solicita
-`marketplace_fee: 0.50` para a comissão fixa da plataforma. O uso de split em
-produção depende de aprovação/configuração da conta Mercado Pago.
+Os pagamentos Mercado Pago estão disponíveis em dois fluxos: Point presencial e
+cartão online. Point continua sendo pago no terminal após a validação do PIN.
+Cartão online requer as credenciais da plataforma (`MERCADOPAGO_PLATFORM_ACCESS_TOKEN`,
+`MERCADOPAGO_PLATFORM_PUBLIC_KEY`, `MERCADOPAGO_WEBHOOK_SECRET`,
+`MERCADOPAGO_WEBHOOK_URL` e `MERCADOPAGO_ENCRYPTION_KEY`). O passageiro salva
+um cartão por vez na própria carteira; esse cartão é o padrão automaticamente.
+O número e o CVV são tokenizados pelos campos seguros do SDK Mercado Pago, e a
+cobrança é enviada após o motorista validar o PIN de embarque e o passageiro
+confirmar no próprio celular com o CVV. Se o Mercado Pago recusar definitivamente,
+o passageiro pode trocar a forma para dinheiro, que será confirmado pelo motorista.
+Enquanto o resultado estiver pendente ou incerto, a troca fica bloqueada para
+evitar cobrança dupla. O backend confirma o resultado consultando a API Mercado
+Pago e pelo webhook. O uso da comissão de marketplace em produção depende de
+aprovação/configuração da conta Mercado Pago.
 
 | Método | Rota | Auth | Descrição |
 |---|---|---|---|
@@ -137,6 +154,14 @@ produção depende de aprovação/configuração da conta Mercado Pago.
 | GET | `/payments/mercadopago-point/rides/:id/point-order` | Participante | Consulta o estado da ordem. |
 | POST | `/payments/mercadopago-point/rides/:id/cash-fallback` | PROVIDER da corrida | Registra dinheiro apenas após confirmação de que a ordem Point foi cancelada/expirada e não foi paga. |
 | POST | `/payments/mercadopago-point/webhook` | Assinatura Mercado Pago | Recebe notificações Point; o backend confirma o estado consultando o Mercado Pago. |
+| GET | `/payments/mercadopago-card/availability` | CLIENT | Indica se o cartão online está configurado e se o passageiro já tem cartão salvo. |
+| GET | `/payments/mercadopago-card/cards` | CLIENT | Retorna a chave pública e os metadados do único cartão salvo; nunca retorna número ou CVV. |
+| POST | `/payments/mercadopago-card/cards` | CLIENT | Salva um cartão previamente tokenizado pelo SDK Mercado Pago. Requer `Idempotency-Key`; body: `{ token, paymentMethodId, cardholderName, identificationNumber }`. Nome completo e CPF são usados somente para atualizar/criar o cliente no Mercado Pago e não são armazenados no banco da aplicação. |
+| DELETE | `/payments/mercadopago-card/cards` | CLIENT | Remove o cartão do provedor e da carteira do passageiro. |
+| POST | `/payments/mercadopago-card/rides/:id/payment` | CLIENT dono da corrida | Após o PIN iniciar a corrida (ou após a conclusão), cobra o cartão salvo com confirmação/CVV no app do passageiro. Requer `Idempotency-Key`; body: `{ cardId, cardToken, paymentMethodId, identificationNumber }`. |
+| GET | `/payments/mercadopago-card/rides/:id/payment` | CLIENT dono da corrida | Consulta e reconcilia o estado do pagamento online. |
+| POST | `/payments/mercadopago-card/rides/:id/cash-fallback` | CLIENT dono da corrida | Após recusa definitiva, troca o pagamento para dinheiro pendente; o motorista confirma o recebimento no app. Recusa a troca enquanto houver uma cobrança pendente/incerta. |
+| POST | `/payments/mercadopago-card/webhook` | Assinatura Mercado Pago | Recebe notificações de cartão e confirma o estado consultando o Mercado Pago. |
 | * | `/payments/*` (Stripe) | — | Retorna `410 STRIPE_FLOW_RETIRED` no modo Point-only, exceto webhooks e páginas de retorno legadas. O processamento de webhooks Stripe permanece para corridas antigas. |
 
 Veja [mercadopago-point-split.md](../backend/docs/mercadopago-point-split.md) para
@@ -149,7 +174,8 @@ configuração, fluxo de corrida, split e limites do fallback.
 | Método | Rota | Descrição |
 |--------|------|-----------|
 | GET | `/geo/providers/nearby?lat&lng&radiusKm` | Prestadores disponíveis ordenados por distância (H3 + Haversine, posições ≤ 2min) |
-| GET | `/geo/places/autocomplete?input&lat?&lng?&radius?` | Autocomplete (Nominatim; Google se `MAPS_PROVIDER=google`) |
+| GET | `/geo/places/autocomplete?input&lat?&lng?&radius?` | Autocomplete público (catálogo local, Google ou OpenStreetMap) |
+| GET | `/geo/internal/places/autocomplete?input&placeOffset?` | Rota protegida do Worker; pagina estabelecimentos em lotes de 20 e informa `pagination.hasMorePlaces` |
 | GET | `/geo/places/details?placeId` | Detalhes do lugar |
 | GET | `/geo/places/profile?placeId&name?&lat?&lng?` | Perfil da place page (Google + catálogo local: nota, fotos, redes, horários) |
 | GET | `/geo/places/menu?placeId&name?&lat?&lng?` | Cardápio da place page (categorias + itens com preço/descrição/foto). Sem cadastro → `categories: []` |
@@ -163,6 +189,25 @@ configuração, fluxo de corrida, split e limites do fallback.
 | GET | `/geo/pois?input&lat?&lng?&radius?` | POIs reais via Overpass (restaurantes, farmácias, postos…) |
 
 Os endpoints públicos de loja aceitam somente slugs cadastrados pelo endpoint autenticado. O slug é único e permanece igual quando o nome da loja é atualizado.
+
+## 6a. Storefront (`/stores` e `/provider/stores`)
+
+As rotas abaixo são atendidas pelo Cloudflare Worker com dados em D1. A gestão
+exige sessão autenticada com papel `PROVIDER` e vínculo ativo em `StoreAdmin`.
+
+| Método | Rota | Auth | Descrição |
+|--------|------|------|-----------|
+| GET | `/provider/stores` | PROVIDER | Lista as lojas vinculadas ao prestador. |
+| GET/PATCH | `/provider/stores/:storeId` | PROVIDER da loja | Consulta ou atualiza nome, descrição, WhatsApp, taxa de entrega e links sociais HTTPS. |
+| GET/POST | `/provider/stores/:storeId/products` | PROVIDER da loja | Lista ou cadastra produtos, estoque e variantes. |
+| PATCH/DELETE | `/provider/stores/:storeId/products/:productId` | PROVIDER da loja | Atualiza ou desativa um produto. |
+| POST | `/provider/stores/:storeId/products/:productId/variants` | PROVIDER da loja | Adiciona variante com SKU, preço opcional e estoque. |
+| PATCH/DELETE | `/provider/stores/:storeId/products/:productId/variants/:variantId` | PROVIDER da loja | Atualiza ou desativa uma variante. |
+| GET | `/provider/stores/:storeId/orders?status` | PROVIDER da loja | Lista até 100 pedidos recentes e seus itens. |
+| PATCH | `/provider/stores/:storeId/orders/:orderId` | PROVIDER da loja | Avança o status do pedido conforme as transições permitidas. |
+
+O painel Flutter fica em **Prestador → Configurações → Painel da loja**.
+Pedidos seguem pendentes até ação da loja; estas rotas não processam pagamentos.
 
 ---
 
@@ -188,9 +233,13 @@ Seed: `npx tsx prisma/seed_pharmacies.ts` (9 farmácias reais via OSM + 8 reméd
 | GET | `/verification/client/liveness/credentials` | CLIENT | Credenciais AWS Rekognition da sessão |
 | GET | `/verification/client/liveness/:sessionId` | CLIENT | Estado da sessão |
 | POST | `/verification/provider/assets/presign` | PROVIDER | URL pré-assinada (S3) para upload de documento |
+| GET | `/verification/provider/assets/:type/url` | PROVIDER dono do documento | URL temporária de 60s para visualizar o próprio arquivo privado |
 | POST | `/verification/provider/submit` | PROVIDER | Submete caso de verificação do motorista |
 
-> As chaves S3 nunca são expostas nas respostas do painel — apenas metadados.
+> Identidade e veículo têm estados, motivos de recusa e revisões independentes.
+> Reenviar um documento invalida somente a aprovação do grupo correspondente.
+> Arquivos continuam privados; somente o dono e administradores autenticados
+> recebem URLs temporárias. Chaves S3 nunca são expostas nas respostas.
 
 ---
 
@@ -205,9 +254,14 @@ Seed: `npx tsx prisma/seed_pharmacies.ts` (9 farmácias reais via OSM + 8 reméd
 | GET | `/admin/services?page&take` | Lista paginada de serviços |
 | DELETE | `/admin/services/:id` | Remove permanentemente a corrida e seus registros relacionados, notificações e auditoria (inclusive ofertas); zera os saldos pendentes agregados do passageiro |
 | GET | `/admin/audit-logs?take` | Logs de auditoria (ordem desc) |
-| GET | `/admin/verification/cases?status` | Casos de verificação (com assets, sem chaves S3) |
-| POST | `/admin/verification/cases/:id/approve` | Aprova verificação |
-| POST | `/admin/verification/cases/:id/reject` | Rejeita verificação |
+| GET | `/admin/verification/cases?status` | Casos de motoristas agrupados por identidade e veículo (com assets, sem chaves S3) |
+| GET | `/admin/verification/cases/:id/assets/:type/url` | URL temporária para leitura do arquivo privado |
+| POST | `/admin/verification/cases/:id/approve` | Aprova um grupo. Body: `{ scope: "identity" | "vehicle" }` |
+| POST | `/admin/verification/cases/:id/reject` | Recusa um grupo. Body: `{ scope: "identity" | "vehicle", reason: string }` |
+
+> O despacho e a disponibilidade do motorista exigem identidade e veículo aprovados.
+> Suspensão/reativação de usuários e prestadores continuam disponíveis pelas rotas
+> de status acima; suspender desativa as sessões do usuário.
 
 > A exclusão não estorna pagamentos nem apaga registros no processador externo, e não pode recolher notificações já entregues.
 

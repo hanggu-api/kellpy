@@ -20,6 +20,10 @@ void main() {
 
     final startButton = find.byKey(const Key('start-trip-pin-submit'));
     expect(tester.widget<FilledButton>(startButton).onPressed, isNull);
+    final button = tester.widget<FilledButton>(startButton);
+    expect(button.style!.foregroundColor!.resolve({}), Colors.white);
+    expect(button.style!.minimumSize!.resolve({}), const Size(132, 60));
+    expect(tester.widget<Text>(find.text('Iniciar')).maxLines, 1);
 
     await tester.enterText(
       find.byKey(const Key('start-trip-pin-field')),
@@ -142,4 +146,74 @@ void main() {
       );
     },
   );
+
+  testWidgets('keeps the arrived trip card above the keyboard', (tester) async {
+    tester.view.physicalSize = const Size(432, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: Stack(
+            children: [
+              Builder(
+                builder: (context) {
+                  final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+                  return Positioned(
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: keyboardInset,
+                    child: Material(
+                      child: SafeArea(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(12),
+                          child: Card(
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text('Aguardando embarque'),
+                                  const SizedBox(height: 420),
+                                  StartTripPinEntry(
+                                    enabled: true,
+                                    onSubmit: (_) {},
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    await tester.showKeyboard(find.byKey(const Key('start-trip-pin-field')));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await tester.pumpAndSettle();
+
+    final keyboardTop =
+        tester.view.physicalSize.height -
+        tester.view.viewInsets.bottom / tester.view.devicePixelRatio;
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getRect(find.text('Aguardando embarque')).bottom,
+      lessThan(keyboardTop),
+    );
+    expect(
+      tester.getRect(find.byKey(const Key('start-trip-pin-field'))).bottom,
+      lessThanOrEqualTo(keyboardTop),
+    );
+  });
 }

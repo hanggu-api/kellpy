@@ -5,18 +5,17 @@ import 'food_place_page.dart';
 import 'fuel_place_page.dart';
 import 'hotel_place_page.dart';
 import 'pharmacy_place_page.dart';
-import 'place_page.dart';
+import 'group_place_page.dart';
 
-/// Roteador da Parte 2: cada grupo abre uma página diferente.
+/// Roteia todas as categorias para a experiência de loja Fashion.
 ///
 ///  food = restaurante, lanchonete, padaria e outros que vendem comida → Cardápio
 ///  pharmacy = farmácia → página Farmácia
 ///  fuel = posto de combustível → página Posto
 ///  hotel = hotel → página Hotel
-///  generic = resto → PlacePage atual
+///  generic = demais lojas e serviços
 ///
-/// Farmácia A e Farmácia B usam o MESMO layout, mudando só o banco.
-/// O mesmo vale para comida: restaurante e lanchonete usam o layout Cardápio.
+/// Cada categoria mantém seus dados e conteúdo, usando o mesmo layout.
 Route<void> placeGroupRoute({
   required PlacePrediction prediction,
   TokenProvider? tokenProvider,
@@ -70,15 +69,13 @@ Route<void> placeGroupRoute({
     case PlaceGroup.generic:
       return MaterialPageRoute(
         settings: RouteSettings(name: '/places/${prediction.group.name}'),
-        builder: (_) => PlacePage(
+        builder: (_) => GroupPlacePage(
           prediction: prediction,
+          group: prediction.group,
           tokenProvider: tokenProvider,
           onRideHere: onRideHere == null
               ? null
-              : () {
-                  final loc = prediction.location;
-                  if (loc != null) onRideHere(prediction, loc.lat, loc.lng);
-                },
+              : (lat, lng) => onRideHere(prediction, lat, lng),
         ),
       );
   }

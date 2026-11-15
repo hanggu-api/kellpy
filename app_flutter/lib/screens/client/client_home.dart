@@ -25,10 +25,13 @@ import '../../widgets/block_renderer.dart';
 import '../../widgets/osm_map.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/payment_method_info.dart';
+import '../../widgets/remote_asset_image.dart';
 import '../../widgets/stripe_intent_element.dart';
 import '../../utils/address_format.dart';
 import '../../utils/geo_distance.dart';
 import '../../utils/service_status.dart';
+import '../../widgets/client_section_navigation_bar.dart';
+import 'client_explore_screen.dart';
 
 /// Endereco enviado ao backend ja no padrao do projeto (logradouro, numero,
 /// bairro, cidade, UF e CEP), para o registro nao depender do texto exato
@@ -142,9 +145,16 @@ class MapAppearanceConfig {
 }
 
 class ClientHomeScreen extends StatefulWidget {
-  const ClientHomeScreen({super.key, this.initialDestination});
+  const ClientHomeScreen({
+    super.key,
+    this.initialDestination,
+    this.waitForStartupRecovery = false,
+    this.openTransportRequest = false,
+  });
 
   final PlaceLocation? initialDestination;
+  final bool waitForStartupRecovery;
+  final bool openTransportRequest;
 
   @override
   State<ClientHomeScreen> createState() => _ClientHomeScreenState();
@@ -252,6 +262,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   @override
   void initState() {
     super.initState();
+    _destinationSearchOpen = widget.openTransportRequest;
     _mercadoPagoCards = MercadoPagoCardService(
       () => context.read<AuthProvider>().token,
     );
@@ -895,10 +906,6 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
         }
       });
     }
-    final selectedIndex = switch (currentLocation) {
-      '/client/profile' => 1,
-      _ => 0,
-    };
     final showBottomNavigation =
         currentLocation == '/client/home' &&
         !_destinationSearchOpen &&
@@ -943,15 +950,22 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
                     controller: _pageScrollController,
                     padding: const EdgeInsets.only(bottom: 24),
                     child: Column(
-                      crossAxisAlignment: tracking
-                          ? CrossAxisAlignment.stretch
-                          : CrossAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (!_destinationSearchOpen || tracking) _buildMap(),
+                        if (!_destinationSearchOpen || tracking)
+                          !tracking &&
+                                  !_destinationPanelOpen &&
+                                  _destination == null
+                              ? _buildPassengerHomeMap()
+                              : _buildMap(),
                         if (tracking && trackingRequest?.status == 'ARRIVED')
                           _pickupPhotoBelowMap(trackingRequest!),
                         if (_destinationSearchOpen && !tracking)
                           _buildDestinationSearch()
+                        else if (!tracking &&
+                            !_destinationPanelOpen &&
+                            _destination == null)
+                          _buildPassengerHomeContent()
                         else if (!tracking && !_destinationPanelOpen)
                           Container(
                             decoration: const BoxDecoration(
@@ -1149,100 +1163,180 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
       bottomNavigationBar: showBottomNavigation
           ? SafeArea(
               top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
-                child: _floatingNavBar(selectedIndex),
+              child: ClientSectionNavigationBar(
+                currentLocation: currentLocation,
               ),
             )
           : null,
     );
   }
 
-  /// Menu compacto do passageiro, centralizado e com as abas Início e Conta.
-  Widget _floatingNavBar(int selectedIndex) {
-    const icons = [Icons.home_outlined, Icons.person_outline];
-    const activeIcons = [Icons.home, Icons.person];
-    const labels = ['Início', 'Conta'];
-    const routes = ['/client/home', '/client/profile'];
-
-    return SizedBox(
-      height: 60,
-      child: Center(
-        child: SizedBox(
-          width: 220,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(999),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x1F000000),
-                  blurRadius: 24,
-                  offset: Offset(0, 10),
-                ),
-              ],
-            ),
-            child: Row(
-              children: List.generate(labels.length, (index) {
-                final selected = selectedIndex == index;
-                return Expanded(
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: () {
-                        if (!selected) context.go(routes[index]);
-                      },
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeOut,
-                            width: 34,
-                            height: 34,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: selected
-                                  ? Colors.black
-                                  : Colors.transparent,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              selected ? activeIcons[index] : icons[index],
-                              size: 20,
-                              color: selected
-                                  ? Colors.white
-                                  : BrandColors.muted,
-                            ),
-                          ),
-                          const SizedBox(height: 1),
-                          Text(
-                            labels[index],
-                            maxLines: 1,
-                            overflow: TextOverflow.clip,
-                            softWrap: false,
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: selected
-                                  ? Colors.transparent
-                                  : BrandColors.muted,
-                            ),
-                          ),
-                        ],
+  Widget _buildPassengerHomeMap() => Stack(
+    children: [
+      _buildMap(height: 300),
+      Positioned(
+        top: 16,
+        left: 16,
+        right: 72,
+        child: Material(
+          color: Colors.white,
+          elevation: 3,
+          borderRadius: BorderRadius.circular(18),
+          child: InkWell(
+            key: const ValueKey('client-home-search'),
+            borderRadius: BorderRadius.circular(18),
+            onTap: () => setState(() => _destinationSearchOpen = true),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+              child: Row(
+                children: [
+                  Icon(Icons.search_rounded, color: BrandColors.primary),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Lojas, serviços, produtos ou endereços',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: BrandColors.muted,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                );
-              }),
+                ],
+              ),
             ),
           ),
         ),
       ),
-    );
-  }
+    ],
+  );
+
+  Widget _buildPassengerHomeContent() => Container(
+    width: double.infinity,
+    decoration: const BoxDecoration(
+      color: BrandColors.surface,
+      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+    ),
+    padding: const EdgeInsets.fromLTRB(16, 18, 16, 20),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _passengerHomeAction(
+                key: const ValueKey('client-home-ride-action'),
+                icon: Icons.directions_car_rounded,
+                title: 'Pedir transporte',
+                subtitle: 'Encontre um carro ou moto',
+                onTap: () => setState(() => _destinationSearchOpen = true),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _passengerHomeAction(
+                key: const ValueKey('client-home-explore-action'),
+                icon: Icons.explore_rounded,
+                title: 'Explorar lugares',
+                subtitle: 'Lojas e serviços próximos',
+                onTap: () => context.push('/client/explore'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 24),
+        if (_currentLatLng == null)
+          _buildHomeLocationPrompt()
+        else
+          ClientStoreDiscoverySection(
+            lat: _currentLatLng!.latitude,
+            lng: _currentLatLng!.longitude,
+            includeAllPlaces: true,
+          ),
+      ],
+    ),
+  );
+
+  Widget _buildHomeLocationPrompt() => Container(
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+    ),
+    child: Row(
+      children: [
+        const Icon(Icons.location_off_outlined, color: BrandColors.primary),
+        const SizedBox(width: 12),
+        const Expanded(
+          child: Text(
+            'Ative a localização para ver lojas e serviços próximos.',
+            style: TextStyle(
+              color: BrandColors.ink,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        TextButton(
+          onPressed: _locationLoading ? null : _useCurrentLocation,
+          child: _locationLoading
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Ativar'),
+        ),
+      ],
+    ),
+  );
+
+  Widget _passengerHomeAction({
+    required Key key,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) => Material(
+    color: Colors.white,
+    borderRadius: BorderRadius.circular(18),
+    child: InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(18),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 25, color: BrandColors.primary),
+            const SizedBox(height: 10),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: BrandColors.ink,
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              subtitle,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: BrandColors.muted,
+                fontSize: 11,
+                height: 1.25,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 
   Widget _trackingLocationStatus(ServiceRequest? request) {
     final now = DateTime.now();
@@ -1307,7 +1401,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     );
   }
 
-  Widget _buildMap() {
+  Widget _buildMap({double? height}) {
     final trackedRequest =
         context.read<ServiceProvider>().currentRequest?.id == _trackingRequestId
         ? context.read<ServiceProvider>().currentRequest
@@ -1327,8 +1421,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
           width: 52,
           height: 58,
           alignment: Alignment.bottomCenter,
-          child: Image.asset(
-            'assets/icon/pin_user.png',
+          child: RemoteAssetImage(
+            assetPath: 'assets/icon/pin_user.png',
             width: 52,
             height: 58,
             fit: BoxFit.contain,
@@ -1345,8 +1439,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
           width: 52,
           height: 58,
           alignment: Alignment.bottomCenter,
-          child: Image.asset(
-            'assets/icon/pin_user.png',
+          child: RemoteAssetImage(
+            assetPath: 'assets/icon/pin_user.png',
             width: 52,
             height: 58,
             fit: BoxFit.contain,
@@ -1389,6 +1483,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     ];
 
     final mapHeight =
+        height ??
         (MediaQuery.sizeOf(context).height *
                 (_trackingRequestId != null
                     ? .38

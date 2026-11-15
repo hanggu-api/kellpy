@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import '../theme/app_appearance.dart';
 import 'package:http/http.dart' as http;
 
 import '../constants/api_config.dart';
@@ -9,6 +11,7 @@ import '../services/form_draft_storage.dart';
 import '../services/layout_service.dart';
 import '../utils/app_logger.dart';
 import 'block_renderer.dart';
+import 'layout_document_renderer.dart';
 
 typedef ScreenAction = Future<void> Function(Map<String, dynamic> values);
 
@@ -23,14 +26,18 @@ class ScreenLayoutBody extends StatefulWidget {
     this.client,
     this.actions = const {},
     this.controllers = const {},
+    this.bindings = const {},
     this.validators = const {},
     this.builders = const {},
+    this.nativeSlots = const {},
+    this.states = const {},
     this.hiddenFields = const {},
     this.isAvailable = false,
     this.renderScreenTitle = true,
     this.expandNativeContent = true,
     this.requireDatabaseLayout,
     this.useChildWhenUnconfigured = false,
+    this.useChildForConfiguredLayout = false,
     this.onLayoutLoaded,
   });
 
@@ -40,14 +47,18 @@ class ScreenLayoutBody extends StatefulWidget {
   final http.Client? client;
   final Map<String, ScreenAction> actions;
   final Map<String, TextEditingController> controllers;
+  final Map<String, dynamic> bindings;
   final Map<String, String? Function(String?)> validators;
   final Map<String, BlockBuilder> builders;
+  final Map<String, NativeLayoutSlotBuilder> nativeSlots;
+  final Map<String, bool> states;
   final Set<String> hiddenFields;
   final bool isAvailable;
   final bool renderScreenTitle;
   final bool expandNativeContent;
   final bool? requireDatabaseLayout;
   final bool useChildWhenUnconfigured;
+  final bool useChildForConfiguredLayout;
   final ValueChanged<HomeLayout>? onLayoutLoaded;
 
   @override
@@ -122,23 +133,55 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
         : widget.child,
     'screen_title': (_, block) => widget.renderScreenTitle
         ? Padding(
-            padding: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.only(bottom: AppAppearance.spacing12),
             child: Text(
               block.title ?? block.textOr(widget.screenKey, 'text'),
               style: Theme.of(context).textTheme.titleLarge,
             ),
           )
         : const SizedBox.shrink(),
-    'text_block': LayoutBlocks.text,
+    'text_block': (_, block) =>
+        LayoutBlocks.text(context, block, text: _boundText(block, 'text')),
     'banner': LayoutBlocks.banner,
     'list_row': LayoutBlocks.listRow,
     'spacer': (_, block) => LayoutBlocks.spacer(block),
     'divider': LayoutBlocks.divider,
+    'section': LayoutBlocks.section,
+    'card': (_, block) =>
+        LayoutBlocks.card(context, block, text: _boundText(block, 'text')),
+    'key_value': (_, block) => LayoutBlocks.keyValue(
+      context,
+      block,
+      value: _boundText(block, 'value'),
+    ),
+    'status_badge': (_, block) => LayoutBlocks.statusBadge(
+      context,
+      block,
+      text: _boundText(block, 'text'),
+    ),
     'field': (_, block) => _field(block),
     'select': (_, block) => _select(block),
     'action_button': (_, block) => _actionButton(block),
     ...widget.builders,
   };
+
+  String? _boundText(LayoutBlock block, String fallbackKey) {
+    final path = block.props['binding'];
+    if (path is! String || path.isEmpty) return null;
+    dynamic value = widget.bindings;
+    for (final segment in path.split('.')) {
+      if (value is! Map<String, dynamic> || !value.containsKey(segment)) {
+        return null;
+      }
+      value = value[segment];
+    }
+    if (value is String || value is num || value is bool) {
+      return value.toString();
+    }
+    return block.props[fallbackKey] is String
+        ? block.props[fallbackKey] as String
+        : null;
+  }
 
   Widget _field(LayoutBlock block) {
     final name = block.props['name'];
@@ -147,7 +190,9 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
     }
     final initialValue =
         _values[name] ??
-        (block.props['defaultValue'] is String ? block.props['defaultValue'] as String : '');
+        (block.props['defaultValue'] is String
+            ? block.props['defaultValue'] as String
+            : '');
     final controller =
         widget.controllers[name] ??
         _generatedControllers.putIfAbsent(
@@ -156,7 +201,9 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
         );
     if (controller.text != initialValue && initialValue.isNotEmpty) {
       controller.text = initialValue;
-      controller.selection = TextSelection.collapsed(offset: controller.text.length);
+      controller.selection = TextSelection.collapsed(
+        offset: controller.text.length,
+      );
     }
     return TextFormField(
       controller: controller,
@@ -221,46 +268,85 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
   Widget _actionButton(LayoutBlock block) {
     final actionId = block.props['actionId'] ?? block.props['action'];
     final handler = actionId is String ? widget.actions[actionId] : null;
-    return FilledButton(
-      onPressed: handler == null || _actionBusy
-          ? null
-          : () async {
-              if (!_formKey.currentState!.validate()) return;
-              setState(() => _actionBusy = true);
-              try {
-                final values = <String, dynamic>{
-                  ..._values,
-                  for (final entry in widget.controllers.entries)
-                    entry.key: entry.value.text,
-                  for (final entry in _generatedControllers.entries)
-                    entry.key: entry.value.text,
-                };
-                await handler(Map.unmodifiable(values));
-              } catch (error) {
-                AppLogger.warn(
-                  'ScreenLayoutBody',
-                  'Ação $actionId falhou: $error',
-                );
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        error.toString().replaceFirst('Exception: ', ''),
-                      ),
-                    ),
-                  );
-                }
-              } finally {
-                if (mounted) setState(() => _actionBusy = false);
-              }
-            },
-      child: Text(
-        _actionBusy
-            ? block.textOr('Aguarde…', 'labelSaving')
-            : block.textOr('Continuar', 'label'),
+    final route = actionId is String ? _navigationRoutes[actionId] : null;
+    final style = block.props['style'];
+    final label = _actionLabel(block);
+    final button = switch (style) {
+      'outlined' => OutlinedButton(
+        onPressed: _actionCallback(handler, actionId, route),
+        child: Text(label),
       ),
-    );
+      'text' => TextButton(
+        onPressed: _actionCallback(handler, actionId, route),
+        child: Text(label),
+      ),
+      _ => FilledButton(
+        onPressed: _actionCallback(handler, actionId, route),
+        child: Text(label),
+      ),
+    };
+    return button;
   }
+
+  String _actionLabel(LayoutBlock block) => _actionBusy
+      ? block.textOr('Aguarde…', 'labelSaving')
+      : block.textOr('Continuar', 'label');
+
+  VoidCallback? _actionCallback(
+    ScreenAction? handler,
+    Object? actionId,
+    String? route,
+  ) {
+    if ((handler == null && route == null) || _actionBusy) return null;
+    return () async {
+      if (!_formKey.currentState!.validate()) return;
+      setState(() => _actionBusy = true);
+      try {
+        final values = <String, dynamic>{
+          ..._values,
+          for (final entry in widget.controllers.entries)
+            entry.key: entry.value.text,
+          for (final entry in _generatedControllers.entries)
+            entry.key: entry.value.text,
+        };
+        if (handler != null) {
+          await handler(Map.unmodifiable(values));
+        } else {
+          GoRouter.of(context).go(route!);
+        }
+      } catch (error) {
+        AppLogger.warn('ScreenLayoutBody', 'Ação $actionId falhou: $error');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(error.toString().replaceFirst('Exception: ', '')),
+            ),
+          );
+        }
+      } finally {
+        if (mounted) setState(() => _actionBusy = false);
+      }
+    };
+  }
+
+  // Rotas são mapeadas no app, nunca aceitas diretamente do servidor.
+  static const Map<String, String> _navigationRoutes = {
+    'navigation.login': '/login',
+    'navigation.register': '/register',
+    'navigation.client.home': '/client/home',
+    'navigation.client.profile': '/client/profile',
+    'navigation.client.history': '/client/history',
+    'navigation.client.notifications': '/client/notifications',
+    'navigation.client.verification': '/client/verification',
+    'navigation.client.food': '/client/food',
+    'navigation.client.pharmacies': '/client/pharmacies',
+    'navigation.provider.home': '/provider/home',
+    'navigation.provider.wallet': '/provider/wallet',
+    'navigation.provider.activity': '/provider/activity',
+    'navigation.provider.settings': '/provider/settings',
+    'navigation.provider.profile': '/provider/profile',
+    'navigation.provider.verification': '/provider/verification',
+  };
 
   @override
   Widget build(BuildContext context) => FutureBuilder<HomeLayout>(
@@ -269,15 +355,16 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
       if (snapshot.connectionState != ConnectionState.done) {
         return const Center(child: CircularProgressIndicator());
       }
+      final layout = snapshot.data;
       if (snapshot.hasError ||
-          snapshot.data == null ||
+          layout == null ||
           (_requiresDatabaseLayout &&
-            (snapshot.data!.source != 'db' ||
-              snapshot.data!.blocks.isEmpty)) ||
-          (snapshot.data!.blocks.isEmpty &&
-            !_requiresDatabaseLayout &&
-            !(widget.useChildWhenUnconfigured &&
-              snapshot.data!.source == 'none'))) {
+              (layout.source != 'db' ||
+                  (layout.blocks.isEmpty && layout.document == null))) ||
+          (layout.blocks.isEmpty &&
+              layout.document == null &&
+              !_requiresDatabaseLayout &&
+              !(widget.useChildWhenUnconfigured && layout.source == 'none'))) {
         return Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -293,13 +380,24 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
           ),
         );
       }
-      if (snapshot.data!.blocks.isEmpty && !_requiresDatabaseLayout) {
+      if (widget.useChildForConfiguredLayout) return widget.child;
+      if (layout.document case final document?) {
+        return LayoutDocumentRenderer(
+          document: document,
+          nativeSlots: {
+            ...widget.nativeSlots,
+            'native_content': (_, _) => widget.child,
+          },
+          states: widget.states,
+        );
+      }
+      if (layout.blocks.isEmpty && !_requiresDatabaseLayout) {
         return widget.child;
       }
       return Form(
         key: _formKey,
         child: BlockRenderer(
-          layout: snapshot.data!,
+          layout: layout,
           builders: _blockBuilders,
           isAvailable: widget.isAvailable,
         ),

@@ -45,9 +45,9 @@ OVERPASS_ENDPOINTS = [
     "https://overpass.kumi.systems/api/interpreter",
 ]
 NOMINATIM_API = "https://nominatim.openstreetmap.org"
-BACKEND_API = os.environ.get("VELODIRETO_API", "http://localhost:3001/api/v1")
+BACKEND_API = os.environ.get("KELPY_API", "http://localhost:3001/api/v1")
 OUTPUT_DIR = os.environ.get("OUTPUT_DIR", "data/imperatriz")
-AUTH_TOKEN = os.environ.get("VELODIRETO_TOKEN", "")
+AUTH_TOKEN = os.environ.get("KELPY_TOKEN", "")
 
 REQUEST_TIMEOUT = 60
 RATE_LIMIT_PAUSE = 1.0
@@ -160,7 +160,7 @@ class DataCollector:
         os.makedirs(output_dir, exist_ok=True)
         self.session = requests.Session()
         self.session.headers.update({
-            "User-Agent": "VeloDireto-DataCollector/1.0",
+            "User-Agent": "Kelpy-DataCollector/1.0",
         })
         self.overpass_index = 0
         self.stats = {
@@ -561,7 +561,7 @@ class DataCollector:
 
     def save_summary(self, all_data: dict[str, list[dict]]) -> str:
         summary = {
-            "project": "VeloDireto",
+            "project": "Kelpy",
             "city": "Imperatriz-MA",
             "center": IMPERATRIZ_CENTER,
             "radius_meters": IMPERATRIZ_RADIUS,
@@ -584,8 +584,8 @@ class DataCollector:
 
     def import_to_api(self, all_data: dict[str, list[dict]]) -> dict:
         if not AUTH_TOKEN:
-            print("⚠️  VELODIRETO_TOKEN não definido - importação pulada")
-            print("   Use: export VELODIRETO_TOKEN='seu-token'")
+            print("⚠️  KELPY_TOKEN não definido - importação pulada")
+            print("   Use: export KELPY_TOKEN='seu-token'")
             return {}
 
         import_results = {}
@@ -671,7 +671,7 @@ def main():
     parser.add_argument(
         "--token", "-t",
         default=AUTH_TOKEN,
-        help="Token da API VeloDireto",
+        help="Token da API Kelpy",
     )
 
     args = parser.parse_args()

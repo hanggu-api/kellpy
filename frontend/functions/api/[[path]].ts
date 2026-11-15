@@ -1,7 +1,7 @@
 // Proxy do painel para a API. Substitui o rewrite do vercel.json, que apontava
 // para o backend da VPS removida (flowi.101service.com.br, hoje 502).
-// O app Flutter e o painel passam a falar com o mesmo Worker.
-export const API_ORIGIN = 'https://api-flowai.101service.com.br';
+// O app Flutter e o painel falam com o mesmo Worker de produção.
+export const API_ORIGIN = 'https://uber-backend.carrobomebarato.workers.dev';
 
 interface Env {
   API_ORIGIN?: string;

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flowai/services/ws_service.dart';
@@ -12,9 +11,6 @@ import 'package:flowai/widgets/notifying_driver_card.dart';
 void main() {
   test('conecta ao canal privado de despacho sem ID de corrida', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    dotenv.testLoad(
-      fileInput: 'WS_BASE_URL=ws://127.0.0.1:${server.port}/ws',
-    );
     WebSocket? socket;
     final listener = server.listen((request) async {
       expect(request.uri.path, '/ws/dispatch');
@@ -54,9 +50,6 @@ void main() {
     'recebe chegada e localização pelo contrato da API de corridas',
     () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      dotenv.testLoad(
-        fileInput: 'WS_BASE_URL=ws://127.0.0.1:${server.port}/ws',
-      );
       WebSocket? socket;
       final listener = server.listen((request) async {
         expect(request.uri.queryParameters['token'], 'test-token');

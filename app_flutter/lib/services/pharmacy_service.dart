@@ -4,7 +4,17 @@ import 'package:http/http.dart' as http;
 
 import '../constants/api_config.dart';
 import '../utils/app_logger.dart';
+import '../utils/geo_distance.dart';
 import 'maps_service.dart' show TokenProvider;
+
+class PharmacyServiceException implements Exception {
+  const PharmacyServiceException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
 
 /// Farmácia com distância calculada no backend (haversine).
 class Pharmacy {
@@ -43,28 +53,27 @@ class Pharmacy {
   });
 
   factory Pharmacy.fromJson(Map<String, dynamic> json) => Pharmacy(
-        id: json['id'] as String,
-        name: json['name'] as String,
-        address: json['address'] as String? ?? '',
-        neighborhood: json['neighborhood'] as String?,
-        city: json['city'] as String? ?? 'Imperatriz',
-        zipCode: json['zipCode'] as String?,
-        phone: json['phone'] as String?,
-        website: json['website'] as String?,
-        instagram: json['instagram'] as String?,
-        logoUrl: json['logoUrl'] as String?,
-        imageUrl: json['imageUrl'] as String?,
-        lat: (json['lat'] as num).toDouble(),
-        lng: (json['lng'] as num).toDouble(),
-        distanceKm: (json['distanceKm'] as num?)?.toDouble(),
-        is24h: json['is24h'] as bool? ?? false,
-      );
+    id: json['id'] as String,
+    name: json['name'] as String,
+    address: json['address'] as String? ?? '',
+    neighborhood: json['neighborhood'] as String?,
+    city: json['city'] as String? ?? 'Imperatriz',
+    zipCode: json['zipCode'] as String?,
+    phone: json['phone'] as String?,
+    website: json['website'] as String?,
+    instagram: json['instagram'] as String?,
+    logoUrl: json['logoUrl'] as String?,
+    imageUrl: json['imageUrl'] as String?,
+    lat: (json['lat'] as num).toDouble(),
+    lng: (json['lng'] as num).toDouble(),
+    distanceKm: (json['distanceKm'] as num?)?.toDouble(),
+    is24h: json['is24h'] as bool? ?? false,
+  );
 
   String get distanceLabel {
     final km = distanceKm;
     if (km == null) return '';
-    if (km < 1) return '${(km * 1000).round()}m';
-    return '${km.toStringAsFixed(1).replaceAll('.', ',')} km';
+    return formatDistanceMeters(km * 1000);
   }
 }
 
@@ -83,11 +92,11 @@ class Medicine {
   });
 
   factory Medicine.fromJson(Map<String, dynamic> json) => Medicine(
-        id: json['id'] as String,
-        name: json['name'] as String,
-        dosage: json['dosage'] as String?,
-        category: json['category'] as String? ?? 'geral',
-      );
+    id: json['id'] as String,
+    name: json['name'] as String,
+    dosage: json['dosage'] as String?,
+    category: json['category'] as String? ?? 'geral',
+  );
 }
 
 /// Farmácia + preço do remédio clicado + distância.
@@ -97,14 +106,15 @@ class MedicineOffer {
 
   const MedicineOffer({required this.pharmacy, this.price});
 
-  String get priceLabel =>
-      price == null ? 'Preço e disponibilidade a consultar' : 'R\$ ${price!.toStringAsFixed(2)}';
+  String get priceLabel => price == null
+      ? 'Preço e disponibilidade a consultar'
+      : 'R\$ ${price!.toStringAsFixed(2)}';
 }
 
 /// Cliente HTTP do módulo farmácia (`/pharmacies/*` no backend).
 class PharmacyService {
   PharmacyService({http.Client? client, this.tokenProvider})
-      : _client = client ?? http.Client();
+    : _client = client ?? http.Client();
 
   final http.Client _client;
   final TokenProvider? tokenProvider;
@@ -115,55 +125,101 @@ class PharmacyService {
     return {'Authorization': 'Bearer $token'};
   }
 
+  Future<Object?> _getJson(Uri uri, {required String operation}) async {
+    final headers = _auth;
+    if (headers == null) {
+      throw const PharmacyServiceException(
+        'Entre na sua conta para consultar farmácias.',
+      );
+    }
+
+    late final http.Response response;
+    try {
+      response = await _client.get(uri, headers: headers);
+    } catch (error, stack) {
+      AppLogger.error(
+        'PharmacyService',
+        '$operation falhou antes da resposta HTTP.',
+        error: error,
+        stack: stack,
+      );
+      throw const PharmacyServiceException(
+        'Não foi possível conectar ao serviço de farmácias. Tente novamente.',
+      );
+    }
+
+    if (response.statusCode != 200) {
+      AppLogger.error(
+        'PharmacyService',
+        '$operation retornou HTTP ${response.statusCode}.',
+      );
+      throw PharmacyServiceException(
+        response.statusCode == 401
+            ? 'Sua sessão expirou. Entre novamente.'
+            : 'Não foi possível carregar os dados de farmácias. Tente novamente.',
+      );
+    }
+
+    try {
+      return jsonDecode(response.body);
+    } on FormatException catch (error, stack) {
+      AppLogger.error(
+        'PharmacyService',
+        '$operation retornou JSON inválido.',
+        error: error,
+        stack: stack,
+      );
+      throw const PharmacyServiceException(
+        'O serviço de farmácias retornou dados inválidos.',
+      );
+    }
+  }
+
   /// Farmácias próximas ordenadas por distância.
   Future<List<Pharmacy>> nearby({
     required double lat,
     required double lng,
     double radiusKm = 30,
   }) async {
-    final auth = _auth;
-    if (auth == null) return [];
-    try {
-      final resp = await _client.get(
-        Uri.parse('${ApiConfig.edgeApiBaseUrl}/pharmacies/nearby').replace(
-          queryParameters: {
-            'lat': '$lat',
-            'lng': '$lng',
-            'radiusKm': '$radiusKm',
-          },
-        ),
-        headers: auth,
-      );
-      if (resp.statusCode != 200) return [];
-      final data = jsonDecode(resp.body) as List;
-      return data
-          .map((e) => Pharmacy.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (e) {
-      AppLogger.warn('PharmacyService', 'nearby falhou: $e');
-      return [];
+    final data = await _getJson(
+      Uri.parse('${ApiConfig.edgeApiBaseUrl}/pharmacies/nearby').replace(
+        queryParameters: {
+          'lat': '$lat',
+          'lng': '$lng',
+          'radiusKm': '$radiusKm',
+        },
+      ),
+      operation: 'nearby',
+    );
+    if (data is! List) {
+      throw const FormatException('Resposta de farmácias próximas inválida.');
     }
+    return data.map((item) {
+      if (item is! Map<String, dynamic>) {
+        throw const FormatException('Farmácia inválida na resposta.');
+      }
+      return Pharmacy.fromJson(item);
+    }).toList();
   }
 
   /// Autocomplete de remédios.
   Future<List<Medicine>> searchMedicines(String q) async {
-    final auth = _auth;
-    if (auth == null || q.trim().length < 2) return [];
-    try {
-      final resp = await _client.get(
-        Uri.parse(
-          '${ApiConfig.edgeApiBaseUrl}/pharmacies/medicines',
-        ).replace(queryParameters: {'q': q.trim()}),
-        headers: auth,
-      );
-      if (resp.statusCode != 200) return [];
-      final data = jsonDecode(resp.body) as List;
-      return data
-          .map((e) => Medicine.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (_) {
-      return [];
+    if (q.trim().length < 2) return [];
+    final data = await _getJson(
+      Uri.parse(
+        '${ApiConfig.edgeApiBaseUrl}/pharmacies/medicines',
+      ).replace(queryParameters: {'q': q.trim()}),
+      operation: 'searchMedicines',
+    );
+    if (data is! List) {
+      throw const FormatException('Resposta de medicamentos inválida.');
     }
+    return data.map((item) {
+      if (item is! Map<String, dynamic>) {
+        throw const FormatException('Medicamento inválido na resposta.');
+      }
+      return Medicine.fromJson(item);
+    }).toList();
   }
 
   /// ⭐ Ao clicar no remédio: farmácias com estoque, por distância.
@@ -173,36 +229,34 @@ class PharmacyService {
     required double lng,
     double radiusKm = 30,
   }) async {
-    final auth = _auth;
-    if (auth == null) return [];
-    try {
-      final resp = await _client.get(
-        Uri.parse(
-          '${ApiConfig.edgeApiBaseUrl}/pharmacies/medicines/$medicineId/nearby',
-        ).replace(
-          queryParameters: {
-            'lat': '$lat',
-            'lng': '$lng',
-            'radiusKm': '$radiusKm',
-          },
-        ),
-        headers: auth,
+    final encodedMedicineId = Uri.encodeComponent(medicineId);
+    final data = await _getJson(
+      Uri.parse(
+        '${ApiConfig.edgeApiBaseUrl}/pharmacies/medicines/$encodedMedicineId/nearby',
+      ).replace(
+        queryParameters: {
+          'lat': '$lat',
+          'lng': '$lng',
+          'radiusKm': '$radiusKm',
+        },
+      ),
+      operation: 'pharmaciesForMedicine',
+    );
+    if (data is! Map<String, dynamic> || data['pharmacies'] is! List) {
+      throw const FormatException(
+        'Resposta de ofertas de medicamentos inválida.',
       );
-      if (resp.statusCode != 200) return [];
-      final data = jsonDecode(resp.body) as Map<String, dynamic>;
-      final list = data['pharmacies'] as List? ?? const [];
-      return list.map((e) {
-        final m = e as Map<String, dynamic>;
-        return MedicineOffer(
-          pharmacy:
-              Pharmacy.fromJson(m['pharmacy'] as Map<String, dynamic>),
-          price: (m['price'] as num?)?.toDouble(),
-        );
-      }).toList();
-    } catch (e) {
-      AppLogger.warn('PharmacyService', 'pharmaciesForMedicine falhou: $e');
-      return [];
     }
+    return (data['pharmacies'] as List).map((item) {
+      if (item is! Map<String, dynamic> ||
+          item['pharmacy'] is! Map<String, dynamic>) {
+        throw const FormatException('Oferta de medicamento inválida.');
+      }
+      return MedicineOffer(
+        pharmacy: Pharmacy.fromJson(item['pharmacy'] as Map<String, dynamic>),
+        price: (item['price'] as num?)?.toDouble(),
+      );
+    }).toList();
   }
 
   void dispose() => _client.close();

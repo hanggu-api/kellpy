@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -57,11 +59,78 @@ void main() {
     expect(bottomRow, greaterThan(topRow * 1.2));
   });
 
+  test('marcadores mantêm tamanho e forma em pitch alto', () {
+    const height = 800.0;
+    const pitch = 60.0;
+    const rotation = math.pi / 3;
+    final mapMatrix = mapPitchMatrix(pitch: pitch, height: height);
+    final markerPositions = [
+      const Offset(-120, -250),
+      const Offset(80, 0),
+      const Offset(160, 260),
+    ];
+
+    for (final position in markerPositions) {
+      final compensation = mapPitchMarkerCompensation(
+        pitch: pitch,
+        height: height,
+        position: position,
+        mapRotation: rotation,
+      );
+      _expectMarkerAxesPreserved(mapMatrix, compensation, position, rotation);
+    }
+
+    final counterRotatedCompensation = mapPitchMarkerCompensation(
+      pitch: pitch,
+      height: height,
+      position: markerPositions.first,
+      mapRotation: rotation,
+      counterRotated: true,
+    );
+    _expectMarkerAxesPreserved(
+      mapMatrix,
+      counterRotatedCompensation,
+      markerPositions.first,
+      0,
+    );
+  });
+
   test('pitch alto continua cobrindo (clamp de 65 graus)', () {
     final low = mapPitchMatrix(pitch: 65, height: 620);
     final high = mapPitchMatrix(pitch: 120, height: 620);
     expect(high, equals(low));
   });
+}
+
+void _expectMarkerAxesPreserved(
+  Matrix4 pitchMatrix,
+  Matrix4 compensation,
+  Offset position,
+  double expectedRotation,
+) {
+  final cosRotation = math.cos(expectedRotation);
+  final sinRotation = math.sin(expectedRotation);
+  Offset rotate(Offset vector) => Offset(
+    cosRotation * vector.dx - sinRotation * vector.dy,
+    sinRotation * vector.dx + cosRotation * vector.dy,
+  );
+  Offset compensateAndRotate(Offset vector) {
+    final compensated = Offset(
+      compensation.entry(0, 0) * vector.dx +
+          compensation.entry(0, 1) * vector.dy,
+      compensation.entry(1, 0) * vector.dx +
+          compensation.entry(1, 1) * vector.dy,
+    );
+    return rotate(compensated);
+  }
+
+  final projectedAnchor = _project(pitchMatrix, position);
+  for (final axis in [const Offset(1, 0), const Offset(0, 1)]) {
+    final actual = _project(pitchMatrix, position + compensateAndRotate(axis));
+    final expected = rotate(axis);
+    expect(actual.dx - projectedAnchor.dx, closeTo(expected.dx, 0.003));
+    expect(actual.dy - projectedAnchor.dy, closeTo(expected.dy, 0.003));
+  }
 }
 
 List<Offset> _corners(double width, double height) => [
@@ -75,7 +144,9 @@ List<Offset> _corners(double width, double height) => [
 /// que a projeção em perspectiva exige.
 Offset _project(Matrix4 matrix, Offset point) {
   double mul(int row, double x, double y) =>
-      matrix.entry(row, 0) * x + matrix.entry(row, 1) * y + matrix.entry(row, 3);
+      matrix.entry(row, 0) * x +
+      matrix.entry(row, 1) * y +
+      matrix.entry(row, 3);
   final w = mul(3, point.dx, point.dy);
   return Offset(mul(0, point.dx, point.dy) / w, mul(1, point.dx, point.dy) / w);
 }

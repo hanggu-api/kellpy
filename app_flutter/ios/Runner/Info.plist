@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>VeloDireto</string>
+	<string>Killpy</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -15,7 +15,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>VeloDireto</string>
+	<string>Killpy</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleURLTypes</key>
@@ -45,15 +45,17 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>O VeloDireto usa a câmera para capturar a foto do motorista, a CNH/documentos e gravar o vídeo de vistoria do veículo.</string>
+	<string>O Killpy usa a câmera para capturar a foto do motorista, a CNH/documentos e gravar o vídeo de vistoria do veículo.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>O VeloDireto acessa suas fotos para anexar a CNH/documentos e as fotos do veículo para verificação.</string>
+	<string>O Killpy acessa suas fotos para anexar a CNH/documentos e as fotos do veículo para verificação.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>O VeloDireto utiliza o microfone para gravar o áudio durante o vídeo de vistoria do veículo.</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>O VeloDireto precisa da sua localização para encontrar corridas e acompanhar o trajeto em tempo real.</string>
+	<string>O Killpy utiliza o microfone para gravar o áudio durante o vídeo de vistoria do veículo.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>O VeloDireto precisa da sua localização em segundo plano para permitir que o motorista acompanhe e receba corridas mesmo com a tela bloqueada.</string>
+	<string>O Killpy usa sua localização em segundo plano para atualizar os locais próximos quando você voltar ao app.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIApplicationSceneManifest</key>

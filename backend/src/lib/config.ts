@@ -8,6 +8,13 @@ const jwtSecret = process.env.JWT_SECRET?.trim();
 const stripeSecretKey = process.env.STRIPE_SECRET_KEY?.trim();
 const stripePublishableKey = process.env.STRIPE_PUBLISHABLE_KEY?.trim();
 const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+const twilioAccountSid = process.env.TWILIO_ACCOUNT_SID?.trim();
+const twilioAuthToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+const twilioFromNumber = process.env.TWILIO_FROM_NUMBER?.trim();
+const publicRideTrackingBaseUrl = (
+  process.env.PUBLIC_RIDE_TRACKING_BASE_URL?.trim() ||
+  "https://velodireto-passageiro.pages.dev"
+).replace(/\/+$/, "");
 const stripeConnectWebhookSecret =
   process.env.STRIPE_CONNECT_WEBHOOK_SECRET?.trim();
 const stripeConnectDataEncryptionKey =
@@ -49,12 +56,29 @@ const mercadoPagoWebhookUrl = process.env.MERCADOPAGO_WEBHOOK_URL?.trim();
 const mercadoPagoPointWebhookUrl =
   process.env.MERCADOPAGO_POINT_WEBHOOK_URL?.trim() ||
   mercadoPagoWebhookUrl;
+const mercadoPagoPointEnvironmentOverride =
+  process.env.MERCADOPAGO_POINT_ENVIRONMENT?.trim();
 const mercadoPagoPlatformAccessToken =
   process.env.MERCADOPAGO_PLATFORM_ACCESS_TOKEN?.trim() ||
   process.env.MERCADOPAGO_ACCESS_TOKEN?.trim();
 const mercadoPagoPlatformPublicKey =
   process.env.MERCADOPAGO_PLATFORM_PUBLIC_KEY?.trim() ||
   process.env.MERCADOPAGO_PUBLIC_KEY?.trim();
+const hasMercadoPagoOnlineSettings = [
+  mercadoPagoClientId,
+  mercadoPagoClientSecret,
+  mercadoPagoRedirectUri,
+  mercadoPagoWebhookSecret,
+  mercadoPagoWebhookUrl,
+].some(Boolean);
+const hasMercadoPagoPointSettings = Boolean(
+  mercadoPagoPointEnvironmentOverride ||
+    process.env.MERCADOPAGO_POINT_CLIENT_ID?.trim() ||
+    process.env.MERCADOPAGO_POINT_CLIENT_SECRET?.trim() ||
+    process.env.MERCADOPAGO_POINT_REDIRECT_URI?.trim() ||
+    process.env.MERCADOPAGO_POINT_WEBHOOK_SECRET?.trim() ||
+    process.env.MERCADOPAGO_POINT_WEBHOOK_URL?.trim(),
+);
 const configuredMercadoPagoFeeCents = Number(
   process.env.MERCADOPAGO_MARKETPLACE_FEE_CENTS ?? 50,
 );
@@ -81,8 +105,8 @@ const configuredRideFarePocValue = process.env.RIDE_FARE_POC_CENTS?.trim();
 const configuredRideFarePocCents = Number(
   configuredRideFarePocValue || 0,
 );
-if (![0, 50].includes(configuredRideFarePocCents)) {
-  throw new Error("RIDE_FARE_POC_CENTS deve ser 0 ou 50");
+if (![0, 50, 110].includes(configuredRideFarePocCents)) {
+  throw new Error("RIDE_FARE_POC_CENTS deve ser 0, 50 ou 110");
 }
 const configuredRidePointOnly =
   process.env.RIDE_POINT_ONLY?.trim().toLowerCase() || "true";
@@ -90,6 +114,18 @@ if (!["true", "false"].includes(configuredRidePointOnly)) {
   throw new Error("RIDE_POINT_ONLY deve ser true ou false");
 }
 const ridePointOnly = configuredRidePointOnly === "true";
+const configuredRideCashEnabled =
+  process.env.RIDE_CASH_ENABLED?.trim().toLowerCase() || "true";
+if (!["true", "false"].includes(configuredRideCashEnabled)) {
+  throw new Error("RIDE_CASH_ENABLED deve ser true ou false");
+}
+const rideCashEnabled = configuredRideCashEnabled === "true";
+const configuredInAppCardEnabled =
+  process.env.RIDE_IN_APP_CARD_ENABLED?.trim().toLowerCase() || "true";
+if (!["true", "false"].includes(configuredInAppCardEnabled)) {
+  throw new Error("RIDE_IN_APP_CARD_ENABLED deve ser true ou false");
+}
+const rideInAppCardEnabled = configuredInAppCardEnabled === "true";
 function isValidHttpsUrl(value?: string): boolean {
   if (!value) return false;
   try {
@@ -124,6 +160,7 @@ if (
 }
 if (
   mercadoPagoEnvironment === "production" &&
+  hasMercadoPagoOnlineSettings &&
   (!mercadoPagoClientId ||
     !mercadoPagoClientSecret ||
     !isValidHttpsUrl(mercadoPagoRedirectUri) ||
@@ -138,6 +175,7 @@ if (
 }
 if (
   mercadoPagoPointEnvironment === "production" &&
+  hasMercadoPagoPointSettings &&
   (!mercadoPagoPointClientId ||
     !mercadoPagoPointClientSecret ||
     !isValidHttpsUrl(mercadoPagoPointRedirectUri) ||
@@ -206,6 +244,12 @@ if (stripeConnectDemoMode && !stripeSecretKey?.startsWith("sk_test_")) {
   );
 }
 
+const stripeIntegrationRequired =
+  !ridePointOnly ||
+  stripeTransfersRequested ||
+  stripePayoutsRequested ||
+  stripePixEnabled;
+
 if (isProduction) {
   if (!jwtSecret || jwtSecret.length < 32) {
     throw new Error("JWT_SECRET deve ter pelo menos 32 caracteres em produção");
@@ -213,6 +257,9 @@ if (isProduction) {
   if (!databaseUrl) {
     throw new Error("DATABASE_URL deve estar configurada em produção");
   }
+}
+
+if (isProduction && stripeIntegrationRequired) {
   if (!stripeSecretKey?.startsWith("sk_live_")) {
     throw new Error("Produção exige STRIPE_SECRET_KEY live (sk_live_)");
   }
@@ -277,6 +324,10 @@ export const config = {
   stripeSecretKey,
   stripePublishableKey,
   stripeWebhookSecret,
+  twilioAccountSid,
+  twilioAuthToken,
+  twilioFromNumber,
+  publicRideTrackingBaseUrl,
   stripeConnectWebhookSecret,
   stripeConnectDemoMode,
   rideFarePocCents: configuredRideFarePocCents,
@@ -334,4 +385,6 @@ export const config = {
   stripeSandboxConnectMonthlyEstimatedRevenueCurrency:
     process.env.STRIPE_SANDBOX_CONNECT_MONTHLY_ESTIMATED_REVENUE_CURRENCY?.trim().toLowerCase(),
   ridePointOnly,
+  rideCashEnabled,
+  rideInAppCardEnabled,
 };

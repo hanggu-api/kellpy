@@ -1,0 +1,3 @@
+# SPA fallback — React Router gerencia as rotas no lado do cliente.
+# Visitas diretas a /:slug (ex.: /drogariamixipopular) servem o index.html.
+/*    /index.html   200

@@ -5,7 +5,9 @@ import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import '../../constants/api_config.dart';
 import '../../providers/auth_provider.dart';
+import '../../theme/app_appearance.dart';
 import '../../theme/brand_theme.dart';
+import '../../utils/app_logger.dart';
 import '../../widgets/screen_layout_body.dart';
 
 class NotificationsScreen extends StatefulWidget {
@@ -18,6 +20,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   String _filter = 'all';
   String _screenTitle = 'Notificações';
   bool _loading = true;
+  bool _readingAll = false;
+  String? _error;
   List<Map<String, dynamic>> _items = [];
   @override
   void initState() {
@@ -26,6 +30,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     final token = context.read<AuthProvider>().token;
     try {
       final r = await http.get(
@@ -33,24 +41,72 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         headers: {if (token != null) 'Authorization': 'Bearer $token'},
       );
       if (r.statusCode == 200) {
-        _items = (jsonDecode(r.body) as List).cast<Map<String, dynamic>>();
+        final decoded = jsonDecode(r.body);
+        if (decoded is! List) {
+          throw const FormatException('Resposta de notificações inválida.');
+        }
+        _items = decoded.map((item) {
+          if (item is! Map<String, dynamic>) {
+            throw const FormatException('Notificação inválida na resposta.');
+          }
+          return Map<String, dynamic>.from(item);
+        }).toList();
+      } else {
+        throw Exception(
+          r.statusCode == 401
+              ? 'Sua sessão expirou. Entre novamente.'
+              : 'Não foi possível carregar as notificações.',
+        );
       }
-    } catch (_) {}
+    } catch (error, stack) {
+      AppLogger.error(
+        'NotificationsScreen',
+        'Não foi possível carregar notificações.',
+        error: error,
+        stack: stack,
+      );
+      if (mounted) setState(() => _error = error.toString());
+    }
     if (mounted) setState(() => _loading = false);
   }
 
   Future<void> _readAll() async {
+    if (_readingAll) return;
+    setState(() => _readingAll = true);
     final token = context.read<AuthProvider>().token;
-    await http.patch(
-      Uri.parse('${ApiConfig.baseUrl}/notifications/read-all'),
-      headers: {if (token != null) 'Authorization': 'Bearer $token'},
-    );
-    if (mounted) {
-      setState(() {
-        for (final item in _items) {
-          item['readAt'] = DateTime.now().toIso8601String();
-        }
-      });
+    try {
+      final response = await http.patch(
+        Uri.parse('${ApiConfig.baseUrl}/notifications/read-all'),
+        headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw Exception(
+          response.statusCode == 401
+              ? 'Sua sessão expirou. Entre novamente.'
+              : 'Não foi possível marcar as notificações como lidas.',
+        );
+      }
+      if (mounted) {
+        setState(() {
+          for (final item in _items) {
+            item['readAt'] = DateTime.now().toIso8601String();
+          }
+        });
+      }
+    } catch (error, stack) {
+      AppLogger.error(
+        'NotificationsScreen',
+        'Não foi possível marcar as notificações como lidas.',
+        error: error,
+        stack: stack,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _readingAll = false);
     }
   }
 
@@ -73,8 +129,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         title: Text(_screenTitle),
         actions: [
           IconButton(
-            onPressed: _readAll,
-            icon: const Icon(Icons.check_rounded),
+            onPressed: _readingAll ? null : _readAll,
+            icon: _readingAll
+                ? const SizedBox(
+                    width: AppAppearance.layoutSize20,
+                    height: AppAppearance.layoutSize20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: AppAppearance.layoutSize2,
+                    ),
+                  )
+                : const Icon(Icons.check_rounded),
           ),
         ],
       ),
@@ -109,13 +173,37 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppAppearance.spacing20),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(_error!, textAlign: TextAlign.center),
+                            TextButton.icon(
+                              onPressed: _load,
+                              icon: const Icon(Icons.refresh_rounded),
+                              label: const Text('Tentar novamente'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
                   : visible.isEmpty
                   ? const Center(child: Text('Nenhuma notificação ainda'))
                   : ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+                      padding: const EdgeInsets.fromLTRB(
+                        AppAppearance.spacing20,
+                        AppAppearance.spacing12,
+                        AppAppearance.spacing20,
+                        AppAppearance.spacing32,
+                      ),
                       itemCount: visible.length,
                       itemBuilder: (_, i) => Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.only(
+                          bottom: AppAppearance.spacing10,
+                        ),
                         child: _NotificationTile(item: visible[i]),
                       ),
                     ),
@@ -134,12 +222,15 @@ class _FilterBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SingleChildScrollView(
     scrollDirection: Axis.horizontal,
-    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+    padding: const EdgeInsets.symmetric(
+      horizontal: AppAppearance.spacing20,
+      vertical: AppAppearance.spacing10,
+    ),
     child: Row(
       children: ['all', 'ride', 'system']
           .map(
             (v) => Padding(
-              padding: const EdgeInsets.only(right: 8),
+              padding: const EdgeInsets.only(right: AppAppearance.spacing8),
               child: _FilterChip(
                 label: v == 'all'
                     ? 'Todas'
@@ -169,20 +260,23 @@ class _FilterChip extends StatelessWidget {
   Widget build(BuildContext context) => GestureDetector(
     onTap: onTap,
     child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppAppearance.spacing14,
+        vertical: AppAppearance.spacing8,
+      ),
       decoration: BoxDecoration(
-        color: active ? BrandColors.primary : Colors.white,
-        borderRadius: BorderRadius.circular(20),
+        color: active ? BrandColors.primary : AppAppearance.paletteWhite,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
         border: Border.all(
-          color: active ? BrandColors.primary : const Color(0xFFE8ECF4),
+          color: active ? BrandColors.primary : AppAppearance.borderSoft,
         ),
       ),
       child: Text(
         label,
         style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          color: active ? Colors.white : BrandColors.ink,
+          fontSize: AppAppearance.fontSizeCaption,
+          fontWeight: AppAppearance.fontWeightBold,
+          color: active ? AppAppearance.paletteWhite : BrandColors.ink,
         ),
       ),
     ),
@@ -203,14 +297,14 @@ class _NotificationTile extends StatelessWidget {
       item['vehiclePlate'],
     ].where((v) => v != null && v.toString().isNotEmpty).join(' • ');
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(AppAppearance.spacing14),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
+        color: AppAppearance.paletteWhite,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
         border: Border.all(
           color: unread
               ? BrandColors.primary.withValues(alpha: .2)
-              : const Color(0xFFE8ECF4),
+              : AppAppearance.borderSoft,
         ),
       ),
       child: Row(
@@ -224,7 +318,7 @@ class _NotificationTile extends StatelessWidget {
               color: BrandColors.primary,
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: AppAppearance.layoutSize12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -232,46 +326,51 @@ class _NotificationTile extends StatelessWidget {
                 Text(
                   item['title']?.toString() ?? 'Atualização',
                   style: TextStyle(
-                    fontWeight: unread ? FontWeight.w900 : FontWeight.w700,
+                    fontWeight: unread
+                        ? AppAppearance.fontWeightBlack
+                        : AppAppearance.fontWeightBold,
                     color: BrandColors.ink,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: AppAppearance.layoutSize4),
                 Text(
                   item['body']?.toString() ?? '',
                   style: const TextStyle(
-                    fontSize: 12,
+                    fontSize: AppAppearance.fontSizeCaption,
                     color: BrandColors.muted,
-                    height: 1.35,
+                    height: AppAppearance.layoutSize1_35,
                   ),
                 ),
                 if (details.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(top: 8),
+                    padding: const EdgeInsets.only(top: AppAppearance.spacing8),
                     child: Text(
                       details,
                       style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
+                        fontSize: AppAppearance.fontSizeCaption,
+                        fontWeight: AppAppearance.fontWeightBold,
                       ),
                     ),
                   ),
                 if (amount != null)
                   Padding(
-                    padding: const EdgeInsets.only(top: 6),
+                    padding: const EdgeInsets.only(top: AppAppearance.spacing6),
                     child: Text(
                       'Valor da corrida: R\$ ${double.tryParse(amount.toString())?.toStringAsFixed(2) ?? amount}',
                       style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
+                        fontSize: AppAppearance.fontSizeCaption,
+                        fontWeight: AppAppearance.fontWeightExtraBold,
                         color: BrandColors.primary,
                       ),
                     ),
                   ),
-                const SizedBox(height: 5),
+                const SizedBox(height: AppAppearance.layoutSize5),
                 Text(
                   item['createdAt']?.toString() ?? '',
-                  style: const TextStyle(fontSize: 10, color: Colors.grey),
+                  style: const TextStyle(
+                    fontSize: AppAppearance.fontSizeMicro,
+                    color: AppAppearance.paletteGrey,
+                  ),
                 ),
               ],
             ),

@@ -12,7 +12,7 @@ export default defineConfig({
     },
     proxy: {
       '/api': {
-        target: process.env.API_PROXY_TARGET ?? 'https://api-flowai.101service.com.br',
+        target: process.env.API_PROXY_TARGET ?? 'https://uber-backend.carrobomebarato.workers.dev',
         changeOrigin: true,
       },
     },

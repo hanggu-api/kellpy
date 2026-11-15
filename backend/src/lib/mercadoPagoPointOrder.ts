@@ -1,6 +1,14 @@
 export const POINT_MARKETPLACE_FEE_CENTS = 50;
 export const POINT_STANDALONE_CHARGE_MAX_CENTS = 10_000_000;
 
+export type PointTender = "PIX" | "DEBIT" | "CREDIT";
+
+const pointPaymentTypes: Record<PointTender, string> = {
+  PIX: "qr",
+  DEBIT: "debit_card",
+  CREDIT: "credit_card",
+};
+
 export function isValidStandalonePointChargeAmount(amountCents: number): boolean {
   return (
     Number.isSafeInteger(amountCents) &&
@@ -18,7 +26,7 @@ export function buildStandalonePointOrderPayload(input: {
   if (!isValidStandalonePointChargeAmount(input.amountCents)) {
     throw new RangeError("Point charge amount must be between R$ 0.01 and R$ 100,000.00");
   }
-  const description = input.description?.trim() || "Cobrança avulsa VeloDireto";
+  const description = input.description?.trim() || "Cobrança avulsa Kelpy";
   return {
     type: "point",
     external_reference: input.chargeId,
@@ -48,6 +56,7 @@ export function buildPointOrderPayload(input: {
   category: string;
   amountCents: number;
   terminalId: string;
+  pointTender?: PointTender;
 }) {
   if (!isValidPointChargeAmount(input.amountCents)) {
     throw new RangeError("Point charge must exceed the fixed R$ 0.50 platform fee");
@@ -56,7 +65,7 @@ export function buildPointOrderPayload(input: {
     type: "point",
     external_reference: input.serviceId,
     expiration_time: "PT16M",
-    description: `Corrida VeloDireto ${input.category}`.slice(0, 250),
+    description: `Corrida Kelpy ${input.category}`.slice(0, 250),
     transactions: {
       payments: [{ amount: (input.amountCents / 100).toFixed(2) }],
     },
@@ -65,6 +74,13 @@ export function buildPointOrderPayload(input: {
         terminal_id: input.terminalId,
         print_on_terminal: "no_ticket",
       },
+      ...(input.pointTender
+        ? {
+            payment_method: {
+              default_type: pointPaymentTypes[input.pointTender],
+            },
+          }
+        : {}),
     },
     marketplace_fee: POINT_MARKETPLACE_FEE_CENTS / 100,
   };

@@ -9,34 +9,50 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
 import 'firebase_options.dart';
+import 'models/store.dart';
 import 'providers/auth_provider.dart';
+import 'providers/location_provider.dart';
 import 'providers/service_provider.dart';
 import 'services/push_service.dart';
 import 'services/route_recovery.dart';
+import 'services/last_visited_route_service.dart';
 import 'services/store_cart.dart';
 import 'services/maps_service.dart';
 import 'constants/api_config.dart';
 import 'screens/shared/login_screen.dart';
 import 'screens/shared/register_screen.dart';
 import 'screens/shared/public_home_screen.dart';
+import 'screens/shared/public_ride_tracking_screen.dart';
+import 'screens/shared/ride_chat_push_screen.dart';
 import 'screens/client/client_home.dart';
+import 'screens/client/client_explore_screen.dart';
+import 'screens/client/client_favorites_screen.dart';
 import 'screens/client/client_profile.dart';
+import 'screens/shared/driver_network_screen.dart';
+import 'screens/client/trusted_contacts_screen.dart';
 import 'screens/client/ride_status.dart';
 import 'screens/client/ride_rating.dart';
 import 'screens/client/mercado_pago_card_screens.dart';
 import 'screens/client/notifications_screen.dart';
+import 'screens/client/store_orders_screen.dart';
 import 'screens/provider/provider_home.dart';
 import 'screens/provider/provider_profile.dart';
 import 'screens/provider/provider_point_charge.dart';
-import 'screens/client/food_screen.dart';
+import 'screens/provider/provider_store_dashboard_screen.dart';
+import 'screens/delivery_driver/delivery_driver_home_screen.dart';
+import 'screens/delivery_driver/delivery_driver_profile_screen.dart';
+import 'screens/client/client_food_ordering_screen.dart';
 import 'screens/client/pharmacy_screen.dart';
+import 'screens/client/kutuku_home_page.dart';
 import 'screens/verification/client_verification_screen.dart';
 import 'screens/verification/provider_verification_screen.dart';
+import 'theme/app_appearance.dart';
+import 'services/app_appearance_service.dart';
 import 'utils/app_logger.dart';
 import 'utils/auth_route_policy.dart';
-import 'theme/brand_theme.dart';
 import 'widgets/app_splash_screen.dart';
 import 'widgets/public_place_route.dart';
+import 'widgets/storefront_pages.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -45,15 +61,9 @@ void main() {
   // Mostra a marca (mesma do splash nativo) já no primeiro frame e só depois
   // roda a inicialização pesada (dotenv/Firebase/auth) — o runApp do app real
   // acontece no fim de `_bootstrap`.
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      systemNavigationBarColor: Colors.white,
-      statusBarIconBrightness: Brightness.dark,
-      statusBarBrightness: Brightness.light,
-      systemNavigationBarIconBrightness: Brightness.dark,
-    ),
-  );
+  if (!kIsWeb) {
+    SystemChrome.setSystemUIOverlayStyle(AppAppearance.systemUiOverlayStyle);
+  }
 
   runApp(SplashGate(bootstrap: _bootstrap, app: const _AppRoot()));
 }
@@ -124,10 +134,30 @@ Future<void> _bootstrap() async {
   await globalAuthProvider.init();
   debugPrint('WEB_TRACE auth init finished');
 
-  AppLogger.info(
-    'Main',
-    'VeloDireto iniciando | baseUrl: ${ApiConfig.baseUrl}',
-  );
+  final user = globalAuthProvider.user;
+  if (user != null) {
+    final defaultRoute = switch (user.role) {
+      'CLIENT' => '/client/home',
+      'PROVIDER' => '/provider/home',
+      'DELIVERY_DRIVER' => '/delivery-driver/home',
+      'STORE_OWNER' => '/store-owner/home',
+      _ => '/client/home',
+    };
+    _initialRoute =
+        await LastVisitedRouteService.instance.readInitialRoute(
+          userId: user.id,
+          role: user.role,
+        ) ??
+        defaultRoute;
+    _holdInitialClientHomeUntilRecovery =
+        user.role == 'CLIENT' && _initialRoute == '/client/home';
+  } else if (!kIsWeb) {
+    _initialRoute =
+        await LastVisitedRouteService.instance.restoreGuestRouteAtRoot() ??
+        '/client/home';
+  }
+
+  AppLogger.info('Main', 'Killpy iniciando | baseUrl: ${ApiConfig.baseUrl}');
 
   debugPrint('WEB_TRACE bootstrap finished');
 }
@@ -138,29 +168,72 @@ bool _firebaseOk = false;
 /// Provider de autenticação global, inicializado no main antes do runApp
 /// (compartilhado entre o MultiProvider e o refreshListenable do GoRouter).
 late final AuthProvider globalAuthProvider;
+String _initialRoute = '/client/home';
+bool _holdInitialClientHomeUntilRecovery = false;
+String? _safeLoginReturnPath(String? value) {
+  if (value == null) return null;
+  final uri = Uri.tryParse(value);
+  if (uri == null ||
+      uri.hasScheme ||
+      uri.hasAuthority ||
+      !value.startsWith('/')) {
+    return null;
+  }
+  if (uri.path == '/cart' && uri.queryParameters.isEmpty) return '/cart';
+  const allowedRideParameters = {
+    'rideRequest',
+    'rideLat',
+    'rideLng',
+    'rideAddress',
+    'rideName',
+  };
+  if (uri.path == '/client/home' &&
+      uri.queryParameters.keys.every(allowedRideParameters.contains)) {
+    return uri.toString();
+  }
+  return null;
+}
 
 final _router = GoRouter(
-  initialLocation: kIsWeb ? '/' : '/login',
+  initialLocation: kIsWeb ? '/' : _initialRoute,
   // Reavalia os redirects sempre que o estado de autenticação mudar.
   refreshListenable: globalAuthProvider,
   observers: [_RouteLogger()],
   redirect: (context, state) async {
     final auth = context.read<AuthProvider>();
     final loc = state.uri.path;
+    if (loc.startsWith('/ride-share/')) return null;
     if (kIsWeb && loc == '/' && state.uri.fragment.startsWith('/')) {
       return state.uri.fragment;
     }
+    if (loc == '/' && auth.user == null) {
+      final guestRoute = await LastVisitedRouteService.instance
+          .restoreGuestRouteAtRoot();
+      if (guestRoute != null && guestRoute != '/') return guestRoute;
+    }
+    if (loc == '/' && auth.user != null) {
+      return _initialRoute;
+    }
     final segments = state.uri.pathSegments;
     final isPublicPlacePath =
-        segments.length == 1 &&
-        segments.single.isNotEmpty &&
-        !const {
-          'login',
-          'register',
-          'client',
-          'provider',
-        }.contains(segments.single);
+        ((segments.length == 1 &&
+            segments.single.isNotEmpty &&
+            !const {
+              'login',
+              'register',
+              'client',
+              'provider',
+            }.contains(segments.single)) ||
+        (segments.length == 2 && segments.first == 'loja'));
     if (loc == '/' || isPublicPlacePath) return null;
+    final isVisitorBrowsingPath = const {
+      '/cart',
+      '/client/home',
+      '/client/explore',
+      '/client/food',
+      '/client/pharmacies',
+      '/loja',
+    }.contains(loc);
     if (shouldKeepRegistrationOpen(
       location: loc,
       loading: auth.loading,
@@ -169,18 +242,65 @@ final _router = GoRouter(
       return null;
     }
     final loggingIn = loc == '/login' || loc == '/register';
+    final currentUri = state.uri;
+    final isRideRequestFlow =
+        currentUri.path == '/client/home' &&
+        (currentUri.queryParameters.containsKey('rideRequest') ||
+            currentUri.queryParameters.containsKey('rideLat') ||
+            currentUri.queryParameters.containsKey('rideLng') ||
+            currentUri.queryParameters.containsKey('rideAddress') ||
+            currentUri.queryParameters.containsKey('rideName'));
+    if (isRideRequestFlow && auth.user == null) {
+      return Uri(
+        path: '/login',
+        queryParameters: {'returnTo': currentUri.toString()},
+      ).toString();
+    }
+    if (isRideRequestFlow) {
+      return null;
+    }
 
     final pendingRoute = await RouteRecoveryStorage.read();
     if (pendingRoute != null &&
         pendingRoute.isNotEmpty &&
         auth.user != null &&
         pendingRoute.startsWith(auth.isProvider ? '/provider' : '/client')) {
-      if (state.uri.toString() != pendingRoute) {
+      final pendingUri = Uri.tryParse(pendingRoute);
+      final sameBaseRoute =
+          pendingUri != null && pendingUri.path == currentUri.path;
+      final sameClientHome =
+          pendingUri != null &&
+          pendingUri.path == '/client/home' &&
+          currentUri.path == '/client/home';
+      if (sameClientHome) {
+        return null;
+      }
+      if (!sameBaseRoute && state.uri.toString() != pendingRoute) {
         return pendingRoute;
       }
     }
 
-    if (auth.user == null) return loggingIn ? null : '/login';
+    if (auth.user == null) {
+      return loggingIn || isVisitorBrowsingPath ? null : '/login';
+    }
+    if (loggingIn) {
+      final returnTo = _safeLoginReturnPath(
+        currentUri.queryParameters['returnTo'],
+      );
+      if (returnTo == '/cart' && auth.user?.role == 'CLIENT') return returnTo;
+      if (returnTo?.startsWith('/client/home') == true &&
+          auth.user?.role == 'CLIENT') {
+        return returnTo;
+      }
+    }
+    if (auth.isStoreOwner) {
+      return loc.startsWith('/store-owner') ? null : '/store-owner/home';
+    }
+    if (auth.isDeliveryDriver) {
+      return loc.startsWith('/delivery-driver')
+          ? null
+          : '/delivery-driver/home';
+    }
     if (auth.isProvider) {
       return loc.startsWith('/provider') ? null : '/provider/home';
     }
@@ -188,10 +308,21 @@ final _router = GoRouter(
   },
   routes: [
     GoRoute(path: '/', builder: (context, state) => const PublicHomeScreen()),
-    GoRoute(path: '/login', builder: (context, state) => const LoginScreen()),
+    GoRoute(
+      path: '/ride-share/:token',
+      builder: (context, state) =>
+          PublicRideTrackingScreen(token: state.pathParameters['token']!),
+    ),
+    GoRoute(
+      path: '/login',
+      builder: (context, state) =>
+          LoginScreen(returnTo: state.uri.queryParameters['returnTo']),
+    ),
+    GoRoute(path: '/cart', builder: (context, state) => const StoreCartPage()),
     GoRoute(
       path: '/register',
-      builder: (context, state) => const RegisterScreen(),
+      builder: (context, state) =>
+          RegisterScreen(referralCode: state.uri.queryParameters['ref']),
     ),
     GoRoute(
       path: '/client/home',
@@ -201,7 +332,12 @@ final _router = GoRouter(
         final address =
             state.uri.queryParameters['rideAddress'] ??
             state.uri.queryParameters['rideName'];
+        final holdUntilStartupRecovery = _holdInitialClientHomeUntilRecovery;
+        _holdInitialClientHomeUntilRecovery = false;
         return ClientHomeScreen(
+          waitForStartupRecovery: holdUntilStartupRecovery,
+          openTransportRequest:
+              state.uri.queryParameters['rideRequest'] == 'carro',
           initialDestination: lat == null || lng == null
               ? null
               : PlaceLocation(lat: lat, lng: lng, formattedAddress: address),
@@ -213,8 +349,32 @@ final _router = GoRouter(
       builder: (context, state) => const ClientProfileScreen(),
     ),
     GoRoute(
+      path: '/client/explore',
+      builder: (context, state) => const ClientExploreScreen(),
+    ),
+    GoRoute(
+      path: '/client/favorites',
+      builder: (context, state) => const ClientFavoritesScreen(),
+    ),
+    GoRoute(
+      path: '/client/favorite-driver',
+      builder: (context, state) => const DriverNetworkScreen(isProvider: false),
+    ),
+    GoRoute(
+      path: '/provider/network',
+      builder: (context, state) => const DriverNetworkScreen(isProvider: true),
+    ),
+    GoRoute(
+      path: '/client/trusted-contacts',
+      builder: (context, state) => const TrustedContactsScreen(),
+    ),
+    GoRoute(
       path: '/client/history',
       builder: (context, state) => const ClientHistoryScreen(),
+    ),
+    GoRoute(
+      path: '/client/store-orders',
+      builder: (context, state) => const StoreOrdersScreen(),
     ),
     GoRoute(
       path: '/client/verification',
@@ -233,7 +393,8 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/client/mercadopago-card',
-      builder: (context, state) => const MercadoPagoCardManagementScreen(),
+      builder: (context, state) =>
+          MercadoPagoCardManagementScreen(returnAfterSave: state.extra == true),
     ),
     GoRoute(
       path: '/client/ride-details/:id',
@@ -242,12 +403,13 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/client/food',
-      builder: (context, state) => const FoodScreen(),
+      builder: (context, state) => const ClientFoodOrderingScreen(),
     ),
     GoRoute(
       path: '/client/pharmacies',
       builder: (context, state) => const PharmacyScreen(),
     ),
+    GoRoute(path: '/loja', builder: (context, state) => const KutukuHomePage()),
     GoRoute(
       path: '/client/rating/:id',
       builder: (context, state) =>
@@ -258,27 +420,104 @@ final _router = GoRouter(
       builder: (context, state) => const NotificationsScreen(),
     ),
     GoRoute(
+      path: '/client/ride-chat/:id',
+      builder: (context, state) => RideChatPushScreen(
+        serviceId: state.pathParameters['id']!,
+        isClient: true,
+      ),
+    ),
+    GoRoute(
+      path: '/store-owner/home',
+      builder: (context, state) => const ProviderStoreDashboardScreen(),
+    ),
+    GoRoute(
+      path: '/delivery-driver/home',
+      builder: (context, state) =>
+          const ProviderTheme(child: DeliveryDriverHomeScreen()),
+    ),
+    GoRoute(
+      path: '/delivery-driver/profile',
+      builder: (context, state) =>
+          const ProviderTheme(child: DeliveryDriverProfileScreen()),
+    ),
+    GoRoute(
       path: '/provider/home',
-      builder: (context, state) => const ProviderHomeScreen(),
+      builder: (context, state) {
+        final extra = state.extra is Map
+            ? Map<String, dynamic>.from(state.extra as Map)
+            : null;
+        final favoriteInfo = extra?['type'] == 'FAVORITE_RIDE_INFO'
+            ? extra
+            : null;
+        return ProviderTheme(
+          child: ProviderHomeScreen(initialFavoriteRideInfo: favoriteInfo),
+        );
+      },
+    ),
+    GoRoute(
+      path: '/provider/notifications',
+      builder: (context, state) =>
+          const ProviderTheme(child: NotificationsScreen()),
+    ),
+    GoRoute(
+      path: '/provider/ride-chat/:id',
+      builder: (context, state) => ProviderTheme(
+        child: RideChatPushScreen(serviceId: state.pathParameters['id']!),
+      ),
+    ),
+    GoRoute(
+      path: '/provider/rating/:id',
+      builder: (context, state) {
+        final passenger = state.extra is Map
+            ? Map<String, dynamic>.from(state.extra as Map)
+            : const <String, dynamic>{};
+        final completedTrips = passenger['completedTrips'];
+        final ratingCount = passenger['ratingCount'];
+        final ratingAvg = passenger['ratingAvg'];
+        return ProviderTheme(
+          child: ProviderPassengerRatingScreen(
+            serviceId: state.pathParameters['id']!,
+            passengerName: passenger['name']?.toString() ?? 'Passageiro',
+            passengerAvatarUrl: passenger['avatarUrl'] as String?,
+            passengerTrips: completedTrips is num
+                ? completedTrips.toInt()
+                : int.tryParse('$completedTrips'),
+            passengerRating: ratingAvg is num
+                ? ratingAvg.toDouble()
+                : double.tryParse('$ratingAvg'),
+            passengerRatingCount: ratingCount is num
+                ? ratingCount.toInt()
+                : int.tryParse('$ratingCount'),
+          ),
+        );
+      },
     ),
     GoRoute(
       path: '/provider/wallet',
-      builder: (context, state) =>
-          const ProviderHomeScreen(key: ValueKey('wallet'), tab: 1),
+      builder: (context, state) => const ProviderTheme(
+        child: ProviderHomeScreen(key: ValueKey('wallet'), tab: 1),
+      ),
     ),
     GoRoute(
       path: '/provider/activity',
-      builder: (context, state) =>
-          const ProviderHomeScreen(key: ValueKey('activity'), tab: 2),
+      builder: (context, state) => const ProviderTheme(
+        child: ProviderHomeScreen(key: ValueKey('activity'), tab: 2),
+      ),
     ),
     GoRoute(
       path: '/provider/settings',
-      builder: (context, state) =>
-          const ProviderHomeScreen(key: ValueKey('settings'), tab: 3),
+      builder: (context, state) => const ProviderTheme(
+        child: ProviderHomeScreen(key: ValueKey('settings'), tab: 3),
+      ),
+    ),
+    GoRoute(
+      path: '/provider/storefront',
+      builder: (context, state) => const ProviderStoreDashboardScreen(),
     ),
     GoRoute(
       path: '/provider/verification',
-      builder: (context, state) => const ProviderVerificationScreen(),
+      builder: (context, state) =>
+          const ProviderTheme(child: ProviderVerificationScreen()),
     ),
     GoRoute(
       path: '/provider/connect-onboarding',
@@ -286,22 +525,43 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/provider/profile',
-      builder: (context, state) => const ProviderProfileScreen(),
+      builder: (context, state) =>
+          const ProviderTheme(child: ProviderProfileScreen()),
     ),
     GoRoute(
       path: '/provider/point',
-      builder: (context, state) => const ProviderProfileScreen(pointOnly: true),
+      builder: (context, state) =>
+          const ProviderTheme(child: ProviderProfileScreen(pointOnly: true)),
     ),
     GoRoute(
       path: '/provider/point-charge',
-      builder: (context, state) => ProviderPointChargeScreen(
-        chargeId: state.uri.queryParameters['chargeId'],
+      builder: (context, state) => ProviderTheme(
+        child: ProviderPointChargeScreen(
+          chargeId: state.uri.queryParameters['chargeId'],
+        ),
       ),
     ),
     GoRoute(
+      path: '/loja/:slug',
+      builder: (context, state) {
+        final extra = state.extra;
+        return PublicPlaceRoute(
+          slug: state.pathParameters['slug']!,
+          initialStore: extra is StoreData ? extra : null,
+          fallbackToClientHome: state.uri.queryParameters['cartFocus'] == '1',
+        );
+      },
+    ),
+    GoRoute(
       path: '/:slug',
-      builder: (context, state) =>
-          PublicPlaceRoute(slug: state.pathParameters['slug']!),
+      builder: (context, state) {
+        final extra = state.extra;
+        return PublicPlaceRoute(
+          slug: state.pathParameters['slug']!,
+          initialStore: extra is StoreData ? extra : null,
+          fallbackToClientHome: state.uri.queryParameters['cartFocus'] == '1',
+        );
+      },
     ),
   ],
 );
@@ -343,11 +603,24 @@ class _AppRoot extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: globalAuthProvider),
+        ChangeNotifierProvider(
+          create: (context) {
+            final auth = context.read<AuthProvider>();
+            return LocationProvider(tokenProvider: () => auth.token);
+          },
+        ),
         ChangeNotifierProxyProvider<AuthProvider, StoreCart>(
-          create: (_) => StoreCart(),
-          update: (_, auth, cart) {
-            final current = cart ?? StoreCart();
-            current.synchronizeSession(auth.user?.id);
+          create: (context) => StoreCart(
+            tokenProvider: () => context.read<AuthProvider>().token,
+          ),
+          update: (context, auth, cart) {
+            final current = cart ?? StoreCart(tokenProvider: () => auth.token);
+            unawaited(
+              current.synchronizeSession(
+                auth.user?.id,
+                canSync: auth.user?.role == 'CLIENT',
+              ),
+            );
             return current;
           },
         ),
@@ -425,22 +698,148 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  late final AppAppearanceService _appearanceService;
+  late final Timer _appearanceRefreshTimer;
+  final LastVisitedRouteService _lastVisitedRouteService =
+      LastVisitedRouteService.instance;
+  AppAppearanceConfig _appearance = AppAppearanceConfig.defaults('CLIENT');
+  String? _requestedAppearanceAudience;
+  String? _routeSessionKey;
+  String? _lastRecordedRoute;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _router.routerDelegate.addListener(_persistCurrentRoute);
+    globalAuthProvider.addListener(_prepareLastVisitedRoute);
+    _appearanceService = AppAppearanceService();
+    _appearanceRefreshTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) =>
+          unawaited(_loadAppearance(_requestedAppearanceAudience ?? 'CLIENT')),
+    );
+    _prepareLastVisitedRoute();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_preserveDirectStartupRoute());
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _router.routerDelegate.removeListener(_persistCurrentRoute);
+    globalAuthProvider.removeListener(_prepareLastVisitedRoute);
+    _appearanceRefreshTimer.cancel();
+    _appearanceService.close();
     super.dispose();
+  }
+
+  void _prepareLastVisitedRoute() {
+    final user = globalAuthProvider.user;
+    if (user == null) {
+      _routeSessionKey = null;
+      _lastRecordedRoute = null;
+      return;
+    }
+    final sessionKey = '${user.id}:${user.role}';
+    if (_routeSessionKey == sessionKey) return;
+    _routeSessionKey = sessionKey;
+    _lastRecordedRoute = null;
+    unawaited(
+      _lastVisitedRouteService
+          .prepareForUser(
+            userId: user.id,
+            role: user.role,
+            token: globalAuthProvider.token,
+          )
+          .catchError((Object error, StackTrace stack) {
+            AppLogger.error(
+              'LastVisitedRoute',
+              'Não foi possível preparar a restauração da navegação.',
+              error: error,
+              stack: stack,
+            );
+          }),
+    );
+  }
+
+  void _persistCurrentRoute() {
+    final user = globalAuthProvider.user;
+    final route = _router.routerDelegate.currentConfiguration.uri.path;
+    if (user == null) {
+      unawaited(_lastVisitedRouteService.saveGuestRoute(route));
+      return;
+    }
+    if (!_lastVisitedRouteService.canRecordRoute) return;
+    final safeRoute = LastVisitedRouteService.safeRouteForRole(
+      route,
+      user.role,
+    );
+    if (safeRoute == null || safeRoute == _lastRecordedRoute) return;
+    _lastRecordedRoute = safeRoute;
+    unawaited(
+      _lastVisitedRouteService
+          .saveRoute(
+            safeRoute,
+            userId: user.id,
+            role: user.role,
+            token: globalAuthProvider.token,
+          )
+          .catchError((Object error, StackTrace stack) {
+            AppLogger.error(
+              'LastVisitedRoute',
+              'Não foi possível salvar a página atual.',
+              error: error,
+              stack: stack,
+            );
+          }),
+    );
+  }
+
+  Future<void> _preserveDirectStartupRoute() async {
+    final user = globalAuthProvider.user;
+    final path = _router.routerDelegate.currentConfiguration.uri.path;
+    if (user == null) {
+      await _lastVisitedRouteService.saveGuestRoute(path);
+      return;
+    }
+    final roleHome = switch (user.role) {
+      'CLIENT' => '/client/home',
+      'PROVIDER' => '/provider/home',
+      'DELIVERY_DRIVER' => '/delivery-driver/home',
+      'STORE_OWNER' => '/store-owner/home',
+      _ => null,
+    };
+    if (path == roleHome) return;
+    await _lastVisitedRouteService.preserveStartupRoute(path);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
     unawaited(_restorePendingRoute());
+    unawaited(_loadAppearance(_requestedAppearanceAudience ?? 'CLIENT'));
+  }
+
+  Future<void> _loadAppearance(String audience) async {
+    try {
+      final appearance = await _appearanceService.load(audience);
+      if (!mounted || audience != _requestedAppearanceAudience) return;
+      setState(() => _appearance = appearance);
+      if (!kIsWeb) {
+        SystemChrome.setSystemUIOverlayStyle(
+          AppAppearance.systemUiOverlayStyleFor(appearance),
+        );
+      }
+    } catch (error, stack) {
+      AppLogger.warn(
+        'Appearance',
+        'Não foi possível atualizar a aparência publicada: $error',
+        error: error,
+        stack: stack,
+      );
+    }
   }
 
   Future<void> _restorePendingRoute() async {
@@ -453,12 +852,23 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       return;
     }
 
+    if (auth.isStoreOwner && !route.startsWith('/store-owner')) {
+      await RouteRecoveryStorage.clear();
+      return;
+    }
+    if (auth.isDeliveryDriver && !route.startsWith('/delivery-driver')) {
+      await RouteRecoveryStorage.clear();
+      return;
+    }
     if (auth.isProvider && !route.startsWith('/provider')) {
       await RouteRecoveryStorage.clear();
       return;
     }
 
-    if (!auth.isProvider && !route.startsWith('/client')) {
+    if (!auth.isProvider &&
+        !auth.isStoreOwner &&
+        !auth.isDeliveryDriver &&
+        !route.startsWith('/client')) {
       await RouteRecoveryStorage.clear();
       return;
     }
@@ -475,10 +885,23 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final audience = context.select<AuthProvider, String>(
+      (auth) => auth.isProvider ? 'PROVIDER' : 'CLIENT',
+    );
+    if (_requestedAppearanceAudience != audience) {
+      _requestedAppearanceAudience = audience;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_loadAppearance(audience));
+      });
+    }
     return MaterialApp.router(
       debugShowCheckedModeBanner: false,
-      title: 'VeloDireto',
-      theme: buildBrandTheme(),
+      title: 'Killpy',
+      theme: AppAppearance.buildTheme(
+        appearance: _appearance.audience == audience
+            ? _appearance
+            : AppAppearanceConfig.defaults(audience),
+      ),
       routerConfig: _router,
     );
   }

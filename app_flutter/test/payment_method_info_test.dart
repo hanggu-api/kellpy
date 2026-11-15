@@ -34,7 +34,30 @@ void main() {
       ),
     );
 
-    expect(find.textContaining('Maquininha Point'), findsOneWidget);
+    expect(
+      find.text('Crédito, Pix ou débito direto com motorista'),
+      findsOneWidget,
+    );
     expect(find.byKey(const ValueKey('payment-machine-icon')), findsOneWidget);
+  });
+
+  testWidgets('makes Point payment card tappable when a handler is provided', (
+    tester,
+  ) async {
+    var tapped = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PaymentMethodInfo(
+            method: 'MERCADOPAGO_POINT',
+            onTap: () => tapped = true,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byIcon(Icons.chevron_right_rounded), findsOneWidget);
+    await tester.tap(find.text('Crédito, Pix ou débito direto com motorista'));
+    expect(tapped, isTrue);
   });
 }

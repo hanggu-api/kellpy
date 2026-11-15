@@ -25,6 +25,7 @@ import '../../widgets/swipe_to_confirm_button.dart';
 import '../../widgets/start_trip_pin_entry.dart';
 import '../../widgets/payment_method_info.dart';
 import '../../widgets/account_deletion_button.dart';
+import '../../widgets/remote_asset_image.dart';
 import '../../theme/brand_theme.dart';
 import 'provider_home_bottom_nav.dart';
 import '../client/ride_rating.dart';
@@ -42,7 +43,14 @@ String _tripAddress(dynamic value) {
 class ProviderHomeScreen extends StatefulWidget {
   final int tab;
   final ProviderApi? api;
-  const ProviderHomeScreen({super.key, this.tab = 0, this.api});
+  final Map<String, dynamic>? initialFavoriteRideInfo;
+
+  const ProviderHomeScreen({
+    super.key,
+    this.tab = 0,
+    this.api,
+    this.initialFavoriteRideInfo,
+  });
   @override
   State<ProviderHomeScreen> createState() => _ProviderHomeScreenState();
 }
@@ -1026,7 +1034,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       height: 52,
       child: Transform.rotate(
         angle: _simulatingGps ? _simBearing * math.pi / 180.0 : 0,
-        child: Image.asset(assetPath, fit: BoxFit.contain),
+        child: RemoteAssetImage(assetPath: assetPath, fit: BoxFit.contain),
       ),
     );
   }
@@ -2260,6 +2268,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         if (widget.tab != 0) context.go(_paths[0]);
       },
       onPointChargeTap: _openPointCharge,
+      onNetworkTap: () => context.go('/provider/network'),
       onSettingsTap: () {
         if (widget.tab != 3) context.go(_paths[3]);
       },

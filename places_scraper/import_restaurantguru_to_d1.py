@@ -61,7 +61,7 @@ logger = logging.getLogger("import_restaurantguru")
 SOURCE = "restaurantguru"
 
 NOMINATIM_URL = os.getenv("OSM_NOMINATIM_URL", "https://nominatim.openstreetmap.org").rstrip("/")
-USER_AGENT = os.getenv("OSM_USER_AGENT", "VeloDireto/1.0 (contato@velodireto.com.br)")
+USER_AGENT = os.getenv("OSM_USER_AGENT", "Kelpy/1.0 (contato@velodireto.com.br)")
 TIMEOUT_S = 8
 # Politica do Nominatim: no maximo 1 req/s por cliente.
 THROTTLE_S = 1.1

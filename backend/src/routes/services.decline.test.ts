@@ -1,19 +1,23 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import type { AuthUser } from '../lib/auth';
+import { sendPushToUser } from '../lib/fcm';
 
 const prismaMock = vi.hoisted(() => {
   const tx = {
     serviceOffer: {
+      findMany: vi.fn(async () => []),
       updateMany: vi.fn(),
       update: vi.fn(),
       count: vi.fn(),
     },
+    serviceOutboxEvent: { createMany: vi.fn() },
     serviceRequest: {
       updateMany: vi.fn(),
       count: vi.fn(),
     },
+    provider: { findUnique: vi.fn() },
     auditLog: { create: vi.fn() },
   };
   return {
@@ -82,7 +86,25 @@ async function withApi(run: (url: string) => Promise<void>) {
   }
 }
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.resetAllMocks();
+});
+
+beforeEach(() => {
+  prismaMock.prisma.$transaction.mockImplementation(async (callback) =>
+    callback(prismaMock.tx),
+  );
+  prismaMock.tx.serviceOffer.findMany.mockResolvedValue([]);
+  vi.mocked(sendPushToUser).mockResolvedValue(undefined);
+  prismaMock.prisma.provider.findUnique.mockResolvedValue({
+    id: 'provider-record-1',
+    vehicleVerificationStatus: 'APPROVED',
+    locations: { lat: -7.1, lng: -48.2 },
+  } as never);
+  prismaMock.tx.provider.findUnique.mockResolvedValue({
+    vehicleVerificationStatus: 'APPROVED',
+  } as never);
+});
 
 describe('provider offer decline', () => {
   it('rejects a provider that does not own the offer', async () => {
@@ -141,6 +163,7 @@ describe('provider offer acceptance', () => {
     } as never);
     prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
       id: 'provider-record-1',
+      vehicleVerificationStatus: 'APPROVED',
       locations: { lat: -7.1, lng: -48.2 },
     } as never);
     prismaMock.tx.serviceRequest.count.mockResolvedValueOnce(0);
@@ -170,6 +193,7 @@ describe('provider offer acceptance', () => {
     } as never);
     prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
       id: 'provider-record-1',
+      vehicleVerificationStatus: 'APPROVED',
       locations: { lat: -7.1, lng: -48.2 },
     } as never);
     prismaMock.tx.serviceRequest.count.mockResolvedValueOnce(0);
@@ -211,10 +235,36 @@ describe('provider offer acceptance', () => {
     });
   });
 
+  it('rejects a second provider when the service was already claimed by another driver', async () => {
+    prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce({
+      ...offer,
+      id: 'offer-2',
+      providerId: 'provider-1',
+    } as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      id: 'provider-record-1',
+      vehicleVerificationStatus: 'APPROVED',
+      locations: { lat: -7.1, lng: -48.2 },
+    } as never);
+    prismaMock.tx.serviceRequest.count.mockResolvedValueOnce(0);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/offers/offer-2/accept-provider`, {
+        method: 'POST',
+      });
+
+      expect(response.status).toBe(409);
+      expect(prismaMock.tx.serviceOffer.updateMany).not.toHaveBeenCalled();
+      expect(prismaMock.tx.auditLog.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('writes the acceptance audit in the same transaction as the claim', async () => {
     prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce(offer as never);
     prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
       id: 'provider-record-1',
+      vehicleVerificationStatus: 'APPROVED',
       locations: { lat: -7.1, lng: -48.2 },
     } as never);
     prismaMock.tx.serviceRequest.count.mockResolvedValueOnce(0);
@@ -237,6 +287,53 @@ describe('provider offer acceptance', () => {
           }),
         }),
       });
+    });
+  });
+
+  it('atomically queues cancellation notifications for every other pending offer', async () => {
+    prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce(offer as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      id: 'provider-record-1',
+      vehicleVerificationStatus: 'APPROVED',
+      locations: { lat: -7.1, lng: -48.2 },
+    } as never);
+    prismaMock.tx.serviceRequest.count.mockResolvedValueOnce(0);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.tx.serviceOffer.findMany.mockResolvedValueOnce([
+      { id: 'offer-1', providerId: 'provider-1' },
+      { id: 'offer-2', providerId: 'provider-2' },
+      { id: 'offer-3', providerId: 'provider-3' },
+    ] as never);
+    prismaMock.tx.serviceOffer.updateMany.mockResolvedValueOnce({ count: 3 });
+    prismaMock.tx.serviceOffer.update.mockResolvedValueOnce({} as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/offers/${offer.id}/accept-provider`, {
+        method: 'POST',
+      });
+
+      expect(response.status).toBe(200);
+    });
+
+    expect(prismaMock.tx.serviceOffer.findMany).toHaveBeenCalledWith({
+      where: { serviceRequestId: 'service-1', status: 'PENDING' },
+      select: { id: true, providerId: true },
+    });
+    expect(prismaMock.tx.serviceOutboxEvent.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          serviceRequestId: 'service-1',
+          type: 'DISPATCH_CANCELLED_NOTIFICATION',
+          eventKey: 'DISPATCH_CANCELLED:service-1:offer-2',
+          payload: { offerId: 'offer-2', providerId: 'provider-2' },
+        },
+        {
+          serviceRequestId: 'service-1',
+          type: 'DISPATCH_CANCELLED_NOTIFICATION',
+          eventKey: 'DISPATCH_CANCELLED:service-1:offer-3',
+          payload: { offerId: 'offer-3', providerId: 'provider-3' },
+        },
+      ],
     });
   });
 });

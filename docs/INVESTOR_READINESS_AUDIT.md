@@ -1,10 +1,10 @@
-# Auditoria de Prontidão do VeloDireto
+# Auditoria de Prontidão do Kelpy
 
 Data: 2026-09-07
 
 ## Conclusão executiva
 
-O VeloDireto possui um MVP técnico demonstrável para Imperatriz, com cadastro,
+O Kelpy possui um MVP técnico demonstrável para Imperatriz, com cadastro,
 login, escolha de destino, calculo de tarifa, mapa, despacho, simulador de
 motoristas, acompanhamento e avaliação. Ele ainda não e equivalente a Uber ou
 99 em escala, segurança operacional, pagamentos, suporte, cobertura, dados de
@@ -83,14 +83,14 @@ producao.
 
 ## Comparacao honesta
 
-O VeloDireto pode ser melhor em uma dimensao local se entregar atendimento
+O Kelpy pode ser melhor em uma dimensao local se entregar atendimento
 rapido, tarifa transparente, oferta para comercios locais, suporte proximo e
 operacao focada em Imperatriz. Isso e uma hipotese de produto a validar, nao um
 fato comprovado pelo codigo.
 
 Uber e 99 possuem vantagens atuais em escala, liquidez de motoristas, dados,
 pagamentos, confiabilidade, seguranca, cobertura e operacao. Nao e defensavel
-afirmar que o VeloDireto ja e melhor nesses pontos sem metricas reais.
+afirmar que o Kelpy ja e melhor nesses pontos sem metricas reais.
 
 ## Gate de apresentacao
 

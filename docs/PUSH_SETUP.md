@@ -1,4 +1,46 @@
-# Guia de Push (FCM) — VeloDireto
+# Guia de Push (FCM) — Kelpy
+
+## Backend Cloudflare Worker
+
+O Worker envia notificações por FCM HTTP v1 usando o secret
+`FIREBASE_SERVICE_ACCOUNT_JSON`. Configure-o separadamente em cada ambiente
+Cloudflare; nunca salve o JSON da service account no repositório. As instruções
+de VPS mais abaixo são históricas e não configuram o Worker Cloudflare.
+
+O `project_id` dessa service account precisa ser o mesmo projeto Firebase do
+app Android. Neste app, o `google-services.json` aponta para `flowai-c79ac`
+(Sender ID `126419833545`). Se o FCM responder `SENDER_ID_MISMATCH`, o Worker
+está tentando enviar um token de outro projeto; substitua o secret por uma
+service account de `flowai-c79ac` com permissão para enviar mensagens FCM. O
+endpoint autenticado `/api/v1/notifications/test` retorna `201` apenas quando
+o FCM aceita a mensagem e retorna `fcmStatus`/`fcmErrorCode` em caso de rejeição.
+Aceitação pelo FCM ainda não comprova que o Android exibiu o aviso.
+
+O app registra o token FCM por usuário e respeita `pushNotificationsEnabled`.
+Os eventos de corrida já enviam push; mensagens do chat agora geram push sem
+expor o texto da conversa na tela bloqueada. Ao tocar, o chat abre diretamente.
+Avisos gerais podem ser enviados por um administrador em
+`https://velodireto-admin.pages.dev/layout` → **Notificações push**. O painel
+mostra os dispositivos elegíveis, permite escolher passageiros, motoristas ou
+ambos e informa quantos envios foram concluídos. Cada envio aceita até 500
+dispositivos habilitados.
+
+## Produção Cloudflare
+
+- Worker: `https://uber-backend.carrobomebarato.workers.dev`, configurado em
+  `backend/wrangler.production.toml`.
+- D1: `uber-db`; R2: `uber-assets`. Faça backup da D1 antes de aplicar novas
+  migrations de produção.
+- Todos os builds Flutter, incluindo debug, usam a mesma API e WebSocket de
+  produção. O app web de passageiros é publicado em `velodireto-passageiro` e
+  o painel administrativo em `velodireto-admin`.
+- A publicação do site Flutter não atualiza os aplicativos Android já
+  instalados; uma nova versão Android ainda precisa ser distribuída pela loja.
+
+Para validar a entrega, use um dispositivo com permissão de notificações ativa
+e token registrado, envie um aviso pelo painel e teste com o app aberto, em
+segundo plano e encerrado. A credencial do Worker deve estar válida; o painel
+não permite iniciar o envio se ela estiver ausente ou não autorizar o FCM.
 
 ## Linha por linha: o que estava quebrado e o que foi corrigido
 
@@ -36,7 +78,7 @@
 
 ## Configuração necessária (fora do código)
 
-1. **VPS — deploy automático (recomendado):**
+1. **VPS — instruções históricas; não usadas pelo Worker Cloudflare:**
    ```bash
    cd /home/irismar/uber
    EXPECTED_PROJECT_ID=flowai-c79ac \
@@ -53,7 +95,9 @@
 2. **DEV local (opcional):** copie o JSON para fora do repo
    (`~/.secrets/firebase-service-account.json`, modo 600) e descomente
    `FIREBASE_SERVICE_ACCOUNT_PATH` no `backend/.env`.
-3. **Android**: já funciona — `google-services.json` presente, package `com.velodireto.app` confere.
+3. **Android**: `google-services.json` presente e package `com.velodireto.app` confere; a
+   entrega também depende de o secret Cloudflare usar uma service account do
+   mesmo projeto Firebase (`flowai-c79ac`).
 3. **iOS (ainda NÃO funciona)**: falta
    - `ios/Runner/GoogleService-Info.plist` (baixar do Firebase Console, bundle `com.velodireto.app`),
    - capability **Push Notifications** + **Background Modes → Remote notifications** no Xcode,

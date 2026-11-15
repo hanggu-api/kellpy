@@ -10,9 +10,12 @@ import Audit from './pages/Audit';
 import Approvals from './pages/Approvals';
 import ClientHome from './pages/ClientHome';
 import ClientRide from './pages/ClientRide';
+import PublicPlace from './pages/PublicPlace';
 import ClientPaymentMethod from './pages/ClientPaymentMethod';
 import ProviderHome from './pages/ProviderHome';
 import LayoutEditor from './pages/LayoutEditor';
+import Security from './pages/Security';
+import PublicStorefront from './pages/PublicStorefront';
 
 /**
  * Hosts liberados a acessar o painel. O domínio antigo (admin.101service.com.br)
@@ -25,7 +28,7 @@ function isAdminHost(hostname: string): boolean {
   return LOCAL_HOSTS.includes(hostname) || ADMIN_HOSTS.includes(hostname);
 }
 
-function RequireAuth({ children, role }: { children: JSX.Element; role?: string }) {
+function RequireAuth({ children, role }: { children: JSX.Element; role?: string | string[] }) {
   const token = getToken();
   if (!token) {
     console.log('[Auth] Acesso sem token - redirecionando para login');
@@ -33,7 +36,7 @@ function RequireAuth({ children, role }: { children: JSX.Element; role?: string 
   }
   if (role) {
     const tokenRole = getTokenRole();
-    if (tokenRole !== role) {
+    if (!Array.isArray(role) && tokenRole !== role || Array.isArray(role) && !role.includes(tokenRole ?? '')) {
       const destination = tokenRole === 'ADMIN'
         ? '/dashboard'
         : tokenRole === 'PROVIDER'
@@ -42,10 +45,10 @@ function RequireAuth({ children, role }: { children: JSX.Element; role?: string 
       return <Navigate to={destination} replace />;
     }
   }
-  if (role === 'ADMIN' && !isAdminHost(window.location.hostname)) {
+  if ((role === 'ADMIN' || Array.isArray(role) && role.includes('ADMIN')) && !isAdminHost(window.location.hostname)) {
     return <HostBlocked />;
   }
-  return <Layout>{children}</Layout>;
+  return role === 'CLIENT' ? children : <Layout>{children}</Layout>;
 }
 
 function HostBlocked() {
@@ -75,12 +78,13 @@ export default function App() {
 
       {/* Admin */}
       <Route path="/dashboard" element={<RequireAuth role="ADMIN"><Dashboard /></RequireAuth>} />
-      <Route path="/users" element={<RequireAuth role="ADMIN"><Users /></RequireAuth>} />
+      <Route path="/users" element={<RequireAuth role={['ADMIN', 'STORE_ADMIN']}><Users /></RequireAuth>} />
       <Route path="/providers" element={<RequireAuth role="ADMIN"><Providers /></RequireAuth>} />
       <Route path="/services" element={<RequireAuth role="ADMIN"><Services /></RequireAuth>} />
       <Route path="/audit" element={<RequireAuth role="ADMIN"><Audit /></RequireAuth>} />
       <Route path="/approvals" element={<RequireAuth role="ADMIN"><Approvals /></RequireAuth>} />
       <Route path="/layout" element={<RequireAuth role="ADMIN"><LayoutEditor /></RequireAuth>} />
+      <Route path="/security" element={<RequireAuth role="ADMIN"><Security /></RequireAuth>} />
 
       {/* Passageiro (Cliente) */}
       <Route path="/client/home" element={<RequireAuth role="CLIENT"><ClientHome /></RequireAuth>} />
@@ -89,6 +93,10 @@ export default function App() {
 
       {/* Motorista (Prestador) */}
       <Route path="/provider/home" element={<RequireAuth role="PROVIDER"><ProviderHome /></RequireAuth>} />
+
+      {/* Página pública de estabelecimento (ex.: /drogariamixipopular) */}
+      <Route path="/loja/:slug" element={<PublicStorefront />} />
+      <Route path="/:slug" element={<PublicPlace />} />
 
       {/* Redirecionamentos */}
       <Route path="/" element={<Navigate to="/login" replace />} />

@@ -1,6 +1,6 @@
 ---
 version: alpha
-name: VeloDireto Calm Mobility
+name: Kellpy Calm Mobility
 description: Uma experiência de mobilidade simples, premium e orientada à ação.
 colors:
   primary: "#070707"
@@ -13,6 +13,26 @@ colors:
   border: "#E6E8F0"
   success: "#20C77A"
   danger: "#D95368"
+  storefront-primary: "#111111"
+  storefront-canvas: "#FFFFFF"
+  storefront-surface: "#FFFFFF"
+  storefront-subtle: "#F4F4F4"
+  storefront-ink: "#111111"
+  storefront-muted: "#666666"
+  storefront-border: "#E5E5E5"
+  discovery-primary: "#6B3FA0"
+  discovery-primary-soft: "#F2EAF8"
+  discovery-canvas: "#FAF8FC"
+  discovery-ink: "#201A25"
+  discovery-muted: "#6D6574"
+  discovery-border: "#E8E1ED"
+  merchant-primary: "#6B3FA0"
+  merchant-primary-soft: "#F2EAF8"
+  merchant-canvas: "#FAF8FC"
+  merchant-ink: "#201A25"
+  merchant-muted: "#6D6574"
+  merchant-border: "#E8E1ED"
+  merchant-success: "#24845C"
 typography:
   display: {fontFamily: Roboto, fontSize: 30px, fontWeight: 800, lineHeight: 1.12}
   web-display: {fontFamily: Roboto, fontSize: 58px, fontWeight: 900, lineHeight: 1.02, letterSpacing: -2.2px}
@@ -27,9 +47,16 @@ components:
   primary-button: {backgroundColor: "{colors.primary}", rounded: "{rounded.md}", height: 52px}
   surface-card: {backgroundColor: "{colors.surface}", rounded: "{rounded.lg}", padding: 16px}
   bottom-navigation: {backgroundColor: "{colors.surface}", rounded: "{rounded.lg}", height: 72px}
+  storefront-primary-button: {backgroundColor: "{colors.storefront-primary}", textColor: "#FFFFFF", rounded: "{rounded.md}", height: 52px}
+  storefront-product-card: {backgroundColor: "{colors.storefront-surface}", rounded: "{rounded.md}", padding: 16px}
+  discovery-category-chip: {backgroundColor: "{colors.discovery-primary-soft}", rounded: "{rounded.pill}", height: 48px}
+  discovery-store-card: {backgroundColor: "{colors.surface}", rounded: 18px, padding: 12px}
+  merchant-primary-button: {backgroundColor: "{colors.merchant-primary}", textColor: "#FFFFFF", rounded: "{rounded.md}", height: 52px}
+  merchant-metric-card: {backgroundColor: "{colors.surface}", rounded: "{rounded.lg}", padding: 16px}
+  merchant-bottom-navigation: {backgroundColor: "{colors.surface}", rounded: "{rounded.lg}", height: 72px}
 ---
 
-# VeloDireto
+# Kellpy
 
 ## Overview
 
@@ -58,6 +85,18 @@ Superfícies principais usam 22px; controles usam 12–16px; estados e filtros u
 ## Components
 
 Botões primários são sólidos e reservados para a próxima ação. Inputs são claros, altos e sem rótulos competindo com o placeholder. Bottom sheets usam uma única superfície contínua. A página pública usa uma navegação curta, uma chamada principal e a ilustração de mobilidade existente no app.
+
+## Storefront
+
+A vitrine usa uma camada visual monocromática própria: fundo e superfícies brancos, texto quase preto, cinzas legíveis para conteúdo secundário e contornos discretos. Ações primárias são pretas com texto branco. Essa paleta vale para loja, produto, sacola e gerenciamento do lojista; não altera o tema global do app. Cores semânticas continuam reservadas para estados reais de erro e sucesso.
+
+## Client Discovery
+
+A descoberta da Home e da aba Explorar usa roxo como acento de marca, com superfícies claras, texto escuro e categorias acessíveis. Essa identidade fica restrita à descoberta; mapas, corridas, pedidos ativos e vitrines mantêm seus fluxos e temas existentes.
+
+## Merchant Dashboard
+
+O painel do comerciante usa a mesma identidade roxa e branca da descoberta, mas prioriza leitura rápida de vendas e pedidos. Indicadores usam dados reais da loja; relatórios identificam o período selecionado e promoções mostram preço original, preço final e validade. Navegação inferior contém Início, Pedidos, Relatórios, Loja e Suporte. Botões e linhas interativas mantêm área de toque mínima de 48dp.
 
 ## Do's and Don'ts
 

@@ -3,7 +3,7 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import type { AuthUser } from '../lib/auth';
 import { Prisma } from '@prisma/client';
-import { findNearbyProviders } from '../lib/geo';
+import { findNearbyProviders, haversineKm } from '../lib/geo';
 import { config } from '../lib/config';
 import { quoteRide } from '../lib/rideQuote';
 import {
@@ -15,11 +15,17 @@ const prismaMock = vi.hoisted(() => {
   const tx = {
     serviceRequest: { updateMany: vi.fn(), create: vi.fn() },
     serviceOffer: { updateMany: vi.fn(), create: vi.fn() },
+    provider: { findUnique: vi.fn() },
     rideStop: { create: vi.fn() },
     fareAdjustment: { create: vi.fn() },
     user: { update: vi.fn(), updateMany: vi.fn() },
     auditLog: { create: vi.fn(), count: vi.fn() },
-    serviceOutboxEvent: { create: vi.fn(), createMany: vi.fn(), upsert: vi.fn() },
+    serviceOutboxEvent: {
+      create: vi.fn(),
+      createMany: vi.fn(),
+      findFirst: vi.fn(async () => null),
+      upsert: vi.fn(),
+    },
     paymentTransaction: {
       create: vi.fn(),
       upsert: vi.fn(),
@@ -40,8 +46,14 @@ const prismaMock = vi.hoisted(() => {
     prisma: {
       serviceRequest: { findUnique: vi.fn(), findMany: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
       serviceOffer: { findUnique: vi.fn(), findMany: vi.fn(async () => []) },
-      serviceOutboxEvent: { findMany: vi.fn(async () => []), updateMany: vi.fn(), update: vi.fn() },
+      serviceOutboxEvent: {
+        findMany: vi.fn(async () => []),
+        findFirst: vi.fn(async () => null),
+        updateMany: vi.fn(),
+        update: vi.fn(),
+      },
       provider: { findUnique: vi.fn(), findMany: vi.fn(async () => []) },
+      mercadoPagoCustomer: { findUnique: vi.fn() },
       providerLocation: { findFirst: vi.fn(), findUnique: vi.fn() },
       user: { findUnique: vi.fn(), update: vi.fn() },
       rideLocation: { createMany: vi.fn(), deleteMany: vi.fn(), findFirst: vi.fn(async () => null) },
@@ -55,10 +67,15 @@ const prismaMock = vi.hoisted(() => {
     },
   };
 });
-const wsMock = vi.hoisted(() => ({ sendToService: vi.fn(), sendToUser: vi.fn() }));
+const wsMock = vi.hoisted(() => ({ sendToService: vi.fn(), sendToUser: vi.fn(), sendToUsers: vi.fn() }));
+const notificationsMock = vi.hoisted(() => ({
+  createRideNotification: vi.fn(async () => undefined),
+}));
 const farePocConfigMock = vi.hoisted(() => ({
   rideFarePocCents: 0,
   ridePointOnly: false,
+  rideCashEnabled: false,
+  rideInAppCardEnabled: true,
   stripeTransfersEnabled: false,
 }));
 const stripeMock = vi.hoisted(() => ({
@@ -90,6 +107,7 @@ vi.mock('../lib/geo', async (importOriginal) => ({
   haversineKm: vi.fn(),
 }));
 vi.mock('../lib/ws', () => ({ liveHub: wsMock }));
+vi.mock('../lib/notifications', () => notificationsMock);
 vi.mock('../lib/stripe', () => stripeMock);
 vi.mock('../lib/stripePayout', () => ({
   enqueueDeferredDriverPayout: vi.fn(),
@@ -115,6 +133,13 @@ vi.mock('../lib/config', async (importOriginal) => {
       get ridePointOnly() {
         return farePocConfigMock.ridePointOnly;
       },
+      get rideCashEnabled() {
+        return farePocConfigMock.rideCashEnabled;
+      },
+      get rideInAppCardEnabled() {
+        return farePocConfigMock.rideInAppCardEnabled;
+      },
+      mercadoPagoCardPaymentsAvailable: true,
       stripeSecretKey: 'sk_test_example',
       stripePixEnabled: true,
     },
@@ -143,7 +168,7 @@ const service = {
 };
 
 function fareQuoteToken(
-  paymentMethod: 'CASH' | 'CARD' | 'MERCADOPAGO_POINT' = 'CASH',
+  paymentMethod: 'CASH' | 'CARD' | 'MERCADOPAGO_POINT' | 'MERCADOPAGO_CARD' = 'CASH',
   balances: { cancellationFee?: number; cardFareBalance?: number } = {},
   expiresInMs = 5 * 60_000,
 ) {
@@ -179,7 +204,7 @@ function fareQuoteToken(
 }
 
 function rideRequestBody(
-  paymentMethod: 'CASH' | 'CARD' | 'MERCADOPAGO_POINT' = 'CASH',
+  paymentMethod: 'CASH' | 'CARD' | 'MERCADOPAGO_POINT' | 'MERCADOPAGO_CARD' = 'CASH',
   balances: { cancellationFee?: number; cardFareBalance?: number } = {},
   title = 'Viagem',
   expiresInMs = 5 * 60_000,
@@ -214,7 +239,10 @@ async function withApi(run: (url: string) => Promise<void>) {
 
 afterEach(() => {
   vi.clearAllMocks();
+  notificationsMock.createRideNotification.mockReset().mockResolvedValue(undefined);
   prismaMock.prisma.serviceRequest.findUnique.mockReset();
+  prismaMock.prisma.serviceOffer.findUnique.mockReset();
+  prismaMock.prisma.provider.findUnique.mockReset();
   prismaMock.prisma.user.findUnique.mockReset();
   prismaMock.prisma.serviceRequest.updateMany.mockReset();
   prismaMock.prisma.paymentTransaction.upsert.mockReset();
@@ -224,6 +252,7 @@ afterEach(() => {
   prismaMock.tx.serviceRequest.create.mockReset();
   prismaMock.tx.serviceRequest.updateMany.mockReset();
   prismaMock.tx.serviceOffer.create.mockReset();
+  prismaMock.tx.provider.findUnique.mockReset();
   vi.mocked(findNearbyProviders).mockReset().mockResolvedValue([]);
   prismaMock.tx.paymentTransaction.create.mockReset();
   prismaMock.tx.paymentTransaction.update.mockReset();
@@ -238,10 +267,332 @@ afterEach(() => {
   prismaMock.auth.role = 'CLIENT';
   farePocConfigMock.rideFarePocCents = 0;
   farePocConfigMock.ridePointOnly = false;
+  farePocConfigMock.rideCashEnabled = false;
+  farePocConfigMock.rideInAppCardEnabled = true;
   farePocConfigMock.stripeTransfersEnabled = false;
 });
 
+describe('provider vehicle approval', () => {
+  it('blocks unapproved drivers from sending ride offers', async () => {
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
+      ...service,
+      status: 'PENDING',
+    } as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      vehicleVerificationStatus: 'PENDING',
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/offers`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ price: 10 }),
+      });
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        code: 'VEHICLE_APPROVAL_REQUIRED',
+      });
+    });
+
+    expect(prismaMock.prisma.serviceOffer.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('blocks drivers whose vehicle approval was revoked from accepting an existing offer', async () => {
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce({
+      id: 'offer-1',
+      providerId: 'driver-user-1',
+      serviceRequestId: 'service-1',
+      status: 'PENDING',
+      expiresAt: new Date(Date.now() + 60_000),
+      serviceRequest: {
+        ...service,
+        status: 'OFFERED',
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+      },
+    } as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      id: 'provider-1',
+      vehicleVerificationStatus: 'PENDING',
+      locations: null,
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/offers/offer-1/accept-provider`, {
+        method: 'POST',
+      });
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        code: 'VEHICLE_APPROVAL_REQUIRED',
+      });
+    });
+
+    expect(prismaMock.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rechecks vehicle approval in the acceptance transaction', async () => {
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceOffer.findUnique.mockResolvedValueOnce({
+      id: 'offer-1',
+      providerId: 'driver-user-1',
+      serviceRequestId: 'service-1',
+      status: 'PENDING',
+      expiresAt: new Date(Date.now() + 60_000),
+      serviceRequest: {
+        ...service,
+        status: 'OFFERED',
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+      },
+    } as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      id: 'provider-1',
+      vehicleVerificationStatus: 'APPROVED',
+      locations: null,
+    } as never);
+    prismaMock.tx.provider.findUnique.mockResolvedValueOnce({
+      vehicleVerificationStatus: 'PENDING',
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/offers/offer-1/accept-provider`, {
+        method: 'POST',
+      });
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        code: 'VEHICLE_APPROVAL_REQUIRED',
+      });
+    });
+
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('service cancellation', () => {
+  it('allows the assigned provider to confirm arrival within 300 metres', async () => {
+    const acceptedRide = {
+      ...service,
+      status: 'ACCEPTED',
+      providerId: 'provider-1',
+    };
+    const currentLocation = {
+      lat: -7.102,
+      lng: -48.2,
+      updatedAt: new Date(),
+    };
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique
+      .mockResolvedValueOnce(acceptedRide as never)
+      .mockResolvedValueOnce({ ...acceptedRide, status: 'ARRIVED' } as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      userId: 'driver-user-1',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValueOnce(currentLocation as never);
+    vi.mocked(haversineKm).mockReturnValueOnce(0.22).mockReturnValueOnce(0.22);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'ARRIVED' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ status: 'ARRIVED' });
+    });
+
+    expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'ARRIVED' }),
+      }),
+    );
+  });
+
+  it('immediately dispatches to another driver when the assigned driver cancels before pickup', async () => {
+    const acceptedRide = {
+      ...service,
+      status: 'ACCEPTED',
+      providerId: 'provider-1',
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    const requeuedRide = {
+      ...acceptedRide,
+      status: 'PENDING',
+      providerId: null,
+      offers: [],
+    };
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique
+      .mockResolvedValueOnce(acceptedRide as never)
+      .mockResolvedValueOnce(requeuedRide as never)
+      .mockResolvedValueOnce(requeuedRide as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({ userId: 'driver-user-1' } as never);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.prisma.serviceOutboxEvent.findMany
+      .mockResolvedValueOnce([{
+        id: 'requeue-event',
+        eventKey: 'RIDE_DISPATCH:service-1:REQUEUED:test',
+        serviceRequestId: 'service-1',
+        type: 'RIDE_DISPATCH',
+        payload: {
+          reason: 'PROVIDER_CANCELLED',
+          excludeProviderUserId: 'driver-user-1',
+        },
+      }] as never)
+      .mockResolvedValueOnce([]);
+    prismaMock.prisma.serviceOutboxEvent.updateMany.mockResolvedValueOnce({ count: 1 } as never);
+    prismaMock.prisma.serviceOffer.findMany.mockResolvedValueOnce([] as never);
+    prismaMock.tx.serviceOffer.create.mockResolvedValueOnce({ id: 'offer-for-next-driver' } as never);
+    vi.mocked(findNearbyProviders).mockResolvedValueOnce([
+      {
+        providerId: 'provider-1',
+        userId: 'driver-user-1',
+        name: 'Motorista que cancelou',
+        distanceKm: 1,
+        ratingAvg: 5,
+        serviceAreaRadiusKm: 50,
+      },
+      {
+        providerId: 'provider-2',
+        userId: 'driver-user-2',
+        name: 'Outro motorista',
+        distanceKm: 2,
+        ratingAvg: 5,
+        serviceAreaRadiusKm: 50,
+      },
+    ]);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'CANCELLED', reason: 'Motorista cancelou' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ status: 'PENDING' });
+    });
+
+    expect(prismaMock.tx.serviceOutboxEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        serviceRequestId: 'service-1',
+        type: 'RIDE_DISPATCH',
+        eventKey: expect.stringMatching(/^RIDE_DISPATCH:service-1:REQUEUED:/),
+        payload: expect.objectContaining({
+          reason: 'PROVIDER_CANCELLED',
+          excludeProviderUserId: 'driver-user-1',
+        }),
+      }),
+    });
+    expect(prismaMock.prisma.serviceOutboxEvent.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ serviceRequestId: 'service-1' }),
+      }),
+    );
+    expect(prismaMock.tx.serviceOffer.create).toHaveBeenCalledTimes(1);
+    expect(prismaMock.tx.serviceOffer.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ providerId: 'driver-user-2' }),
+      }),
+    );
+    expect(wsMock.sendToService).not.toHaveBeenCalled();
+  });
+
+  it('queues a new dispatch attempt only for the owning client with an open ride', async () => {
+    const searchingRide = {
+      ...service,
+      status: 'PENDING',
+      providerId: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(searchingRide as never);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/redispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        serviceId: 'service-1',
+        status: 'PENDING',
+        dispatchQueued: true,
+      });
+    });
+
+    expect(prismaMock.tx.serviceOutboxEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        serviceRequestId: 'service-1',
+        type: 'RIDE_DISPATCH',
+        eventKey: expect.stringMatching(/^RIDE_DISPATCH:service-1:RETRY:/),
+      }),
+    });
+  });
+
+  it('does not queue a dispatch attempt for another client', async () => {
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
+      ...service,
+      clientId: 'another-client',
+      status: 'PENDING',
+      providerId: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/redispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+
+      expect(response.status).toBe(403);
+    });
+
+    expect(prismaMock.tx.serviceOutboxEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('treats repeated manual dispatch attempts as already queued', async () => {
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
+      ...service,
+      status: 'PENDING',
+      providerId: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    } as never);
+    prismaMock.tx.serviceOutboxEvent.findFirst.mockResolvedValueOnce({ id: 'recent-retry' } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/redispatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        serviceId: 'service-1',
+        status: 'PENDING',
+        dispatchQueued: false,
+        alreadyQueued: true,
+      });
+    });
+
+    expect(prismaMock.tx.serviceOutboxEvent.create).not.toHaveBeenCalled();
+  });
+
   it('does not re-dispatch a ride when the driver cancels after it started', async () => {
     const startedRide = {
       ...service,
@@ -794,9 +1145,27 @@ describe('service cancellation', () => {
       expect(body[0]).not.toHaveProperty('startPin');
     });
   });
-  it('exposes the notified providers vehicle to the owning client only', async () => {
+  it('exposes only active notified providers and their fresh locations to the owning client', async () => {
     prismaMock.prisma.serviceRequest.findMany.mockResolvedValueOnce([
-      { ...service, startPin: '1234', offers: [{ id: 'offer-1', providerId: 'user-driver-1', status: 'PENDING' }] },
+      {
+        ...service,
+        startPin: '1234',
+        offers: [
+          {
+            id: 'offer-1',
+            providerId: 'user-driver-1',
+            status: 'PENDING',
+            expiresAt: new Date(Date.now() + 30_000),
+          },
+          { id: 'offer-declined', providerId: 'old-driver', status: 'DECLINED' },
+          {
+            id: 'offer-expired',
+            providerId: 'expired-driver',
+            status: 'PENDING',
+            expiresAt: new Date(Date.now() - 1_000),
+          },
+        ],
+      },
     ]);
     prismaMock.prisma.provider.findMany.mockResolvedValueOnce([
       {
@@ -806,7 +1175,7 @@ describe('service cancellation', () => {
         vehicleColor: 'Prata',
         vehiclePlate: 'ABC1D23',
         services: [],
-        locations: { lat: -7.11, lng: -48.21 },
+        locations: { lat: -7.11, lng: -48.21, updatedAt: new Date() },
         user: { name: 'Joao', avatarUrl: null },
       },
     ] as never);
@@ -831,6 +1200,11 @@ describe('service cancellation', () => {
       // Nem telefone nem hash de senha podem vazar no resumo.
       expect(JSON.stringify(body[0].notifiedDrivers)).not.toContain('phone');
     });
+    expect(prismaMock.prisma.provider.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: { in: ['user-driver-1'] } },
+      }),
+    );
   });
 
   it('declines pending offers in the same transaction as cancellation', async () => {
@@ -965,6 +1339,49 @@ describe('service cancellation', () => {
       expect.objectContaining({
         where: { id: authorizedRide.id, status: 'PENDING' },
         data: { status: 'OFFERED' },
+      }),
+    );
+  });
+
+  it('does not notify a driver about an offer that was revoked after cancellation', async () => {
+    const revokedOfferEvent = {
+      id: 'revoked-offer-notification',
+      eventKey: 'DISPATCH_NOTIFICATION:revoked-offer',
+      serviceRequestId: 'service-1',
+      type: 'DISPATCH_NOTIFICATION',
+      payload: {
+        providerId: 'driver-user-1',
+        offerId: 'revoked-offer',
+        destination: 'Destino',
+      },
+    };
+    prismaMock.prisma.serviceOutboxEvent.findMany
+      .mockResolvedValueOnce([revokedOfferEvent] as never)
+      .mockResolvedValueOnce([revokedOfferEvent] as never);
+    prismaMock.prisma.serviceOutboxEvent.updateMany.mockResolvedValueOnce({
+      count: 1,
+    } as never);
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
+      ...service,
+      status: 'PENDING',
+      providerId: null,
+      offers: [{
+        id: 'revoked-offer',
+        providerId: 'driver-user-1',
+        status: 'DECLINED',
+      }],
+    } as never);
+
+    await processDispatchOutbox('service-1');
+
+    expect(wsMock.sendToUsers).not.toHaveBeenCalled();
+    expect(notificationsMock.createRideNotification).not.toHaveBeenCalled();
+    expect(prismaMock.prisma.serviceOutboxEvent.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          processedAt: expect.any(Date),
+          lastError: 'offer is no longer eligible for dispatch notification',
+        }),
       }),
     );
   });
@@ -1345,6 +1762,55 @@ describe('ride telemetry collection', () => {
     expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
     expect(prismaMock.tx.auditLog.create).not.toHaveBeenCalled();
   });
+
+  it(
+    'allows a Mercado Pago card ride to start after the correct boarding PIN',
+    async () => {
+      const arrivedRide = {
+        ...service,
+        status: 'ARRIVED',
+        paymentMethod: 'MERCADOPAGO_CARD',
+        paymentStatus: 'PENDING',
+        providerId: 'provider-1',
+        startPin: '1234',
+        finalAmount: 10,
+      };
+      prismaMock.auth.userId = 'driver-user-1';
+      prismaMock.auth.role = 'PROVIDER';
+      prismaMock.prisma.serviceRequest.findUnique
+        .mockResolvedValueOnce(arrivedRide as never)
+        .mockResolvedValueOnce({
+          ...arrivedRide,
+          status: 'IN_PROGRESS',
+          offers: [],
+          negotiations: [],
+          fareAdjustments: [],
+        } as never);
+      prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+        userId: 'driver-user-1',
+        vehicleType: 'carro',
+      } as never);
+      prismaMock.prisma.providerLocation.findFirst.mockResolvedValueOnce(null as never);
+      prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+
+      await withApi(async (url) => {
+        const response = await fetch(`${url}/service-1/status`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ status: 'IN_PROGRESS', pin: '1234' }),
+        });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ status: 'IN_PROGRESS' });
+      });
+
+      expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: 'IN_PROGRESS' }),
+        }),
+      );
+    },
+  );
 
   it(
     'allows an unpaid cash ride to start and settle after drop-off',
@@ -1845,6 +2311,194 @@ describe('expired offer renewal', () => {
     expect(prismaMock.prisma.serviceOutboxEvent.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'outbox-1' },
       data: expect.objectContaining({ processedAt: expect.any(Date), lockedUntil: null, lastError: null }),
+    }));
+  });
+
+  it('broadcasts all eligible driver offers together before awaiting push notifications', async () => {
+    const dispatchEvents = [
+      {
+        id: 'dispatch-1',
+        serviceRequestId: 'service-1',
+        type: 'DISPATCH_NOTIFICATION',
+        eventKey: 'DISPATCH:service-1:offer-1',
+        payload: { providerId: 'driver-1', offerId: 'offer-1', amount: 10, destination: 'Destino' },
+      },
+      {
+        id: 'dispatch-2',
+        serviceRequestId: 'service-1',
+        type: 'DISPATCH_NOTIFICATION',
+        eventKey: 'DISPATCH:service-1:offer-2',
+        payload: { providerId: 'driver-2', offerId: 'offer-2', amount: 10, destination: 'Destino' },
+      },
+    ];
+    let activeNotifications = 0;
+    let maxConcurrentNotifications = 0;
+    const operationOrder: string[] = [];
+    wsMock.sendToUsers.mockImplementation(() => operationOrder.push('websocket'));
+    notificationsMock.createRideNotification.mockImplementation(async () => {
+      operationOrder.push('push');
+      activeNotifications++;
+      maxConcurrentNotifications = Math.max(maxConcurrentNotifications, activeNotifications);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      activeNotifications--;
+    });
+    prismaMock.prisma.serviceOutboxEvent.findMany
+      .mockResolvedValueOnce(dispatchEvents as never)
+      .mockResolvedValueOnce(dispatchEvents as never);
+    prismaMock.prisma.serviceOutboxEvent.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 1 });
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
+      ...service,
+      status: 'OFFERED',
+      finalAmount: 10,
+      suggestedPrice: 10,
+      offers: [
+        { id: 'offer-1', providerId: 'driver-1', status: 'PENDING' },
+        { id: 'offer-2', providerId: 'driver-2', status: 'PENDING' },
+      ],
+    } as never);
+
+    await processDispatchOutbox();
+
+    expect(wsMock.sendToUsers).toHaveBeenCalledTimes(1);
+    expect(wsMock.sendToUsers).toHaveBeenCalledWith([
+      {
+        userId: 'driver-1',
+        event: 'service:dispatch',
+        data: { serviceId: 'service-1', offerId: 'offer-1' },
+      },
+      {
+        userId: 'driver-2',
+        event: 'service:dispatch',
+        data: { serviceId: 'service-1', offerId: 'offer-2' },
+      },
+    ]);
+    expect(operationOrder[0]).toBe('websocket');
+    expect(maxConcurrentNotifications).toBe(2);
+    expect(prismaMock.prisma.serviceOutboxEvent.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels all losing driver offers together and pushes the cancellation in parallel', async () => {
+    const cancellationEvents = [
+      {
+        id: 'cancel-1',
+        serviceRequestId: 'service-1',
+        type: 'DISPATCH_CANCELLED_NOTIFICATION',
+        eventKey: 'DISPATCH_CANCELLED:service-1:offer-2',
+        payload: { providerId: 'driver-2', offerId: 'offer-2' },
+      },
+      {
+        id: 'cancel-2',
+        serviceRequestId: 'service-1',
+        type: 'DISPATCH_CANCELLED_NOTIFICATION',
+        eventKey: 'DISPATCH_CANCELLED:service-1:offer-3',
+        payload: { providerId: 'driver-3', offerId: 'offer-3' },
+      },
+    ];
+    let activeNotifications = 0;
+    let maxConcurrentNotifications = 0;
+    notificationsMock.createRideNotification.mockImplementation(async () => {
+      activeNotifications++;
+      maxConcurrentNotifications = Math.max(maxConcurrentNotifications, activeNotifications);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      activeNotifications--;
+    });
+    prismaMock.prisma.serviceOutboxEvent.findMany
+      .mockResolvedValueOnce(cancellationEvents as never)
+      .mockResolvedValueOnce(cancellationEvents as never);
+    prismaMock.prisma.serviceOutboxEvent.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 1 });
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
+      ...service,
+      id: 'service-1',
+      status: 'ACCEPTED',
+      providerId: 'provider-record-1',
+      acceptedOfferId: 'offer-1',
+      offers: [
+        { id: 'offer-1', providerId: 'driver-1', status: 'ACCEPTED' },
+        { id: 'offer-2', providerId: 'driver-2', status: 'DECLINED' },
+        { id: 'offer-3', providerId: 'driver-3', status: 'DECLINED' },
+      ],
+    } as never);
+
+    await processDispatchOutbox('service-1');
+
+    expect(wsMock.sendToUsers).toHaveBeenCalledWith([
+      {
+        userId: 'driver-2',
+        event: 'service:dispatch',
+        data: { serviceId: 'service-1', offerId: 'offer-2', cancelled: true },
+      },
+      {
+        userId: 'driver-3',
+        event: 'service:dispatch',
+        data: { serviceId: 'service-1', offerId: 'offer-3', cancelled: true },
+      },
+    ]);
+    expect(notificationsMock.createRideNotification).toHaveBeenCalledTimes(2);
+    expect(notificationsMock.createRideNotification).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'DISPATCH',
+      title: 'Oferta cancelada',
+      body: 'Esta oferta não está mais disponível.',
+    }));
+    expect(maxConcurrentNotifications).toBe(2);
+    expect(prismaMock.prisma.serviceOutboxEvent.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed cancellation notification without blocking other offers', async () => {
+    const cancellationEvents = [
+      {
+        id: 'cancel-failed',
+        serviceRequestId: 'service-1',
+        type: 'DISPATCH_CANCELLED_NOTIFICATION',
+        eventKey: 'DISPATCH_CANCELLED:service-1:offer-2',
+        payload: { providerId: 'driver-2', offerId: 'offer-2' },
+      },
+      {
+        id: 'cancel-success',
+        serviceRequestId: 'service-1',
+        type: 'DISPATCH_CANCELLED_NOTIFICATION',
+        eventKey: 'DISPATCH_CANCELLED:service-1:offer-3',
+        payload: { providerId: 'driver-3', offerId: 'offer-3' },
+      },
+    ];
+    notificationsMock.createRideNotification.mockImplementation(async ({ userId }) => {
+      if (userId === 'driver-2') throw new Error('temporary notification failure');
+    });
+    prismaMock.prisma.serviceOutboxEvent.findMany
+      .mockResolvedValueOnce(cancellationEvents as never)
+      .mockResolvedValueOnce(cancellationEvents as never);
+    prismaMock.prisma.serviceOutboxEvent.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 1 });
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
+      ...service,
+      id: 'service-1',
+      status: 'ACCEPTED',
+      providerId: 'provider-record-1',
+      acceptedOfferId: 'offer-1',
+      offers: [
+        { id: 'offer-2', providerId: 'driver-2', status: 'DECLINED' },
+        { id: 'offer-3', providerId: 'driver-3', status: 'DECLINED' },
+      ],
+    } as never);
+
+    await processDispatchOutbox('service-1');
+
+    expect(notificationsMock.createRideNotification).toHaveBeenCalledTimes(2);
+    expect(prismaMock.prisma.serviceOutboxEvent.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'cancel-failed' },
+      data: expect.objectContaining({
+        lockedUntil: null,
+        availableAt: expect.any(Date),
+        lastError: 'Error: temporary notification failure',
+      }),
+    }));
+    expect(prismaMock.prisma.serviceOutboxEvent.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'cancel-success' },
+      data: expect.objectContaining({ processedAt: expect.any(Date), lastError: null }),
     }));
   });
 });
@@ -2522,6 +3176,54 @@ describe('service creation idempotency', () => {
     );
   });
 
+  it('allows a declined Mercado Pago card ride to complete for cash fallback', async () => {
+    const unpaidCardRide = {
+      ...service,
+      status: 'IN_PROGRESS',
+      providerId: 'provider-1',
+      paymentMethod: 'MERCADOPAGO_CARD',
+      paymentStatus: 'FAILED',
+      startPin: '1234',
+      offers: [],
+      negotiations: [],
+      fareAdjustments: [],
+    };
+    const completedRide = { ...unpaidCardRide, status: 'COMPLETED' };
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique
+      .mockResolvedValueOnce(unpaidCardRide as never)
+      .mockResolvedValueOnce(completedRide as never);
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      userId: 'driver-user-1',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValueOnce(null);
+    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({
+      count: 1,
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        status: 'COMPLETED',
+        paymentMethod: 'MERCADOPAGO_CARD',
+        paymentStatus: 'FAILED',
+      });
+    });
+
+    expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'COMPLETED' }),
+      }),
+    );
+  });
+
   it('keeps an authorized card ride in progress while scheduling capture', async () => {
     const authorizedRide = {
       ...service,
@@ -2569,7 +3271,7 @@ describe('service creation idempotency', () => {
     );
   });
 
-  it('confirms cash during an in-progress ride before completion', async () => {
+  it('confirms cash and completes an in-progress ride in the same flow', async () => {
     const cashRide = {
       ...service,
       id: 'service-in-progress-cash',
@@ -2585,15 +3287,19 @@ describe('service creation idempotency', () => {
     };
     prismaMock.auth.userId = 'driver-user-1';
     prismaMock.auth.role = 'PROVIDER';
+    const paidRide = { ...cashRide, paymentStatus: 'PAID' };
+    const completedRide = { ...paidRide, status: 'COMPLETED' };
     prismaMock.prisma.serviceRequest.findUnique
       .mockResolvedValueOnce(cashRide as never)
-      .mockResolvedValueOnce({ ...cashRide, paymentStatus: 'PAID' } as never);
-    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
-      userId: 'driver-user-1',
-    } as never);
-    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({
-      count: 1,
-    } as never);
+      .mockResolvedValueOnce(paidRide as never)
+      .mockResolvedValueOnce(paidRide as never)
+      .mockResolvedValueOnce(completedRide as never);
+    prismaMock.prisma.provider.findUnique
+      .mockResolvedValueOnce({ userId: 'driver-user-1' } as never)
+      .mockResolvedValueOnce({ userId: 'driver-user-1' } as never);
+    prismaMock.tx.serviceRequest.updateMany
+      .mockResolvedValueOnce({ count: 1 } as never)
+      .mockResolvedValueOnce({ count: 1 } as never);
 
     await withApi(async (url) => {
       const response = await fetch(`${url}/service-in-progress-cash/payment`, {
@@ -2613,6 +3319,18 @@ describe('service creation idempotency', () => {
           data: expect.objectContaining({ paymentStatus: 'PAID' }),
         }),
       );
+
+      const completion = await fetch(`${url}/service-in-progress-cash/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      });
+
+      expect(completion.status).toBe(200);
+      expect(await completion.json()).toMatchObject({
+        status: 'COMPLETED',
+        paymentStatus: 'PAID',
+      });
     });
   });
 
@@ -2728,12 +3446,32 @@ describe('ride quote', () => {
 
   it('returns the currently configured pilot fare without gateway details', async () => {
     farePocConfigMock.rideFarePocCents = 50;
+    farePocConfigMock.ridePointOnly = true;
 
     await withApi(async (url) => {
       const response = await fetch(`${url}/pricing-config`);
 
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ rideFarePocCents: 50 });
+      expect(await response.json()).toEqual({
+        rideFarePocCents: 50,
+        availablePaymentMethods: ['MERCADOPAGO_POINT'],
+      });
+    });
+  });
+
+  it('enables cash rides alongside Point-only mode when cash is explicitly enabled', async () => {
+    farePocConfigMock.ridePointOnly = true;
+    farePocConfigMock.rideCashEnabled = true;
+    farePocConfigMock.rideFarePocCents = 50;
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/pricing-config`);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        rideFarePocCents: 50,
+        availablePaymentMethods: ['MERCADOPAGO_POINT', 'CASH'],
+      });
     });
   });
 
@@ -2820,6 +3558,45 @@ describe('ride quote', () => {
       expect(quote.fareQuoteToken).toEqual(expect.any(String));
     });
   });
+
+  it.each(['CASH', 'CARD', 'MERCADOPAGO_POINT', 'MERCADOPAGO_CARD'] as const)(
+    'quotes every enabled payment method at R$ 1,10 in the temporary fare mode (%s)',
+    async (paymentMethod) => {
+      farePocConfigMock.rideFarePocCents = 110;
+      prismaMock.prisma.user.findUnique.mockResolvedValueOnce({
+        pendingCancellationFee: 0,
+        pendingCardFareBalance: 0,
+      } as never);
+      if (paymentMethod === 'MERCADOPAGO_CARD') {
+        prismaMock.prisma.mercadoPagoCustomer.findUnique.mockResolvedValueOnce({
+          card: { id: 'saved-card-1' },
+        } as never);
+      }
+
+      await withApi(async (url) => {
+        const response = await fetch(`${url}/quote`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            category: 'carro',
+            originAddress: 'Origem',
+            originLat: -7.1,
+            originLng: -48.2,
+            destAddress: 'Destino',
+            destLat: -7.2,
+            destLng: -48.3,
+            paymentMethod,
+          }),
+        });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({
+          baseFare: 1.1,
+          amount: 1.1,
+        });
+      });
+    },
+  );
 });
 
 describe('ride fare POC creation', () => {
@@ -2844,6 +3621,8 @@ describe('ride fare POC creation', () => {
 
   it('creates a cash ride for R$ 0,50 and leaves prior balances untouched', async () => {
     farePocConfigMock.rideFarePocCents = 50;
+    farePocConfigMock.ridePointOnly = true;
+    farePocConfigMock.rideCashEnabled = true;
     const created = {
       ...service,
       id: 'created-poc-ride',
@@ -2908,6 +3687,106 @@ describe('ride fare POC creation', () => {
       );
     });
   });
+
+  it('allows Point and cash but rejects in-app card when only direct payments are enabled', async () => {
+    farePocConfigMock.ridePointOnly = true;
+    farePocConfigMock.rideCashEnabled = true;
+    farePocConfigMock.rideInAppCardEnabled = false;
+
+    await withApi(async (url) => {
+      for (const method of ['MERCADOPAGO_POINT', 'CASH']) {
+        const response = await fetch(`${url}/quote`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            category: 'carro',
+            originAddress: 'Origem',
+            originLat: -7.1,
+            originLng: -48.2,
+            destAddress: 'Destino',
+            destLat: -7.2,
+            destLng: -48.3,
+            paymentMethod: method,
+          }),
+        });
+        expect(response.status).toBe(200);
+      }
+
+      const cardResponse = await fetch(`${url}/quote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          category: 'carro',
+          originAddress: 'Origem',
+          originLat: -7.1,
+          originLng: -48.2,
+          destAddress: 'Destino',
+          destLat: -7.2,
+          destLng: -48.3,
+          paymentMethod: 'MERCADOPAGO_CARD',
+        }),
+      });
+      expect(cardResponse.status).toBe(409);
+      expect(await cardResponse.json()).toMatchObject({
+        code: 'RIDE_PAYMENT_METHOD_DISABLED',
+      });
+    });
+  });
+
+  it('creates a Mercado Pago card ride for R$ 1,10 in the temporary fare mode', async () => {
+    farePocConfigMock.rideFarePocCents = 110;
+    stripeMock.toStripeCents.mockImplementation((amount: number) => Math.round(amount * 100));
+    const created = {
+      ...service,
+      id: 'created-poc-card-ride',
+      status: 'PENDING',
+      paymentMethod: 'MERCADOPAGO_CARD',
+      paymentStatus: 'PENDING',
+      baseFare: 1.1,
+      finalAmount: 1.1,
+      suggestedPrice: 1.1,
+      carriedCardFareBalance: 0,
+      carriedCancellationFee: 0,
+      offers: [],
+      negotiations: [],
+      fareAdjustments: [],
+    };
+    prismaMock.prisma.mercadoPagoCustomer.findUnique.mockResolvedValueOnce({
+      card: { id: 'saved-card-1' },
+    } as never);
+    prismaMock.prisma.serviceRequest.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(created as never);
+    prismaMock.prisma.user.findUnique.mockResolvedValueOnce({
+      pendingCancellationFee: 0,
+      pendingCardFareBalance: 0,
+      email: 'passenger@example.test',
+    } as never);
+    prismaMock.tx.serviceRequest.create.mockResolvedValueOnce(created as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'Idempotency-Key': 'ride:poc-card-key',
+        },
+        body: JSON.stringify(rideRequestBody('MERCADOPAGO_CARD')),
+      });
+
+      expect(response.status, JSON.stringify(await response.json())).toBe(201);
+      expect(prismaMock.tx.serviceRequest.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            paymentMethod: 'MERCADOPAGO_CARD',
+            baseFare: 1.1,
+            suggestedPrice: 1.1,
+            finalAmount: 1.1,
+          }),
+        }),
+      );
+    });
+  });
 });
 
 describe('ride location sync', () => {
@@ -2938,15 +3817,18 @@ describe('ride location sync', () => {
   });
 
   it('does not broadcast an incoming location older than the persisted latest point', async () => {
+    const now = Date.now();
+    const incomingCapturedAt = new Date(now - 60_000);
+    const persistedCapturedAt = new Date(now - 30_000);
     prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
       ...service,
       status: 'IN_PROGRESS',
-      updatedAt: new Date('2026-09-30T12:00:00.000Z'),
-      createdAt: new Date('2026-09-29T11:00:00.000Z'),
+      updatedAt: new Date(now),
+      createdAt: new Date(now - 60 * 60_000),
       provider: { userId: 'driver-1' },
     } as never);
     prismaMock.prisma.rideLocation.findFirst.mockResolvedValueOnce({
-      capturedAt: new Date('2026-09-29T12:05:00.000Z'),
+      capturedAt: persistedCapturedAt,
     } as never);
     await withApi(async (url) => {
       const response = await fetch(`${url}/service-1/locations`, {
@@ -2957,7 +3839,7 @@ describe('ride location sync', () => {
             id: 'out-of-order-point',
             lat: -7.11,
             lng: -48.21,
-            capturedAt: '2026-09-29T12:00:00.000Z',
+            capturedAt: incomingCapturedAt.toISOString(),
           }],
         }),
       });
@@ -3024,6 +3906,7 @@ describe('ride location sync', () => {
   });
 
   it('stores client samples idempotently for the authenticated ride owner', async () => {
+    const capturedAt = new Date(Date.now() - 1_000);
     prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
       ...service,
       clientId: 'client-1',
@@ -3043,7 +3926,7 @@ describe('ride location sync', () => {
             id: 'point-1',
             lat: -7.11,
             lng: -48.21,
-            capturedAt: '2026-09-29T12:00:00.000Z',
+            capturedAt: capturedAt.toISOString(),
           }],
         }),
       });
@@ -3058,7 +3941,7 @@ describe('ride location sync', () => {
           role: 'CLIENT',
           lat: -7.11,
           lng: -48.21,
-          capturedAt: new Date('2026-09-29T12:00:00.000Z'),
+          capturedAt,
         }],
         skipDuplicates: true,
       });

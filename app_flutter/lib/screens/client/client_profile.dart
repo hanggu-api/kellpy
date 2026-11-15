@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import '../../theme/app_appearance.dart';
 import 'package:go_router/go_router.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 
 import '../../providers/auth_provider.dart';
@@ -7,11 +9,14 @@ import '../../providers/service_provider.dart';
 import '../../models/service_model.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/account_deletion_button.dart';
+import '../../widgets/client_section_navigation_bar.dart';
 import '../../services/support_service.dart';
 import '../../widgets/screen_layout_body.dart';
 
 class ClientProfileScreen extends StatefulWidget {
-  const ClientProfileScreen({super.key});
+  const ClientProfileScreen({super.key, this.layoutClient});
+
+  final http.Client? layoutClient;
 
   @override
   State<ClientProfileScreen> createState() => _ClientProfileScreenState();
@@ -48,7 +53,7 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancelar'),
+            child: const CancelActionLabel('Cancelar'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
@@ -111,7 +116,7 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancelar'),
+            child: const CancelActionLabel('Cancelar'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
@@ -168,7 +173,7 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancelar'),
+            child: const CancelActionLabel('Cancelar'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
@@ -205,6 +210,13 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
       backgroundColor: BrandColors.background,
       appBar: AppBar(
         title: Text(_screenTitle),
+        actions: [
+          IconButton(
+            tooltip: 'Motorista favorito',
+            onPressed: () => context.push('/client/favorite-driver'),
+            icon: const Icon(Icons.favorite_outline_rounded),
+          ),
+        ],
         leading: IconButton(
           onPressed: () {
             if (context.canPop()) {
@@ -219,6 +231,7 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
       body: ScreenLayoutBody(
         screenKey: 'client_profile',
         tokenProvider: () => context.read<AuthProvider>().token,
+        client: widget.layoutClient,
         renderScreenTitle: false,
         onLayoutLoaded: (layout) {
           final title = layout.screenTitle;
@@ -261,14 +274,19 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
           },
         },
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing20,
+            AppAppearance.spacing12,
+            AppAppearance.spacing20,
+            AppAppearance.spacing32,
+          ),
           children: [
             _ProfileHeader(
               name: user?.name ?? 'Cliente',
               email: user?.email,
               phone: user?.phone,
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: AppAppearance.layoutSize18),
             _SectionCard(
               title: 'Sua conta',
               children: [
@@ -298,10 +316,16 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: AppAppearance.layoutSize14),
             _SectionCard(
               title: 'Sua experiência',
               children: [
+                _ProfileTile(
+                  Icons.favorite_outline_rounded,
+                  'Motorista favorito',
+                  'Escolha quem recebe suas corridas primeiro',
+                  onTap: () => context.push('/client/favorite-driver'),
+                ),
                 _ProfileTile(
                   Icons.receipt_long_outlined,
                   'Histórico de viagens',
@@ -309,27 +333,39 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
                   onTap: () => context.push('/client/history'),
                 ),
                 _ProfileTile(
+                  Icons.health_and_safety_outlined,
+                  'Contatos de confiança',
+                  'Configure quem recebe o SOS da corrida',
+                  onTap: () => context.push('/client/trusted-contacts'),
+                ),
+                _ProfileTile(
                   Icons.help_outline_rounded,
                   'Ajuda e suporte',
-                  'Fale com o VeloDireto',
+                  'Fale com o Killpy',
                   onTap: _openSupport,
                 ),
               ],
             ),
-            const SizedBox(height: 22),
+            const SizedBox(height: AppAppearance.layoutSize22),
             const Text(
               'Zona de segurança',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+              style: TextStyle(
+                fontSize: AppAppearance.fontSizeBody,
+                fontWeight: AppAppearance.fontWeightBlack,
+              ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: AppAppearance.layoutSize6),
             const Text(
               'Para excluir sua conta, será necessário confirmar sua senha.',
               style: TextStyle(color: BrandColors.muted),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppAppearance.layoutSize8),
             const AccountDeletionButton(),
           ],
         ),
+      ),
+      bottomNavigationBar: const ClientSectionNavigationBar(
+        currentLocation: '/client/profile',
       ),
     );
   }
@@ -382,6 +418,10 @@ class _ClientHistoryScreenState extends State<ClientHistoryScreen> {
       body: ScreenLayoutBody(
         screenKey: 'client_history',
         tokenProvider: () => context.read<AuthProvider>().token,
+        bindings: {
+          'history.count': requests.length,
+          'history.hasTrips': requests.isNotEmpty,
+        },
         renderScreenTitle: false,
         onLayoutLoaded: (layout) {
           final title = layout.screenTitle;
@@ -401,9 +441,10 @@ class _ClientHistoryScreenState extends State<ClientHistoryScreen> {
             : requests.isEmpty
             ? const Center(child: Text('Você ainda não fez viagens.'))
             : ListView.separated(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(AppAppearance.spacing16),
                 itemCount: requests.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 10),
+                separatorBuilder: (_, _) =>
+                    const SizedBox(height: AppAppearance.layoutSize10),
                 itemBuilder: (_, index) =>
                     _HistoryTile(request: requests[index]),
               ),
@@ -449,7 +490,12 @@ class _HistoryTile extends StatelessWidget {
           ),
           if (paymentPending)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              padding: const EdgeInsets.fromLTRB(
+                AppAppearance.spacing16,
+                AppAppearance.spacing0,
+                AppAppearance.spacing16,
+                AppAppearance.spacing12,
+              ),
               child: SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
@@ -482,30 +528,24 @@ class _ProfileHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(20),
+    padding: const EdgeInsets.all(AppAppearance.spacing20),
     decoration: BoxDecoration(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(24),
-      boxShadow: const [
-        BoxShadow(
-          color: Color(0x14000000),
-          blurRadius: 14,
-          offset: Offset(0, 5),
-        ),
-      ],
+      color: AppAppearance.paletteWhite,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusDialog),
+      boxShadow: const [AppAppearance.componentShadow06],
     ),
     child: Row(
       children: [
         const CircleAvatar(
           radius: 32,
-          backgroundColor: Colors.white,
+          backgroundColor: AppAppearance.paletteWhite,
           child: Icon(
             Icons.person_rounded,
-            size: 34,
+            size: AppAppearance.layoutSize34,
             color: BrandColors.primary,
           ),
         ),
-        const SizedBox(width: 16),
+        const SizedBox(width: AppAppearance.layoutSize16),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -513,8 +553,8 @@ class _ProfileHeader extends StatelessWidget {
               Text(
                 name,
                 style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w900,
+                  fontSize: AppAppearance.fontSizeHeading,
+                  fontWeight: AppAppearance.fontWeightBlack,
                 ),
               ),
               if (email != null && email!.isNotEmpty)
@@ -536,16 +576,23 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-    color: Colors.white,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+    color: AppAppearance.paletteWhite,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
+    ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing18,
+            AppAppearance.spacing16,
+            AppAppearance.spacing18,
+            AppAppearance.spacing4,
+          ),
           child: Text(
             title,
-            style: const TextStyle(fontWeight: FontWeight.w900),
+            style: const TextStyle(fontWeight: AppAppearance.fontWeightBlack),
           ),
         ),
         ...children,
@@ -564,7 +611,10 @@ class _ProfileTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListTile(
     leading: Icon(icon, color: BrandColors.primary),
-    title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+    title: Text(
+      title,
+      style: const TextStyle(fontWeight: AppAppearance.fontWeightBold),
+    ),
     subtitle: Text(subtitle),
     trailing: const Icon(Icons.chevron_right_rounded),
     onTap:

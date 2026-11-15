@@ -27,6 +27,8 @@ import publicTrackingRoutes from './routes/public_tracking';
 import layoutRoutes from './routes/layout';
 import notificationRoutes from './routes/notifications';
 import vehicleCatalogRoutes from './routes/vehicleCatalog';
+import driverNetworkRoutes from './routes/driverNetwork';
+import storesRoutes from './routes/stores';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -90,12 +92,14 @@ app.use('/api/v1/food', foodRoutes);
 app.use('/api/v1/pharmacies', pharmacyRoutes);
 app.use('/api/v1/import', importRoutes);
 app.use('/api/v1/places', placesRoutes);
-app.use('/api/v1/payments', paymentRoutes);
+app.use('/api/v1/stores', storesRoutes);
 app.use('/api/v1/payments/mercadopago-point', mercadoPagoPointRoutes);
 app.use('/api/v1/payments/mercadopago-card', mercadoPagoCardRoutes);
+app.use('/api/v1/payments', paymentRoutes);
 app.use('/api/v1/public', publicTrackingRoutes);
 app.use('/api/v1/layout', layoutRoutes);
 app.use('/api/v1/notifications', notificationRoutes);
+app.use('/api/v1/driver-network', driverNetworkRoutes);
 app.use('/api/v1/vehicle-catalog', vehicleCatalogRoutes);
 
 

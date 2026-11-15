@@ -5,6 +5,7 @@ const onboardingMock = vi.hoisted(() => ({
   createStripeAccount: vi.fn(),
   createUser: vi.fn(),
   createProvider: vi.fn(),
+  createProviderService: vi.fn(),
   updateProvider: vi.fn(),
   updateUser: vi.fn(),
 }));
@@ -36,6 +37,7 @@ vi.mock('./prisma', () => ({
     $transaction: (callback: (tx: unknown) => Promise<unknown>) =>
       callback({
         provider: { create: onboardingMock.createProvider },
+        providerService: { create: onboardingMock.createProviderService },
         user: {
           create: onboardingMock.createUser,
           update: onboardingMock.updateUser,
@@ -89,6 +91,58 @@ describe('Point-first provider registration', () => {
     expect(onboardingMock.createStripeAccount).not.toHaveBeenCalled();
   });
 
+  it('saves the submitted vehicle details and creates its ride service in registration', async () => {
+    onboardingMock.createUser.mockResolvedValue({
+      id: 'driver-vehicle',
+      name: 'Maria Silva',
+      email: 'maria@example.test',
+      phone: '+5598912345678',
+      role: 'PROVIDER',
+    });
+    onboardingMock.createProvider.mockResolvedValue({
+      id: 'provider-vehicle',
+      userId: 'driver-vehicle',
+      serviceAreaRadiusKm: 20,
+    });
+    onboardingMock.createProviderService.mockResolvedValue({
+      id: 'service-vehicle',
+    });
+
+    await createProviderUser({
+      name: 'Maria Silva',
+      email: 'maria@example.test',
+      phone: '+5598912345678',
+      passwordHash: 'hashed-password',
+      serviceAreaRadiusKm: 20,
+      vehicleType: 'moto',
+      vehicleBrand: 'Honda',
+      vehicleModel: 'CG 160 Fan',
+      vehicleColor: 'Preto',
+      vehicleYear: '2022',
+      vehiclePlate: 'ABC1D23',
+    });
+
+    expect(onboardingMock.createProvider).toHaveBeenCalledWith({
+      data: {
+        userId: 'driver-vehicle',
+        serviceAreaRadiusKm: 20,
+        vehicleType: 'moto',
+        vehicleBrand: 'Honda',
+        vehicleModel: 'CG 160 Fan',
+        vehicleColor: 'Preto',
+        vehicleYear: '2022',
+        vehiclePlate: 'ABC1D23',
+      },
+    });
+    expect(onboardingMock.createProviderService).toHaveBeenCalledWith({
+      data: {
+        providerId: 'provider-vehicle',
+        category: 'moto',
+        title: 'Viagem de moto',
+      },
+    });
+  });
+
   it('promotes an existing user without requesting payment-provider data', async () => {
     onboardingMock.createProvider.mockResolvedValue({
       id: 'provider-4',
@@ -139,7 +193,7 @@ describe('createProviderWithConnectAccount', () => {
         consent: true,
       },
       ip: '203.0.113.10',
-      userAgent: 'VeloDireto/1.0',
+      userAgent: 'Kelpy/1.0',
     });
 
     expect(result.provider).toMatchObject({ id: 'provider-1' });

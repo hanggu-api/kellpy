@@ -1,0 +1,52 @@
+CREATE TABLE "ProhibitedChatTerm" (
+  "id" TEXT NOT NULL PRIMARY KEY,
+  "language" TEXT NOT NULL DEFAULT 'pt-BR',
+  "normalizedTerm" TEXT NOT NULL,
+  "category" TEXT NOT NULL DEFAULT 'PROFANITY',
+  "active" INTEGER NOT NULL DEFAULT 1 CHECK ("active" IN (0, 1)),
+  "createdAt" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE ("language", "normalizedTerm")
+);
+
+CREATE INDEX "ProhibitedChatTerm_language_active_idx"
+  ON "ProhibitedChatTerm"("language", "active");
+
+INSERT INTO "ProhibitedChatTerm" ("id", "normalizedTerm", "category") VALUES
+  ('ptbr-001', 'babaca', 'INSULT'),
+  ('ptbr-002', 'besta', 'INSULT'),
+  ('ptbr-003', 'bostao', 'PROFANITY'),
+  ('ptbr-004', 'bostinha', 'PROFANITY'),
+  ('ptbr-005', 'canalha', 'INSULT'),
+  ('ptbr-006', 'caralho', 'PROFANITY'),
+  ('ptbr-007', 'corno', 'INSULT'),
+  ('ptbr-008', 'cretino', 'INSULT'),
+  ('ptbr-009', 'desgracado', 'INSULT'),
+  ('ptbr-010', 'escroto', 'INSULT'),
+  ('ptbr-011', 'fdp', 'INSULT'),
+  ('ptbr-012', 'filhadaputa', 'INSULT'),
+  ('ptbr-013', 'filhodaputa', 'INSULT'),
+  ('ptbr-014', 'foda', 'PROFANITY'),
+  ('ptbr-015', 'foder', 'PROFANITY'),
+  ('ptbr-016', 'fodido', 'PROFANITY'),
+  ('ptbr-017', 'merda', 'PROFANITY'),
+  ('ptbr-018', 'merdinha', 'PROFANITY'),
+  ('ptbr-019', 'otario', 'INSULT'),
+  ('ptbr-020', 'paspalho', 'INSULT'),
+  ('ptbr-021', 'porra', 'PROFANITY'),
+  ('ptbr-022', 'puta', 'PROFANITY'),
+  ('ptbr-023', 'putaria', 'PROFANITY'),
+  ('ptbr-024', 'puto', 'PROFANITY'),
+  ('ptbr-025', 'retardado', 'INSULT'),
+  ('ptbr-026', 'safado', 'INSULT'),
+  ('ptbr-027', 'vagabunda', 'INSULT'),
+  ('ptbr-028', 'vagabundo', 'INSULT'),
+  ('ptbr-029', 'vai se foder', 'PROFANITY'),
+  ('ptbr-030', 'vai tomar no cu', 'PROFANITY'),
+  ('ptbr-031', 'idiota', 'INSULT'),
+  ('ptbr-032', 'imbecil', 'INSULT'),
+  ('ptbr-033', 'inutil', 'INSULT'),
+  ('ptbr-034', 'burro', 'INSULT'),
+  ('ptbr-035', 'burra', 'INSULT'),
+  ('ptbr-036', 'lixo humano', 'INSULT'),
+  ('ptbr-037', 'maldito', 'INSULT'),
+  ('ptbr-038', 'maldita', 'INSULT');

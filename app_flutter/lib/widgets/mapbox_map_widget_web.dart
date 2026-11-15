@@ -3,7 +3,9 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../constants/api_config.dart';
+import '../theme/app_appearance.dart';
 import 'mapbox_map_widget_types.dart';
+import 'remote_asset_image.dart';
 
 export 'mapbox_map_widget_types.dart';
 
@@ -84,7 +86,7 @@ class MapboxMapWidget extends StatefulWidget {
     this.initialZoom = 14,
     this.markers = const [],
     this.routePoints = const [],
-    this.routeColor = Colors.white,
+    this.routeColor = AppAppearance.origem,
     this.onTap,
     this.myLocationEnabled = false,
     this.myLocation,
@@ -105,12 +107,8 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
     widget.onMapCreated?.call(MapboxMap(_controller));
   }
 
-  String _tileUrl() {
-    final styleId = ApiConfig.mapboxStyle.replaceFirst('mapbox://styles/', '');
-    final token = ApiConfig.mapboxPublicToken;
-    return 'https://api.mapbox.com/styles/v1/$styleId'
-        '/tiles/256/{z}/{x}/{y}@2x?access_token=$token';
-  }
+  String _tileUrl() =>
+      AppAppearance.mapboxTilesUrl(ApiConfig.mapboxPublicToken);
 
   LatLng _ll(Object p) {
     if (p is Position) return LatLng(p.lat.toDouble(), p.lng.toDouble());
@@ -134,26 +132,22 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
                   widget.onTap!(Position(point.longitude, point.latitude)),
       ),
       children: [
-        if (ApiConfig.hasMapboxToken)
-          TileLayer(
-            urlTemplate: _tileUrl(),
-            userAgentPackageName: 'com.velodireto.app',
-            maxZoom: 19,
-          )
-        else
-          const ColoredBox(
-            color: Colors.white,
-            child: Center(child: Text('Configure MAPBOX_PUBLIC_TOKEN')),
-          ),
+        TileLayer(
+          urlTemplate: ApiConfig.hasMapboxToken
+              ? _tileUrl()
+              : AppAppearance.mapFallbackTilesUrl,
+          userAgentPackageName: 'com.flowai.app',
+          maxZoom: 19,
+        ),
         if (widget.routePoints.length >= 2)
           PolylineLayer(
             polylines: [
               Polyline(
                 points: widget.routePoints.map(_ll).toList(),
                 color: widget.routeColor,
-                strokeWidth: 5,
-                borderColor: const Color(0xCC202124),
-                borderStrokeWidth: 2,
+                strokeWidth: AppAppearance.mapRouteWidth,
+                borderColor: AppAppearance.mapRouteBorderColor,
+                borderStrokeWidth: AppAppearance.mapRouteBorderWidth,
               ),
             ],
           ),
@@ -165,9 +159,9 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
                   Polyline(
                     points: r.points.map(_ll).toList(),
                     color: r.color,
-                    strokeWidth: 5,
-                    borderColor: Colors.white.withValues(alpha: 0.4),
-                    borderStrokeWidth: 2,
+                    strokeWidth: AppAppearance.mapRouteWidth,
+                    borderColor: AppAppearance.mapExtraRouteBorderColor,
+                    borderStrokeWidth: AppAppearance.mapRouteBorderWidth,
                   ),
             ],
           ),
@@ -178,27 +172,37 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
               if (widget.myLocationEnabled && widget.myLocation != null)
                 _dot(
                   point: _ll(widget.myLocation!),
-                  color: Colors.white,
-                  size: 28,
-                  borderWidth: 3,
-                  borderColor: const Color(0xFF202124),
+                  color: AppAppearance.mapMarkerBackgroundColor,
+                  size: AppAppearance.mapMarkerSize,
+                  borderWidth: AppAppearance.mapWebMarkerBorderWidth,
+                  borderColor: AppAppearance.mapMarkerBorderColor,
                 ),
               for (final m in widget.markers)
                 _dot(
                   point: _ll(m.position),
                   color: m is MapboxVehicleMarker
-                      ? Colors.white
-                      : (m.isDestination ? Colors.red : Colors.white),
-                  backgroundOpacity: m is MapboxVehicleMarker ? 0.70 : 0.95,
-                  size: m is MapboxVehicleMarker ? 34 : 28,
-                  borderWidth: 3,
-                  borderColor: const Color(0xFF202124),
+                      ? AppAppearance.mapMarkerBackgroundColor
+                      : (m.isDestination
+                            ? AppAppearance.destino
+                            : AppAppearance.mapMarkerBackgroundColor),
+                  backgroundOpacity: m is MapboxVehicleMarker
+                      ? AppAppearance.mapVehicleMarkerOpacity
+                      : AppAppearance.mapMarkerOpacity,
+                  size: m is MapboxVehicleMarker
+                      ? AppAppearance.mapVehicleMarkerSize
+                      : AppAppearance.mapMarkerSize,
+                  borderWidth: AppAppearance.mapWebMarkerBorderWidth,
+                  borderColor: AppAppearance.mapMarkerBorderColor,
                   child: m is MapboxVehicleMarker
-                      ? Image.asset(m.assetPath, width: 28, height: 28)
+                      ? RemoteAssetImage(
+                          assetPath: m.assetPath,
+                          width: AppAppearance.mapVehicleIconSize,
+                          height: AppAppearance.mapVehicleIconSize,
+                        )
                       : const Icon(
                           Icons.location_on,
-                          color: Color(0xFF202124),
-                          size: 16,
+                          color: AppAppearance.mapMarkerIconColor,
+                          size: AppAppearance.mapMarkerIconSize,
                         ),
                 ),
             ],
@@ -206,7 +210,10 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
         RichAttributionWidget(
           attributions: [
             if (ApiConfig.hasMapboxToken)
-              const TextSourceAttribution('© Mapbox'),
+              const TextSourceAttribution('© Mapbox')
+            else
+              const TextSourceAttribution('© CARTO'),
+            const TextSourceAttribution('© OpenStreetMap contributors'),
           ],
         ),
       ],
@@ -216,10 +223,10 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
   Marker _dot({
     required LatLng point,
     required Color color,
-    double size = 28,
-    double borderWidth = 3,
-    Color borderColor = const Color(0xFF202124),
-    double backgroundOpacity = 0.95,
+    double size = AppAppearance.mapMarkerSize,
+    double borderWidth = AppAppearance.mapWebMarkerBorderWidth,
+    Color borderColor = AppAppearance.mapMarkerBorderColor,
+    double backgroundOpacity = AppAppearance.mapMarkerOpacity,
     Widget? child,
   }) => Marker(
     point: point,
@@ -234,7 +241,11 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
       child:
           child ??
           const Center(
-            child: Icon(Icons.location_on, color: Color(0xFF202124), size: 16),
+            child: Icon(
+              Icons.location_on,
+              color: AppAppearance.mapMarkerIconColor,
+              size: AppAppearance.mapMarkerIconSize,
+            ),
           ),
     ),
   );

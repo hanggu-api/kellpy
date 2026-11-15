@@ -3,4 +3,4 @@ pages_build_output_dir = "./dist"
 compatibility_date = "2026-09-27"
 
 [vars]
-API_ORIGIN = "https://api-flowai.101service.com.br"
+API_ORIGIN = "https://uber-backend.carrobomebarato.workers.dev"

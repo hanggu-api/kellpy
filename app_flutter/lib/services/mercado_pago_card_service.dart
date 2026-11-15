@@ -4,6 +4,21 @@ import 'package:http/http.dart' as http;
 
 import '../constants/api_config.dart';
 
+class MercadoPagoCardApiException implements Exception {
+  const MercadoPagoCardApiException({
+    required this.statusCode,
+    required this.message,
+    this.code,
+  });
+
+  final int statusCode;
+  final String message;
+  final String? code;
+
+  @override
+  String toString() => message;
+}
+
 class MercadoPagoCardService {
   MercadoPagoCardService(this._tokenProvider, {http.Client? client})
     : _client = client ?? http.Client();
@@ -23,12 +38,22 @@ class MercadoPagoCardService {
       Uri.parse('${ApiConfig.baseUrl}/payments/mercadopago-card$path');
 
   Map<String, dynamic> _decode(http.Response response) {
-    final decoded = jsonDecode(response.body);
-    final body = decoded is Map<String, dynamic>
-        ? decoded
-        : <String, dynamic>{};
+    Map<String, dynamic> body;
+    try {
+      final decoded = jsonDecode(response.body);
+      body = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+    } on FormatException {
+      if (response.statusCode >= 200 && response.statusCode < 300) rethrow;
+      body = const {};
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception(body['error'] ?? 'Não foi possível concluir a operação.');
+      throw MercadoPagoCardApiException(
+        statusCode: response.statusCode,
+        code: body['code'] is String ? body['code'] as String : null,
+        message:
+            body['error']?.toString() ??
+            'O servidor não confirmou o resultado da operação.',
+      );
     }
     return body;
   }
@@ -50,6 +75,8 @@ class MercadoPagoCardService {
   Future<Map<String, dynamic>> saveCard({
     required String token,
     required String paymentMethodId,
+    required String cardholderName,
+    required String identificationNumber,
     required String idempotencyKey,
   }) async {
     final response = await _client
@@ -59,6 +86,8 @@ class MercadoPagoCardService {
           body: jsonEncode({
             'token': token,
             'paymentMethodId': paymentMethodId,
+            'cardholderName': cardholderName,
+            'identificationNumber': identificationNumber,
           }),
         )
         .timeout(const Duration(seconds: 25));
@@ -77,7 +106,6 @@ class MercadoPagoCardService {
     required String cardId,
     required String cardToken,
     required String paymentMethodId,
-    required String identificationNumber,
     required String idempotencyKey,
   }) async {
     final response = await _client
@@ -88,7 +116,6 @@ class MercadoPagoCardService {
             'cardId': cardId,
             'cardToken': cardToken,
             'paymentMethodId': paymentMethodId,
-            'identificationNumber': identificationNumber,
           }),
         )
         .timeout(const Duration(seconds: 30));
@@ -99,6 +126,15 @@ class MercadoPagoCardService {
     final response = await _client
         .get(_uri('/rides/$serviceId/payment'), headers: _headers)
         .timeout(const Duration(seconds: 18));
+    return _decode(response);
+  }
+
+  Future<Map<String, dynamic>> useCashAfterRideCardDecline(
+    String serviceId,
+  ) async {
+    final response = await _client
+        .post(_uri('/rides/$serviceId/cash-fallback'), headers: _headers)
+        .timeout(const Duration(seconds: 20));
     return _decode(response);
   }
 

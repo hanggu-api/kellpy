@@ -29,6 +29,39 @@ afterEach(() => {
 });
 
 describe("Mercado Pago integration configuration", () => {
+  it("starts in production when Mercado Pago integrations are not configured", async () => {
+    stubLiveProductionEnvironment();
+    vi.stubEnv("MERCADOPAGO_ENVIRONMENT", "production");
+    vi.stubEnv("MERCADOPAGO_POINT_ENVIRONMENT", "");
+    vi.stubEnv("MERCADOPAGO_CLIENT_ID", "");
+    vi.stubEnv("MERCADOPAGO_CLIENT_SECRET", "");
+    vi.stubEnv("MERCADOPAGO_REDIRECT_URI", "");
+    vi.stubEnv("MERCADOPAGO_WEBHOOK_SECRET", "");
+    vi.stubEnv("MERCADOPAGO_WEBHOOK_URL", "");
+    vi.stubEnv("MERCADOPAGO_ENCRYPTION_KEY", "");
+
+    const { config } = await loadConfig();
+
+    expect(config.mercadoPagoEnvironment).toBe("production");
+    expect(config.mercadoPagoClientId).toBe("");
+    expect(config.mercadoPagoCardPaymentsAvailable).toBe(false);
+  });
+
+  it("rejects an incomplete configured online production integration", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("MERCADOPAGO_ENVIRONMENT", "production");
+    vi.stubEnv("MERCADOPAGO_CLIENT_ID", "online-client-id");
+    vi.stubEnv("MERCADOPAGO_CLIENT_SECRET", "");
+    vi.stubEnv("MERCADOPAGO_REDIRECT_URI", "");
+    vi.stubEnv("MERCADOPAGO_WEBHOOK_SECRET", "");
+    vi.stubEnv("MERCADOPAGO_WEBHOOK_URL", "");
+    vi.stubEnv("MERCADOPAGO_ENCRYPTION_KEY", "");
+
+    await expect(loadConfig()).rejects.toThrow(
+      "Mercado Pago production exige credenciais OAuth, chave de criptografia e webhook HTTPS configurados",
+    );
+  });
+
   it("keeps Point credentials and environment separate from online payments", async () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("MERCADOPAGO_ENVIRONMENT", "sandbox");
@@ -119,13 +152,17 @@ describe("Mercado Pago integration configuration", () => {
 });
 
 describe("Stripe payout configuration", () => {
-  it("defaults new ride payments to Mercado Pago Point only", async () => {
+  it("defaults new ride payments to Point and cash", async () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("RIDE_POINT_ONLY", "");
+    vi.stubEnv("RIDE_CASH_ENABLED", "");
+    vi.stubEnv("RIDE_IN_APP_CARD_ENABLED", "");
 
     const { config } = await loadConfig();
 
     expect(config.ridePointOnly).toBe(true);
+    expect(config.rideCashEnabled).toBe(true);
+    expect(config.rideInAppCardEnabled).toBe(true);
   });
 
   it("rejects an invalid ride payment mode setting", async () => {
@@ -135,6 +172,34 @@ describe("Stripe payout configuration", () => {
     await expect(loadConfig()).rejects.toThrow(
       "RIDE_POINT_ONLY deve ser true ou false",
     );
+  });
+
+  it("allows cash while keeping in-app card rides disabled", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("RIDE_POINT_ONLY", "true");
+    vi.stubEnv("RIDE_CASH_ENABLED", "true");
+    vi.stubEnv("RIDE_IN_APP_CARD_ENABLED", "false");
+
+    const { config } = await loadConfig();
+
+    expect(config).toMatchObject({
+      ridePointOnly: true,
+      rideCashEnabled: true,
+      rideInAppCardEnabled: false,
+    });
+  });
+
+  it.each([
+    ["RIDE_CASH_ENABLED", "RIDE_CASH_ENABLED deve ser true ou false"],
+    [
+      "RIDE_IN_APP_CARD_ENABLED",
+      "RIDE_IN_APP_CARD_ENABLED deve ser true ou false",
+    ],
+  ])("rejects invalid %s values", async (key, error) => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv(key, "enabled");
+
+    await expect(loadConfig()).rejects.toThrow(error);
   });
 
   it("requires all Cloudflare R2 credentials to be configured together", async () => {
@@ -166,7 +231,7 @@ describe("Stripe payout configuration", () => {
     });
   });
 
-  it("uses the public VeloDireto website by default for Connect", async () => {
+  it("uses the public Kelpy website by default for Connect", async () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("STRIPE_CONNECT_BUSINESS_URL", "");
 
@@ -352,18 +417,53 @@ describe("ride fare test configuration", () => {
     expect(config.rideFarePocCents).toBe(0);
   });
 
+  it("allows the production fare POC to use R$ 1,10", async () => {
+    stubLiveProductionEnvironment();
+    vi.stubEnv("RIDE_FARE_POC_CENTS", "110");
+
+    const { config } = await loadConfig();
+
+    expect(config.rideFarePocCents).toBe(110);
+  });
+
   it("rejects unsupported fare POC amounts", async () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("RIDE_FARE_POC_CENTS", "51");
 
     await expect(loadConfig()).rejects.toThrow(
-      "RIDE_FARE_POC_CENTS deve ser 0 ou 50",
+      "RIDE_FARE_POC_CENTS deve ser 0, 50 ou 110",
     );
   });
 
 });
 
 describe("production Stripe configuration", () => {
+  it("allows cash and Point-only operation without Stripe integration credentials", async () => {
+    stubLiveProductionEnvironment();
+    vi.stubEnv("RIDE_POINT_ONLY", "true");
+    vi.stubEnv("RIDE_CASH_ENABLED", "true");
+    vi.stubEnv("STRIPE_SECRET_KEY", "");
+    vi.stubEnv("STRIPE_PUBLISHABLE_KEY", "");
+    vi.stubEnv("STRIPE_WEBHOOK_SECRET", "");
+    vi.stubEnv("STRIPE_CONNECT_WEBHOOK_SECRET", "");
+    vi.stubEnv("STRIPE_TRANSFERS_ENABLED", "false");
+    vi.stubEnv("STRIPE_LIVE_TRANSFERS_ENABLED", "false");
+    vi.stubEnv("STRIPE_PIX_ENABLED", "false");
+    vi.stubEnv("STRIPE_CONNECT_DATA_ENCRYPTION_KEY", "");
+    vi.stubEnv("STRIPE_CONNECT_RETURN_URL", "");
+    vi.stubEnv("STRIPE_CONNECT_REFRESH_URL", "");
+
+    const { config } = await loadConfig();
+
+    expect(config).toMatchObject({
+      ridePointOnly: true,
+      rideCashEnabled: true,
+      stripeSecretKey: "",
+      stripePixEnabled: false,
+      stripeTransfersEnabled: false,
+    });
+  });
+
   it("accepts complete live credentials and enables Pix and Connect transfers", async () => {
     stubLiveProductionEnvironment();
 

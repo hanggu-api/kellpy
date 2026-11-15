@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart' show Position;
 
 import '../constants/api_config.dart';
+import '../theme/app_appearance.dart';
 import 'mapbox_web_fallback.dart' show MapboxWebFallback;
 import 'mapbox_map_widget.dart' show MapboxMarker, MapboxRouteLine;
 
@@ -37,7 +38,7 @@ class CrossPlatformMap extends StatelessWidget {
     this.initialZoom = 14,
     this.markers = const [],
     this.routePoints = const [],
-    this.routeColor = Colors.white,
+    this.routeColor = AppAppearance.origem,
     this.onTap,
     this.myLocationEnabled = false,
     this.myLocation,

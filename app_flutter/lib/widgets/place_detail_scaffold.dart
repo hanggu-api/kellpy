@@ -7,6 +7,7 @@ import '../theme/brand_theme.dart';
 import 'hours_section.dart';
 import 'place_group_config.dart';
 import 'storefront_pages.dart';
+import 'remote_asset_image.dart';
 
 /// Paleta monocromatica (mesma da PlacePage).
 class PlaceDetailColors {
@@ -261,8 +262,8 @@ class PlaceDetailScaffold extends StatelessWidget {
                     },
                   ).toString(),
                 ),
-                icon: Image.asset(
-                  'assets/icon/icons8-whatsapp-50.png',
+                icon: const RemoteAssetImage(
+                  assetPath: 'assets/icon/icons8-whatsapp-50.png',
                   width: 24,
                   height: 24,
                 ),
@@ -390,8 +391,8 @@ class PlaceDetailScaffold extends StatelessWidget {
           const Divider(height: 1, indent: 18, color: Color(0xFF424040)),
         if (infoPhone?.isNotEmpty == true)
           _infoTile(
-            Image.asset(
-              'assets/icon/icons8-whatsapp-50.png',
+            const RemoteAssetImage(
+              assetPath: 'assets/icon/icons8-whatsapp-50.png',
               width: 24,
               height: 24,
             ),

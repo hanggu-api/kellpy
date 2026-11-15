@@ -19,6 +19,8 @@ const prismaMock = vi.hoisted(() => ({
       update: vi.fn(),
       updateMany: vi.fn(),
     },
+    serviceOffer: { findMany: vi.fn() },
+    review: { groupBy: vi.fn() },
     user: { findUnique: vi.fn() },
   },
 }));
@@ -28,11 +30,16 @@ const pointReadinessMock = vi.hoisted(() => ({
     operatingMode: 'PDV',
   })),
 }));
+const availabilityConfigMock = vi.hoisted(() => ({
+  ridePointOnly: true,
+  rideCashEnabled: false,
+}));
 
 vi.mock('../lib/prisma', () => ({ prisma: prismaMock.prisma }));
 vi.mock('../lib/config', () => ({
   config: {
-    ridePointOnly: true,
+    get ridePointOnly() { return availabilityConfigMock.ridePointOnly; },
+    get rideCashEnabled() { return availabilityConfigMock.rideCashEnabled; },
     mercadoPagoPointClientId: 'point-client',
     mercadoPagoPointClientSecret: 'point-secret',
     mercadoPagoPointRedirectUri: 'https://example.com/callback',
@@ -81,9 +88,96 @@ async function withApi(run: (url: string) => Promise<void>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  availabilityConfigMock.ridePointOnly = true;
+  availabilityConfigMock.rideCashEnabled = false;
   pointReadinessMock.pointProviderDeviceMode.mockResolvedValue({
     found: true,
     operatingMode: 'PDV',
+  });
+});
+
+describe('active ride offers', () => {
+  it('includes passenger trip count, rating, and registration date', async () => {
+    prismaMock.prisma.provider.findUnique.mockResolvedValue({
+      id: 'provider-1',
+    } as never);
+    prismaMock.prisma.serviceOffer.findMany.mockResolvedValue([
+      {
+        id: 'offer-1',
+        price: 25,
+        message: null,
+        status: 'PENDING',
+        serviceRequest: {
+          id: 'ride-1',
+          clientId: 'client-1',
+          status: 'OFFERED',
+          suggestedPrice: 25,
+          client: {
+            id: 'client-1',
+            name: 'Mariana Silva',
+            avatarUrl: null,
+            createdAt: new Date('2024-03-08T00:00:00.000Z'),
+            _count: { requests: 12 },
+          },
+          reviews: [],
+        },
+      },
+    ] as never);
+    prismaMock.prisma.review.groupBy.mockResolvedValue([
+      {
+        targetUserId: 'client-1',
+        _avg: { rating: 4.8 },
+        _count: { _all: 5 },
+      },
+    ] as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/active-requests`);
+      expect(response.status).toBe(200);
+      const body = await response.json() as Array<{
+        service: { client: Record<string, unknown> };
+      }>;
+      expect(body[0].service.client).toMatchObject({
+        id: 'client-1',
+        name: 'Mariana Silva',
+        completedTrips: 12,
+        ratingAvg: 4.8,
+        ratingCount: 5,
+      });
+      expect(body[0].service.client.createdAt).toBe(
+        '2024-03-08T00:00:00.000Z',
+      );
+      expect(body[0].service.client).not.toHaveProperty('_count');
+    });
+
+    const activeRequestsQuery =
+      prismaMock.prisma.serviceOffer.findMany.mock.calls[0][0] as {
+        where: {
+          OR: Array<{
+            status?: string;
+            serviceRequest?: {
+              OR?: Array<Record<string, unknown>>;
+            };
+          }>;
+        };
+      };
+    const acceptedOffersFilter = activeRequestsQuery.where.OR.find(
+      (filter) => filter.status === 'ACCEPTED',
+    );
+    expect(acceptedOffersFilter?.serviceRequest?.OR).toContainEqual({
+      status: 'COMPLETED',
+      paymentStatus: 'PAID',
+      reviews: { none: { reviewerId: 'provider-user-1' } },
+    });
+
+    expect(prismaMock.prisma.review.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          targetUserId: { in: ['client-1'] },
+          subject: 'PROVIDER_TO_CLIENT',
+        },
+      }),
+    );
   });
 });
 
@@ -115,6 +209,36 @@ describe('driver location updates', () => {
       where: { id: 'provider-1', available: true },
       data: { available: false },
     });
+  });
+
+  it('keeps a provider unavailable until the vehicle is approved', async () => {
+    prismaMock.prisma.provider.findUnique.mockResolvedValue({
+      id: 'provider-1',
+      userId: 'provider-user-1',
+      active: true,
+      available: false,
+      vehicleType: 'carro',
+      vehicleVerificationStatus: 'PENDING',
+    } as never);
+    prismaMock.prisma.verificationCase.findUnique.mockResolvedValue({
+      status: 'APPROVED',
+    } as never);
+    prismaMock.prisma.provider.updateMany.mockResolvedValue({ count: 0 } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/availability`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ available: true }),
+      });
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        error: 'A aprovação do veículo é necessária para ficar disponível',
+      });
+    });
+
+    expect(prismaMock.prisma.providerLocation.findFirst).not.toHaveBeenCalled();
   });
 
   it('keeps inactive providers unavailable and rejects enabling them', async () => {
@@ -179,6 +303,7 @@ describe('driver location updates', () => {
       active: true,
       available: false,
       vehicleType: 'carro',
+      vehicleVerificationStatus: 'APPROVED',
       stripeAccountId: null,
       mercadoPagoPointAccountId: 'seller-1',
       mercadoPagoPointCredentialsEncrypted: 'encrypted',
@@ -209,12 +334,53 @@ describe('driver location updates', () => {
     );
   });
 
+  it('allows an approved provider without Mercado Pago integration to go online for cash rides', async () => {
+    availabilityConfigMock.rideCashEnabled = true;
+    prismaMock.prisma.provider.findUnique.mockResolvedValue({
+      id: 'provider-1',
+      userId: 'provider-user-1',
+      active: true,
+      available: false,
+      vehicleType: 'carro',
+      vehicleVerificationStatus: 'APPROVED',
+      stripeAccountId: null,
+      mercadoPagoPointAccountId: null,
+      mercadoPagoPointCredentialsEncrypted: null,
+      mercadoPagoPointDeviceId: null,
+    } as never);
+    prismaMock.prisma.verificationCase.findUnique.mockResolvedValue({
+      status: 'APPROVED',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValue({
+      updatedAt: new Date(),
+    } as never);
+    prismaMock.prisma.serviceRequest.findFirst.mockResolvedValue(null as never);
+    prismaMock.prisma.provider.updateMany.mockResolvedValue({ count: 1 } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/availability`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ available: true }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ available: true });
+    });
+    expect(prismaMock.prisma.provider.updateMany).toHaveBeenCalledWith({
+      where: { id: 'provider-1', active: true },
+      data: { available: true },
+    });
+    expect(pointReadinessMock.pointProviderDeviceMode).not.toHaveBeenCalled();
+  });
+
   it('returns the complete driver readiness checklist', async () => {
     prismaMock.prisma.provider.findUnique.mockResolvedValue({
       id: 'provider-1',
       userId: 'provider-user-1',
       active: true,
       vehicleType: 'carro',
+      vehicleVerificationStatus: 'APPROVED',
       mercadoPagoPointAccountId: 'seller-1',
       mercadoPagoPointCredentialsEncrypted: 'encrypted',
       mercadoPagoPointDeviceId: 'point-1',
@@ -252,6 +418,7 @@ describe('driver location updates', () => {
       active: true,
       available: false,
       vehicleType: 'carro',
+      vehicleVerificationStatus: 'APPROVED',
       mercadoPagoPointAccountId: 'seller-1',
       mercadoPagoPointCredentialsEncrypted: 'encrypted',
       mercadoPagoPointDeviceId: 'point-1',
@@ -294,6 +461,41 @@ describe('driver location updates', () => {
     });
   });
 
+  it('allows cash rides when the driver has no configured Point terminal', async () => {
+    availabilityConfigMock.rideCashEnabled = true;
+    prismaMock.prisma.provider.findUnique.mockResolvedValue({
+      id: 'provider-1',
+      userId: 'provider-user-1',
+      active: true,
+      available: false,
+      vehicleType: 'carro',
+      vehicleVerificationStatus: 'APPROVED',
+      mercadoPagoPointAccountId: null,
+      mercadoPagoPointCredentialsEncrypted: null,
+      mercadoPagoPointDeviceId: null,
+    } as never);
+    prismaMock.prisma.verificationCase.findUnique.mockResolvedValue({
+      status: 'APPROVED',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValue({
+      updatedAt: new Date(),
+    } as never);
+    prismaMock.prisma.serviceRequest.findFirst.mockResolvedValue(null as never);
+    prismaMock.prisma.provider.updateMany.mockResolvedValue({ count: 1 } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/availability`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ available: true }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ available: true });
+    });
+    expect(pointReadinessMock.pointProviderDeviceMode).not.toHaveBeenCalled();
+  });
+
   it('blocks availability when the provider has no fresh GPS location', async () => {
     prismaMock.prisma.provider.findUnique.mockResolvedValue({
       id: 'provider-1',
@@ -301,6 +503,7 @@ describe('driver location updates', () => {
       active: true,
       available: false,
       vehicleType: 'carro',
+      vehicleVerificationStatus: 'APPROVED',
       mercadoPagoPointAccountId: 'seller-1',
       mercadoPagoPointCredentialsEncrypted: 'encrypted',
       mercadoPagoPointDeviceId: 'point-1',

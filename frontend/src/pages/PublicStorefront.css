@@ -1,0 +1,56 @@
+.public-store-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(290px, 360px);
+  gap: 28px;
+  align-items: start;
+}
+
+.public-store-checkout {
+  position: sticky;
+  top: 16px;
+}
+
+.delivery-location-current,
+.delivery-location-options button {
+  min-height: 48px;
+  border: 1px solid #557c46;
+  border-radius: 10px;
+  background: #fff;
+  color: #426237;
+  font: inherit;
+  cursor: pointer;
+}
+
+.delivery-location-current {
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+}
+
+.delivery-location-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0 12px;
+}
+
+.delivery-location-options button {
+  flex: 1 1 180px;
+  padding: 8px 10px;
+}
+
+.delivery-location-current:disabled,
+.delivery-location-options button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+@media (max-width: 760px) {
+  .public-store-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .public-store-checkout {
+    position: static;
+  }
+}

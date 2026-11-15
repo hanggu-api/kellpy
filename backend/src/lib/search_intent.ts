@@ -206,7 +206,7 @@ export async function interpretSearch(query: string): Promise<SearchAnalysis> {
               {
                 role: 'system',
                 content:
-                  'Você é o motor de busca do VeloDireto, app de mobilidade e serviços locais no Brasil. ' +
+                  'Você é o motor de busca do Kelpy, app de mobilidade e serviços locais no Brasil. ' +
                   'Interprete a necessidade do usuário em PT-BR, mesmo com erros de digitação. ' +
                   'Você apenas planeja a busca; NÃO invente locais, contatos, coordenadas, estoque ou horários. ' +
                   'Não faça diagnóstico médico. Entenda contexto completo, negações e nomes próprios.\n' +

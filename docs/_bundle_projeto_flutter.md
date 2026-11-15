@@ -1992,7 +1992,7 @@ class ClientHomeScreen extends StatefulWidget {
 }
 
 class _ClientHomeScreenState extends State<ClientHomeScreen> {
-  final _titleCtrl = TextEditingController(text: 'Corrida VeloDireto');
+  final _titleCtrl = TextEditingController(text: 'Corrida Kelpy');
 
   /// Fica vazia até o cliente escolher Carro ou Moto nos cards.
   final _categoryCtrl = TextEditingController();
@@ -5065,7 +5065,7 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
                 _ProfileTile(
                   Icons.help_outline_rounded,
                   'Ajuda e suporte',
-                  'Fale com o VeloDireto',
+                  'Fale com o Kelpy',
                   onTap: _openSupport,
                 ),
               ],
@@ -6956,8 +6956,8 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
               final driver = request.assignedDriver;
               String status = _statusLabel(request.status);
               String shareText = driver != null
-                  ? 'Estou numa viagem do VeloDireto: $status\nVeículo: ${driver.vehicleType == 'moto' ? 'Moto' : 'Carro'} ${driver.vehicleColor ?? ''} ${driver.vehicleModel ?? ''}\nPlaca: ${driver.vehiclePlate ?? 'N/A'}\nDe: ${request.originAddress} até ${request.destAddress ?? 'N/A'}'
-                  : 'Estou numa viagem do VeloDireto: $status\nDe: ${request.originAddress} até ${request.destAddress ?? 'N/A'}';
+                  ? 'Estou numa viagem do Kelpy: $status\nVeículo: ${driver.vehicleType == 'moto' ? 'Moto' : 'Carro'} ${driver.vehicleColor ?? ''} ${driver.vehicleModel ?? ''}\nPlaca: ${driver.vehiclePlate ?? 'N/A'}\nDe: ${request.originAddress} até ${request.destAddress ?? 'N/A'}'
+                  : 'Estou numa viagem do Kelpy: $status\nDe: ${request.originAddress} até ${request.destAddress ?? 'N/A'}';
               SharePlus.instance.share(ShareParams(text: shareText));
             },
           ),
@@ -9453,7 +9453,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               child: Padding(
                 padding: EdgeInsets.only(top: 4, left: 4),
                 child: Text(
-                  'Volte ao VeloDireto para atualizar a viagem.',
+                  'Volte ao Kelpy para atualizar a viagem.',
                   style: TextStyle(fontSize: 11, color: BrandColors.muted),
                 ),
               ),
@@ -12783,7 +12783,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        'Escolha como você quer usar o VeloDireto.',
+                        'Escolha como você quer usar o Kelpy.',
                         style: TextStyle(
                           fontSize: 15,
                           color: BrandColors.muted,
@@ -13514,7 +13514,7 @@ class _ClientVerificationScreenState extends State<ClientVerificationScreen> {
                     icon: Icons.verified_rounded,
                     color: BrandColors.success,
                     title: 'Identidade verificada ✓',
-                    body: 'Você pode usar o VeloDireto normalmente.',
+                    body: 'Você pode usar o Kelpy normalmente.',
                   )
                 else if (_status!.isPending)
                   _MessageCard(
@@ -15607,7 +15607,7 @@ class PoiResult {
   }
 }
 
-/// Serviço de mapas do VeloDireto (custo zero por padrão).
+/// Serviço de mapas do Kelpy (custo zero por padrão).
 ///
 /// Toda busca passa pelo backend (`/geo/...`), que usa OpenStreetMap
 /// (Nominatim + OSRM) sem chave nem cobrança. O Google Maps é apenas
@@ -21601,7 +21601,7 @@ void main() async {
 
   AppLogger.info(
     'Main',
-    'VeloDireto iniciando | baseUrl: ${ApiConfig.baseUrl}',
+    'Kelpy iniciando | baseUrl: ${ApiConfig.baseUrl}',
   );
 
   runApp(
@@ -21779,7 +21779,7 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp.router(
       debugShowCheckedModeBanner: false,
-      title: 'VeloDireto',
+      title: 'Kelpy',
       theme: buildBrandTheme(),
       routerConfig: _router,
     );

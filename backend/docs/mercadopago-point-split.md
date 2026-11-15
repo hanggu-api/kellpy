@@ -1,14 +1,16 @@
 # Mercado Pago Point split
 
-VeloDireto can dispatch a ride to a driver whose Mercado Pago account and Point
+Kelpy can dispatch a ride to a driver whose Mercado Pago account and Point
 terminal are connected, then create a Point order after the driver validates the
 boarding PIN.
 The order requests a fixed `marketplace_fee` of **R$ 0,50**. That amount is
 deducted from the ride payment; it is not added to the passenger's fare.
-New rides accept only this Point payment method while `RIDE_POINT_ONLY=true`
-(the default). Cash and online card are hidden in the passenger app and rejected
-by the ride quote, creation, and payment-method-change APIs. Existing rides are
-not rewritten by this setting.
+`RIDE_POINT_ONLY=true` keeps in-app card payments disabled for new rides. Cash
+is enabled by default with `RIDE_CASH_ENABLED=true`; drivers can receive cash
+rides without configuring a Point terminal. Point rides are still offered only
+to drivers with a connected account and configured terminal. Set
+`RIDE_CASH_ENABLED=false` to require Point readiness when Point-only mode is
+enabled. Existing rides are not rewritten by these settings.
 With Point-only mode enabled, Stripe payment and Connect API routes return
 `410 STRIPE_FLOW_RETIRED`. Stripe source code and webhook processing remain for
 legacy rides, but new driver registration no longer collects Stripe data or
@@ -16,30 +18,47 @@ starts Stripe onboarding. Drivers connect Mercado Pago from their profile.
 
 ## Required Mercado Pago configuration
 
-Create/register a separate Mercado Pago application for Point and configure its
-callback and webhook in that application's settings. The online integration
-continues to use the generic `MERCADOPAGO_*` credentials; these Point-specific
-variables must not replace them:
+Keep the two Mercado Pago applications in separate Cloudflare Worker secrets.
+The online card integration uses the **FlowaiCarteira** application. The
+in-person Point integration uses its own OAuth application. Never put one
+application's credentials in the other application's variables.
 
 ```dotenv
+# FlowaiCarteira — online card payments
+MERCADOPAGO_ONLINE_ACCESS_TOKEN=
+MERCADOPAGO_ONLINE_PUBLIC_KEY=
+MERCADOPAGO_ONLINE_WEBHOOK_SECRET=
+MERCADOPAGO_ONLINE_WEBHOOK_URL=https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/webhooks/mercadopago
+
+# Mercado Pago Point — driver OAuth and terminal payments
 MERCADOPAGO_POINT_ENVIRONMENT=production
 MERCADOPAGO_POINT_CLIENT_ID=
 MERCADOPAGO_POINT_CLIENT_SECRET=
-MERCADOPAGO_POINT_REDIRECT_URI=https://<api-host>/api/v1/payments/mercadopago-point/provider/callback
-MERCADOPAGO_POINT_WEBHOOK_URL=https://<api-host>/api/v1/payments/mercadopago-point/webhook
+MERCADOPAGO_POINT_REDIRECT_URI=https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/mercadopago-point/provider/callback
+MERCADOPAGO_POINT_WEBHOOK_URL=https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/webhooks/mercadopago
 MERCADOPAGO_POINT_WEBHOOK_SECRET=
+
+# Shared — do not change after driver accounts are connected
 MERCADOPAGO_ENCRYPTION_KEY=<64-hex-characters>
 RIDE_POINT_ONLY=true
 ```
 
-`MERCADOPAGO_ENCRYPTION_KEY` is shared by online and Point seller-token
-storage. Keep the existing value; changing it makes previously saved tokens
-unreadable. Existing deployments without Point-specific values temporarily
-fall back to the generic Mercado Pago settings until the second application is
-configured. To configure production without overwriting the online settings,
-run `bash tools/configure_mercadopago_point_vps.sh` from an interactive
-terminal and enter the Point application's credentials and webhook signing
-secret.
+`MERCADOPAGO_ONLINE_ACCESS_TOKEN` and `MERCADOPAGO_ONLINE_PUBLIC_KEY` must come
+from **FlowaiCarteira**. The online webhook signing key is stored only as
+`MERCADOPAGO_ONLINE_WEBHOOK_SECRET`.
+
+The Point `CLIENT_ID`, `CLIENT_SECRET`, and `POINT_WEBHOOK_SECRET` must come
+from the separate Point application. Register the exact Point callback URL
+above in that application's OAuth settings. Both applications can send webhooks
+to the shared HTTPS endpoint, but each signing key remains in its own secret;
+the Worker validates against the corresponding online or Point secret.
+
+`MERCADOPAGO_ENCRYPTION_KEY` is shared by the Worker to encrypt driver OAuth
+tokens. Generate it with `openssl rand -hex 32`, store it only in Cloudflare,
+and keep the same value after drivers connect; changing it makes their saved
+tokens unreadable. The Worker does not use generic OAuth credentials as a
+fallback for Point, so the two integrations cannot accidentally use each
+other's Client ID or Client Secret.
 
 The callback and webhook URLs must be public HTTPS endpoints. The Mercado Pago
 application must be approved/configured for Marketplace split payments and
@@ -89,7 +108,7 @@ it reuses the previous key because the order result may be uncertain.
    The profile keeps account connection, terminal selection, and PDV activation
    as separate steps. Disabling PDV first takes the driver offline, then
    requests the terminal's `STANDALONE` operating mode from Mercado Pago, which
-   removes it from the VeloDireto PDV integration while leaving it in
+   removes it from the Kelpy PDV integration while leaving it in
    standalone operation. `NORMAL` is not a valid Point operating mode. The
    driver must restart the terminal after any operating-mode change; Mercado
    Pago does not apply the new mode on the device until it restarts. See

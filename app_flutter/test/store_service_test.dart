@@ -1,0 +1,1141 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flowai/constants/api_config.dart';
+import 'package:flowai/models/promotion_artwork_design.dart';
+import 'package:flowai/models/store.dart';
+import 'package:flowai/services/store_service.dart';
+import 'package:flowai/services/maps_service.dart';
+
+void main() {
+  test(
+    'searches nearby pharmacy products and parses prices and pagination',
+    () async {
+      http.Request? captured;
+      final service = StoreService(
+        client: MockClient((request) async {
+          captured = request;
+          return http.Response(
+            jsonEncode({
+              'products': [
+                {
+                  'product': {
+                    'id': 'medicine-1',
+                    'name': 'Dipirona 500mg',
+                    'description': 'Caixa com 10 comprimidos',
+                    'priceCents': 1290,
+                    'compareAtPriceCents': 1500,
+                    'category': 'Medicamentos',
+                  },
+                  'store': {
+                    'id': 'pharmacy-1',
+                    'slug': 'farmacia-central',
+                    'name': 'Farmácia Central',
+                    'type': 'pharmacy',
+                    'deliveryEnabled': true,
+                    'location': {
+                      'address': 'Rua das Flores, 10',
+                      'city': 'Imperatriz',
+                      'state': 'MA',
+                      'phone': '9999999999',
+                    },
+                  },
+                  'distanceKm': 1.2,
+                },
+              ],
+              'hasMore': true,
+              'nextOffset': 30,
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(service.dispose);
+
+      final page = await service.searchPharmacyProducts(
+        query: 'Dipirona',
+        lat: -5.52,
+        lng: -47.48,
+      );
+
+      expect(captured?.method, 'GET');
+      expect(captured?.url.path, '/api/v1/stores/pharmacy-products/search');
+      expect(captured?.url.queryParameters['q'], 'Dipirona');
+      expect(captured?.url.queryParameters['lat'], '-5.52');
+      expect(page.products.single.product.priceCents, 1290);
+      expect(page.products.single.product.compareAtPriceCents, 1500);
+      expect(page.products.single.store.name, 'Farmácia Central');
+      expect(page.products.single.store.deliveryEnabled, isTrue);
+      expect(page.products.single.distanceKm, 1.2);
+      expect(page.hasMore, isTrue);
+      expect(page.nextOffset, 30);
+    },
+  );
+
+  test('does not request pharmacy products for a short query', () async {
+    var requested = false;
+    final service = StoreService(
+      client: MockClient((_) async {
+        requested = true;
+        return http.Response('{}', 200);
+      }),
+    );
+    addTearDown(service.dispose);
+
+    final page = await service.searchPharmacyProducts(
+      query: 'a',
+      lat: -5.52,
+      lng: -47.48,
+    );
+
+    expect(requested, isFalse);
+    expect(page.products, isEmpty);
+    expect(page.hasMore, isFalse);
+  });
+
+  test('loads the signed-in customer delivery address preference', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'address': 'Rua das Flores, 10',
+            'residenceType': 'APARTMENT',
+            'complement': 'Bloco B, apartamento 12',
+            'latitude': -5.52,
+            'longitude': -47.48,
+          }),
+          200,
+        );
+      }),
+      tokenProvider: () => 'client-token',
+    );
+
+    final savedAddress = await service.getClientStoreDeliveryAddress();
+
+    expect(captured?.method, 'GET');
+    expect(captured?.url.path, '/api/v1/client/store-delivery-address');
+    expect(savedAddress?.address, 'Rua das Flores, 10');
+    expect(savedAddress?.residenceType, 'APARTMENT');
+    expect(savedAddress?.complement, 'Bloco B, apartamento 12');
+    expect(savedAddress?.latitude, -5.52);
+    service.dispose();
+  });
+
+  test('saves the signed-in customer delivery address preference', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'address': 'Rua das Flores, 10',
+            'residenceType': 'HOUSE',
+            'complement': null,
+            'latitude': null,
+            'longitude': null,
+          }),
+          200,
+        );
+      }),
+    );
+
+    final savedAddress = await service.saveClientStoreDeliveryAddress(
+      address: ' Rua das Flores, 10 ',
+      residenceType: 'HOUSE',
+    );
+
+    expect(captured?.method, 'PUT');
+    expect(captured?.url.path, '/api/v1/client/store-delivery-address');
+    expect(jsonDecode(captured!.body), {
+      'address': 'Rua das Flores, 10',
+      'residenceType': 'HOUSE',
+      'complement': null,
+      'latitude': null,
+      'longitude': null,
+    });
+    expect(savedAddress.residenceType, 'HOUSE');
+    service.dispose();
+  });
+
+  test('parses a saved promotion artwork design', () {
+    final promotion = StorePromotion.fromJson({
+      'id': 'promotion-1',
+      'productId': 'product-1',
+      'productName': 'Hambúrguer',
+      'name': 'Oferta da semana',
+      'discountType': 'PERCENT',
+      'discountValue': 19,
+      'startsAt': '2026-11-12T00:00:00.000Z',
+      'endsAt': '2026-11-19T00:00:00.000Z',
+      'active': 1,
+      'artworkTemplateId': 'product-first',
+      'artworkBackgroundColor': '#EAF6EC',
+      'artworkTextColor': '#164B35',
+      'artworkAccentColor': '#00897B',
+      'artworkDiscountColor': '#188038',
+      'artworkButtonColor': '#D93025',
+      'artworkOfferColor': '#FFD54F',
+    });
+
+    expect(promotion.artworkTemplateId, 'product-first');
+    expect(promotion.artworkBackgroundColor, '#EAF6EC');
+    expect(promotion.artworkButtonColor, '#D93025');
+    expect(promotion.artworkOfferColor, '#FFD54F');
+  });
+
+  test('loads existing promotions with their saved artwork design', () async {
+    final service = StoreService(
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode([
+            {
+              'id': 'promotion-1',
+              'productId': 'product-1',
+              'productName': 'Hambúrguer',
+              'name': 'Oferta da semana',
+              'discountType': 'PERCENT',
+              'discountValue': 19,
+              'startsAt': '2026-11-12T00:00:00.000Z',
+              'endsAt': '2026-11-19T00:00:00.000Z',
+              'active': true,
+              'artworkTemplateId': 'product-first',
+              'artworkBackgroundColor': '#EAF6EC',
+              'artworkTextColor': '#164B35',
+              'artworkAccentColor': '#00897B',
+              'artworkDiscountColor': '#188038',
+              'artworkButtonColor': '#D93025',
+              'artworkOfferColor': '#FFD54F',
+            },
+          ]),
+          200,
+        ),
+      ),
+    );
+
+    final promotions = await service.getManagedPromotions('store-1');
+
+    expect(promotions, hasLength(1));
+    expect(promotions.single.name, 'Oferta da semana');
+    expect(promotions.single.artworkTemplateId, 'product-first');
+    expect(promotions.single.artworkBackgroundColor, '#EAF6EC');
+    service.dispose();
+  });
+
+  test('saves a promotion artwork design to its promotion endpoint', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response('{}', 200);
+      }),
+    );
+
+    await service.saveManagedPromotionArtworkDesign(
+      'store-1',
+      'promotion-1',
+      const PromotionArtworkDesign(
+        templateId: 'product-first',
+        backgroundColor: '#EAF6EC',
+      ),
+    );
+
+    expect(captured?.method, 'PATCH');
+    expect(
+      captured?.url.path,
+      endsWith('/provider/stores/store-1/promotions/promotion-1/artwork'),
+    );
+    expect(jsonDecode(captured!.body), {
+      'artworkTemplateId': 'product-first',
+      'artworkBackgroundColor': '#EAF6EC',
+      'artworkTextColor': '#241B31',
+      'artworkAccentColor': '#6426D6',
+      'artworkDiscountColor': '#188038',
+      'artworkButtonColor': '#D93025',
+      'artworkOfferColor': '#FFD54F',
+    });
+    service.dispose();
+  });
+
+  test(
+    'parses real store rating summaries without inventing unrated scores',
+    () {
+      final rated = StoreData.fromJson({
+        'id': 'store-rated',
+        'ratingAvg': 4.7,
+        'ratingCount': 3,
+      });
+      final unrated = StoreData.fromJson({
+        'id': 'store-unrated',
+        'ratingAvg': null,
+        'ratingCount': 0,
+      });
+
+      expect(rated.ratingAvg, 4.7);
+      expect(rated.ratingCount, 3);
+      expect(unrated.ratingAvg, isNull);
+      expect(unrated.ratingCount, 0);
+    },
+  );
+
+  test('uses the brand default and parses managed professional summaries', () {
+    final store = StoreData.fromJson({'id': 'store-1'});
+    final service = StoreOffering.fromJson({
+      'id': 'service-1',
+      'name': 'Corte',
+      'professionalId': 'professional-1',
+      'professionalName': 'Ana',
+      'professionalRole': 'Cabeleireira',
+    });
+    final slot = StoreAvailabilitySlot.fromJson({
+      'id': 'slot-1',
+      'date': '2026-11-12',
+      'startTime': '09:00',
+      'endTime': '09:30',
+      'professionalId': 'professional-1',
+      'professionalName': 'Ana',
+      'professionalRole': 'Cabeleireira',
+      'serviceId': 'service-1',
+      'serviceName': 'Corte',
+    });
+
+    expect(store.brandColor, '#6426D6');
+    expect(service.professional?.name, 'Ana');
+    expect(service.professional?.role, 'Cabeleireira');
+    expect(slot.professional?.name, 'Ana');
+    expect(slot.serviceName, 'Corte');
+  });
+
+  test(
+    'falls back to the last nearby store list when Cloudflare is offline',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      var online = true;
+      final service = StoreService(
+        client: MockClient((request) async {
+          if (!online) throw http.ClientException('offline', request.url);
+          return http.Response(
+            jsonEncode([
+              {
+                'id': 'store-1',
+                'slug': 'mercado-central',
+                'name': 'Mercado Central',
+                'type': 'market',
+                'ratingAvg': 4.5,
+                'ratingCount': 2,
+                'location': {'lat': -5.52, 'lng': -47.48, 'address': 'Centro'},
+              },
+            ]),
+            200,
+          );
+        }),
+      );
+
+      final fresh = await service.searchNearbyStores(lat: -5.52, lng: -47.48);
+      online = false;
+      final cached = await service.searchNearbyStores(lat: -5.52, lng: -47.48);
+
+      expect(fresh.isStale, isFalse);
+      expect(cached.isStale, isTrue);
+      expect(cached.stores.single.ratingAvg, 4.5);
+      expect(cached.lastUpdatedAt, isNotNull);
+      service.dispose();
+    },
+  );
+
+  test('sends the selected business category to Cloudflare', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response('[]', 200);
+      }),
+    );
+
+    await service.searchNearbyStores(type: 'pharmacy');
+
+    expect(captured?.url.queryParameters['type'], 'pharmacy');
+    expect(captured?.url.queryParameters['limit'], '50');
+    service.dispose();
+  });
+
+  test(
+    'loads paginated Explore places including inactive storefronts',
+    () async {
+      http.Request? captured;
+      final service = StoreService(
+        client: MockClient((request) async {
+          captured = request;
+          return http.Response(
+            jsonEncode({
+              'places': [
+                {
+                  'id': 'place-1',
+                  'slug': 'place-1',
+                  'name': 'Farmácia do Centro',
+                  'type': 'pharmacy',
+                  'status': 'inactive',
+                  'location': {'address': 'Rua Central, 10'},
+                },
+              ],
+              'hasMore': true,
+              'nextOffset': 50,
+            }),
+            200,
+          );
+        }),
+      );
+
+      final page = await service.searchExplorePlaces(
+        type: 'pharmacy',
+        limit: 50,
+        offset: 0,
+      );
+
+      expect(captured?.url.path, '/api/v1/places/explore');
+      expect(captured?.url.queryParameters['type'], 'pharmacy');
+      expect(captured?.url.queryParameters['limit'], '50');
+      expect(captured?.url.queryParameters['offset'], '0');
+      expect(page.stores.single.status, 'inactive');
+      expect(page.hasMore, isTrue);
+      expect(page.nextOffset, 50);
+      service.dispose();
+    },
+  );
+
+  test(
+    'submits a completed-order store review to the Cloudflare API',
+    () async {
+      http.Request? captured;
+      final service = StoreService(
+        client: MockClient((request) async {
+          captured = request;
+          return http.Response(
+            jsonEncode({
+              'orderId': 'order-1',
+              'storeId': 'store-1',
+              'rating': 5,
+              'comment': 'Ótimo atendimento',
+            }),
+            201,
+          );
+        }),
+        tokenProvider: () => 'current-token',
+      );
+
+      await service.createCustomerStoreOrderReview(
+        orderId: 'order-1',
+        rating: 5,
+        comment: 'Ótimo atendimento',
+      );
+
+      expect(captured?.method, 'POST');
+      expect(captured?.url.path, '/api/v1/client/store-orders/order-1/review');
+      expect(captured?.headers['authorization']?.startsWith('Bearer '), isTrue);
+      expect(jsonDecode(captured!.body), {
+        'rating': 5,
+        'comment': 'Ótimo atendimento',
+      });
+      service.dispose();
+    },
+  );
+
+  test('parses the review attached to a customer order', () {
+    final order = CustomerStoreOrder.fromJson({
+      'id': 'order-1',
+      'status': 'COMPLETED',
+      'reviewRating': 5,
+      'reviewComment': 'Ótimo atendimento',
+    });
+
+    expect(order.reviewRating, 5);
+    expect(order.reviewComment, 'Ótimo atendimento');
+  });
+
+  test('maps a backend store into a place prediction with its slug', () {
+    final store = StoreData.fromJson({
+      'id': 'store-123',
+      'slug': 'smille-foods',
+      'name': 'Smille Foods',
+      'type': 'food',
+      'distanceKm': 2.5,
+      'deliveryEnabled': true,
+      'bookingEnabled': true,
+      'heroImage': '/uploads/stores/smille.png',
+      'location': {
+        'lat': -5.52,
+        'lng': -47.48,
+        'address': 'Rua das Flores, 10',
+        'city': 'Imperatriz',
+        'state': 'MA',
+      },
+      'categories': [
+        {'id': 'cat-1', 'name': 'Lanches', 'slug': 'lanches', 'order': 0},
+      ],
+    });
+
+    final prediction = store.toPrediction();
+
+    expect(prediction.placeId, 'store-123');
+    expect(prediction.mainText, 'Smille Foods');
+    expect(prediction.group, PlaceGroup.food);
+    expect(prediction.distanceMeters, 2500);
+    expect(prediction.location?.lat, -5.52);
+    expect(prediction.meta?['storeSlug'], 'smille-foods');
+    expect(prediction.meta?['storeImageUrl'], '/uploads/stores/smille.png');
+    expect(prediction.meta?['deliveryEnabled'], isTrue);
+    expect(prediction.meta?['bookingEnabled'], isTrue);
+    expect(prediction.secondaryText, 'Rua das Flores, 10, Imperatriz, MA');
+  });
+
+  test('queries real stores and sends the current bearer token', () async {
+    http.Request? captured;
+    final client = MockClient((request) async {
+      captured = request;
+      return http.Response(
+        jsonEncode([
+          {
+            'id': 'store-1',
+            'slug': 'farmacia-central',
+            'name': 'Farmácia Central',
+            'type': 'pharmacy',
+            'location': {
+              'lat': -5.52,
+              'lng': -47.48,
+              'address': 'Centro',
+              'city': 'Imperatriz',
+              'state': 'MA',
+            },
+            'categories': [],
+          },
+        ]),
+        200,
+      );
+    });
+    final service = StoreService(
+      client: client,
+      tokenProvider: () => 'current-token',
+    );
+
+    final stores = await service.searchStores(
+      query: 'Farmácia',
+      lat: -5.52,
+      lng: -47.48,
+    );
+
+    expect(stores.single.slug, 'farmacia-central');
+    expect(captured?.url.path, '/api/v1/stores/search');
+    expect(captured?.url.host, Uri.parse(ApiConfig.storeApiBaseUrl).host);
+    expect(captured?.url.queryParameters['q'], 'Farmácia');
+    expect(captured?.headers['authorization'], 'Bearer current-token');
+    service.dispose();
+  });
+
+  test('loads and updates a delivery-driver vehicle profile', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response(
+          jsonEncode({
+            'name': 'Entregador',
+            'vehicleType': 'moto',
+            'vehicleVerificationStatus': 'PENDING',
+          }),
+          200,
+        );
+      }),
+      tokenProvider: () => 'courier-token',
+    );
+
+    final profile = await service.getDeliveryDriverProfile();
+    await service.updateDeliveryDriverProfile({
+      'vehicleType': 'moto',
+      'vehicleBrand': 'Honda',
+      'vehicleModel': 'CG',
+      'vehicleColor': 'Preta',
+      'vehicleYear': '2024',
+      'vehiclePlate': 'ABC1234',
+    });
+
+    expect(profile['vehicleType'], 'moto');
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/delivery-driver/profile',
+      '/api/v1/delivery-driver/profile',
+    ]);
+    expect(requests.last.method, 'PATCH');
+    expect(jsonDecode(requests.last.body)['vehiclePlate'], 'ABC1234');
+    service.dispose();
+  });
+
+  test(
+    'loads confirmed delivery earnings for the requested local day',
+    () async {
+      http.Request? captured;
+      final service = StoreService(
+        client: MockClient((request) async {
+          captured = request;
+          return http.Response(
+            jsonEncode({'confirmedCents': 3750, 'confirmedDeliveries': 2}),
+            200,
+          );
+        }),
+        tokenProvider: () => 'courier-token',
+      );
+
+      final earnings = await service.getDeliveryDriverEarnings(
+        dayStart: DateTime.utc(2026, 11, 9, 3),
+        dayEnd: DateTime.utc(2026, 11, 10, 3),
+      );
+
+      expect(earnings['confirmedCents'], 3750);
+      expect(earnings['confirmedDeliveries'], 2);
+      expect(captured?.method, 'GET');
+      expect(captured?.url.path, '/api/v1/delivery-driver/earnings');
+      expect(captured?.url.host, Uri.parse(ApiConfig.storeApiBaseUrl).host);
+      expect(
+        captured?.url.queryParameters['dayStart'],
+        '2026-11-09T03:00:00.000Z',
+      );
+      expect(
+        captured?.url.queryParameters['dayEnd'],
+        '2026-11-10T03:00:00.000Z',
+      );
+      service.dispose();
+    },
+  );
+
+  test('creates an order through the Cloudflare backend', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'id': 'order-1',
+            'status': 'PENDING',
+            'totalCents': 2500,
+            'deliveryMethod': 'PICKUP',
+            'createdAt': '2026-11-07T12:00:00.000Z',
+          }),
+          201,
+        );
+      }),
+      tokenProvider: () => 'current-token',
+    );
+
+    final receipt = await service.createOrder(
+      slug: 'smille-foods',
+      items: const [StoreOrderLineInput(productId: 'product-1', quantity: 2)],
+      deliveryMethod: 'PICKUP',
+      idempotencyKey: 'checkout-12345678',
+    );
+
+    expect(captured?.method, 'POST');
+    expect(captured?.url.host, Uri.parse(ApiConfig.storeApiBaseUrl).host);
+    expect(captured?.url.path, '/api/v1/stores/smille-foods/orders');
+    expect(captured?.headers['idempotency-key'], 'checkout-12345678');
+    expect(captured?.headers['authorization']?.startsWith('Bearer '), isTrue);
+    expect(jsonDecode(captured!.body), {
+      'items': [
+        {'productId': 'product-1', 'quantity': 2},
+      ],
+      'deliveryMethod': 'PICKUP',
+    });
+    expect(receipt.id, 'order-1');
+    expect(receipt.totalCents, 2500);
+    service.dispose();
+  });
+
+  test('checks whether a store has Pix enabled', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(jsonEncode({'pixAvailable': true}), 200);
+      }),
+    );
+
+    expect(await service.isStorePixAvailable('smille-foods'), isTrue);
+    expect(captured?.method, 'GET');
+    expect(captured?.url.path, '/api/v1/stores/smille-foods/payment-options');
+    service.dispose();
+  });
+
+  test('creates an order with the selected Pix payment method', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'id': 'order-1',
+            'status': 'PENDING',
+            'totalCents': 2500,
+            'deliveryMethod': 'PICKUP',
+            'paymentMethod': 'PIX',
+            'paymentStatus': 'UNPAID',
+          }),
+          201,
+        );
+      }),
+    );
+
+    await service.createOrder(
+      slug: 'smille-foods',
+      items: const [StoreOrderLineInput(productId: 'product-1', quantity: 1)],
+      deliveryMethod: 'PICKUP',
+      paymentMethod: 'PIX',
+      idempotencyKey: 'checkout-pix-1234',
+    );
+
+    expect(jsonDecode(captured!.body)['paymentMethod'], 'PIX');
+    service.dispose();
+  });
+
+  test('creates and refreshes the Pix payment status', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response(
+          jsonEncode({
+            'id': 'order-1',
+            'status': 'PENDING',
+            'totalCents': 2500,
+            'deliveryMethod': 'PICKUP',
+            'paymentMethod': 'PIX',
+            'paymentStatus': requests.length == 1 ? 'PENDING' : 'PAID',
+            'pix': requests.length == 1
+                ? {
+                    'qrCode': 'pix-code',
+                    'qrCodeBase64': 'cGl4',
+                    'ticketUrl': 'https://mp.example/ticket',
+                    'expiresAt': '2026-11-09T12:30:00.000Z',
+                  }
+                : null,
+          }),
+          200,
+        );
+      }),
+    );
+
+    final created = await service.createPixPayment(
+      slug: 'smille-foods',
+      orderId: 'order-1',
+    );
+    final updated = await service.getOrderPayment(
+      slug: 'smille-foods',
+      orderId: 'order-1',
+    );
+
+    expect(requests[0].method, 'POST');
+    expect(requests[0].url.path, endsWith('/orders/order-1/payments/pix'));
+    expect(requests[1].method, 'GET');
+    expect(requests[1].url.path, endsWith('/orders/order-1/payment'));
+    expect(created.pixQrCode, 'pix-code');
+    expect(created.pixQrCodeBase64, 'cGl4');
+    expect(updated.paymentStatus, 'PAID');
+    service.dispose();
+  });
+
+  test('requests a server-calculated store delivery quote', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'id': 'quote-1',
+            'deliveryAddress': 'Rua das Flores, 12',
+            'deliveryFeeCents': 250,
+            'deliveryDistanceMeters': 4250,
+            'deliveryDurationSeconds': 720,
+            'expiresAt': '2026-11-09T12:10:00.000Z',
+          }),
+          200,
+        );
+      }),
+    );
+
+    final quote = await service.createDeliveryQuote(
+      slug: 'smille-foods',
+      deliveryAddress: ' Rua das Flores, 12 ',
+    );
+
+    expect(captured?.method, 'POST');
+    expect(captured?.url.path, '/api/v1/stores/smille-foods/delivery-quotes');
+    expect(jsonDecode(captured!.body), {
+      'deliveryAddress': 'Rua das Flores, 12',
+    });
+    expect(quote.id, 'quote-1');
+    expect(quote.deliveryFeeCents, 250);
+    expect(quote.deliveryDistanceMeters, 4250);
+    service.dispose();
+  });
+
+  test('loads catalog and availability from their store endpoints', () async {
+    final requestedPaths = <String>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requestedPaths.add(request.url.path);
+        if (request.url.path == '/api/v1/stores/smille-foods') {
+          return http.Response(
+            jsonEncode({
+              'id': 'store-1',
+              'slug': 'smille-foods',
+              'name': 'Smille Foods',
+              'type': 'food',
+              'location': {'address': 'Centro'},
+              'categories': [],
+              'products': [],
+              'services': [],
+              'professionals': [],
+              'availability': [],
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/catalog')) {
+          return http.Response(
+            jsonEncode({
+              'storeId': 'store-1',
+              'slug': 'smille-foods',
+              'name': 'Smille Foods',
+              'categories': [],
+              'products': [
+                {
+                  'id': 'product-1',
+                  'name': 'Hambúrguer',
+                  'priceCents': 2500,
+                  'category': 'Lanches',
+                },
+              ],
+              'services': [],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'storeId': 'store-1',
+            'date': '2026-11-05T00:00:00.000Z',
+            'slots': [
+              {
+                'id': 'slot-1',
+                'date': '2026-11-05T00:00:00.000Z',
+                'startTime': '09:00',
+                'endTime': '09:30',
+                'status': 'AVAILABLE',
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+
+    final store = await service.getStore('smille-foods');
+    final catalog = await service.getCatalog('smille-foods');
+    final slots = await service.getAvailability(
+      'smille-foods',
+      date: DateTime(2026, 11, 5),
+    );
+
+    expect(store.name, 'Smille Foods');
+    expect(catalog.products.single.priceCents, 2500);
+    expect(slots.single.startTime, '09:00');
+    expect(requestedPaths, [
+      '/api/v1/stores/smille-foods',
+      '/api/v1/stores/smille-foods/catalog',
+      '/api/v1/stores/smille-foods/availability',
+    ]);
+    service.dispose();
+  });
+
+  test(
+    'loads only the customer order list and live delivery tracking',
+    () async {
+      final requests = <http.Request>[];
+      final service = StoreService(
+        client: MockClient((request) async {
+          requests.add(request);
+          if (request.url.path.endsWith('/tracking')) {
+            return http.Response(
+              jsonEncode({
+                'id': 'order-1',
+                'status': 'OUT_FOR_DELIVERY',
+                'deliveryMethod': 'DELIVERY',
+                'deliveryAddress': 'Rua das Flores, 12',
+                'totalCents': 3200,
+                'deliveryFeeCents': 700,
+                'paymentMethod': 'CASH_ON_DELIVERY',
+                'paymentStatus': 'UNPAID',
+                'createdAt': '2026-11-09T12:00:00.000Z',
+                'notes': 'Sem cebola',
+                'store': {
+                  'name': 'Smille Foods',
+                  'lat': -5.52,
+                  'lng': -47.48,
+                  'imageUrl': 'https://example.com/store.jpg',
+                },
+                'destination': {'lat': -5.53, 'lng': -47.49},
+                'items': [
+                  {
+                    'productName': 'Hambúrguer',
+                    'quantity': 2,
+                    'unitPriceCents': 1250,
+                    'description': 'Artesanal',
+                    'imageUrl': 'https://example.com/burger.jpg',
+                  },
+                ],
+                'courier': {
+                  'name': 'Entregador Teste',
+                  'lat': -5.525,
+                  'lng': -47.485,
+                  'locationUpdatedAt': '2026-11-09T12:21:00.000Z',
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode([
+              {
+                'id': 'order-1',
+                'status': 'OUT_FOR_DELIVERY',
+                'storeName': 'Smille Foods',
+                'totalCents': 3200,
+                'deliveryMethod': 'DELIVERY',
+                'deliveryFeeCents': 700,
+                'paymentMethod': 'CASH_ON_DELIVERY',
+                'paymentStatus': 'UNPAID',
+                'createdAt': '2026-11-09T12:00:00.000Z',
+              },
+            ]),
+            200,
+          );
+        }),
+        tokenProvider: () => 'client-token',
+      );
+
+      final orders = await service.getCustomerStoreOrders();
+      final tracking = await service.getCustomerStoreOrderTracking('order-1');
+
+      expect(orders.single.storeName, 'Smille Foods');
+      expect(requests[0].url.path, '/api/v1/client/store-orders');
+      expect(requests[0].headers['authorization'], 'Bearer client-token');
+      expect(
+        requests[1].url.path,
+        '/api/v1/client/store-orders/order-1/tracking',
+      );
+      expect(tracking.courier?.lat, -5.525);
+      expect(tracking.destination.lng, -47.49);
+      expect(tracking.paymentMethod, 'CASH_ON_DELIVERY');
+      expect(tracking.items.single.productName, 'Hambúrguer');
+      expect(tracking.items.single.imageUrl, 'https://example.com/burger.jpg');
+      expect(tracking.store.imageUrl, 'https://example.com/store.jpg');
+      expect(tracking.notes, 'Sem cebola');
+      service.dispose();
+    },
+  );
+
+  test('reads and starts a managed store Mercado Pago connection', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'GET') {
+          return http.Response(
+            jsonEncode({
+              'configured': true,
+              'connected': false,
+              'connectedAt': null,
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'authorizationUrl':
+                'https://auth.mercadopago.com.br/authorization?state=test',
+          }),
+          200,
+        );
+      }),
+    );
+
+    final status = await service.getManagedStoreMercadoPagoStatus('store-1');
+    final authorizationUrl = await service.connectManagedStoreMercadoPago(
+      'store-1',
+    );
+
+    expect(status.configured, isTrue);
+    expect(status.connected, isFalse);
+    expect(authorizationUrl.host, 'auth.mercadopago.com.br');
+    expect(
+      requests[0].url.path,
+      endsWith('/provider/stores/store-1/mercadopago'),
+    );
+    expect(
+      requests[1].url.path,
+      endsWith('/provider/stores/store-1/mercadopago/connect'),
+    );
+    service.dispose();
+  });
+
+  test(
+    'manages seller stores, products, and order statuses via Cloudflare',
+    () async {
+      final requests = <http.Request>[];
+      final service = StoreService(
+        client: MockClient((request) async {
+          requests.add(request);
+          if (request.url.path.endsWith('/provider/stores')) {
+            return http.Response(
+              jsonEncode([
+                {
+                  'id': 'store-1',
+                  'slug': 'smille-foods',
+                  'name': 'Smille Foods',
+                  'type': 'food',
+                  'status': 'active',
+                  'address': 'Centro',
+                  'city': 'Imperatriz',
+                  'state': 'MA',
+                  'deliveryEnabled': 1,
+                  'deliveryFeeCents': 500,
+                  'instagram': 'https://instagram.com/smille',
+                },
+              ]),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/products')) {
+            return http.Response(
+              jsonEncode([
+                {
+                  'id': 'product-1',
+                  'name': 'Hambúrguer',
+                  'priceCents': 2500,
+                  'active': true,
+                  'trackInventory': true,
+                  'stockQuantity': 4,
+                  'variants': [
+                    {
+                      'id': 'variant-1',
+                      'name': 'Grande',
+                      'priceCents': 3000,
+                      'stockQuantity': 2,
+                      'active': true,
+                    },
+                  ],
+                },
+              ]),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/orders')) {
+            return http.Response(
+              jsonEncode([
+                {
+                  'id': 'order-12345678',
+                  'status': 'PENDING',
+                  'totalCents': 3000,
+                  'deliveryMethod': 'PICKUP',
+                  'createdAt': '2026-11-07T12:00:00.000Z',
+                  'customerName': 'Cliente',
+                  'items': [
+                    {
+                      'productName': 'Hambúrguer',
+                      'quantity': 1,
+                      'unitPriceCents': 3000,
+                      'variantName': 'Grande',
+                    },
+                  ],
+                },
+              ]),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode({'id': 'order-12345678', 'status': 'ACCEPTED'}),
+            200,
+          );
+        }),
+        tokenProvider: () => 'current-token',
+      );
+
+      final stores = await service.getManagedStores();
+      final products = await service.getManagedProducts(stores.single.id);
+      final orders = await service.getManagedOrders(stores.single.id);
+      await service.updateManagedOrderStatus(
+        stores.single.id,
+        orders.single.id,
+        'ACCEPTED',
+      );
+      await service.confirmManagedOrderPayment(
+        stores.single.id,
+        orders.single.id,
+      );
+      await service.saveManagedVariant(
+        stores.single.id,
+        products.single.id,
+        values: {'name': 'Pequeno', 'priceCents': 2000, 'stockQuantity': 3},
+      );
+      await service.saveManagedVariant(
+        stores.single.id,
+        products.single.id,
+        variantId: products.single.variants.single.id,
+        values: {'name': 'Grande', 'stockQuantity': 2},
+      );
+      await service.deleteManagedVariant(
+        stores.single.id,
+        products.single.id,
+        products.single.variants.single.id,
+      );
+
+      expect(stores.single.name, 'Smille Foods');
+      expect(stores.single.deliveryFeeCents, 500);
+      expect(stores.single.instagram, 'https://instagram.com/smille');
+      expect(products.single.trackInventory, isTrue);
+      expect(products.single.variants.single.name, 'Grande');
+      expect(orders.single.customerName, 'Cliente');
+      expect(orders.single.items.single.variantName, 'Grande');
+      expect(requests.map((request) => request.method), [
+        'GET',
+        'GET',
+        'GET',
+        'PATCH',
+        'PATCH',
+        'POST',
+        'PATCH',
+        'DELETE',
+      ]);
+      expect(requests[3].url.path, endsWith('/orders/order-12345678'));
+      expect(jsonDecode(requests[3].body), {'status': 'ACCEPTED'});
+      expect(requests[4].url.path, endsWith('/orders/order-12345678/payment'));
+      expect(requests[5].url.path, endsWith('/products/product-1/variants'));
+      expect(
+        requests[6].url.path,
+        endsWith('/products/product-1/variants/variant-1'),
+      );
+      expect(
+        requests[7].url.path,
+        endsWith('/products/product-1/variants/variant-1'),
+      );
+      expect(
+        requests.every(
+          (request) =>
+              request.headers['authorization'] == 'Bearer current-token',
+        ),
+        isTrue,
+      );
+      service.dispose();
+    },
+  );
+}

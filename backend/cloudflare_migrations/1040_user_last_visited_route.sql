@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS "UserLastVisitedRoute" (
+  "userId" TEXT NOT NULL PRIMARY KEY
+    REFERENCES "User"("id") ON DELETE CASCADE,
+  "route" TEXT NOT NULL,
+  "updatedAt" TEXT NOT NULL
+);

@@ -1,4 +1,4 @@
-# Checklist de Lançamento do VeloDireto
+# Checklist de Lançamento do Kelpy
 
 Atualizado em 10/09/2026 após o primeiro commit do repositório.
 
@@ -13,7 +13,7 @@ Atualizado em 10/09/2026 após o primeiro commit do repositório.
       job de build do frontend React e `flutter build apk --debug`.
 - [x] `.gitignore` ampliado (`__pycache__`, `*.pyc`, `backend/logs/`, `.cache/`,
       `.cursor/`, `.idea/`, `.vscode/`).
-- [x] Descrição do `web/index.html` padronizada para VeloDireto.
+- [x] Descrição do `web/index.html` padronizada para Kelpy.
 - [x] Commit inicial (`f2f1648`) sem segredos: `.env`, `local.properties`,
       keystore e `key.properties` fora do Git (verificado).
 - [x] Validações locais: lint, typecheck, testes backend, build backend,

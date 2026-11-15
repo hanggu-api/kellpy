@@ -34,12 +34,14 @@ class MapboxVehicleMarker extends MapboxMarker {
   final String assetPath;
   final double? heading;
   final bool pulsing;
+  final bool keepUpright;
 
   const MapboxVehicleMarker({
     required super.position,
     required this.assetPath,
     this.heading,
     this.pulsing = false,
+    this.keepUpright = false,
     super.id,
     super.title,
   });

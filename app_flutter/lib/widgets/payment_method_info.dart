@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'remote_asset_image.dart';
+
 class PaymentMethodInfo extends StatelessWidget {
   const PaymentMethodInfo({super.key, required this.method});
 
@@ -66,15 +68,21 @@ class PaymentMethodInfo extends StatelessWidget {
 }
 
 class PaymentMachineIcon extends StatelessWidget {
-  const PaymentMachineIcon({super.key, required this.color, this.size = 24});
+  const PaymentMachineIcon({
+    super.key,
+    required this.color,
+    this.size = 24,
+    this.imageKey,
+  });
 
   final Color color;
   final double size;
+  final Key? imageKey;
 
   @override
-  Widget build(BuildContext context) => Image.asset(
-    'assets/icon/maquina.png',
-    key: const ValueKey('payment-machine-icon'),
+  Widget build(BuildContext context) => RemoteAssetImage(
+    assetPath: 'assets/icon/maquina.png',
+    key: imageKey ?? const ValueKey('payment-machine-icon'),
     width: size,
     height: size,
     fit: BoxFit.contain,

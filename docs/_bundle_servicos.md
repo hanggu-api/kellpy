@@ -1354,7 +1354,7 @@ class PoiResult {
   }
 }
 
-/// Serviço de mapas do VeloDireto (custo zero por padrão).
+/// Serviço de mapas do Kelpy (custo zero por padrão).
 ///
 /// Toda busca passa pelo backend (`/geo/...`), que usa OpenStreetMap
 /// (Nominatim + OSRM) sem chave nem cobrança. O Google Maps é apenas

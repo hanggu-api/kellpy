@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../theme/app_appearance.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
@@ -8,9 +9,10 @@ import '../../theme/brand_theme.dart';
 import '../../widgets/screen_layout_body.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key, this.layoutClient});
+  const LoginScreen({super.key, this.layoutClient, this.returnTo});
 
   final http.Client? layoutClient;
+  final String? returnTo;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -35,7 +37,7 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: AppAppearance.paletteWhite,
       body: ScreenLayoutBody(
         screenKey: 'login',
         client: widget.layoutClient,
@@ -66,36 +68,7 @@ class _LoginScreenState extends State<LoginScreen> {
             children: [
               Expanded(
                 flex: 4,
-                child: ClipRect(
-                  child: Transform.translate(
-                    offset: const Offset(0, 40),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                      // RepaintBoundary isola a pintura da imagem: as rebuilds dos
-                      // campos nao repintam a foto.
-                      Image.asset(
-                        'assets/login/K.png',
-                        fit: BoxFit.cover,
-                        // O asset e' K.png (2000x2000, quadrado). Pedir mais que
-                        // isso faria o Flutter interpolar para cima sem ganhar
-                        // nitidez: decodifica na largura real da tela, com um
-                        // piso para telas de alta densidade.
-                        cacheWidth:
-                            (MediaQuery.sizeOf(context).width *
-                                    MediaQuery.devicePixelRatioOf(context))
-                                .round()
-                                .clamp(720, 1440),
-                        // Sem isto, qualquer falha de asset deixa um retangulo
-                        // quebrado no lugar da foto.
-                        errorBuilder: (context, error, stackTrace) =>
-                            const ColoredBox(color: Colors.white),
-                      ),
-
-                      ],
-                    ),
-                  ),
-                ),
+                child: const Center(child: RepaintBoundary(child: BrandMark())),
               ),
               Expanded(
                 flex: 7,
@@ -114,20 +87,19 @@ class _LoginScreenState extends State<LoginScreen> {
                         // login (campos, botoes e link de cadastro) ocupa
                         // praticamente toda a tela.
                         padding: EdgeInsets.fromLTRB(
-                          constraints.maxWidth * 0.02,
-                          8,
-                          constraints.maxWidth * 0.02,
-                          51,
+                          constraints.maxWidth * AppAppearance.spacingPoint02,
+                          AppAppearance.spacing8,
+                          constraints.maxWidth * AppAppearance.spacingPoint02,
+                          AppAppearance.spacing51,
                         ),
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
-                            // O logo "Flawai" saiu daqui: a imagem quadrada do topo
-                            // ja ocupa esse papel, e sobrava um circulo branco sobre
-                            // a foto.
                             if (auth.error != null) ...[
                               _ErrorBanner(message: auth.error!),
-                              const SizedBox(height: 14),
+                              const SizedBox(
+                                height: AppAppearance.layoutSize14,
+                              ),
                             ],
                             // O card dos inputs e' mais largo que os botoes: recebe a largura
                             // total da tela, e o Column (centralizado) centraliza
@@ -136,40 +108,33 @@ class _LoginScreenState extends State<LoginScreen> {
                               width: constraints.maxWidth,
                               child: Container(
                                 decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(24),
-                                  border: Border.all(
-                                    color: const Color(0xFFE8EAF1),
+                                  color: AppAppearance.paletteWhite,
+                                  borderRadius: BorderRadius.circular(
+                                    AppAppearance.radiusDialog,
                                   ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.04,
-                                      ),
-                                      blurRadius: 18,
-                                      offset: const Offset(0, 8),
-                                    ),
-                                  ],
+                                  border: Border.all(
+                                    color: AppAppearance.colorFFE8EAF1,
+                                  ),
+                                  boxShadow: [AppAppearance.subtlePanelShadow],
                                 ),
                                 padding: const EdgeInsets.fromLTRB(
-                                  18,
-                                  18,
-                                  18,
-                                  18,
+                                  AppAppearance.spacing18,
+                                  AppAppearance.spacing18,
+                                  AppAppearance.spacing18,
+                                  AppAppearance.spacing18,
                                 ),
                                 child: Column(
                                   children: [
                                     TextField(
                                       controller: _identifierCtrl,
                                       style: const TextStyle(
-                                        color: Color(0xFF1D1B2A),
+                                        color: AppAppearance.socialApple,
                                       ),
                                       decoration: InputDecoration(
                                         hintText: 'Telefone ou e-mail',
                                         hintStyle: TextStyle(
-                                          color: Colors.black.withValues(
-                                            alpha: 0.45,
-                                          ),
+                                          color: AppAppearance.paletteBlack
+                                              .withValues(alpha: 0.45),
                                         ),
                                         prefixIcon: const Icon(
                                           Icons.person_outline_rounded,
@@ -192,24 +157,25 @@ class _LoginScreenState extends State<LoginScreen> {
                                           ),
                                           borderSide: const BorderSide(
                                             color: BrandColors.primary,
-                                            width: 2,
+                                            width: AppAppearance.layoutSize2,
                                           ),
                                         ),
                                       ),
                                     ),
-                                    const SizedBox(height: 12),
+                                    const SizedBox(
+                                      height: AppAppearance.layoutSize12,
+                                    ),
                                     TextField(
                                       controller: _passwordCtrl,
                                       obscureText: _obscurePassword,
                                       style: const TextStyle(
-                                        color: Color(0xFF1D1B2A),
+                                        color: AppAppearance.socialApple,
                                       ),
                                       decoration: InputDecoration(
                                         hintText: 'Senha',
                                         hintStyle: TextStyle(
-                                          color: Colors.black.withValues(
-                                            alpha: 0.45,
-                                          ),
+                                          color: AppAppearance.paletteBlack
+                                              .withValues(alpha: 0.45),
                                         ),
                                         prefixIcon: const Icon(
                                           Icons.lock_outline_rounded,
@@ -247,7 +213,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                           ),
                                           borderSide: const BorderSide(
                                             color: BrandColors.primary,
-                                            width: 2,
+                                            width: AppAppearance.layoutSize2,
                                           ),
                                         ),
                                       ),
@@ -256,16 +222,17 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ),
                             ),
-                            const SizedBox(height: 18),
+                            const SizedBox(height: AppAppearance.layoutSize18),
                             auth.loading
                                 ? const CircularProgressIndicator(
                                     color: BrandColors.primary,
                                   )
                                 : ElevatedButton(
                                     onPressed: _login,
-                                    style: ElevatedButton.styleFrom(
+                                    style: AppAppearance.elevatedButtonStyle(
                                       backgroundColor: BrandColors.primary,
-                                      foregroundColor: Colors.white,
+                                      foregroundColor:
+                                          AppAppearance.paletteWhite,
                                       minimumSize: const Size.fromHeight(
                                         BrandColors.buttonHeight,
                                       ),
@@ -274,7 +241,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                           BrandColors.radiusButton,
                                         ),
                                       ),
-                                      elevation: 0,
+                                      elevation: AppAppearance.layoutSize0,
                                       side: BorderSide(
                                         color: BrandColors.primary.withValues(
                                           alpha: 0.2,
@@ -287,47 +254,52 @@ class _LoginScreenState extends State<LoginScreen> {
                                       children: [
                                         Icon(
                                           Icons.login_rounded,
-                                          color: Colors.white,
+                                          color: AppAppearance.paletteWhite,
                                         ),
-                                        SizedBox(width: 8),
+                                        SizedBox(
+                                          width: AppAppearance.layoutSize8,
+                                        ),
                                         Text(
                                           'Entrar',
                                           style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w800,
-                                            color: Colors.white,
+                                            fontSize:
+                                                AppAppearance.fontSizeBody,
+                                            fontWeight: AppAppearance
+                                                .fontWeightExtraBold,
+                                            color: AppAppearance.paletteWhite,
                                           ),
                                         ),
                                       ],
                                     ),
                                   ),
-                            const SizedBox(height: 14),
+                            const SizedBox(height: AppAppearance.layoutSize14),
                             Row(
                               children: [
                                 Expanded(
                                   child: SizedBox(
-                                    height: 46,
+                                    height: AppAppearance.layoutSize46,
                                     child: ElevatedButton(
                                       onPressed: () => _loginSocial('GOOGLE'),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: Colors.white,
+                                      style: AppAppearance.elevatedButtonStyle(
+                                        backgroundColor:
+                                            AppAppearance.paletteWhite,
                                         foregroundColor: BrandColors.ink,
                                         // Icone e texto alinhados a esquerda: o
                                         // padding lateral do botao substitui o
                                         // `mainAxisAlignment: center`.
                                         padding: const EdgeInsets.symmetric(
-                                          horizontal: 16,
+                                          horizontal: AppAppearance.spacing16,
                                         ),
                                         shape: RoundedRectangleBorder(
                                           borderRadius: BorderRadius.circular(
                                             BrandColors.radiusButton,
                                           ),
                                           side: const BorderSide(
-                                            color: Colors.black,
-                                            width: 1.2,
+                                            color: AppAppearance.paletteBlack,
+                                            width: AppAppearance.layoutSize1_2,
                                           ),
                                         ),
-                                        elevation: 0,
+                                        elevation: AppAppearance.layoutSize0,
                                       ),
                                       child: Row(
                                         mainAxisAlignment:
@@ -338,12 +310,16 @@ class _LoginScreenState extends State<LoginScreen> {
                                             size: BrandColors.iconMedium,
                                             color: BrandColors.socialGoogle,
                                           ),
-                                          SizedBox(width: 6),
+                                          SizedBox(
+                                            width: AppAppearance.layoutSize6,
+                                          ),
                                           Text(
                                             'Google',
                                             style: TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w800,
+                                              fontSize:
+                                                  AppAppearance.fontSizeSmall,
+                                              fontWeight: AppAppearance
+                                                  .fontWeightExtraBold,
                                               color: BrandColors.ink,
                                             ),
                                           ),
@@ -352,29 +328,32 @@ class _LoginScreenState extends State<LoginScreen> {
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 10),
+                                const SizedBox(
+                                  width: AppAppearance.layoutSize10,
+                                ),
                                 Expanded(
                                   child: SizedBox(
-                                    height: 46,
+                                    height: AppAppearance.layoutSize46,
                                     child: ElevatedButton(
                                       onPressed: () => _loginSocial('APPLE'),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: Colors.white,
+                                      style: AppAppearance.elevatedButtonStyle(
+                                        backgroundColor:
+                                            AppAppearance.paletteWhite,
                                         foregroundColor: BrandColors.ink,
                                         // Mesmo estilo do botao Google.
                                         padding: const EdgeInsets.symmetric(
-                                          horizontal: 16,
+                                          horizontal: AppAppearance.spacing16,
                                         ),
                                         shape: RoundedRectangleBorder(
                                           borderRadius: BorderRadius.circular(
                                             BrandColors.radiusButton,
                                           ),
                                           side: const BorderSide(
-                                            color: Colors.black,
-                                            width: 1.2,
+                                            color: AppAppearance.paletteBlack,
+                                            width: AppAppearance.layoutSize1_2,
                                           ),
                                         ),
-                                        elevation: 0,
+                                        elevation: AppAppearance.layoutSize0,
                                       ),
                                       child: Row(
                                         mainAxisAlignment:
@@ -385,12 +364,16 @@ class _LoginScreenState extends State<LoginScreen> {
                                             size: BrandColors.iconSmall,
                                             color: BrandColors.ink,
                                           ),
-                                          SizedBox(width: 6),
+                                          SizedBox(
+                                            width: AppAppearance.layoutSize6,
+                                          ),
                                           Text(
                                             'Apple',
                                             style: TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w800,
+                                              fontSize:
+                                                  AppAppearance.fontSizeSmall,
+                                              fontWeight: AppAppearance
+                                                  .fontWeightExtraBold,
                                               color: BrandColors.ink,
                                             ),
                                           ),
@@ -401,7 +384,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 16),
+                            const SizedBox(height: AppAppearance.layoutSize16),
                             Row(
                               children: [
                                 Expanded(
@@ -413,12 +396,12 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                                 Padding(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
+                                    horizontal: AppAppearance.spacing10,
                                   ),
                                   child: Text(
                                     'ou use email/senha',
                                     style: TextStyle(
-                                      fontSize: 12,
+                                      fontSize: AppAppearance.fontSizeCaption,
                                       color: BrandColors.primary.withValues(
                                         alpha: 0.8,
                                       ),
@@ -434,12 +417,12 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 16),
-                            const SizedBox(height: 10),
+                            const SizedBox(height: AppAppearance.layoutSize16),
+                            const SizedBox(height: AppAppearance.layoutSize10),
                             ElevatedButton(
                               onPressed: () => context.push('/register'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.white,
+                              style: AppAppearance.elevatedButtonStyle(
+                                backgroundColor: AppAppearance.paletteWhite,
                                 foregroundColor: BrandColors.primary,
                                 minimumSize: const Size.fromHeight(
                                   BrandColors.buttonHeight,
@@ -450,19 +433,30 @@ class _LoginScreenState extends State<LoginScreen> {
                                   ),
                                   side: const BorderSide(
                                     color: BrandColors.primary,
-                                    width: 1.2,
+                                    width: AppAppearance.layoutSize1_2,
                                   ),
                                 ),
-                                elevation: 0,
+                                elevation: AppAppearance.layoutSize0,
                               ),
                               child: const Text(
                                 'Criar conta',
                                 style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
+                                  fontSize: AppAppearance.fontSizeSmall,
+                                  fontWeight: AppAppearance.fontWeightBold,
                                   color: BrandColors.primary,
                                 ),
                               ),
+                            ),
+                            const SizedBox(height: AppAppearance.layoutSize8),
+                            TextButton(
+                              onPressed: () => context.go('/client/home'),
+                              style: AppAppearance.textButtonStyle(
+                                minimumSize: const Size.fromHeight(
+                                  AppAppearance.layoutSize48,
+                                ),
+                                foregroundColor: BrandColors.ink,
+                              ),
+                              child: const Text('Continuar como visitante'),
                             ),
                           ],
                         ),
@@ -485,7 +479,31 @@ class _LoginScreenState extends State<LoginScreen> {
       password: _passwordCtrl.text,
     );
     if (!mounted || auth.user == null) return;
+    final returnTo = _validReturnTo(widget.returnTo);
+    if (returnTo != null && !auth.isProvider) {
+      context.go(returnTo);
+      return;
+    }
     context.go(auth.isProvider ? '/provider/home' : '/client/home');
+  }
+
+  String? _validReturnTo(String? value) {
+    if (value == null) return null;
+    final uri = Uri.tryParse(value);
+    if (uri == null || uri.hasScheme || uri.hasAuthority) return null;
+    if (uri.path == '/cart' && uri.queryParameters.isEmpty) return '/cart';
+    const rideParameters = {
+      'rideRequest',
+      'rideLat',
+      'rideLng',
+      'rideAddress',
+      'rideName',
+    };
+    if (uri.path == '/client/home' &&
+        uri.queryParameters.keys.every(rideParameters.contains)) {
+      return uri.toString();
+    }
+    return null;
   }
 
   Future<void> _loginSocial(String provider) async {
@@ -505,7 +523,7 @@ class _ErrorBanner extends StatelessWidget {
   final String message;
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(12),
+    padding: const EdgeInsets.all(AppAppearance.spacing12),
     decoration: BoxDecoration(
       color: BrandColors.errorSurface,
       borderRadius: BorderRadius.circular(BrandColors.radiusButton),
@@ -514,8 +532,8 @@ class _ErrorBanner extends StatelessWidget {
       message,
       style: const TextStyle(
         color: BrandColors.error,
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
+        fontSize: AppAppearance.fontSizeSmall,
+        fontWeight: AppAppearance.fontWeightSemiBold,
       ),
     ),
   );

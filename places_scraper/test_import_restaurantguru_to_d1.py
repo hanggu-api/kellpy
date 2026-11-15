@@ -203,7 +203,7 @@ def test_geocode_usa_user_agent_e_countrycodes(tmp_path: Path):
     geocoder = _geocoder(tmp_path, [])
     geocoder.geocode({"title": "Pizzaria X", "address": "R. A, 1"})
     call = geocoder._session.calls[0]
-    assert "VeloDireto" in call["headers"]["User-Agent"]
+    assert "Kelpy" in call["headers"]["User-Agent"]
     assert call["params"]["countrycodes"] == "br"
     assert call["params"]["q"].endswith("Imperatriz, MA, Brasil")
 

@@ -3,20 +3,22 @@ import 'package:share_plus/share_plus.dart';
 
 import '../constants/api_config.dart';
 import '../services/maps_service.dart';
-import 'place_detail_scaffold.dart';
+import 'fresh_buyer_place_storefront_page.dart';
 import 'place_group_config.dart';
 
-/// Base das 4 páginas por grupo (Parte 2).
-///
-/// Busca perfil + cardápio genérico no backend e monta o scaffold.
-/// Cada grupo passa o `group` e a seção específica; o layout é o mesmo,
-/// mudando só o banco (Farmácia A/B, Comida A/B).
+/// Carrega o perfil e o catálogo remoto para a vitrine comum das categorias.
 class GroupPlacePage extends StatefulWidget {
   final PlacePrediction prediction;
   final PlaceGroup group;
   final TokenProvider? tokenProvider;
   final String? publicSlug;
   final void Function(double lat, double lng)? onRideHere;
+  final Widget? Function(
+    List<PlaceCatalogItem> catalog,
+    bool loading,
+    bool catalogLoadFailed,
+  )?
+  pinnedHeaderBuilder;
   final Widget Function(
     PlaceProfileData? profile,
     List<PlaceCatalogItem> catalog,
@@ -32,6 +34,7 @@ class GroupPlacePage extends StatefulWidget {
     this.tokenProvider,
     this.publicSlug,
     this.onRideHere,
+    this.pinnedHeaderBuilder,
     this.sectionBuilder,
   });
 
@@ -95,7 +98,7 @@ class _GroupPlacePageState extends State<GroupPlacePage> {
                 description: item.description,
                 image: item.imageUrl == null
                     ? ''
-                    : '${ApiConfig.baseUrl}${item.imageUrl}',
+                    : '${ApiConfig.edgeApiBaseUrl}${item.imageUrl}',
                 price: item.price,
                 priceOriginal: item.priceOriginal,
                 category: cat.name,
@@ -140,41 +143,21 @@ class _GroupPlacePageState extends State<GroupPlacePage> {
   Widget build(BuildContext context) {
     final p = widget.prediction;
     final loc = p.location;
-    return PlaceDetailScaffold(
+    return FreshBuyerPlaceStorefrontPage(
+      prediction: p,
       group: widget.group,
-      title: p.mainText ?? p.description,
-      category: p.category.isNotEmpty ? p.category : null,
-      rating: _profile?.ratingLabel,
-      ratingCount: _profile?.userRatingsTotal,
-      openLabel: _profile?.openStatusLabel ?? p.openStatusLabel,
-      openNow: _profile?.openNow ?? p.openNow,
-      coverUrl: _profile?.coverUrl,
-      infoAddress: _profile?.address.isNotEmpty == true
-          ? _profile!.address
-          : p.description,
-      infoPhone: _profile?.phone,
-      directionsUrl: _profile?.directionsUrl.isNotEmpty == true
-          ? _profile!.directionsUrl
-          : 'https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent(p.description)}',
-      openingHours: _profile?.openingHours ?? const [],
-      groupSection: widget.sectionBuilder?.call(
-        _profile,
-        _catalog,
-        _loading,
-        _catalogLoadFailed,
-      ),
+      profile: _profile,
+      catalog: _catalog,
+      loading: _loading,
+      catalogLoadFailed: _catalogLoadFailed,
+      storeKey: _profile?.placeId.isNotEmpty == true
+          ? _profile!.placeId
+          : p.placeId,
+      tokenProvider: widget.tokenProvider,
       onShare: _sharePlace,
-      storeKey:
-          widget.group == PlaceGroup.food || widget.group == PlaceGroup.pharmacy
-          ? (_profile?.placeId.isNotEmpty == true
-                ? _profile!.placeId
-                : widget.prediction.placeId)
-          : null,
       onRideHere: widget.onRideHere != null && loc != null
           ? () => widget.onRideHere!(loc.lat, loc.lng)
           : null,
-      showPlaceActions: widget.group == PlaceGroup.pharmacy,
-      showInfoCard: widget.group != PlaceGroup.pharmacy,
     );
   }
 }

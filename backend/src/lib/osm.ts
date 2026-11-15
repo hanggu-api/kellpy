@@ -12,7 +12,7 @@ import { normalizeAddressText, formatAddress } from './addressFormat';
 
 const NOMINATIM_BASE = process.env.OSM_NOMINATIM_URL?.trim() || 'https://nominatim.openstreetmap.org';
 const OSRM_BASE = process.env.OSM_OSRM_URL?.trim() || 'https://router.project-osrm.org';
-const USER_AGENT = process.env.OSM_USER_AGENT?.trim() || 'VeloDireto/1.0 (contato@velodireto.com.br)';
+const USER_AGENT = process.env.OSM_USER_AGENT?.trim() || 'Kelpy/1.0 (contato@velodireto.com.br)';
 const TIMEOUT_MS = 8000;
 
 // Configuravel: 'osm' (padrao, custo zero) ou 'google' (legado, pago).

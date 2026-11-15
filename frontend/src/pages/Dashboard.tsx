@@ -61,6 +61,9 @@ export default function Dashboard() {
       <div className="page-header">
         <h1 className="page-title">Dashboard</h1>
         <div className="filter-bar">
+          <button className="btn" onClick={() => navigate('/users?tab=stores')}>
+            Gerenciar lojas
+          </button>
           {WINDOWS.map((w) => (
             <button key={w} className={`btn btn-sm ${days === w ? '' : 'secondary'}`} onClick={() => setDays(w)}>
               {w} dias
