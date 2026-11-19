@@ -84,8 +84,8 @@ class StoreDeliveryAddressPreference {
   }
 }
 
-class PharmacyProductSearchResult {
-  const PharmacyProductSearchResult({
+class StoreProductSearchResult {
+  const StoreProductSearchResult({
     required this.product,
     required this.store,
     required this.distanceKm,
@@ -95,16 +95,16 @@ class PharmacyProductSearchResult {
   final StoreData store;
   final double distanceKm;
 
-  factory PharmacyProductSearchResult.fromJson(Map<String, dynamic> json) {
+  factory StoreProductSearchResult.fromJson(Map<String, dynamic> json) {
     final product = json['product'];
     final store = json['store'];
     final distanceKm = json['distanceKm'];
     if (product is! Map || store is! Map || distanceKm is! num) {
       throw const FormatException(
-        'Um resultado da busca de medicamentos está inválido.',
+        'Um resultado da busca de produtos está inválido.',
       );
     }
-    return PharmacyProductSearchResult(
+    return StoreProductSearchResult(
       product: StoreProduct.fromJson(Map<String, dynamic>.from(product)),
       store: StoreData.fromJson(Map<String, dynamic>.from(store)),
       distanceKm: distanceKm.toDouble(),
@@ -112,21 +112,23 @@ class PharmacyProductSearchResult {
   }
 }
 
-class PharmacyProductSearchPage {
-  const PharmacyProductSearchPage({
+class StoreProductSearchPage {
+  const StoreProductSearchPage({
     required this.products,
     required this.hasMore,
     required this.nextOffset,
   });
 
-  final List<PharmacyProductSearchResult> products;
+  final List<StoreProductSearchResult> products;
   final bool hasMore;
   final int nextOffset;
 }
 
+typedef PharmacyProductSearchResult = StoreProductSearchResult;
+typedef PharmacyProductSearchPage = StoreProductSearchPage;
+
 class StoreService {
   static const _nearbyStoresCacheKey = 'client.nearby-stores.v1';
-
   StoreService({http.Client? client, this.tokenProvider})
     : _client = client ?? http.Client(),
       _ownsClient = client == null;
@@ -169,16 +171,50 @@ class StoreService {
         .toList(growable: false);
   }
 
-  Future<PharmacyProductSearchPage> searchPharmacyProducts({
+  Future<StoreProductSearchPage> searchPharmacyProducts({
     required String query,
     required double lat,
     required double lng,
     int limit = 30,
     int offset = 0,
+  }) => _searchNearbyProducts(
+    endpoint: 'pharmacy-products/search',
+    searchLabel: 'medicamentos',
+    query: query,
+    lat: lat,
+    lng: lng,
+    limit: limit,
+    offset: offset,
+  );
+
+  Future<StoreProductSearchPage> searchFoodProducts({
+    required String query,
+    required double lat,
+    required double lng,
+    int limit = 30,
+    int offset = 0,
+  }) => _searchNearbyProducts(
+    endpoint: 'food-products/search',
+    searchLabel: 'pratos',
+    query: query,
+    lat: lat,
+    lng: lng,
+    limit: limit,
+    offset: offset,
+  );
+
+  Future<StoreProductSearchPage> _searchNearbyProducts({
+    required String endpoint,
+    required String searchLabel,
+    required String query,
+    required double lat,
+    required double lng,
+    required int limit,
+    required int offset,
   }) async {
     final normalizedQuery = query.trim();
     if (normalizedQuery.runes.length < 2) {
-      return const PharmacyProductSearchPage(
+      return const StoreProductSearchPage(
         products: [],
         hasMore: false,
         nextOffset: 0,
@@ -195,13 +231,13 @@ class StoreService {
         offset < 0 ||
         offset > 10000) {
       throw ArgumentError(
-        'Localização, limite ou página inválida para buscar medicamentos.',
+        'Localização, limite ou página inválida para buscar $searchLabel.',
       );
     }
 
     final uri =
         Uri.parse(
-          '${ApiConfig.storeApiBaseUrl}/stores/pharmacy-products/search',
+          '${ApiConfig.storeApiBaseUrl}/stores/$endpoint',
         ).replace(
           queryParameters: {
             'q': normalizedQuery,
@@ -216,21 +252,21 @@ class StoreService {
         body['products'] is! List ||
         body['hasMore'] is! bool ||
         body['nextOffset'] is! int) {
-      throw const FormatException('Resposta inválida ao buscar medicamentos.');
+      throw FormatException('Resposta inválida ao buscar $searchLabel.');
     }
     final products = (body['products'] as List)
         .map((item) {
           if (item is! Map) {
             throw const FormatException(
-              'Um resultado da busca de medicamentos está inválido.',
+              'Um resultado da busca de produtos está inválido.',
             );
           }
-          return PharmacyProductSearchResult.fromJson(
+          return StoreProductSearchResult.fromJson(
             Map<String, dynamic>.from(item),
           );
         })
         .toList(growable: false);
-    return PharmacyProductSearchPage(
+    return StoreProductSearchPage(
       products: products,
       hasMore: body['hasMore'] as bool,
       nextOffset: body['nextOffset'] as int,
@@ -534,6 +570,27 @@ class StoreService {
     }
   }
 
+  Future<void> recordPromotionEvent({
+    required String slug,
+    required String promotionId,
+    required String eventType,
+  }) async {
+    final body = await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/stores/${Uri.encodeComponent(slug)}'
+        '/promotions/${Uri.encodeComponent(promotionId)}/events',
+      ),
+      {'eventType': eventType},
+    );
+    if (body is! Map ||
+        (body['recorded'] != true && body['deduplicated'] != true)) {
+      throw const FormatException(
+        'Resposta inválida ao registrar a interação da promoção.',
+      );
+    }
+  }
+
   Future<StoreAppointment> requestStoreAppointment({
     required String slug,
     required String slotId,
@@ -617,6 +674,23 @@ class StoreService {
       throw const FormatException('Resposta inválida ao carregar relatórios.');
     }
     return StoreMerchantAnalytics.fromJson(Map<String, dynamic>.from(body));
+  }
+
+  Future<StorePromotionAnalytics> getStorePromotionAnalytics(
+    String storeId, {
+    String period = '7d',
+  }) async {
+    final uri = Uri.parse(
+      '${ApiConfig.storeApiBaseUrl}/provider/stores/'
+      '${Uri.encodeComponent(storeId)}/promotion-analytics',
+    ).replace(queryParameters: {'period': period});
+    final body = await _get(uri);
+    if (body is! Map) {
+      throw const FormatException(
+        'Resposta inválida ao carregar métricas das promoções.',
+      );
+    }
+    return StorePromotionAnalytics.fromJson(Map<String, dynamic>.from(body));
   }
 
   Future<List<StorePromotion>> getManagedPromotions(String storeId) async =>
@@ -723,7 +797,6 @@ class StoreService {
       final request = http.Request('PUT', uri)
         ..headers.addAll(_headers)
         ..headers['Content-Type'] = contentType
-        ..contentLength = bytes.length
         ..bodyBytes = bytes;
       final response = await http.Response.fromStream(
         await _client.send(request),
@@ -1207,6 +1280,203 @@ class StoreService {
     return uri;
   }
 
+  Future<StoreMercadoPagoPointStatus> getManagedStoreMercadoPagoPointStatus(
+    String storeId,
+  ) async {
+    final body = await _get(
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/'
+        '${Uri.encodeComponent(storeId)}/mercadopago-point',
+      ),
+    );
+    if (body is! Map) {
+      throw const FormatException(
+        'Resposta inválida ao carregar a conexão Mercado Pago Point.',
+      );
+    }
+    return StoreMercadoPagoPointStatus.fromJson(
+      Map<String, dynamic>.from(body),
+    );
+  }
+
+  Future<Uri> connectManagedStoreMercadoPagoPoint(String storeId) async {
+    final body = await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/'
+        '${Uri.encodeComponent(storeId)}/mercadopago-point/connect',
+      ),
+      const {},
+    );
+    if (body is! Map || body['authorizationUrl'] is! String) {
+      throw const FormatException(
+        'Resposta inválida ao iniciar a conexão Mercado Pago Point.',
+      );
+    }
+    final uri = Uri.tryParse(body['authorizationUrl'] as String);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host != 'auth.mercadopago.com.br') {
+      throw const FormatException(
+        'URL de autorização Mercado Pago Point inválida.',
+      );
+    }
+    return uri;
+  }
+
+  Future<StoreMercadoPagoPointDevices> getManagedStoreMercadoPagoPointDevices(
+    String storeId,
+  ) async {
+    final body = await _get(
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/'
+        '${Uri.encodeComponent(storeId)}/mercadopago-point/devices',
+      ),
+    );
+    if (body is! Map || body['devices'] is! List) {
+      throw const FormatException(
+        'Resposta inválida ao carregar as maquininhas Point.',
+      );
+    }
+    return StoreMercadoPagoPointDevices.fromJson(
+      Map<String, dynamic>.from(body),
+    );
+  }
+
+  Future<void> selectManagedStoreMercadoPagoPointDevice(
+    String storeId,
+    String deviceId,
+  ) async {
+    await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/'
+        '${Uri.encodeComponent(storeId)}/mercadopago-point/device/selection',
+      ),
+      {'deviceId': deviceId},
+    );
+  }
+
+  Future<Map<String, dynamic>> activateManagedStoreMercadoPagoPointDevice(
+    String storeId,
+    String deviceId,
+  ) async {
+    final body = await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/'
+        '${Uri.encodeComponent(storeId)}/mercadopago-point/device/activation',
+      ),
+      {'deviceId': deviceId, 'consent': true},
+    );
+    if (body is! Map ||
+        body['deviceId'] != deviceId ||
+        body['operatingMode'] != 'PDV' ||
+        body['restartMayBeRequired'] is! bool) {
+      throw const FormatException(
+        'Resposta inválida ao ativar o modo PDV da maquininha.',
+      );
+    }
+    return Map<String, dynamic>.from(body);
+  }
+
+  Future<Map<String, dynamic>> createManagedStorePointCharge(
+    String storeId, {
+    required int amountCents,
+    required String description,
+    required String idempotencyKey,
+  }) async {
+    final body = await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/'
+        '${Uri.encodeComponent(storeId)}/mercadopago-point/charges',
+      ),
+      {'amountCents': amountCents, 'description': description},
+      {'Idempotency-Key': idempotencyKey},
+    );
+    if (body is! Map ||
+        body['chargeId'] is! String ||
+        body['paymentStatus'] is! String ||
+        body['amountCents'] is! num) {
+      throw const FormatException(
+        'Resposta inválida ao enviar cobrança para a maquininha.',
+      );
+    }
+    return Map<String, dynamic>.from(body);
+  }
+
+  Future<Map<String, dynamic>> getManagedStorePointCharge(
+    String storeId,
+    String chargeId,
+  ) async {
+    final body = await _get(
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/'
+        '${Uri.encodeComponent(storeId)}/mercadopago-point/charges/'
+        '${Uri.encodeComponent(chargeId)}',
+      ),
+    );
+    if (body is! Map ||
+        body['chargeId'] is! String ||
+        body['paymentStatus'] is! String ||
+        body['amountCents'] is! num) {
+      throw const FormatException(
+        'Resposta inválida ao consultar a cobrança da maquininha.',
+      );
+    }
+    return Map<String, dynamic>.from(body);
+  }
+
+  Future<Map<String, dynamic>?> getManagedStorePendingPointCharge(
+    String storeId,
+  ) async {
+    final body = await _get(
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/'
+        '${Uri.encodeComponent(storeId)}/mercadopago-point/charges',
+      ),
+    );
+    if (body is! Map || !body.containsKey('charge')) {
+      throw const FormatException(
+        'Resposta inválida ao carregar a cobrança pendente da maquininha.',
+      );
+    }
+    final charge = body['charge'];
+    if (charge == null) return null;
+    if (charge is! Map ||
+        charge['chargeId'] is! String ||
+        charge['paymentStatus'] is! String ||
+        charge['amountCents'] is! num) {
+      throw const FormatException(
+        'Resposta inválida ao carregar a cobrança pendente da maquininha.',
+      );
+    }
+    return Map<String, dynamic>.from(charge);
+  }
+
+  Future<Map<String, dynamic>> requestDeliveryDriverPointPayment(
+    String assignmentId,
+  ) async {
+    final body = await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/delivery-driver/deliveries/'
+        '${Uri.encodeComponent(assignmentId)}/point-payment',
+      ),
+      const {},
+    );
+    if (body is! Map ||
+        body['paymentStatus'] is! String ||
+        body['amountCents'] is! num ||
+        body['applicationFeeCents'] is! num) {
+      throw const FormatException(
+        'Resposta inválida ao consultar o pagamento na maquininha Point.',
+      );
+    }
+    return Map<String, dynamic>.from(body);
+  }
+
   Future<StoreData> updateManagedStore(
     String storeId,
     Map<String, Object?> changes,
@@ -1223,6 +1493,66 @@ class StoreService {
       throw const FormatException('Resposta inválida ao salvar a loja.');
     }
     return StoreData.fromJson(Map<String, dynamic>.from(body));
+  }
+
+  Future<StoreData> uploadManagedStoreLogo(
+    String storeId, {
+    required List<int> bytes,
+    required String contentType,
+  }) async {
+    if (bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
+      throw ArgumentError('A imagem deve ter entre 1 byte e 5 MB.');
+    }
+    if (!const {
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+    }.contains(contentType)) {
+      throw ArgumentError('Use uma imagem JPG, PNG ou WEBP.');
+    }
+    final uri = Uri.parse(
+      '${ApiConfig.storeApiBaseUrl}/provider/stores/'
+      '${Uri.encodeComponent(storeId)}/logo-image',
+    );
+    try {
+      final request = http.Request('PUT', uri)
+        ..headers.addAll(_headers)
+        ..headers['Content-Type'] = contentType
+        ..bodyBytes = bytes;
+      final response = await http.Response.fromStream(
+        await _client.send(request),
+      ).timeout(const Duration(seconds: 30));
+      dynamic body;
+      try {
+        body = response.body.isEmpty ? null : jsonDecode(response.body);
+      } on FormatException {
+        throw const FormatException('Resposta inválida ao enviar a imagem.');
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        AppLogger.warn(
+          'StoreService',
+          'PUT ${uri.path} -> HTTP ${response.statusCode}',
+        );
+        final message = body is Map && body['error'] is String
+            ? body['error'] as String
+            : 'Não foi possível enviar a imagem (HTTP ${response.statusCode}).';
+        throw StoreApiException(message, statusCode: response.statusCode);
+      }
+      if (body is! Map || body['logoImage'] is! String) {
+        throw const FormatException('Resposta inválida ao enviar a imagem.');
+      }
+      return StoreData.fromJson(Map<String, dynamic>.from(body));
+    } on StoreApiException {
+      rethrow;
+    } catch (error, stack) {
+      AppLogger.error(
+        'StoreService',
+        'Falha ao enviar imagem da loja para ${uri.path}',
+        error: error,
+        stack: stack,
+      );
+      rethrow;
+    }
   }
 
   Future<StoreProduct> saveManagedProduct(
@@ -1339,6 +1669,32 @@ class StoreService {
     return StoreDeliveryQuote.fromJson(Map<String, dynamic>.from(body));
   }
 
+  Future<StoreDeliveryEstimate> estimateDelivery({
+    required String slug,
+    required double latitude,
+    required double longitude,
+  }) async {
+    if (!latitude.isFinite ||
+        !longitude.isFinite ||
+        latitude.abs() > 90 ||
+        longitude.abs() > 180) {
+      throw ArgumentError('Localização inválida para estimar a entrega.');
+    }
+    final uri = Uri.parse(
+      '${ApiConfig.storeApiBaseUrl}/stores/${Uri.encodeComponent(slug)}'
+      '/delivery-quotes',
+    );
+    final body = await _mutate('POST', uri, {
+      'preview': true,
+      'deliveryLat': latitude,
+      'deliveryLng': longitude,
+    });
+    if (body is! Map) {
+      throw const FormatException('Resposta inválida ao estimar a entrega.');
+    }
+    return StoreDeliveryEstimate.fromJson(Map<String, dynamic>.from(body));
+  }
+
   Future<StoreDeliveryAddressPreference?>
   getClientStoreDeliveryAddress() async {
     final body = await _get(
@@ -1380,7 +1736,7 @@ class StoreService {
     );
   }
 
-  Future<bool> isStorePixAvailable(String storeSlug) async {
+  Future<StorePaymentOptions> getStorePaymentOptions(String storeSlug) async {
     final body = await _get(
       Uri.parse(
         '${ApiConfig.storeApiBaseUrl}/stores/'
@@ -1390,11 +1746,12 @@ class StoreService {
     if (body is! Map) {
       throw const FormatException('Resposta de pagamentos da loja inválida.');
     }
-    final available = body['pixAvailable'];
-    if (available is! bool) {
-      throw const FormatException('Resposta de pagamentos da loja inválida.');
-    }
-    return available;
+    return StorePaymentOptions.fromJson(Map<String, dynamic>.from(body));
+  }
+
+  Future<bool> isStorePixAvailable(String storeSlug) async {
+    final options = await getStorePaymentOptions(storeSlug);
+    return options.pixAvailable;
   }
 
   Future<StoreOrderReceipt> createOrder({
@@ -1577,6 +1934,21 @@ class StoreService {
     return StoreOrderTracking.fromJson(Map<String, dynamic>.from(body));
   }
 
+  Future<String> cancelCustomerStoreOrder(String orderId) async {
+    final body = await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/client/store-orders/'
+        '${Uri.encodeComponent(orderId)}/cancel',
+      ),
+      const {},
+    );
+    if (body is! Map || body['status'] is! String) {
+      throw const FormatException('Resposta inválida ao cancelar o pedido.');
+    }
+    return body['status'] as String;
+  }
+
   Future<dynamic> _get(Uri uri) async {
     try {
       final response = await _client
@@ -1624,11 +1996,13 @@ class StoreService {
     String method,
     Uri uri, [
     Map<String, Object?>? values,
+    Map<String, String>? extraHeaders,
   ]) async {
     try {
       final request = http.Request(method, uri)
         ..headers.addAll(_headers)
         ..headers['Content-Type'] = 'application/json';
+      if (extraHeaders != null) request.headers.addAll(extraHeaders);
       if (values != null) request.body = jsonEncode(values);
       final response = await http.Response.fromStream(
         await _client.send(request),

@@ -449,8 +449,14 @@ class _DriverNetworkScreenState extends State<DriverNetworkScreen> {
                                 RefreshIndicator(
                                   onRefresh: _load,
                                   child: ListView(
-                                    padding:
-                                        DriverSocialAppearance.panelPadding,
+                                    padding: EdgeInsets.fromLTRB(
+                                      AppAppearance.pageGutter(context),
+                                      DriverSocialAppearance.panelPadding.top,
+                                      AppAppearance.pageGutter(context),
+                                      DriverSocialAppearance
+                                          .panelPadding
+                                          .bottom,
+                                    ),
                                     children: _networkContent(),
                                   ),
                                 ),
@@ -537,7 +543,12 @@ class _DriverNetworkScreenState extends State<DriverNetworkScreen> {
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(
-                padding: DriverSocialAppearance.panelPadding,
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
+                  DriverSocialAppearance.panelPadding.top,
+                  AppAppearance.pageGutter(context),
+                  DriverSocialAppearance.panelPadding.bottom,
+                ),
                 children: [
                   if (_error != null) ...[
                     _MessageCard(message: _error!, isError: true),

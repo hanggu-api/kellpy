@@ -38,9 +38,9 @@ class _CashTenderedDialogState extends State<CashTenderedDialog> {
 
   @override
   Widget build(BuildContext context) => Dialog.fullscreen(
-    backgroundColor: AppAppearance.paletteWhite,
+    backgroundColor: AppAppearance.background,
     child: Scaffold(
-      backgroundColor: AppAppearance.paletteWhite,
+      backgroundColor: AppAppearance.background,
       resizeToAvoidBottomInset: true,
       body: SafeArea(
         child: Padding(

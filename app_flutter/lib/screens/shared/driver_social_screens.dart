@@ -15,6 +15,7 @@ import 'package:flowai/theme/app_appearance.dart';
 import '../../services/provider_api.dart';
 import '../../utils/avatar_image.dart';
 import '../../widgets/app_ui/app_button.dart';
+import '../../widgets/app_ui/app_dialog.dart';
 
 typedef JsonMap = Map<String, dynamic>;
 
@@ -147,7 +148,12 @@ class DriverSocialProfileContent extends StatelessWidget {
         onOpenRideHistory != null;
 
     return ListView(
-      padding: DriverSocialAppearance.pagePadding,
+      padding: EdgeInsets.fromLTRB(
+        AppAppearance.pageGutter(context),
+        DriverSocialAppearance.pagePadding.top,
+        AppAppearance.pageGutter(context),
+        DriverSocialAppearance.pagePadding.bottom,
+      ),
       children: [
         Container(
           key: const ValueKey('driver-profile-header'),
@@ -590,9 +596,8 @@ class _DriverSocialFeedTabState extends State<DriverSocialFeedTab> {
   }
 
   Future<void> _showComments(JsonMap post) async {
-    await showModalBottomSheet<void>(
+    await showAppFullScreenBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
       builder: (_) => _PostCommentsSheet(api: widget.api, post: post),
     );
   }
@@ -1427,7 +1432,12 @@ class _DriverSocialGroupsTabState extends State<DriverSocialGroupsTab> {
               : RefreshIndicator(
                   onRefresh: _load,
                   child: ListView.separated(
-                    padding: DriverSocialAppearance.inboxListPadding,
+                    padding: EdgeInsets.fromLTRB(
+                      AppAppearance.pageGutter(context),
+                      DriverSocialAppearance.inboxListPadding.top,
+                      AppAppearance.pageGutter(context),
+                      DriverSocialAppearance.inboxListPadding.bottom,
+                    ),
                     physics: const AlwaysScrollableScrollPhysics(),
                     itemCount: _groups.length,
                     separatorBuilder: (_, _) =>
@@ -1780,7 +1790,12 @@ class _DriverSocialInboxTabState extends State<DriverSocialInboxTab>
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView.separated(
-        padding: DriverSocialAppearance.inboxListPadding,
+        padding: EdgeInsets.fromLTRB(
+          AppAppearance.pageGutter(context),
+          DriverSocialAppearance.inboxListPadding.top,
+          AppAppearance.pageGutter(context),
+          DriverSocialAppearance.inboxListPadding.bottom,
+        ),
         physics: const AlwaysScrollableScrollPhysics(),
         itemCount: widget.conversations.length,
         separatorBuilder: (_, _) =>
@@ -1903,7 +1918,12 @@ class _DriverSocialInboxTabState extends State<DriverSocialInboxTab>
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView.separated(
-        padding: DriverSocialAppearance.inboxListPadding,
+        padding: EdgeInsets.fromLTRB(
+          AppAppearance.pageGutter(context),
+          DriverSocialAppearance.inboxListPadding.top,
+          AppAppearance.pageGutter(context),
+          DriverSocialAppearance.inboxListPadding.bottom,
+        ),
         physics: const AlwaysScrollableScrollPhysics(),
         itemCount: _groups.length,
         separatorBuilder: (_, _) =>

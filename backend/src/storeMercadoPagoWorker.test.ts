@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   handleStoreMercadoPagoCallback,
   handleStoreMercadoPagoManagementRequest,
+  handleCustomerStoreOrderCancellation,
   handleStoreOrderPaymentRequest,
   handleStoreOrderPaymentWebhook,
 } from './storeMercadoPagoWorker';
@@ -218,6 +219,173 @@ afterEach(() => {
 });
 
 describe('Store Mercado Pago Worker', () => {
+  it('cancels a pharmacy order before pickup for the authenticated customer', async () => {
+    const environment = createEnvironment({
+      order: {
+        id: 'order-1',
+        storeId: 'store-1',
+        status: 'PENDING',
+        paymentMethod: 'CASH_ON_DELIVERY',
+        paymentStatus: 'UNPAID',
+        totalCents: 3200,
+        storeType: 'pharmacy',
+        pickedUp: 0,
+      },
+    });
+
+    const response = await handleCustomerStoreOrderCancellation(
+      new Request(
+        'https://api.example/api/v1/client/store-orders/order-1/cancel',
+        { method: 'POST' },
+      ),
+      environment.env,
+      '/client/store-orders/order-1/cancel',
+      { id: 'client-1', role: 'CLIENT' },
+      jsonResponse,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toMatchObject({ status: 'CANCELLED' });
+    expect(environment.statements.some(({ sql }) =>
+      sql.includes(`SET "status"='CANCELLATION_PENDING'`),
+    )).toBe(true);
+    expect(environment.statements.some(({ sql }) =>
+      sql.includes(`SET "status"='CANCELLED'`),
+    )).toBe(true);
+  });
+
+  it('does not allow direct food-order cancellation after restaurant acceptance', async () => {
+    const environment = createEnvironment({
+      order: {
+        id: 'order-1',
+        storeId: 'store-1',
+        status: 'ACCEPTED',
+        paymentMethod: 'PIX',
+        paymentStatus: 'PAID',
+        totalCents: 3200,
+        storeType: 'restaurant',
+        pickedUp: 0,
+      },
+    });
+
+    const response = await handleCustomerStoreOrderCancellation(
+      new Request(
+        'https://api.example/api/v1/client/store-orders/order-1/cancel',
+        { method: 'POST' },
+      ),
+      environment.env,
+      '/client/store-orders/order-1/cancel',
+      { id: 'client-1', role: 'CLIENT' },
+      jsonResponse,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it('does not race cancellation against an in-progress Pix initialization', async () => {
+    const environment = createEnvironment({
+      order: {
+        id: 'order-1',
+        storeId: 'store-1',
+        status: 'PENDING',
+        paymentMethod: 'PIX',
+        paymentStatus: 'PENDING',
+        totalCents: 3200,
+        storeType: 'pharmacy',
+        pickedUp: 0,
+      },
+    });
+
+    const response = await handleCustomerStoreOrderCancellation(
+      new Request(
+        'https://api.example/api/v1/client/store-orders/order-1/cancel',
+        { method: 'POST' },
+      ),
+      environment.env,
+      '/client/store-orders/order-1/cancel',
+      { id: 'client-1', role: 'CLIENT' },
+      jsonResponse,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it('requests a full Pix refund before confirming cancellation', async () => {
+    const connection = await sellerConnection();
+    const environment = createEnvironment({
+      connection,
+      order: {
+        id: 'order-1',
+        storeId: 'store-1',
+        status: 'PENDING',
+        paymentMethod: 'PIX',
+        paymentStatus: 'PAID',
+        totalCents: 3200,
+        storeType: 'pharmacy',
+        pickedUp: 0,
+      },
+      payment: {
+        id: 'record-1',
+        orderId: 'order-1',
+        storeId: 'store-1',
+        providerPaymentId: 'mp-payment-1',
+        idempotencyKey: 'order-key',
+        amountCents: 3200,
+        applicationFeeCents: 50,
+        status: 'PAID',
+        pixQrCode: null,
+        pixQrCodeBase64: null,
+        pixTicketUrl: null,
+        expiresAt: null,
+        paidAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/refunds')) {
+        expect(new Headers(init.headers).get('X-Idempotency-Key')).toBe(
+          'order-key-refund',
+        );
+        return Response.json({
+          payment_id: 'mp-payment-1',
+          amount: 32,
+          status: 'approved',
+        });
+      }
+      return Response.json({
+        id: 'mp-payment-1',
+        status: 'approved',
+        external_reference: 'order-1',
+        transaction_amount: 32,
+        currency_id: 'BRL',
+        collector_id: 'seller-account-1',
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await handleCustomerStoreOrderCancellation(
+      new Request(
+        'https://api.example/api/v1/client/store-orders/order-1/cancel',
+        { method: 'POST' },
+      ),
+      environment.env,
+      '/client/store-orders/order-1/cancel',
+      { id: 'client-1', role: 'CLIENT' },
+      jsonResponse,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toEqual({
+      status: 'CANCELLED',
+      paymentStatus: 'REFUNDED',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('creates a single-use OAuth URL and stores only hashed state and encrypted verifier', async () => {
     const environment = createEnvironment();
     const response = await handleStoreMercadoPagoManagementRequest(
@@ -279,7 +447,11 @@ describe('Store Mercado Pago Worker', () => {
     const connection = environment.getConnection()!;
 
     expect(response?.status).toBe(200);
-    expect(await response!.text()).toContain('Mercado Pago conectado');
+    const callbackHtml = await response!.text();
+    expect(callbackHtml).toContain('Mercado Pago conectado');
+    expect(callbackHtml).toContain('class="status success"');
+    expect(callbackHtml).toContain('store_id=store-1');
+    expect(callbackHtml).toContain('id="seconds">5</strong>');
     expect(connection.accountId).toBe('887766');
     expect(connection.accessTokenEncrypted).not.toContain('seller-access-secret');
     expect(connection.refreshTokenEncrypted).not.toContain('seller-refresh-secret');

@@ -12,6 +12,7 @@ import '../../widgets/account_deletion_button.dart';
 import '../../widgets/client_section_navigation_bar.dart';
 import '../../services/support_service.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/skeleton.dart';
 
 class ClientProfileScreen extends StatefulWidget {
   const ClientProfileScreen({super.key, this.layoutClient});
@@ -231,6 +232,7 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
       body: ScreenLayoutBody(
         screenKey: 'client_profile',
         tokenProvider: () => context.read<AuthProvider>().token,
+        loadingWidget: const ClientScreenSkeleton(itemCount: 3),
         client: widget.layoutClient,
         renderScreenTitle: false,
         onLayoutLoaded: (layout) {
@@ -274,10 +276,10 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
           },
         },
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(
-            AppAppearance.spacing20,
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing12,
-            AppAppearance.spacing20,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing32,
           ),
           children: [
@@ -418,6 +420,7 @@ class _ClientHistoryScreenState extends State<ClientHistoryScreen> {
       body: ScreenLayoutBody(
         screenKey: 'client_history',
         tokenProvider: () => context.read<AuthProvider>().token,
+        loadingWidget: const ClientScreenSkeleton(itemCount: 3),
         bindings: {
           'history.count': requests.length,
           'history.hasTrips': requests.isNotEmpty,
@@ -435,7 +438,7 @@ class _ClientHistoryScreenState extends State<ClientHistoryScreen> {
           },
         },
         child: _loading
-            ? const Center(child: CircularProgressIndicator())
+            ? const Center(child: ClientListCardSkeletonList(itemCount: 3))
             : _error != null
             ? Center(child: Text(_error!))
             : requests.isEmpty
@@ -530,7 +533,7 @@ class _ProfileHeader extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.all(AppAppearance.spacing20),
     decoration: BoxDecoration(
-      color: AppAppearance.paletteWhite,
+      color: AppAppearance.surface,
       borderRadius: BorderRadius.circular(AppAppearance.radiusDialog),
       boxShadow: const [AppAppearance.componentShadow06],
     ),
@@ -538,7 +541,7 @@ class _ProfileHeader extends StatelessWidget {
       children: [
         const CircleAvatar(
           radius: 32,
-          backgroundColor: AppAppearance.paletteWhite,
+          backgroundColor: AppAppearance.surface,
           child: Icon(
             Icons.person_rounded,
             size: AppAppearance.layoutSize34,
@@ -576,7 +579,7 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-    color: AppAppearance.paletteWhite,
+    color: AppAppearance.surface,
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
     ),

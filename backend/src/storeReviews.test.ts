@@ -316,6 +316,7 @@ describe('Cloudflare client store features', () => {
             slug: 'place-1',
             status: 'inactive',
             name: 'Farmácia do Centro',
+            categoryName: 'pharmacy',
             distanceKm: 0,
           },
         ],
@@ -328,6 +329,43 @@ describe('Cloudflare client store features', () => {
       expect(exploreQuery).toContain('FROM "ImportedPlace" p');
       expect(exploreQuery).toContain('LEFT JOIN "Store"');
       expect(exploreQuery).not.toContain('p."active"=1');
+  });
+
+  it('accepts the beauty category and returns Google Maps barbershop types', async () => {
+    const environment = createEnvironment({
+      explorePlaces: [
+        {
+          id: 'barbershop-1',
+          name: 'Barbearia do Centro',
+          address: 'Centro',
+          lat: -5.52,
+          lng: -47.48,
+          category: 'barber_shop',
+          categoryName: 'Barber shop',
+          active: 1,
+          storeStatus: 'active',
+        },
+      ],
+    });
+    const response = await handleStorefrontRequest(
+      new Request(
+        'https://api.example/api/v1/places/explore?type=beauty&lat=-5.52&lng=-47.48',
+      ),
+      environment.env,
+      '/places/explore',
+      { id: '', role: 'PUBLIC' },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    await expect(response!.json()).resolves.toMatchObject({
+      places: [
+        {
+          id: 'barbershop-1',
+          categoryName: 'Barber shop',
+        },
+      ],
+    });
   });
 
   it('limits Explore places to 20 km without filtering inactive entries', async () => {

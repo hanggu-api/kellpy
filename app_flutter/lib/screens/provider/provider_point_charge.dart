@@ -452,7 +452,10 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
             child: Padding(
-              padding: const EdgeInsets.all(AppAppearance.spacing20),
+              padding: EdgeInsets.symmetric(
+                horizontal: AppAppearance.pageGutter(context),
+                vertical: AppAppearance.spacing20,
+              ),
               child: charge == null
                   ? widget.chargeId != null
                         ? _buildExistingChargeError(context)
@@ -628,7 +631,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
     final color = paid
         ? AppAppearance.colorFF168A4A
         : canceled || charge['status'] == 'FAILED'
-        ? AppAppearance.paletteRed.shade700
+        ? AppAppearance.appRed
         : DriverColors.primary;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -779,7 +782,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
     ),
     child: Text(
       message,
-      style: TextStyle(color: AppAppearance.paletteRed.shade800),
+      style: TextStyle(color: AppAppearance.appRed),
       textAlign: TextAlign.center,
     ),
   );

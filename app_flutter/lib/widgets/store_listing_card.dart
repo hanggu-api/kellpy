@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flowai/theme/app_appearance.dart';
 import '../constants/api_config.dart';
 import 'place_distance_time_metrics.dart';
+import 'package:flowai/widgets/skeleton.dart';
 import 'remote_asset_image.dart';
 
 String? storeListingImageAsset(String name, {String identity = ''}) {
@@ -50,13 +51,18 @@ class StoreListingCard extends StatelessWidget {
   final Key? goThereKey;
   final VoidCallback? onDetails;
   final VoidCallback? onGoThere;
+  final bool isLoading = false;
 
   @override
   Widget build(BuildContext context) {
+    if (isLoading) {
+      return const StoreListingCardSkeleton();
+    }
+
     final visibleAddress = address?.trim();
     return Card(
       margin: EdgeInsets.zero,
-      color: AppAppearance.paletteWhite,
+      color: AppAppearance.surface,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
@@ -80,6 +86,24 @@ class StoreListingCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: AppAppearance.layoutSize4),
+              if (category.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppAppearance.spacing4,
+                    vertical: AppAppearance.layoutSize1,
+                  ),
+                  child: Text(
+                    category,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AppAppearance.colorFF777180,
+                      fontSize: AppAppearance.fontSizeCaption,
+                      fontWeight: AppAppearance.fontWeightSemiBold,
+                    ),
+                  ),
+                ),
+              const SizedBox(height: AppAppearance.layoutSize4),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
@@ -96,29 +120,21 @@ class StoreListingCard extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            Expanded(
-                              child: Text(
-                                category,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: AppAppearance.colorFF777180,
-                                  fontSize: AppAppearance.fontSizeCaption,
-                                  fontWeight: AppAppearance.fontWeightSemiBold,
-                                ),
-                              ),
-                            ),
                             if (distanceLabel.isNotEmpty ||
                                 durationLabel.isNotEmpty) ...[
-                              const SizedBox(width: AppAppearance.layoutSize6),
-                              PlaceDistanceTimeMetrics(
-                                distanceLabel: distanceLabel,
-                                durationLabel: durationLabel,
-                                color: AppAppearance.colorFF777180,
-                                fontSize: AppAppearance.fontSizeMicro,
-                                iconSize: 12,
-                                spacing: 4,
+                              Row(
+                                children: [
+                                  PlaceDistanceTimeMetrics(
+                                    distanceLabel: distanceLabel,
+                                    durationLabel: durationLabel,
+                                    color: AppAppearance.colorFF777180,
+                                    fontSize: AppAppearance.fontSizeMicro,
+                                    iconSize: 12,
+                                    spacing: 4,
+                                  ),
+                                ],
                               ),
+                              const SizedBox(height: AppAppearance.layoutSize2),
                             ],
                           ],
                         ),
@@ -178,9 +194,9 @@ class StoreListingCard extends StatelessWidget {
                                     horizontal: AppAppearance.spacing6,
                                   ),
                                   visualDensity: VisualDensity.compact,
-                                  foregroundColor: AppAppearance.colorFF7200A8,
+                                  foregroundColor: AppAppearance.primary,
                                   side: const BorderSide(
-                                    color: AppAppearance.colorFF7200A8,
+                                    color: AppAppearance.primary,
                                   ),
                                 ),
                                 child: FittedBox(
@@ -213,6 +229,7 @@ class StoreListingCard extends StatelessWidget {
                                             height: AppAppearance.layoutSize32,
                                             fit: BoxFit.contain,
                                             excludeFromSemantics: true,
+                                            fallbackToLocal: false,
                                           ),
                                           const SizedBox(
                                             width: AppAppearance.layoutSize4,
@@ -302,6 +319,7 @@ class _StoreListingImage extends StatelessWidget {
       return RemoteAssetImage(
         assetPath: asset,
         fit: BoxFit.cover,
+        fallbackToLocal: false,
         errorBuilder: (_, _, _) => _placeholder(),
       );
     }
@@ -309,14 +327,14 @@ class _StoreListingImage extends StatelessWidget {
   }
 
   Widget _placeholder() => ColoredBox(
-    color: AppAppearance.colorFFF3EFF7,
+    color: AppAppearance.neutralSurface,
     child: Center(
       child:
           fallback ??
           const Icon(
             Icons.storefront_rounded,
             size: AppAppearance.layoutSize28,
-            color: AppAppearance.colorFF7200A8,
+            color: AppAppearance.primary,
           ),
     ),
   );

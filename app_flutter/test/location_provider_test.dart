@@ -51,6 +51,36 @@ void main() {
       expect(provider.position, refreshedPosition);
     },
   );
+
+  testWidgets('keeps foreground updates with while-in-use permission', (
+    tester,
+  ) async {
+    final initialPosition = _position(-5.5, -47.4);
+    final refreshedPosition = _position(-5.51, -47.41);
+    var positionFetchCount = 0;
+    final provider = LocationProvider(
+      currentPositionFetcher: () async {
+        positionFetchCount++;
+        return positionFetchCount == 1 ? initialPosition : refreshedPosition;
+      },
+      permissionFetcher: () async => LocationPermission.whileInUse,
+    );
+    addTearDown(() async {
+      await provider.stopMonitoring();
+      provider.dispose();
+    });
+
+    await provider.startMonitoring();
+    expect(provider.backgroundMonitoringEnabled, isFalse);
+
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pump();
+
+    expect(positionFetchCount, 2);
+    expect(provider.position, refreshedPosition);
+    await provider.stopMonitoring();
+    await tester.pump();
+  });
 }
 
 Position _position(double latitude, double longitude) => Position(

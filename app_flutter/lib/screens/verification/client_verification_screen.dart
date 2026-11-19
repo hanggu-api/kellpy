@@ -10,6 +10,7 @@ import '../../services/face_liveness_native.dart';
 import '../../services/verification_service.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/skeleton.dart';
 
 /// Verificação facial do cliente via AWS Rekognition Face Liveness.
 ///
@@ -116,6 +117,7 @@ class _ClientVerificationScreenState extends State<ClientVerificationScreen> {
       body: ScreenLayoutBody(
         screenKey: 'client_verification',
         tokenProvider: () => context.read<AuthProvider>().token,
+        loadingWidget: const ClientScreenSkeleton(itemCount: 2),
         renderScreenTitle: false,
         onLayoutLoaded: (layout) {
           final title = layout.screenTitle;
@@ -129,10 +131,10 @@ class _ClientVerificationScreenState extends State<ClientVerificationScreen> {
         },
         child: SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(
-              AppAppearance.spacing20,
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
               AppAppearance.spacing8,
-              AppAppearance.spacing20,
+              AppAppearance.pageGutter(context),
               AppAppearance.spacing32,
             ),
             child: Column(
@@ -160,13 +162,13 @@ class _ClientVerificationScreenState extends State<ClientVerificationScreen> {
                 const SizedBox(height: AppAppearance.layoutSize22),
                 if (_loading)
                   const Padding(
-                    padding: EdgeInsets.only(top: AppAppearance.spacing40),
-                    child: Center(child: CircularProgressIndicator()),
+                    padding: EdgeInsets.only(top: AppAppearance.spacing16),
+                    child: ClientListCardSkeletonList(itemCount: 2),
                   )
                 else if (_error != null)
                   _MessageCard(
                     icon: Icons.cloud_off_rounded,
-                    color: AppAppearance.paletteRed.shade700,
+                    color: AppAppearance.appRed,
                     title: 'Não foi possível consultar',
                     body: '$_error\nVerifique sua conexão e tente novamente.',
                     action: TextButton(
@@ -201,7 +203,7 @@ class _ClientVerificationScreenState extends State<ClientVerificationScreen> {
                     children: [
                       _MessageCard(
                         icon: Icons.error_rounded,
-                        color: AppAppearance.paletteRed.shade700,
+                        color: AppAppearance.appRed,
                         title: 'Verificação não aprovada',
                         body:
                             _status!.rejectionReason ??

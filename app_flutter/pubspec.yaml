@@ -39,6 +39,7 @@ dependencies:
   flutter_stripe: ^13.1.0
   flutter_stripe_web: ^8.1.0
   webview_flutter: ^4.14.1
+  webview_flutter_android: ^4.14.1
   geocoding: ^5.0.0
   camera: ^0.12.2
   file_picker: ^13.3.2
@@ -46,6 +47,7 @@ dependencies:
   just_audio: ^0.10.6
   record: ^7.1.2
   video_player: ^2.14.1
+  visibility_detector: ^0.4.0+2
 
 dev_dependencies:
   flutter_test:
@@ -68,9 +70,28 @@ flutter:
     - assets/branding/flowai_logo.png
     - assets/branding/flowai_app_icon.png
     - assets/branding/flowai_splash_logo.png
+    - assets/branding/killpy_full_logo.webp
+    - assets/map_markers/car.webp
+    - assets/map_markers/motorcycle.webp
+    - assets/icon/pickupmarker.webp
+    - assets/icon/dropmarker.webp
+    - assets/capa/academia.jpg
+    - assets/icon/016-dinheiro.webp
+    - assets/icon/017-pagamento.webp
+    - assets/icon/conversando.png
     - assets/icon/remedio.webp
     - assets/icon/comida-rapida.webp
+    - assets/icon/gps_14397514.png
     - assets/icon/image_9965be09.webp
+    - assets/icon/018-bolsa.webp
+    - assets/icon/sacolas-de-compras.webp
+    - assets/icon/apartamento.webp
+    - assets/icon/casa-limpa.webp
+    - assets/icon/entrega-de-alimentos (1).webp
+    - assets/icon/caixa-de-entrega.webp
+    - assets/icon/smille.webp
+    - assets/icon/vittafarma.webp
     - assets/icon/vehicle_car_front.svg
     - assets/fresh_buyer/category_fallbacks/
     - assets/fresh_buyer/promo_banners/
+    - assets/store_categories/

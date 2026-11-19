@@ -3,11 +3,11 @@ import 'package:flutter/material.dart';
 class PromotionArtworkDesign {
   const PromotionArtworkDesign({
     this.templateId = 'split-editorial',
-    this.backgroundColor = '#FFFFFF',
-    this.textColor = '#241B31',
-    this.accentColor = '#6426D6',
+    this.backgroundColor = '#F8F4F0',
+    this.textColor = '#111111',
+    this.accentColor = '#4B67CA',
     this.discountColor = '#188038',
-    this.buttonColor = '#D93025',
+    this.buttonColor = '#FF3D65',
     this.offerColor = '#FFD54F',
   });
 
@@ -93,19 +93,18 @@ class PromotionArtworkDesign {
 
 enum PromotionArtworkColorRole {
   background('Fundo', [
-    '#FFFFFF',
-    '#F3E9FB',
+    '#F8F4F0',
+    '#DEDBD7',
     '#FFF6D6',
     '#EAF6EC',
     '#FCE8E6',
     '#E8F0FE',
   ]),
-  text('Texto', ['#241B31', '#202124', '#17324D', '#164B35', '#51234F']),
+  text('Texto', ['#111111', '#202124', '#17324D', '#164B35', '#444444']),
   accent('Destaque', [
-    '#6426D6',
-    '#0E4CBE',
+    '#4B67CA',
     '#00897B',
-    '#C2185B',
+    '#FF3D65',
     '#D2691E',
     '#334155',
   ]),
@@ -113,14 +112,13 @@ enum PromotionArtworkColorRole {
     '#188038',
     '#2E7D32',
     '#0B8043',
-    '#0E4CBE',
-    '#C2185B',
+    '#4B67CA',
+    '#FF3D65',
     '#D2691E',
   ]),
   button('Botão', [
-    '#D93025',
-    '#6426D6',
-    '#0E4CBE',
+    '#FF3D65',
+    '#4B67CA',
     '#00897B',
     '#202124',
     '#188038',

@@ -78,6 +78,22 @@ class StoreCart extends ChangeNotifier {
     ).toString();
   }
 
+  String? get activeRoute => isEmpty ? null : catalogFocusRoute ?? '/cart';
+
+  bool blocksNavigationTo(Uri destination) {
+    if (isEmpty ||
+        const {'/cart', '/login', '/register'}.contains(destination.path) ||
+        (destination.path == '/client/home' &&
+            destination.queryParameters['cartCatalogUnavailable'] == '1')) {
+      return false;
+    }
+
+    final slug = storeSlug?.trim().toLowerCase();
+    if (slug == null || slug.isEmpty) return true;
+    final path = destination.path.toLowerCase();
+    return path != '/$slug' && path != '/loja/$slug';
+  }
+
   int? get subtotalCents {
     var total = 0;
     for (final line in _lines) {

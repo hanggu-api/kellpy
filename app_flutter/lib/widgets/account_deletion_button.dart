@@ -50,9 +50,7 @@ class _AccountDeletionButtonState extends State<AccountDeletionButton> {
           )
         : const Icon(Icons.delete_outline_rounded),
     label: const Text('Excluir minha conta'),
-    style: AppAppearance.textButtonStyle(
-      foregroundColor: AppAppearance.paletteRed.shade700,
-    ),
+    style: AppAppearance.textButtonStyle(foregroundColor: AppAppearance.appRed),
   );
 }
 

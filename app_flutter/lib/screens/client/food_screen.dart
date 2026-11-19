@@ -11,9 +11,11 @@ import '../../services/food_service.dart';
 import '../../services/maps_service.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/food_place_page.dart';
+import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/fresh_buyer_search_overlay.dart';
 import '../../widgets/place_distance_time_metrics.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/skeleton.dart';
 
 class FoodScreen extends StatefulWidget {
   const FoodScreen({super.key});
@@ -116,7 +118,9 @@ class _FoodScreenState extends State<FoodScreen> {
     VoidCallback onRetry,
   ) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(
+        child: StoreListingCardSkeletonList(itemCount: 3, shrinkWrap: true),
+      );
     }
     if (_error != null) {
       return Center(
@@ -218,6 +222,7 @@ class _FoodScreenState extends State<FoodScreen> {
     body: ScreenLayoutBody(
       screenKey: 'client_food',
       tokenProvider: () => context.read<AuthProvider>().token,
+      loadingWidget: const ClientScreenSkeleton(itemCount: 3),
       renderScreenTitle: false,
       onLayoutLoaded: (layout) {
         final title = layout.screenTitle;
@@ -254,10 +259,10 @@ class _FoodScreenState extends State<FoodScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(
-                AppAppearance.spacing16,
+              padding: EdgeInsets.fromLTRB(
+                AppAppearance.pageGutter(context),
                 AppAppearance.spacing12,
-                AppAppearance.spacing16,
+                AppAppearance.pageGutter(context),
                 AppAppearance.spacing0,
               ),
               sliver: SliverList(
@@ -401,16 +406,18 @@ class _FoodScreenState extends State<FoodScreen> {
               ),
             ),
             if (_loading)
-              const SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(child: CircularProgressIndicator()),
-              )
+              const SliverStoreListingCardSkeletonList(itemCount: 3)
             else if (_error != null)
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(
                   child: Padding(
-                    padding: const EdgeInsets.all(AppAppearance.spacing24),
+                    padding: EdgeInsets.fromLTRB(
+                      AppAppearance.pageGutter(context),
+                      AppAppearance.spacing24,
+                      AppAppearance.pageGutter(context),
+                      AppAppearance.spacing24,
+                    ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -439,8 +446,8 @@ class _FoodScreenState extends State<FoodScreen> {
               )
             else
               SliverPadding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppAppearance.spacing16,
+                padding: EdgeInsets.symmetric(
+                  horizontal: AppAppearance.pageGutter(context),
                 ),
                 sliver: SliverList.separated(
                   itemCount: _places.length,
@@ -449,12 +456,12 @@ class _FoodScreenState extends State<FoodScreen> {
                       const SizedBox(height: AppAppearance.layoutSize10),
                 ),
               ),
-            const SliverToBoxAdapter(
+            SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
-                  AppAppearance.spacing16,
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing18,
-                  AppAppearance.spacing16,
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing26,
                 ),
                 child: Text(
@@ -671,9 +678,8 @@ class _FoodScreenState extends State<FoodScreen> {
   }
 
   void _details(FoodPlace place) {
-    showModalBottomSheet<void>(
+    showAppFullScreenBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
       builder: (context) => SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(AppAppearance.spacing24),

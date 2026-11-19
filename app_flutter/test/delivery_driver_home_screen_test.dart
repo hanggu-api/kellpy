@@ -114,6 +114,121 @@ void main() {
   });
 
   testWidgets(
+    'requires confirmed Point payment before the driver can complete delivery',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(432, 960);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var paymentStatus = 'UNPAID';
+      var pointPaymentRequests = 0;
+      var completeRequests = 0;
+      Map<String, dynamic> pointDelivery() => {
+        'assignmentId': 'assignment-point',
+        'orderId': 'order-point',
+        'status': 'PICKED_UP',
+        'storeName': 'Restaurante Point',
+        'storeAddress': 'Rua da Loja, 10',
+        'deliveryAddress': 'Rua do Cliente, 20',
+        'paymentMethod': 'CARD_ON_DELIVERY',
+        'paymentStatus': paymentStatus,
+        'totalCents': 6500,
+        'items': [
+          {'productName': 'Pedido Point', 'quantity': 1},
+        ],
+      };
+
+      final client = MockClient((request) async {
+        switch (request.url.path) {
+          case '/api/v1/delivery-driver/invitations':
+            return http.Response('[]', 200);
+          case '/api/v1/delivery-driver/deliveries':
+            return http.Response(jsonEncode([pointDelivery()]), 200);
+          case '/api/v1/delivery-driver/deliveries/'
+              'assignment-point/point-payment':
+            pointPaymentRequests++;
+            paymentStatus = pointPaymentRequests == 1 ? 'PENDING' : 'PAID';
+            return http.Response(
+              jsonEncode({
+                'paymentStatus': paymentStatus,
+                'amountCents': 6500,
+                'applicationFeeCents': 50,
+                'pointOrderId': 'point-order-1',
+              }),
+              200,
+            );
+          case '/api/v1/delivery-driver/deliveries/'
+              'assignment-point/complete':
+            completeRequests++;
+            return http.Response(jsonEncode({'status': 'DELIVERED'}), 200);
+          case '/api/v1/delivery-driver/availability':
+            return http.Response(jsonEncode({'available': true}), 200);
+          case '/api/v1/delivery-driver/profile':
+            return http.Response(
+              jsonEncode({
+                'identityVerificationStatus': 'APPROVED',
+                'vehicleVerificationStatus': 'APPROVED',
+              }),
+              200,
+            );
+          case '/api/v1/delivery-driver/earnings':
+            return http.Response(
+              jsonEncode({'confirmedCents': 0, 'confirmedDeliveries': 0}),
+              200,
+            );
+          default:
+            return http.Response('{}', 404);
+        }
+      });
+
+      await http.runWithClient(() async {
+        await tester.pumpWidget(
+          ChangeNotifierProvider(
+            create: (_) => AuthProvider(),
+            child: const MaterialApp(home: DeliveryDriverHomeScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.drag(
+          find.byKey(const Key('delivery-sheet-handle')),
+          const Offset(0, -500),
+        );
+        await tester.pumpAndSettle();
+
+        final completeButton = find.widgetWithText(
+          FilledButton,
+          'Confirmar entrega',
+        );
+        await tester.ensureVisible(completeButton);
+        expect(tester.widget<FilledButton>(completeButton).onPressed, isNull);
+        expect(find.textContaining('65,00'), findsOneWidget);
+
+        await tester.tap(find.text('Cobrar na maquininha'));
+        await tester.pumpAndSettle();
+        expect(pointPaymentRequests, 1);
+        expect(find.text('Consultar maquininha'), findsOneWidget);
+        expect(tester.widget<FilledButton>(completeButton).onPressed, isNull);
+
+        await tester.tap(find.text('Consultar maquininha'));
+        await tester.pumpAndSettle();
+        expect(pointPaymentRequests, 2);
+        expect(find.text('Pagamento Point: confirmado'), findsOneWidget);
+        expect(
+          tester.widget<FilledButton>(completeButton).onPressed,
+          isNotNull,
+        );
+        expect(completeRequests, 0);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }, () => client);
+
+      client.close();
+    },
+  );
+
+  testWidgets(
     'matches the driver map layout and shows linked-store status and invite cards',
     (tester) async {
       SharedPreferences.setMockInitialValues({});

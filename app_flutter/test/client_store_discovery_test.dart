@@ -221,6 +221,39 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('filters the listing by beauty and aesthetics', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response(
+          jsonEncode({'places': const [], 'hasMore': false, 'nextOffset': 0}),
+          200,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ClientStoreDiscoverySection(
+            includeAllPlaces: true,
+            storeService: service,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Beleza e estética'));
+    await tester.pumpAndSettle();
+
+    expect(requests.last.url.path, '/api/v1/places/explore');
+    expect(requests.last.url.queryParameters['type'], 'beauty');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('renders Cloudflare stores and opens the store profile', (
     tester,
   ) async {

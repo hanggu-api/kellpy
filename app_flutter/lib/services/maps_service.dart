@@ -841,10 +841,8 @@ class PoiResult {
 
 /// Serviço de mapas do Killpy (custo zero por padrão).
 ///
-/// Toda busca passa pelo backend (`/geo/...`), que usa OpenStreetMap
-/// (Nominatim + OSRM) sem chave nem cobrança. O Google Maps é apenas
-/// renderização no aparelho (SDK nativo) e fallback de servidor
-/// opt-in via `MAPS_PROVIDER=google` no backend.
+/// Toda busca passa pelo backend (`/geo/...`), que usa o catálogo local e
+/// Google Places quando configurado, com OpenStreetMap como fallback.
 class MapsService {
   /// Coordenadas do centro de Imperatriz, MA — usadas como fallback
   /// quando a localização real do usuário não está disponível.
@@ -951,8 +949,8 @@ class MapsService {
     }
   }
 
-  /// Autocomplete Mapbox Search Box via backend, com fallback Geocoding.
-  /// Resultados temporários; chamadas sujeitas à cobrança da Mapbox.
+  /// Autocomplete via backend, com Google Places quando configurado e
+  /// catálogo local/OpenStreetMap como fallback.
   Future<List<PlacePrediction>> searchPlaces(
     String input, {
     String? language,
@@ -961,6 +959,7 @@ class MapsService {
     double? biasLng,
     double radiusMeters = defaultSearchRadiusMeters,
     int placeOffset = 0,
+    bool addressOnly = false,
   }) async {
     if (input.trim().length < 3) {
       _lastHasMorePlaces = false;
@@ -980,6 +979,7 @@ class MapsService {
       biasLng: effectiveLng,
       radiusMeters: radiusMeters,
       placeOffset: placeOffset,
+      addressOnly: addressOnly,
     );
   }
 
@@ -1185,6 +1185,7 @@ class MapsService {
     double? biasLng,
     double radiusMeters = defaultSearchRadiusMeters,
     int placeOffset = 0,
+    bool addressOnly = false,
   }) async {
     _lastHasMorePlaces = false;
     _lastPlaceOffset = placeOffset;
@@ -1219,6 +1220,7 @@ class MapsService {
             'lng': '$lng',
             'radius': '${radiusMeters.round()}',
             'placeOffset': '$placeOffset',
+            if (addressOnly) 'kind': 'address',
           },
         ),
         headers: {'Authorization': 'Bearer $token'},
@@ -1461,7 +1463,13 @@ class MapsService {
         return [];
       }
       return points;
-    } catch (_) {
+    } catch (error, stackTrace) {
+      AppLogger.warn(
+        'MapsService',
+        'Directions request failed',
+        error: error,
+        stack: stackTrace,
+      );
       return [];
     }
   }

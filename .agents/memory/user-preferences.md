@@ -1,26 +1,29 @@
 ---
 type: user
 created: 2026-07-18
-updated: 2026-11-15
+updated: 2026-11-18
 ---
 
 # User Preferences
 
 ## App appearance
 - Keep the passenger app's visual style consistent across screens.
-- Use `0xFF0E4CBE` for passenger-app buttons.
+- Use `#4B67CA` as the shared blue brand color, `#FF3D65` for the brand red, and white (`#FFFFFF`) for screen backgrounds, surfaces, and borders. Keep dark text/icons and originally black areas black.
 - When moving or repeating information in the UI, preserve other approved sections such as the origin and destination addresses.
 - In the passenger ride-request summary, repeat the selected trip's time and distance beside the summary title while keeping them on the vehicle card and preserving the origin/destination.
 - In the passenger trip-tracking panel, show the driver's remaining time and distance beside the "Motorista a caminho" status.
 - Keep origin and destination rows visually consistent across passenger and driver ride details using the shared connected-route presentation.
 - Render cancellation action labels in red on every screen across the app.
-- Use `0xFFED2B5A` for the origin route color and `0xFF6C06A3` for the destination route color.
+- Use `#FF3D65` for the origin route color and `#4B67CA` for the destination route color.
 - Use shared Flutter components for modals, buttons, fields, and selection controls across passenger, driver, courier, and merchant flows. Unify shapes and spacing while preserving each flow's palette and behavior, and migrate screens in tested groups.
+- Use a 2-physical-pixel lateral outer gutter on all app page bodies across passenger, driver, courier, and merchant screens. Preserve full-bleed maps/backgrounds, fixed bars, system safe areas, and internal component padding/touch targets.
+- App-owned modals across passenger, driver, courier, and merchant flows fill the app content area, respect system bars, and close with system Back.
+- Center short modal content vertically; keep long forms and lists top-aligned and scrollable.
 
 ## Admin-managed app configuration
 - Define complete screen layouts as JSON documents stored in Cloudflare D1; Flutter should render the document instead of owning each screen's visual composition.
-- For the first implementation, scope this to the passenger Home and edit its JSON directly in D1, not through the appearance editor.
-- Keep operational behavior in registered native Flutter components/actions; do not execute arbitrary code from the database.
+- Migrate all passenger/client screens in tested groups, starting with Home and the ride request/tracking flow. Use the existing Cloudflare Workers/D1 SDUI endpoints; do not build a layout editor yet.
+- Remote layouts may control composition, text, and visibility, and invoke only allowlisted native Flutter actions. New business logic and arbitrary database code are not remotely executable.
 - On D1/network failure or invalid JSON, use the last compatible cached layout and then a safe local fallback.
 
 ## Publishing workflow

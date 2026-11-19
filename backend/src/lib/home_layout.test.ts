@@ -77,8 +77,10 @@ describe('home_layout (Server-Driven UI)', () => {
     expect(mapBlock).toBeDefined();
     expect(mapBlock?.props).toMatchObject({
       originIcon: 'trip_origin_rounded',
+      originColor: '#FF3D65',
       destinationIcon: 'flag_rounded',
-      routeColor: '#1565C0',
+      destinationColor: '#4B67CA',
+      routeColor: '#FF3D65',
       routeWidth: 5,
     });
   });

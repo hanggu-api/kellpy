@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../../widgets/skeleton.dart';
+
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,6 +21,7 @@ import '../../theme/app_appearance.dart';
 import '../../theme/provider_theme.dart';
 import '../../utils/app_logger.dart';
 import '../../utils/geo_distance.dart';
+import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/osm_map.dart';
 import '../../widgets/driver_navigation_bar.dart';
 import '../../widgets/swipe_to_confirm_button.dart';
@@ -67,6 +70,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   bool _dynamicIslandExpanded = false;
   bool _deliveryOfferResponding = false;
   bool _offerAudioReady = false;
+  String? _pointPaymentLoadingAssignmentId;
   bool _mapTilted = true;
   String? _offerSoundAssignmentId;
   String? _focusedDeliveryStageKey;
@@ -612,6 +616,48 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     }
   }
 
+  Future<void> _requestStorePointPayment(Map<String, dynamic> delivery) async {
+    final assignmentId = delivery['assignmentId']?.toString() ?? '';
+    if (assignmentId.isEmpty || _pointPaymentLoadingAssignmentId != null) {
+      return;
+    }
+    setState(() => _pointPaymentLoadingAssignmentId = assignmentId);
+    try {
+      final result = await _service.requestDeliveryDriverPointPayment(
+        assignmentId,
+      );
+      final paymentStatus = result['paymentStatus'] as String;
+      if (!mounted) return;
+      setState(() {
+        _deliveries = [
+          for (final existing in _deliveries)
+            if (existing['assignmentId'] == assignmentId)
+              {...existing, 'paymentStatus': paymentStatus}
+            else
+              existing,
+        ];
+      });
+      final message = switch (paymentStatus) {
+        'PAID' => 'Pagamento confirmado na maquininha Point.',
+        'FAILED' => 'Cobrança não aprovada. Você pode tentar novamente.',
+        _ =>
+          'Cobrança enviada. Aguarde o pagamento e consulte o status novamente.',
+      };
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+      await _refresh();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _pointPaymentLoadingAssignmentId = null);
+    }
+  }
+
   Future<void> _answerInvitation(
     Map<String, dynamic> invitation,
     bool accept,
@@ -1031,15 +1077,11 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
               key: ValueKey('delivery-offer-map-$assignmentId'),
               controller: _offerMapController,
               initialCenter: storePoint,
-              initialZoom: 15,
+              initialZoom: homeMapZoom,
               myLocationEnabled: true,
               myLocation: _currentLocation,
               markers: [
-                osmPin(
-                  point: storePoint,
-                  icon: Icons.storefront,
-                  color: AppAppearance.origem,
-                ),
+                homeMapPin(point: storePoint, semanticLabel: 'Estabelecimento'),
               ],
             ),
           ),
@@ -1322,6 +1364,10 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   Widget _deliveryCard(Map<String, dynamic> delivery) {
     final status = delivery['status']?.toString() ?? '';
     final assignmentId = delivery['assignmentId'] as String;
+    final isStorePointOrder = delivery['paymentMethod'] == 'CARD_ON_DELIVERY';
+    final pointPaymentStatus =
+        delivery['paymentStatus']?.toString() ?? 'UNPAID';
+    final pointPaymentConfirmed = pointPaymentStatus == 'PAID';
     final actions = <Widget>[];
     if (status == 'OFFERED') {
       actions.add(
@@ -1349,9 +1395,35 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
         ),
       );
     } else if (status == 'PICKED_UP') {
+      if (isStorePointOrder) {
+        actions.add(
+          FilledButton.icon(
+            onPressed: _pointPaymentLoadingAssignmentId == assignmentId
+                ? null
+                : () => _requestStorePointPayment(delivery),
+            icon: _pointPaymentLoadingAssignmentId == assignmentId
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: const StoreListingCardSkeletonList(itemCount: 2),
+                  )
+                : const Icon(Icons.point_of_sale_outlined),
+            label: Text(
+              _pointPaymentLoadingAssignmentId == assignmentId
+                  ? 'Consultando...'
+                  : pointPaymentStatus == 'PENDING'
+                  ? 'Consultar maquininha'
+                  : pointPaymentStatus == 'FAILED'
+                  ? 'Tentar cobrança novamente'
+                  : 'Cobrar na maquininha',
+            ),
+          ),
+        );
+      }
       actions.add(
         FilledButton(
-          onPressed: _simulatingGps
+          onPressed:
+              _simulatingGps || (isStorePointOrder && !pointPaymentConfirmed)
               ? null
               : () => _act(assignmentId, 'complete', needsPin: true),
           child: const Text('Confirmar entrega'),
@@ -1438,6 +1510,24 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
               const Text(
                 'Etapa atual: levar o pedido ao cliente e confirmar a entrega.',
               ),
+            if (status == 'PICKED_UP' && isStorePointOrder) ...[
+              const SizedBox(height: AppAppearance.spacing8),
+              Text(
+                'Total na maquininha: ${NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$').format(((delivery['totalCents'] as num?)?.toDouble() ?? 0) / 100)}',
+              ),
+              Text(
+                'Pagamento Point: ${switch (pointPaymentStatus) {
+                  'PAID' => 'confirmado',
+                  'PENDING' => 'aguardando no terminal',
+                  'FAILED' => 'não aprovado',
+                  _ => 'ainda não iniciado',
+                }}',
+              ),
+              if (!pointPaymentConfirmed)
+                const Text(
+                  'Confirme o pagamento na maquininha antes de concluir a entrega.',
+                ),
+            ],
             if (status == 'DELIVERED')
               Text(
                 delivery['settlementStatus'] == 'PAID'
@@ -1598,8 +1688,9 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
         : 'fechada';
     return Marker(
       point: LatLng(lat.toDouble(), lng.toDouble()),
-      width: AppAppearance.deliveryStoreMarkerSize,
-      height: AppAppearance.deliveryStoreMarkerSize,
+      width: 52,
+      height: 58,
+      alignment: Alignment.bottomCenter,
       child: Semantics(
         key: Key('delivery-store-marker-${store['storeId']}'),
         button: true,
@@ -1607,19 +1698,13 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
         child: Opacity(
           opacity: opacity,
           child: Material(
-            color: DriverColors.primary,
-            shape: const CircleBorder(),
-            elevation: AppAppearance.deliveryStoreMarkerElevation,
+            color: Colors.transparent,
             child: InkWell(
-              customBorder: const CircleBorder(),
               onTap: () => _showStoreDetails(store),
-              child: SizedBox(
-                width: AppAppearance.deliveryStoreMarkerSize,
-                height: AppAppearance.deliveryStoreMarkerSize,
-                child: Icon(
-                  _storeTypeIcon(store),
-                  color: AppAppearance.background,
-                ),
+              child: homeMapPinImage(
+                width: 52,
+                height: 58,
+                excludeFromSemantics: true,
               ),
             ),
           ),
@@ -1629,9 +1714,8 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   }
 
   Future<void> _showStoreDetails(Map<String, dynamic> store) =>
-      showModalBottomSheet<void>(
+      showAppFullScreenBottomSheet<void>(
         context: context,
-        showDragHandle: true,
         builder: (context) {
           final open = _storeIsOpen(store);
           final status = open == null
@@ -1902,7 +1986,9 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const Scaffold(
+        body: Center(child: StoreListingCardSkeletonList(itemCount: 1)),
+      );
     }
     final target = _mapTarget;
     final activeDelivery = _activeDelivery;
@@ -1939,7 +2025,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
             child: OsmMap(
               controller: _mapController,
               initialCenter: defaultCenter,
-              initialZoom: 15,
+              initialZoom: homeMapZoom,
               pitch: _mapTilted ? 60 : 30,
               routePoints: _deliveryRoute,
               routeColor: AppAppearance.origem,
@@ -1953,12 +2039,11 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
               markers: [
                 ..._linkedStores.map(_storeMarker).whereType<Marker>(),
                 if (target != null)
-                  osmPin(
+                  homeMapPin(
                     point: target,
-                    icon: _activeDelivery?['status'] == 'PICKED_UP'
-                        ? Icons.location_on
-                        : Icons.storefront,
-                    color: AppAppearance.destino,
+                    semanticLabel: _activeDelivery?['status'] == 'PICKED_UP'
+                        ? 'Destino'
+                        : 'Estabelecimento',
                   ),
               ],
             ),
@@ -2178,48 +2263,37 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
       ),
       bottomNavigationBar: _pendingDeliveryOffer != null
           ? null
-          : SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppAppearance.spacing14,
-                  AppAppearance.spacing0,
-                  AppAppearance.spacing14,
-                  AppAppearance.spacing6,
+          : DriverNavigationBar(
+              destinations: [
+                DriverNavigationDestination(
+                  label: 'Radar',
+                  icon: Icons.radar,
+                  selected: _selectedTab == 0,
+                  onTap: () => setState(() => _selectedTab = 0),
+                  flex: 4,
                 ),
-                child: DriverNavigationBar(
-                  destinations: [
-                    DriverNavigationDestination(
-                      label: 'Radar',
-                      icon: Icons.radar,
-                      selected: _selectedTab == 0,
-                      onTap: () => setState(() => _selectedTab = 0),
-                      flex: 4,
-                    ),
-                    DriverNavigationDestination(
-                      label: 'Lojas',
-                      icon: Icons.storefront_outlined,
-                      selected: _selectedTab == 1,
-                      onTap: () => setState(() => _selectedTab = 1),
-                      flex: 4,
-                    ),
-                    DriverNavigationDestination(
-                      label: 'Entregas',
-                      icon: Icons.delivery_dining,
-                      selected: _selectedTab == 2,
-                      onTap: () => setState(() => _selectedTab = 2),
-                      flex: 4,
-                    ),
-                    DriverNavigationDestination(
-                      label: 'Perfil',
-                      icon: Icons.person_outline,
-                      selected: false,
-                      onTap: _openProfile,
-                      flex: 4,
-                    ),
-                  ],
+                DriverNavigationDestination(
+                  label: 'Lojas',
+                  icon: Icons.storefront_outlined,
+                  selected: _selectedTab == 1,
+                  onTap: () => setState(() => _selectedTab = 1),
+                  flex: 4,
                 ),
-              ),
+                DriverNavigationDestination(
+                  label: 'Entregas',
+                  icon: Icons.delivery_dining,
+                  selected: _selectedTab == 2,
+                  onTap: () => setState(() => _selectedTab = 2),
+                  flex: 4,
+                ),
+                DriverNavigationDestination(
+                  label: 'Perfil',
+                  icon: Icons.person_outline,
+                  selected: false,
+                  onTap: _openProfile,
+                  flex: 4,
+                ),
+              ],
             ),
     );
   }

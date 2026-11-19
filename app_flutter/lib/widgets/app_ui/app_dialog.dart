@@ -18,16 +18,71 @@ class AppDialog extends StatelessWidget {
   final bool scrollable;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: title,
-    content: content,
-    actions: actions,
-    scrollable: scrollable,
-    actionsPadding: const EdgeInsets.fromLTRB(
-      AppAppearance.spacing16,
-      AppAppearance.spacing0,
-      AppAppearance.spacing16,
-      AppAppearance.spacing16,
+  Widget build(BuildContext context) => Dialog(
+    child: SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth > 640
+              ? 640.0
+              : constraints.maxWidth;
+          final dialogContent = SizedBox(
+            key: const ValueKey('app-dialog-content'),
+            width: width,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppAppearance.spacing24,
+                    AppAppearance.spacing24,
+                    AppAppearance.spacing24,
+                    AppAppearance.spacing16,
+                  ),
+                  child: DefaultTextStyle(
+                    style:
+                        Theme.of(context).textTheme.titleLarge ??
+                        const TextStyle(),
+                    child: title,
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppAppearance.spacing24,
+                  ),
+                  child: DefaultTextStyle(
+                    style:
+                        Theme.of(context).textTheme.bodyMedium ??
+                        const TextStyle(),
+                    child: content,
+                  ),
+                ),
+                if (actions.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppAppearance.spacing16,
+                      AppAppearance.spacing16,
+                      AppAppearance.spacing16,
+                      AppAppearance.spacing16,
+                    ),
+                    child: OverflowBar(
+                      alignment: MainAxisAlignment.end,
+                      spacing: AppAppearance.spacing8,
+                      overflowSpacing: AppAppearance.spacing8,
+                      children: actions,
+                    ),
+                  ),
+              ],
+            ),
+          );
+          if (!scrollable) return dialogContent;
+
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+            child: SingleChildScrollView(child: dialogContent),
+          );
+        },
+      ),
     ),
   );
 }
@@ -86,106 +141,93 @@ class AppBottomSheet extends StatelessWidget {
     super.key,
     required this.title,
     required this.child,
-    this.heightFactor = 0.72,
     this.showCloseButton = true,
-    this.handleColor,
-  }) : assert(heightFactor > 0 && heightFactor <= 1);
+  });
 
   final String title;
   final Widget child;
-  final double heightFactor;
   final bool showCloseButton;
-  final Color? handleColor;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return SizedBox(
-      height: MediaQuery.sizeOf(context).height * heightFactor,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surface,
-          borderRadius: const BorderRadius.vertical(
-            top: Radius.circular(AppAppearance.radiusDialog),
-          ),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(
-                  top: AppAppearance.spacing12,
-                  bottom: AppAppearance.spacing8,
-                ),
-                child: Center(
-                  child: Container(
-                    width: AppAppearance.layoutSize40,
-                    height: AppAppearance.layoutSize4,
-                    decoration: BoxDecoration(
-                      color: handleColor ?? theme.colorScheme.outlineVariant,
-                      borderRadius: BorderRadius.circular(
-                        AppAppearance.radiusPill,
+    return DecoratedBox(
+      decoration: BoxDecoration(color: theme.colorScheme.surface),
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppAppearance.spacing20,
+                AppAppearance.spacing12,
+                AppAppearance.spacing12,
+                AppAppearance.spacing8,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: AppAppearance.fontWeightExtraBold,
                       ),
                     ),
                   ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppAppearance.spacing20,
-                  AppAppearance.spacing0,
-                  AppAppearance.spacing12,
-                  AppAppearance.spacing8,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        title,
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          fontWeight: AppAppearance.fontWeightExtraBold,
-                        ),
-                      ),
+                  if (showCloseButton)
+                    IconButton(
+                      tooltip: 'Fechar',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: const Icon(Icons.close_rounded),
                     ),
-                    if (showCloseButton)
-                      IconButton(
-                        tooltip: 'Fechar',
-                        onPressed: () => Navigator.of(context).maybePop(),
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                  ],
-                ),
+                ],
               ),
-              Expanded(child: child),
-            ],
-          ),
+            ),
+            Expanded(child: child),
+          ],
         ),
       ),
     );
   }
 }
 
+Future<T?> showAppFullScreenBottomSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  Color? backgroundColor,
+  Color? barrierColor,
+  bool useRootNavigator = false,
+  bool isDismissible = true,
+  bool enableDrag = true,
+  RouteSettings? routeSettings,
+}) => showModalBottomSheet<T>(
+  context: context,
+  builder: (context) => SizedBox.expand(child: builder(context)),
+  backgroundColor: backgroundColor,
+  barrierColor: barrierColor,
+  shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+  clipBehavior: Clip.hardEdge,
+  constraints: const BoxConstraints(maxWidth: double.infinity),
+  isScrollControlled: true,
+  useSafeArea: true,
+  useRootNavigator: useRootNavigator,
+  isDismissible: isDismissible,
+  enableDrag: enableDrag,
+  routeSettings: routeSettings,
+);
+
 Future<T?> showAppBottomSheet<T>({
   Key? key,
   required BuildContext context,
   required String title,
   required Widget child,
-  double heightFactor = 0.72,
   bool showCloseButton = true,
-  Color? handleColor,
-}) => showModalBottomSheet<T>(
+}) => showAppFullScreenBottomSheet<T>(
   context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  backgroundColor: AppAppearance.paletteTransparent,
   builder: (_) => AppBottomSheet(
     key: key,
     title: title,
-    heightFactor: heightFactor,
     showCloseButton: showCloseButton,
-    handleColor: handleColor,
     child: child,
   ),
 );

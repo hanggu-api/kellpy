@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../theme/app_appearance.dart';
+
 /// Splash exibido imediatamente ao abrir o app (antes do bootstrap terminar).
 ///
 /// A imagem native de launch (Android/iOS) e esta tela usam a mesma marca
@@ -54,13 +56,13 @@ class _AppSplashScreenState extends State<AppSplashScreen>
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light.copyWith(
         statusBarColor: Colors.transparent,
-        systemNavigationBarColor: Colors.white,
+        systemNavigationBarColor: AppAppearance.background,
         statusBarIconBrightness: Brightness.dark,
         statusBarBrightness: Brightness.light,
         systemNavigationBarIconBrightness: Brightness.dark,
       ),
       child: Material(
-        color: Colors.white,
+        color: AppAppearance.background,
         child: Stack(
           children: [
             Center(
@@ -74,7 +76,8 @@ class _AppSplashScreenState extends State<AppSplashScreen>
                   // Sem animação: a tela nativa já mostra a mesma marca, então
                   // o logo aparece parado desde o primeiro frame.
                   gaplessPlayback: true,
-                  errorBuilder: (context, error, stack) => const SizedBox.shrink(),
+                  errorBuilder: (context, error, stack) =>
+                      const SizedBox.shrink(),
                 ),
               ),
             ),
@@ -143,11 +146,7 @@ class _AppSplashScreenState extends State<AppSplashScreen>
 /// Raiz mostrada no primeiro frame: exibe [AppSplashScreen] e troca para o
 /// app real assim que [bootstrap] termina.
 class SplashGate extends StatefulWidget {
-  const SplashGate({
-    super.key,
-    required this.bootstrap,
-    required this.app,
-  });
+  const SplashGate({super.key, required this.bootstrap, required this.app});
 
   final Future<void> Function() bootstrap;
   final Widget app;

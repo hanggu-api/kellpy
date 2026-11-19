@@ -96,7 +96,7 @@ class _FreshBuyerSearchOverlayState<T>
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: AppAppearance.paletteWhite,
+    backgroundColor: AppAppearance.background,
     body: SafeArea(
       child: Column(
         children: [
@@ -136,7 +136,7 @@ class _FreshBuyerSearchOverlayState<T>
                               icon: const Icon(Icons.close_rounded),
                             ),
                       filled: true,
-                      fillColor: AppAppearance.paletteWhite,
+                      fillColor: AppAppearance.surface,
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(
                           AppAppearance.radiusCardSmall,
@@ -176,7 +176,7 @@ class _FreshBuyerSearchOverlayState<T>
                 AppAppearance.spacing16,
               ),
               child: Card(
-                color: AppAppearance.paletteWhite,
+                color: AppAppearance.surface,
                 elevation: AppAppearance.layoutSize1,
                 margin: EdgeInsets.zero,
                 clipBehavior: Clip.antiAlias,

@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flowai/providers/location_provider.dart';
 import 'package:flowai/services/dish_illustration_service.dart';
 import 'package:flowai/services/store_service.dart';
@@ -14,6 +16,7 @@ import 'package:flowai/services/store_cart.dart';
 import 'package:flowai/services/maps_service.dart';
 import 'package:flowai/theme/app_appearance.dart';
 import 'package:flowai/widgets/fresh_buyer_storefront_widgets.dart';
+import 'package:flowai/widgets/remote_asset_image.dart';
 import 'package:flowai/widgets/place_group_config.dart';
 import 'package:flowai/widgets/storefront_pages.dart';
 
@@ -309,7 +312,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('shows the floating cart shortcut only when it has items', (
+  testWidgets('shows a text-only floating cart shortcut when it has items', (
     tester,
   ) async {
     final emptyCart = StoreCart();
@@ -335,7 +338,7 @@ void main() {
       ),
     );
 
-    expect(find.byType(Image), findsOneWidget);
+    expect(find.byType(Image), findsNothing);
     expect(find.text('1 item'), findsOneWidget);
     expect(find.text('R\$ 26,90'), findsOneWidget);
     await tester.tap(find.byType(StoreCartFloatingShortcut));
@@ -343,6 +346,113 @@ void main() {
     expect(find.text('Sua sacola'), findsOneWidget);
     expect(find.text('Confirmar pedido'), findsOneWidget);
   });
+
+  testWidgets('returns to its store when the last cart item is cleared', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final cart = _cart(storeSlug: 'smille-foods');
+    await cart.flushPendingChanges();
+    addTearDown(cart.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: cart,
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Column(
+                children: [
+                  const Text('Home Smille Foods'),
+                  ElevatedButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const StoreCartPage(
+                          storeSlug: 'smille-foods',
+                          deliveryEnabled: false,
+                          returnToStoreWhenEmpty: true,
+                        ),
+                      ),
+                    ),
+                    child: const Text('Abrir sacola'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Abrir sacola'));
+    await tester.pumpAndSettle();
+    expect(find.text('Confirmar pedido'), findsOneWidget);
+
+    cart.clear();
+    await cart.flushPendingChanges();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Home Smille Foods'), findsOneWidget);
+    expect(find.text('Sua sacola está vazia.'), findsNothing);
+  });
+
+  testWidgets(
+    'shows the medicine icon for an empty cart and a safe back button',
+    (tester) async {
+      final cart = StoreCart();
+      addTearDown(cart.dispose);
+      final router = GoRouter(
+        initialLocation: '/client/home',
+        routes: [
+          GoRoute(
+            path: '/client/home',
+            builder: (context, state) => Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => context.push('/cart'),
+                  child: const Text('Abrir sacola'),
+                ),
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/cart',
+            builder: (context, state) => const StoreCartPage(),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: cart,
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Abrir sacola'));
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Voltar'), findsOneWidget);
+      final cartIcon = tester.widget<Image>(
+        find.byKey(const Key('store-cart-header-icon')),
+      );
+      expect(
+        (cartIcon.image as AssetImage).assetName,
+        'assets/icon/remedio.webp',
+      );
+
+      await tester.tap(find.byTooltip('Voltar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Abrir sacola'), findsOneWidget);
+
+      router.go('/cart');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Voltar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Abrir sacola'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'aligns product details without overflowing compact product cards',
@@ -383,10 +493,8 @@ void main() {
       final detailsButton = find.byTooltip('Ver detalhes de ${product.name}');
       final bagIcon = find.byWidgetPredicate(
         (widget) =>
-            widget is Image &&
-            widget.image is AssetImage &&
-            (widget.image as AssetImage).assetName ==
-                'assets/icon/sacola-de-compras.png',
+            widget is RemoteAssetImage &&
+            widget.assetPath == 'assets/icon/sacola-de-compras.png',
       );
       expect(category.left, closeTo(card.left + 10, 1));
       expect(name.left, closeTo(card.left + 10, 1));
@@ -406,7 +514,7 @@ void main() {
     tester,
   ) async {
     final appTheme = ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6C06A3)),
+      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF4B67CA)),
     );
     const product = PlaceCatalogItem(
       productKey: 'product-1',
@@ -465,7 +573,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('add-to-cart-action')),
-        matching: find.text('R\$ 12,00'),
+        matching: find.text('Adicionar à sacola • R\$ 12,00'),
       ),
       findsOneWidget,
     );
@@ -494,9 +602,9 @@ void main() {
     );
     const categoryColors = {
       'market': Color(0xFF2563EB),
-      'food': Color(0xFFF97316),
-      'pet': Color(0xFF7C3AED),
-      'pharmacy': Color(0xFFEF4444),
+      'food': AppAppearance.freshBuyerFood,
+      'pet': AppAppearance.freshBuyerPet,
+      'pharmacy': AppAppearance.freshBuyerPharmacy,
       'retail': Color(0xFF059669),
     };
 
@@ -644,7 +752,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('add-to-cart-action')),
-        matching: find.text('R\$ 17,90'),
+        matching: find.text('Adicionar à sacola • R\$ 17,90'),
       ),
       findsOneWidget,
     );
@@ -1076,8 +1184,17 @@ void main() {
       160,
       scrollable: find.byType(Scrollable).first,
     );
+    await tester.enterText(
+      find.byKey(const Key('delivery-address-field')),
+      'Rua das Flores, 15',
+    );
     await tester.scrollUntilVisible(
       find.text('Escolher outro endereço'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.scrollUntilVisible(
+      find.text('Qual é o tipo do endereço?'),
       120,
       scrollable: find.byType(Scrollable).first,
     );
@@ -1088,7 +1205,6 @@ void main() {
     expect(find.text('PIX'), findsNothing);
     expect(find.text('Cartão'), findsNothing);
 
-    await tester.enterText(find.byType(TextField).first, 'Rua das Flores, 15');
     await tester.drag(find.byType(ListView), const Offset(0, -1000));
     await tester.pumpAndSettle();
     final apartment = find.byKey(
@@ -1113,7 +1229,14 @@ void main() {
       tester.widget<ElevatedButton>(find.byType(ElevatedButton)).onPressed,
       isNotNull,
     );
-    await tester.tap(find.text('Enviar pedido pelo WhatsApp'));
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    final sendButton = find.widgetWithText(
+      ElevatedButton,
+      'Enviar pedido pelo WhatsApp',
+    );
+    await tester.ensureVisible(sendButton);
+    await tester.tap(sendButton);
     await tester.pumpAndSettle();
 
     expect(openedUri?.host, 'wa.me');
@@ -1156,24 +1279,32 @@ void main() {
     final pickupOption = find.byKey(const ValueKey('delivery-method-pickup'));
     expect(deliveryOption, findsOneWidget);
     expect(pickupOption, findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('delivery-method-icon-delivery')),
-      findsOneWidget,
+    final deliveryImage = tester.widget<RemoteAssetImage>(
+      find.descendant(
+        of: deliveryOption,
+        matching: find.byType(RemoteAssetImage),
+      ),
     );
     expect(
-      find.byKey(const ValueKey('delivery-method-icon-pickup')),
-      findsOneWidget,
+      deliveryImage.assetPath,
+      'assets/icon/entrega-de-alimentos (1).webp',
     );
-    final deliveryIconCenter = tester.getCenter(
-      find.byKey(const ValueKey('delivery-method-icon-delivery')),
-    );
-    final deliveryLabelCenter = tester.getCenter(
-      find.descendant(of: deliveryOption, matching: find.text('Entrega')),
-    );
-    expect(deliveryIconCenter.dx, lessThan(deliveryLabelCenter.dx));
+    expect(deliveryImage.fallbackToLocal, isFalse);
     expect(
-      (deliveryIconCenter.dy - deliveryLabelCenter.dy).abs(),
-      lessThan(20),
+      find.descendant(of: deliveryOption, matching: find.byType(Icon)),
+      findsNothing,
+    );
+    final pickupImage = tester.widget<RemoteAssetImage>(
+      find.descendant(
+        of: pickupOption,
+        matching: find.byType(RemoteAssetImage),
+      ),
+    );
+    expect(pickupImage.assetPath, 'assets/icon/caixa-de-entrega.webp');
+    expect(pickupImage.fallbackToLocal, isFalse);
+    expect(
+      find.descendant(of: pickupOption, matching: find.byType(Icon)),
+      findsNothing,
     );
     expect(tester.getSize(deliveryOption).height, greaterThanOrEqualTo(92));
     expect(tester.getSize(pickupOption).height, greaterThanOrEqualTo(92));

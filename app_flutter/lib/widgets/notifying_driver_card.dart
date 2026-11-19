@@ -51,9 +51,9 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFFF7F9FD),
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFDCE5F4)),
+        border: Border.all(color: AppAppearance.inputBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -103,7 +103,7 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
             height: 44,
             padding: const EdgeInsets.all(5),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: AppAppearance.surface,
               borderRadius: BorderRadius.circular(12),
             ),
             child: RemoteAssetImage(

@@ -5,6 +5,10 @@ import '../theme/app_appearance.dart';
 class ApiConfig {
   static const String _apiBaseUrl = String.fromEnvironment('API_BASE_URL');
   static const String _wsBaseUrl = String.fromEnvironment('WS_BASE_URL');
+  static const bool serverDrivenLayoutsEnabled = bool.fromEnvironment(
+    'ENABLE_SERVER_DRIVEN_LAYOUTS',
+    defaultValue: true,
+  );
   static const bool _forceDatabaseLayouts = bool.fromEnvironment(
     'SDUI_REQUIRE_DATABASE_LAYOUTS',
   );
@@ -20,10 +24,11 @@ class ApiConfig {
 
   /// Requires database layouts only when explicitly enabled for a build.
   static bool get requireDatabaseLayouts =>
-      _forceDatabaseLayouts && !_debugBypassDatabaseLayouts;
+      serverDrivenLayoutsEnabled &&
+      _forceDatabaseLayouts &&
+      !_debugBypassDatabaseLayouts;
 
-  /// Explicit local bypass: `flutter run --dart-define=SDUI_DEBUG_BYPASS=true`
-  /// renders the bundled Home instead of requiring a server layout.
+  /// Bypasses the database requirement; SDUI can still load unless explicitly disabled.
   static const bool _debugBypassDatabaseLayouts = bool.fromEnvironment(
     'SDUI_DEBUG_BYPASS',
   );

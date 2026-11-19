@@ -11,6 +11,7 @@ import '../../services/maps_service.dart';
 import '../../services/provider_api.dart';
 import '../../theme/provider_theme.dart';
 import '../../utils/stripe_requirement_label.dart';
+import '../../widgets/app_ui/app_date_time_picker.dart';
 
 List<String> _stringValues(Object? value) => value is List
     ? value.whereType<String>().toList(growable: false)
@@ -263,7 +264,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
   Future<void> _chooseDateOfBirth() async {
     final now = DateTime.now();
     final lastEligibleDate = DateTime(now.year - 18, now.month, now.day);
-    final selected = await showDatePicker(
+    final selected = await showAppDatePicker(
       context: context,
       initialDate: _dateOfBirth ?? DateTime(now.year - 30, now.month, now.day),
       firstDate: DateTime(1900),
@@ -608,10 +609,10 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
       ),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(
-            AppAppearance.spacing20,
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing12,
-            AppAppearance.spacing20,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing28,
           ),
           children: [
@@ -792,10 +793,10 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
       ),
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(
-            AppAppearance.spacing20,
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing12,
-            AppAppearance.spacing20,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing28,
           ),
           child: Center(
@@ -1014,17 +1015,26 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
                       ),
                     ),
                     const SizedBox(height: AppAppearance.layoutSize12),
-                    OutlinedButton.icon(
-                      onPressed: _chooseDateOfBirth,
-                      icon: const Icon(Icons.calendar_month_outlined),
-                      label: Text(
-                        _dateOfBirth == null
-                            ? 'Data de nascimento'
-                            : _dateString(_dateOfBirth!),
-                      ),
-                      style: AppAppearance.outlinedButtonStyle(
-                        minimumSize: const Size.fromHeight(
-                          AppAppearance.layoutSize52,
+                    adaptiveDateTimeField(
+                      context: context,
+                      label: 'Data de nascimento',
+                      value: _dateOfBirth == null
+                          ? 'Selecione'
+                          : _dateString(_dateOfBirth!),
+                      icon: Icons.calendar_month_outlined,
+                      onTap: _chooseDateOfBirth,
+                      nonAndroidField: OutlinedButton.icon(
+                        onPressed: _chooseDateOfBirth,
+                        icon: const Icon(Icons.calendar_month_outlined),
+                        label: Text(
+                          _dateOfBirth == null
+                              ? 'Data de nascimento'
+                              : _dateString(_dateOfBirth!),
+                        ),
+                        style: AppAppearance.outlinedButtonStyle(
+                          minimumSize: const Size.fromHeight(
+                            AppAppearance.layoutSize52,
+                          ),
                         ),
                       ),
                     ),

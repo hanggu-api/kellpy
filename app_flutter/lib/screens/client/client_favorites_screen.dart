@@ -13,6 +13,7 @@ import '../../theme/app_appearance.dart';
 import '../../utils/app_logger.dart';
 import '../../widgets/backend_storefront_page.dart';
 import '../../widgets/client_section_navigation_bar.dart';
+import '../../widgets/skeleton.dart';
 
 class ClientFavoritesScreen extends StatefulWidget {
   const ClientFavoritesScreen({super.key});
@@ -147,6 +148,7 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
           slug: slug,
           initialProductId: productId,
           tokenProvider: () => context.read<AuthProvider>().token,
+          loadingWidget: const ClientScreenSkeleton(itemCount: 3),
         ),
       ),
     );
@@ -175,7 +177,7 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
         ),
       ),
       body: _loading && _favorites == null
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: ClientListCardSkeletonList(itemCount: 3))
           : _error != null && _favorites == null
           ? _loadError()
           : TabBarView(
@@ -222,7 +224,12 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
       onRefresh: _load,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(AppAppearance.spacing16),
+        padding: EdgeInsets.fromLTRB(
+          AppAppearance.pageGutter(context),
+          AppAppearance.spacing16,
+          AppAppearance.pageGutter(context),
+          AppAppearance.spacing16,
+        ),
         itemCount: stores.length,
         separatorBuilder: (_, _) =>
             const SizedBox(height: AppAppearance.layoutSize8),
@@ -276,7 +283,12 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
       onRefresh: _load,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(AppAppearance.spacing16),
+        padding: EdgeInsets.fromLTRB(
+          AppAppearance.pageGutter(context),
+          AppAppearance.spacing16,
+          AppAppearance.pageGutter(context),
+          AppAppearance.spacing16,
+        ),
         itemCount: products.length,
         separatorBuilder: (_, _) =>
             const SizedBox(height: AppAppearance.layoutSize8),

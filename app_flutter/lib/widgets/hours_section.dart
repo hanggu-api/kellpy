@@ -29,8 +29,9 @@ class DayHours {
 class BusinessHoursStatus {
   final String? label;
   final bool? isOpen;
+  final int? minutesUntilChange;
 
-  const BusinessHoursStatus(this.label, this.isOpen);
+  const BusinessHoursStatus(this.label, this.isOpen, {this.minutesUntilChange});
 }
 
 abstract final class BusinessHoursSchedule {
@@ -59,6 +60,15 @@ abstract final class BusinessHoursSchedule {
       .replaceAll('õ', 'o')
       .replaceAll('ú', 'u')
       .replaceAll('ç', 'c');
+
+  static final _timePattern = RegExp(
+    r'\b(\d{1,2})(?::(\d{2})|h(\d{2})?)?\s*(am|pm)?',
+    caseSensitive: false,
+  );
+  static final _dayPattern = RegExp(
+    r'(segunda-feira|segunda|seg|terca-feira|terca|ter|quarta-feira|quarta|qua|quinta-feira|quinta|qui|sexta-feira|sexta|sex|sabado|sab|domingo|dom|monday|mon|tuesday|tue|tues|wednesday|wed|thursday|thu|thur|thurs|friday|fri|saturday|sat|sunday|sun|mo|tu|we|th|fr|sa|su)',
+    caseSensitive: false,
+  );
 
   static int _weekday(String line) {
     final normalized = _normalize(line);
@@ -112,18 +122,17 @@ abstract final class BusinessHoursSchedule {
   }) {
     final current = now ?? DateTime.now();
     final flatLines = _flatten(openingHours);
-    final todayLine = _firstOrNull(
-      flatLines.where((line) => _weekday(line) == current.weekday),
-    );
-    final previousWeekday = current.weekday == 1 ? 7 : current.weekday - 1;
-    final previousLine = _firstOrNull(
-      flatLines.where((line) => _weekday(line) == previousWeekday),
-    );
+    if (flatLines.any((line) => RegExp(r'\b24\s*/\s*7\b').hasMatch(line))) {
+      return const BusinessHoursStatus('Aberta 24 horas', true);
+    }
 
+    final schedule = _weeklySchedule(flatLines);
+    if (schedule.definedDays.isEmpty) return _fallback(fallbackOpenNow);
     final currentMinutes = current.hour * 60 + current.minute;
-    final previousIntervals = previousLine == null
-        ? const <(int, int)>[]
-        : _intervals(_hoursOf(previousLine));
+
+    final previousWeekday = current.weekday == 1 ? 7 : current.weekday - 1;
+    final previousIntervals =
+        schedule.intervals[previousWeekday] ?? const <(int, int)>[];
     final overnightClose = _firstOrNull(
       previousIntervals
           .where((interval) => interval.$2 > 1440)
@@ -134,31 +143,22 @@ abstract final class BusinessHoursSchedule {
       return BusinessHoursStatus(
         'Aberta - Fecha ${_formatMinutes(overnightClose)}',
         true,
+        minutesUntilChange: overnightClose - currentMinutes,
       );
     }
 
-    if (todayLine == null) return _fallback(fallbackOpenNow);
-
-    final todayHours = _hoursOf(todayLine);
-    if (RegExp(
-      r'24\s*(?:h|horas|hours)',
-      caseSensitive: false,
-    ).hasMatch(todayHours)) {
+    if (schedule.allDay.contains(current.weekday)) {
       return const BusinessHoursStatus('Aberta 24 horas', true);
     }
-    if (RegExp(r'fechado|closed', caseSensitive: false).hasMatch(todayHours) ||
-        todayHours.isEmpty) {
-      return const BusinessHoursStatus('Fechada hoje', false);
-    }
-
-    final intervals = _intervals(todayHours);
-    if (intervals.isEmpty) return _fallback(fallbackOpenNow);
+    final intervals =
+        schedule.intervals[current.weekday] ?? const <(int, int)>[];
     for (final interval in intervals) {
       if (currentMinutes >= interval.$1 && currentMinutes < interval.$2) {
         final close = interval.$2 > 1440 ? interval.$2 - 1440 : interval.$2;
         return BusinessHoursStatus(
           'Aberta - Fecha ${_formatMinutes(close)}',
           true,
+          minutesUntilChange: interval.$2 - currentMinutes,
         );
       }
     }
@@ -170,9 +170,152 @@ abstract final class BusinessHoursSchedule {
       return BusinessHoursStatus(
         'Fechada - Abre ${_formatMinutes(upcoming.$1)}',
         false,
+        minutesUntilChange: upcoming.$1 - currentMinutes,
+      );
+    }
+
+    final minutesUntilOpening = _minutesUntilNextOpening(
+      schedule,
+      current.weekday,
+      currentMinutes,
+    );
+    if (minutesUntilOpening != null) {
+      return BusinessHoursStatus(
+        'Fechada - Abre em ${_formatMinutes((currentMinutes + minutesUntilOpening) % 1440)}',
+        false,
+        minutesUntilChange: minutesUntilOpening,
       );
     }
     return const BusinessHoursStatus('Fechada hoje', false);
+  }
+
+  static _WeeklySchedule _weeklySchedule(List<String> lines) {
+    final intervals = <int, List<(int, int)>>{};
+    final definedDays = <int>{};
+    final allDay = <int>{};
+
+    for (final line in lines) {
+      final timeMatch = _timePattern.firstMatch(line);
+      final prefix = timeMatch == null
+          ? line.split(':').first.trim()
+          : line
+                .substring(0, timeMatch.start)
+                .replaceFirst(RegExp(r'[:\s,]+$'), '')
+                .trim();
+      final days = _weekdays(prefix);
+      if (days.isEmpty) continue;
+
+      final hours = timeMatch == null
+          ? (line.contains(':')
+                ? line.substring(line.indexOf(':') + 1).trim()
+                : line.trim())
+          : line.substring(timeMatch.start).trim();
+      definedDays.addAll(days);
+
+      if (RegExp(
+        r'\b24\s*(?:h|horas|hours)\b|\b24\s*/\s*7\b',
+        caseSensitive: false,
+      ).hasMatch(hours)) {
+        allDay.addAll(days);
+        continue;
+      }
+      if (RegExp(
+        r'fechado|closed|\boff\b',
+        caseSensitive: false,
+      ).hasMatch(hours)) {
+        continue;
+      }
+
+      final dayIntervals = _intervals(hours);
+      for (final day in days) {
+        intervals.putIfAbsent(day, () => []).addAll(dayIntervals);
+      }
+    }
+
+    for (final dayIntervals in intervals.values) {
+      dayIntervals.sort((a, b) => a.$1.compareTo(b.$1));
+    }
+    return _WeeklySchedule(
+      intervals: intervals,
+      definedDays: definedDays,
+      allDay: allDay,
+    );
+  }
+
+  static Set<int> _weekdays(String prefix) {
+    final normalized = _normalize(prefix);
+    final matches = _dayPattern.allMatches(normalized).toList();
+    final days = <int>{};
+    for (var index = 0; index < matches.length; index++) {
+      final match = matches[index];
+      final startDay = _dayNumber(match.group(0)!);
+      if (startDay == null) continue;
+      final next = index + 1 < matches.length ? matches[index + 1] : null;
+      final isRange =
+          next != null &&
+          RegExp(
+            r'[-–—]',
+          ).hasMatch(normalized.substring(match.end, next.start));
+      if (!isRange) {
+        days.add(startDay);
+        continue;
+      }
+
+      final endDay = _dayNumber(next.group(0)!);
+      if (endDay == null) continue;
+      var day = startDay;
+      for (var count = 0; count < 7; count++) {
+        days.add(day);
+        if (day == endDay) break;
+        day = day == 7 ? 1 : day + 1;
+      }
+      index++;
+    }
+    return days;
+  }
+
+  static int? _dayNumber(String day) => switch (_normalize(day)) {
+    'seg' || 'segunda' || 'segunda-feira' || 'mon' || 'monday' || 'mo' => 1,
+    'ter' ||
+    'terca' ||
+    'terca-feira' ||
+    'tue' ||
+    'tues' ||
+    'tuesday' ||
+    'tu' => 2,
+    'qua' || 'quarta' || 'quarta-feira' || 'wed' || 'wednesday' || 'we' => 3,
+    'qui' ||
+    'quinta' ||
+    'quinta-feira' ||
+    'thu' ||
+    'thur' ||
+    'thurs' ||
+    'thursday' ||
+    'th' => 4,
+    'sex' || 'sexta' || 'sexta-feira' || 'fri' || 'friday' || 'fr' => 5,
+    'sab' || 'sabado' || 'sat' || 'saturday' || 'sa' => 6,
+    'dom' || 'domingo' || 'sun' || 'sunday' || 'su' => 7,
+    _ => null,
+  };
+
+  static int? _minutesUntilNextOpening(
+    _WeeklySchedule schedule,
+    int weekday,
+    int currentMinutes,
+  ) {
+    for (var dayOffset = 1; dayOffset <= 7; dayOffset++) {
+      final day = ((weekday - 1 + dayOffset) % 7) + 1;
+      if (schedule.allDay.contains(day)) {
+        return dayOffset * 1440 - currentMinutes;
+      }
+      final firstOpen = _firstOrNull(
+        schedule.intervals[day]?.map((interval) => interval.$1) ??
+            const <int>[],
+      );
+      if (firstOpen == null) continue;
+      return dayOffset * 1440 + firstOpen - currentMinutes;
+    }
+    return null;
   }
 
   static BusinessHoursStatus _fallback(bool? openNow) => openNow == null
@@ -184,18 +327,24 @@ abstract final class BusinessHoursSchedule {
 
   static List<(int, int)> _intervals(String hours) {
     final normalized = hours.replaceAll('–', '-').replaceAll('—', '-');
-    final matches = RegExp(
-      r'(\d{1,2}):(\d{2})',
-    ).allMatches(normalized).toList();
+    final matches = _timePattern.allMatches(normalized).toList();
     if (matches.isEmpty) return const [];
     final minutes = <int>[];
     for (final match in matches) {
       final hour = int.parse(match.group(1)!);
-      final minute = int.parse(match.group(2)!);
-      if (hour > 24 || minute > 59 || (hour == 24 && minute != 0)) {
+      final minute = int.parse(match.group(2) ?? match.group(3) ?? '0');
+      final meridiem = match.group(4)?.toLowerCase();
+      var normalizedHour = hour;
+      if (meridiem != null) {
+        normalizedHour %= 12;
+        if (meridiem == 'pm') normalizedHour += 12;
+      }
+      if (normalizedHour > 24 ||
+          minute > 59 ||
+          (normalizedHour == 24 && minute != 0)) {
         return const [];
       }
-      minutes.add(hour * 60 + minute);
+      minutes.add(normalizedHour * 60 + minute);
     }
     if (minutes.length.isOdd) return const [];
 
@@ -215,6 +364,18 @@ abstract final class BusinessHoursSchedule {
     final normalized = minutes % 1440;
     return '${(normalized ~/ 60).toString().padLeft(2, '0')}:${(normalized % 60).toString().padLeft(2, '0')}';
   }
+}
+
+class _WeeklySchedule {
+  const _WeeklySchedule({
+    required this.intervals,
+    required this.definedDays,
+    required this.allDay,
+  });
+
+  final Map<int, List<(int, int)>> intervals;
+  final Set<int> definedDays;
+  final Set<int> allDay;
 }
 
 class HoursSectionState extends State<HoursSection> {

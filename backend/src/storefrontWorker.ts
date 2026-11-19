@@ -7,9 +7,16 @@ import {
   type StoreDeliveryFeeMode,
 } from "./storeDeliveryPricing";
 import {
+  canCustomerCancelStoreOrder,
+  handleCustomerStoreOrderCancellation,
   handleStoreMercadoPagoManagementRequest,
   handleStoreOrderPaymentRequest,
 } from "./storeMercadoPagoWorker";
+import {
+  handleStoreMercadoPagoPointManagementRequest,
+  handleStoreOrderPointPaymentRequest,
+  handleStoreStandalonePointChargeRequest,
+} from "./storeMercadoPagoPointWorker";
 
 type StorefrontEnvironment = {
   DB: D1Database;
@@ -22,6 +29,11 @@ type StorefrontEnvironment = {
   MERCADOPAGO_ENCRYPTION_KEY?: string;
   MERCADOPAGO_ONLINE_WEBHOOK_SECRET?: string;
   MERCADOPAGO_ONLINE_WEBHOOK_URL?: string;
+  MERCADOPAGO_POINT_CLIENT_ID?: string;
+  MERCADOPAGO_POINT_CLIENT_SECRET?: string;
+  MERCADOPAGO_POINT_REDIRECT_URI?: string;
+  MERCADOPAGO_POINT_WEBHOOK_SECRET?: string;
+  MERCADOPAGO_POINT_ENVIRONMENT?: string;
 };
 
 type DishIllustration = {
@@ -109,6 +121,8 @@ type StoreRow = {
   deliveryFeeCents: number;
   deliveryFeeMode: StoreDeliveryFeeMode;
   deliveryFreeDistanceMeters: number;
+  openingHours: string | null;
+  openNow: boolean | number | null;
   bookingEnabled: number | boolean;
   brandColor: string;
   logoImage: string | null;
@@ -148,6 +162,7 @@ type ProductRow = {
   description: string | null;
   priceCents: number;
   compareAtPriceCents: number | null;
+  promotionId: string | null;
   promotionName: string | null;
   promotionEndsAt: string | null;
   imageUrl: string | null;
@@ -272,6 +287,7 @@ const storeSelect = `
          s."whatsapp",s."deliveryEnabled",s."deliveryFeeCents",s."bookingEnabled",
          s."brandColor",s."logoImage",
          s."deliveryFeeMode",s."deliveryFreeDistanceMeters",
+         p."openingHours",p."openNow",
          COALESCE(NULLIF(TRIM(s."heroImage"),''),NULLIF(TRIM(p."imageUrl"),'')) AS "heroImage",
          COALESCE(NULLIF(TRIM(s."coverImage"),''),NULLIF(TRIM(s."heroImage"),''),NULLIF(TRIM(p."imageUrl"),'')) AS "coverImage",
          p."lat",p."lng",p."address",
@@ -388,6 +404,8 @@ function serializeStore(store: StoreRow, categories: CategoryRow[]) {
     deliveryFeeCents: store.deliveryFeeCents,
     deliveryFeeMode: store.deliveryFeeMode,
     deliveryFreeDistanceMeters: store.deliveryFreeDistanceMeters,
+    openingHours: store.openingHours,
+    openNow: store.openNow == null ? null : bool(store.openNow),
     bookingEnabled: bool(store.bookingEnabled),
     brandColor: store.brandColor,
     logoImage: store.logoImage,
@@ -415,6 +433,7 @@ function serializeProduct(product: ProductRow) {
     description: product.description ?? "",
     priceCents: product.priceCents,
     compareAtPriceCents: product.compareAtPriceCents,
+    promotionId: product.promotionId,
     promotionName: product.promotionName,
     promotionEndsAt: product.promotionEndsAt,
     imageUrl: product.imageUrl,
@@ -529,6 +548,7 @@ async function getProducts(
             END AS "priceCents",
             CASE WHEN m."id" IS NULL THEN NULL ELSE p."priceCents" END
               AS "compareAtPriceCents",
+            m."id" AS "promotionId",
             m."name" AS "promotionName",m."endsAt" AS "promotionEndsAt",
             p."imageUrl",
             p."featured",p."categoryId",c."name" AS "category",
@@ -540,6 +560,7 @@ async function getProducts(
      LEFT JOIN "StorePromotion" m ON m."id"=(
        SELECT active."id" FROM "StorePromotion" active
        WHERE active."productId"=p."id" AND active."active"=1
+         AND active."deletedAt" IS NULL
          AND active."startsAt"<=? AND active."endsAt">?
        ORDER BY active."startsAt" DESC LIMIT 1
      )
@@ -619,6 +640,7 @@ async function getClientFavorites(
      LEFT JOIN "StorePromotion" m ON m."id"=(
        SELECT active."id" FROM "StorePromotion" active
        WHERE active."productId"=p."id" AND active."active"=1
+         AND active."deletedAt" IS NULL
          AND active."startsAt"<=? AND active."endsAt">?
        ORDER BY active."startsAt" DESC LIMIT 1
      )
@@ -808,6 +830,31 @@ const exploreCategories: Record<string, string[]> = {
     "acai",
     "espetinho",
   ],
+  beauty: [
+    "beauty",
+    "beauty salon",
+    "beauty_salon",
+    "barber",
+    "barbershop",
+    "barber shop",
+    "barber_shop",
+    "hair care",
+    "hair_care",
+    "hair salon",
+    "hair_salon",
+    "nail salon",
+    "nail_salon",
+    "spa",
+    "esthetician",
+    "esthetics",
+    "barbearia",
+    "salão de beleza",
+    "salao de beleza",
+    "estética",
+    "estetica",
+    "beleza e estética",
+    "beleza e estetica",
+  ],
   pet: ["pet_store", "pet_shop", "veterinary", "veterinary_care"],
   health: [
     "pharmacy",
@@ -960,12 +1007,13 @@ async function searchExplorePlaces(
       place.active && place.storeStatus === "active" ? "active" : "inactive",
     name: place.name,
     description: place.storeDescription ?? place.description,
-    brandColor: place.brandColor ?? "#6426D6",
+    brandColor: place.brandColor ?? "#4B67CA",
     logoImage: place.logoImage,
     heroImage: place.heroImage ?? place.imageUrl,
     coverImage: place.coverImage,
     ratingAvg: place.totalScore,
     ratingCount: Number(place.reviewsCount ?? 0),
+    categoryName: place.categoryName,
     deliveryEnabled: bool(place.deliveryEnabled ?? false),
     bookingEnabled: bool(place.bookingEnabled ?? false),
     location: {
@@ -1089,7 +1137,7 @@ async function searchStores(
   return jsonResponse(json, nearby.slice(0, limit));
 }
 
-type PharmacyProductSearchRow = {
+type StoreProductSearchRow = {
   id: string;
   name: string;
   description: string | null;
@@ -1118,32 +1166,67 @@ type PharmacyProductSearchRow = {
 };
 
 const searchAccentReplacements = [
-  ["Á", "a"], ["À", "a"], ["Â", "a"], ["Ã", "a"], ["Ä", "a"],
-  ["á", "a"], ["à", "a"], ["â", "a"], ["ã", "a"], ["ä", "a"],
-  ["É", "e"], ["È", "e"], ["Ê", "e"], ["Ë", "e"],
-  ["é", "e"], ["è", "e"], ["ê", "e"], ["ë", "e"],
-  ["Í", "i"], ["Ì", "i"], ["Î", "i"], ["Ï", "i"],
-  ["í", "i"], ["ì", "i"], ["î", "i"], ["ï", "i"],
-  ["Ó", "o"], ["Ò", "o"], ["Ô", "o"], ["Õ", "o"], ["Ö", "o"],
-  ["ó", "o"], ["ò", "o"], ["ô", "o"], ["õ", "o"], ["ö", "o"],
-  ["Ú", "u"], ["Ù", "u"], ["Û", "u"], ["Ü", "u"],
-  ["ú", "u"], ["ù", "u"], ["û", "u"], ["ü", "u"],
-  ["Ç", "c"], ["ç", "c"],
+  ["Á", "a"],
+  ["À", "a"],
+  ["Â", "a"],
+  ["Ã", "a"],
+  ["Ä", "a"],
+  ["á", "a"],
+  ["à", "a"],
+  ["â", "a"],
+  ["ã", "a"],
+  ["ä", "a"],
+  ["É", "e"],
+  ["È", "e"],
+  ["Ê", "e"],
+  ["Ë", "e"],
+  ["é", "e"],
+  ["è", "e"],
+  ["ê", "e"],
+  ["ë", "e"],
+  ["Í", "i"],
+  ["Ì", "i"],
+  ["Î", "i"],
+  ["Ï", "i"],
+  ["í", "i"],
+  ["ì", "i"],
+  ["î", "i"],
+  ["ï", "i"],
+  ["Ó", "o"],
+  ["Ò", "o"],
+  ["Ô", "o"],
+  ["Õ", "o"],
+  ["Ö", "o"],
+  ["ó", "o"],
+  ["ò", "o"],
+  ["ô", "o"],
+  ["õ", "o"],
+  ["ö", "o"],
+  ["Ú", "u"],
+  ["Ù", "u"],
+  ["Û", "u"],
+  ["Ü", "u"],
+  ["ú", "u"],
+  ["ù", "u"],
+  ["û", "u"],
+  ["ü", "u"],
+  ["Ç", "c"],
+  ["ç", "c"],
 ] as const;
 
 function normalizedSearchSql(expression: string): string {
   const folded = searchAccentReplacements.reduce(
-    (result, [accent, letter]) =>
-      `REPLACE(${result},'${accent}','${letter}')`,
+    (result, [accent, letter]) => `REPLACE(${result},'${accent}','${letter}')`,
     expression,
   );
   return `LOWER(${folded})`;
 }
 
-async function searchPharmacyProducts(
+async function searchStoreProducts(
   request: Request,
   env: StorefrontEnvironment,
   json: StorefrontJson,
+  storeType: "pharmacy" | "food",
 ): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const query = parseOptionalString(params, "q", 120);
@@ -1176,11 +1259,9 @@ async function searchPharmacyProducts(
     offset < 0 ||
     offset > 10000
   ) {
-    return jsonResponse(
-      json,
-      { error: "Parâmetros inválidos para busca de medicamentos." },
-      400,
-    );
+    return jsonResponse(json, {
+      error: `Parâmetros inválidos para busca de ${storeType === "food" ? "pratos" : "medicamentos"}.`,
+    }, 400);
   }
 
   const radiusKm = 20;
@@ -1203,8 +1284,28 @@ async function searchPharmacyProducts(
   const productDescription = normalizedSearchSql(
     `COALESCE(product."description",'')`,
   );
+  const productCategory = normalizedSearchSql(
+    `COALESCE(category."name",'')`,
+  );
   const storeName = normalizedSearchSql('store."name"');
   const placeName = normalizedSearchSql('place."name"');
+  const productMatches =
+    storeType === "food"
+      ? [
+          `INSTR(${productName},?)>0`,
+          `INSTR(${productDescription},?)>0`,
+          `INSTR(${productCategory},?)>0`,
+        ]
+      : [
+          `INSTR(${productName},?)>0`,
+          `INSTR(${productDescription},?)>0`,
+          `INSTR(${storeName},?)>0`,
+          `INSTR(${placeName},?)>0`,
+        ];
+  const storeTypeFilter =
+    storeType === "food"
+      ? `store."type" IN ('food','restaurant')`
+      : `store."type"='pharmacy'`;
   const result = await env.DB.prepare(
     `SELECT product."id",product."name",product."description",
             CASE
@@ -1236,18 +1337,14 @@ async function searchPharmacyProducts(
      LEFT JOIN "StorePromotion" promotion ON promotion."id"=(
        SELECT active."id" FROM "StorePromotion" active
        WHERE active."productId"=product."id" AND active."active"=1
+         AND active."deletedAt" IS NULL
          AND active."startsAt"<=? AND active."endsAt">?
        ORDER BY active."startsAt" DESC LIMIT 1
      )
-     WHERE store."type"='pharmacy' AND store."status"='active'
+     WHERE ${storeTypeFilter} AND store."status"='active'
        AND place."active"=1 AND product."active"=1
        AND place."lat" BETWEEN ? AND ? AND place."lng" BETWEEN ? AND ?
-       AND (
-         INSTR(${productName},?)>0 OR
-         INSTR(${productDescription},?)>0 OR
-         INSTR(${storeName},?)>0 OR
-         INSTR(${placeName},?)>0
-       )
+       AND (${productMatches.join(" OR ")})
      ORDER BY store."name" ASC,product."name" ASC`,
   )
     .bind(
@@ -1257,12 +1354,9 @@ async function searchPharmacyProducts(
       Math.min(90, lat + latitudeDelta),
       Math.max(-180, lng - longitudeDelta),
       Math.min(180, lng + longitudeDelta),
-      normalizedQuery,
-      normalizedQuery,
-      normalizedQuery,
-      normalizedQuery,
+      ...productMatches.map(() => normalizedQuery),
     )
-    .all<PharmacyProductSearchRow>();
+    .all<StoreProductSearchRow>();
 
   const nearby = (result.results ?? [])
     .flatMap((row) => {
@@ -1321,6 +1415,22 @@ async function searchPharmacyProducts(
   });
 }
 
+async function searchPharmacyProducts(
+  request: Request,
+  env: StorefrontEnvironment,
+  json: StorefrontJson,
+): Promise<Response> {
+  return searchStoreProducts(request, env, json, "pharmacy");
+}
+
+async function searchFoodProducts(
+  request: Request,
+  env: StorefrontEnvironment,
+  json: StorefrontJson,
+): Promise<Response> {
+  return searchStoreProducts(request, env, json, "food");
+}
+
 async function getPlatformDeliveryPricing(
   env: StorefrontEnvironment,
 ): Promise<PlatformDeliveryPricing | null> {
@@ -1334,6 +1444,7 @@ async function getDrivingRoute(
   env: StorefrontEnvironment,
   store: StoreRow,
   address: string,
+  destination?: { latitude: number; longitude: number },
 ): Promise<DeliveryRoute> {
   const token = env.MAPBOX_ACCESS_TOKEN?.trim();
   if (!token || store.lat === null || store.lng === null) {
@@ -1343,47 +1454,71 @@ async function getDrivingRoute(
     );
   }
 
-  let geocodeResponse: Response;
-  try {
-    const geocodeUrl = new URL(
-      `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(address)}.json`,
-    );
-    geocodeUrl.searchParams.set("access_token", token);
-    geocodeUrl.searchParams.set("country", "br");
-    geocodeUrl.searchParams.set("language", "pt");
-    geocodeUrl.searchParams.set("limit", "1");
-    geocodeUrl.searchParams.set("types", "address,place,locality");
-    geocodeResponse = await fetch(geocodeUrl, {
-      signal: AbortSignal.timeout(8000),
-    });
-  } catch (error) {
-    console.error("Falha ao localizar o endereço de entrega", error);
-    throw new DeliveryQuoteError(
-      "Não foi possível localizar o endereço. Confira e tente novamente.",
-      503,
-    );
-  }
-  if (!geocodeResponse.ok) {
-    console.error("Mapbox geocoding respondeu", geocodeResponse.status);
-    throw new DeliveryQuoteError(
-      "Não foi possível localizar o endereço. Confira e tente novamente.",
-      503,
-    );
-  }
+  let center: [number, number] | null = null;
+  if (destination) {
+    const { latitude, longitude } = destination;
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 ||
+      Math.abs(longitude) > 180
+    ) {
+      throw new DeliveryQuoteError(
+        "Não encontramos uma rota para esse endereço.",
+        422,
+      );
+    }
+    center = [longitude, latitude];
+  } else {
+    let geocodeResponse: Response;
+    try {
+      const geocodeUrl = new URL(
+        `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(address)}.json`,
+      );
+      geocodeUrl.searchParams.set("access_token", token);
+      geocodeUrl.searchParams.set("country", "br");
+      geocodeUrl.searchParams.set("language", "pt");
+      geocodeUrl.searchParams.set("limit", "1");
+      geocodeUrl.searchParams.set("types", "address,place,locality");
+      geocodeResponse = await fetch(geocodeUrl, {
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch (error) {
+      console.error("Falha ao localizar o endereço de entrega", error);
+      throw new DeliveryQuoteError(
+        "Não foi possível localizar o endereço. Confira e tente novamente.",
+        503,
+      );
+    }
+    if (!geocodeResponse.ok) {
+      console.error("Mapbox geocoding respondeu", geocodeResponse.status);
+      throw new DeliveryQuoteError(
+        "Não foi possível localizar o endereço. Confira e tente novamente.",
+        503,
+      );
+    }
 
-  const geocode = (await geocodeResponse.json()) as {
-    features?: Array<{ center?: unknown }>;
-  };
-  const center = geocode.features?.[0]?.center;
-  if (
-    !Array.isArray(center) ||
-    typeof center[0] !== "number" ||
-    typeof center[1] !== "number" ||
-    !Number.isFinite(center[0]) ||
-    !Number.isFinite(center[1]) ||
-    Math.abs(center[0]) > 180 ||
-    Math.abs(center[1]) > 90
-  ) {
+    const geocode = (await geocodeResponse.json()) as {
+      features?: Array<{ center?: unknown }>;
+    };
+    const geocodedCenter = geocode.features?.[0]?.center;
+    if (
+      !Array.isArray(geocodedCenter) ||
+      typeof geocodedCenter[0] !== "number" ||
+      typeof geocodedCenter[1] !== "number" ||
+      !Number.isFinite(geocodedCenter[0]) ||
+      !Number.isFinite(geocodedCenter[1]) ||
+      Math.abs(geocodedCenter[0]) > 180 ||
+      Math.abs(geocodedCenter[1]) > 90
+    ) {
+      throw new DeliveryQuoteError(
+        "Não encontramos uma rota para esse endereço.",
+        422,
+      );
+    }
+    center = [geocodedCenter[0], geocodedCenter[1]];
+  }
+  if (center === null) {
     throw new DeliveryQuoteError(
       "Não encontramos uma rota para esse endereço.",
       422,
@@ -1464,12 +1599,30 @@ async function createDeliveryQuote(
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return jsonResponse(json, { error: "Endereço de entrega inválido." }, 400);
   }
-  const address = (input as Record<string, unknown>).deliveryAddress;
-  if (
-    typeof address !== "string" ||
-    address.trim().length === 0 ||
-    address.trim().length > 200
-  ) {
+  const values = input as Record<string, unknown>;
+  const isPreview = values.preview === true;
+  const addressValue = values.deliveryAddress;
+  const address = typeof addressValue === "string" ? addressValue.trim() : "";
+  const latitude = values.deliveryLat;
+  const longitude = values.deliveryLng;
+  let destination: { latitude: number; longitude: number } | undefined;
+  if (isPreview) {
+    if (
+      typeof latitude !== "number" ||
+      !Number.isFinite(latitude) ||
+      Math.abs(latitude) > 90 ||
+      typeof longitude !== "number" ||
+      !Number.isFinite(longitude) ||
+      Math.abs(longitude) > 180
+    ) {
+      return jsonResponse(
+        json,
+        { error: "Informe um endereço de entrega válido." },
+        400,
+      );
+    }
+    destination = { latitude, longitude };
+  } else if (address.length === 0 || address.length > 200) {
     return jsonResponse(
       json,
       { error: "Informe um endereço de entrega válido." },
@@ -1484,8 +1637,9 @@ async function createDeliveryQuote(
   }
 
   try {
+    const deliveryAddress = address || "Localização atual";
     const [route, pricing] = await Promise.all([
-      getDrivingRoute(env, store, address.trim()),
+      getDrivingRoute(env, store, deliveryAddress, destination),
       store.deliveryFeeMode === "ABSORB_UP_TO_DISTANCE"
         ? getPlatformDeliveryPricing(env)
         : Promise.resolve(null),
@@ -1505,6 +1659,21 @@ async function createDeliveryQuote(
             platformMaxFeeCents: pricing?.maxFeeCents ?? null,
           },
     );
+    if (isPreview) {
+      return jsonResponse(json, {
+        storeId: store.id,
+        deliveryAddress,
+        deliveryFeeCents: fee.feeCents,
+        deliveryDistanceMeters: route.distanceMeters,
+        deliveryDurationSeconds: route.durationSeconds,
+        deliveryFeeMode: store.deliveryFeeMode,
+        destinationLat: route.destinationLat,
+        destinationLng: route.destinationLng,
+        pricePerKmCents: pricing?.pricePerKmCents ?? null,
+        estimate: true,
+      });
+    }
+
     const now = new Date();
     const quoteId = crypto.randomUUID();
     const expiresAt = new Date(now.getTime() + 10 * 60_000).toISOString();
@@ -1520,7 +1689,7 @@ async function createDeliveryQuote(
         quoteId,
         store.id,
         user.id,
-        address.trim(),
+        deliveryAddress,
         route?.distanceMeters ?? null,
         route?.durationSeconds ?? null,
         store.deliveryFeeMode,
@@ -1536,7 +1705,7 @@ async function createDeliveryQuote(
     return jsonResponse(json, {
       id: quoteId,
       storeId: store.id,
-      deliveryAddress: address.trim(),
+      deliveryAddress,
       deliveryFeeCents: fee.feeCents,
       deliveryDistanceMeters: route?.distanceMeters ?? null,
       deliveryDurationSeconds: route?.durationSeconds ?? null,
@@ -1767,6 +1936,21 @@ async function createOrder(
       );
     }
   }
+  if (paymentMethod === "CARD_ON_DELIVERY") {
+    const pointConnection = await env.DB.prepare(
+      `SELECT 1 AS "connected" FROM "StoreMercadoPagoPointConnection"
+       WHERE "storeId"=? AND "deviceId" IS NOT NULL LIMIT 1`,
+    )
+      .bind(store.id)
+      .first<{ connected: number }>();
+    if (!pointConnection) {
+      return jsonResponse(
+        json,
+        { error: "A loja ainda não configurou a conta e a maquininha Point." },
+        409,
+      );
+    }
+  }
 
   const now = new Date().toISOString();
   const deliveryQuote =
@@ -1808,6 +1992,7 @@ async function createOrder(
   const pricingTimestamp = new Date().toISOString();
   const productsResult = await env.DB.prepare(
     `SELECT p."id",p."name",p."priceCents" AS "originalPriceCents",
+            m."id" AS "promotionId",
             CASE
               WHEN m."id" IS NULL THEN p."priceCents"
               WHEN m."discountType"='PERCENT'
@@ -1818,6 +2003,7 @@ async function createOrder(
      LEFT JOIN "StorePromotion" m ON m."id"=(
        SELECT active."id" FROM "StorePromotion" active
        WHERE active."productId"=p."id" AND active."active"=1
+         AND active."deletedAt" IS NULL
          AND active."startsAt"<=? AND active."endsAt">?
        ORDER BY active."startsAt" DESC LIMIT 1
      )
@@ -1829,6 +2015,7 @@ async function createOrder(
       name: string;
       priceCents: number;
       originalPriceCents: number;
+      promotionId: string | null;
     }>();
   const products = new Map(
     (productsResult.results ?? []).map((product) => [product.id, product]),
@@ -1864,6 +2051,7 @@ async function createOrder(
       productName: product.name,
       unitPriceCents: product.priceCents,
       originalUnitPriceCents: product.originalPriceCents,
+      promotionId: product.promotionId,
     };
   });
 
@@ -1909,8 +2097,8 @@ async function createOrder(
       env.DB.prepare(
         `INSERT INTO "StoreOrderItem"
            ("id","orderId","productId","serviceId","productName","quantity",
-            "unitPriceCents","originalUnitPriceCents","notes","createdAt")
-         SELECT ?,?,? ,NULL,?,?,?,?,?,?
+           "unitPriceCents","originalUnitPriceCents","promotionId","notes","createdAt")
+        SELECT ?,?,? ,NULL,?,?,?,?,?,?,?
          WHERE EXISTS (SELECT 1 FROM "StoreOrder" WHERE "id"=?)`,
       ).bind(
         crypto.randomUUID(),
@@ -1920,6 +2108,7 @@ async function createOrder(
         item.quantity,
         item.unitPriceCents,
         item.originalUnitPriceCents,
+        item.promotionId,
         item.notes,
         now,
         orderId,
@@ -2364,8 +2553,12 @@ async function getCustomerStoreOrderTracking(
             o."totalCents",o."deliveryFeeCents",o."paymentMethod",
             o."paymentStatus",o."notes" AS "orderNotes",
             o."createdAt",o."updatedAt",
-            s."name" AS "storeName",p."address" AS "storeAddress",
-            s."heroImage" AS "storeImageUrl",
+            s."name" AS "storeName",s."slug" AS "storeSlug",
+            p."address" AS "storeAddress",
+            COALESCE(NULLIF(TRIM(s."heroImage"),''),
+                     NULLIF(TRIM(s."coverImage"),''),
+                     NULLIF(TRIM(p."imageUrl"),'')) AS "storeImageUrl",
+            s."type" AS "storeType",a."orderId" AS "pickedUpOrderId",
             p."lat" AS "storeLat",
             p."lng" AS "storeLng",u."name" AS "courierName",
             loc."lat" AS "courierLat",loc."lng" AS "courierLng",
@@ -2397,8 +2590,11 @@ async function getCustomerStoreOrderTracking(
       createdAt: string;
       updatedAt: string;
       storeName: string;
+      storeSlug: string;
       storeAddress: string;
       storeImageUrl: string | null;
+      storeType: string;
+      pickedUpOrderId: string | null;
       storeLat: number | null;
       storeLng: number | null;
       courierName: string | null;
@@ -2465,11 +2661,18 @@ async function getCustomerStoreOrderTracking(
     deliveryFeeCents: order.deliveryFeeCents,
     paymentMethod: order.paymentMethod,
     paymentStatus: order.paymentStatus,
+    canCancel: canCustomerCancelStoreOrder({
+      status: order.status,
+      storeType: order.storeType,
+      paymentMethod: order.paymentMethod,
+      pickedUp: Boolean(order.pickedUpOrderId),
+    }),
     notes: order.orderNotes,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     store: {
       name: order.storeName,
+      slug: order.storeSlug,
       lat: order.storeLat,
       lng: order.storeLng,
       address: order.storeAddress,
@@ -2848,7 +3051,11 @@ async function getClientStoreCart(
   json: StorefrontJson,
 ): Promise<Response> {
   if (user.role !== "CLIENT") {
-    return jsonResponse(json, { error: "Apenas clientes podem consultar a sacola." }, 403);
+    return jsonResponse(
+      json,
+      { error: "Apenas clientes podem consultar a sacola." },
+      403,
+    );
   }
   const row = await env.DB.prepare(
     `SELECT "storeId","cartJson","revision","updatedAt"
@@ -2878,7 +3085,11 @@ async function getClientStoreDeliveryAddress(
   json: StorefrontJson,
 ): Promise<Response> {
   if (user.role !== "CLIENT") {
-    return jsonResponse(json, { error: "Apenas clientes podem consultar o endereço salvo." }, 403);
+    return jsonResponse(
+      json,
+      { error: "Apenas clientes podem consultar o endereço salvo." },
+      403,
+    );
   }
   const address = await env.DB.prepare(
     `SELECT "deliveryAddress","residenceType","complement","latitude","longitude"
@@ -2908,17 +3119,29 @@ async function saveClientStoreDeliveryAddress(
   json: StorefrontJson,
 ): Promise<Response> {
   if (user.role !== "CLIENT") {
-    return jsonResponse(json, { error: "Apenas clientes podem salvar o endereço de entrega." }, 403);
+    return jsonResponse(
+      json,
+      { error: "Apenas clientes podem salvar o endereço de entrega." },
+      403,
+    );
   }
   let payload: unknown;
   try {
     const body = await request.text();
     if (body.length > 4096) {
-      return jsonResponse(json, { error: "Os dados do endereço excedem o limite permitido." }, 413);
+      return jsonResponse(
+        json,
+        { error: "Os dados do endereço excedem o limite permitido." },
+        413,
+      );
     }
     payload = JSON.parse(body);
   } catch {
-    return jsonResponse(json, { error: "Conteúdo inválido para o endereço de entrega." }, 400);
+    return jsonResponse(
+      json,
+      { error: "Conteúdo inválido para o endereço de entrega." },
+      400,
+    );
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return jsonResponse(json, { error: "Endereço de entrega inválido." }, 400);
@@ -2939,8 +3162,8 @@ async function saveClientStoreDeliveryAddress(
       body.complement !== null &&
       typeof body.complement !== "string") ||
     complement.length > 120 ||
-    ((latitude === null || latitude === undefined) !==
-      (longitude === null || longitude === undefined)) ||
+    (latitude === null || latitude === undefined) !==
+      (longitude === null || longitude === undefined) ||
     (latitude !== null &&
       latitude !== undefined &&
       (typeof latitude !== "number" ||
@@ -2954,12 +3177,14 @@ async function saveClientStoreDeliveryAddress(
         longitude < -180 ||
         longitude > 180))
   ) {
-    return jsonResponse(json, { error: "Dados inválidos para salvar o endereço." }, 400);
+    return jsonResponse(
+      json,
+      { error: "Dados inválidos para salvar o endereço." },
+      400,
+    );
   }
   const normalizedComplement =
-    residenceType === "APARTMENT" && complement.length > 0
-      ? complement
-      : null;
+    residenceType === "APARTMENT" && complement.length > 0 ? complement : null;
   const updatedAt = new Date().toISOString();
   await env.DB.prepare(
     `INSERT INTO "ClientStoreDeliveryAddress"
@@ -3001,21 +3226,37 @@ async function saveClientStoreCart(
   json: StorefrontJson,
 ): Promise<Response> {
   if (user.role !== "CLIENT") {
-    return jsonResponse(json, { error: "Apenas clientes podem atualizar a sacola." }, 403);
+    return jsonResponse(
+      json,
+      { error: "Apenas clientes podem atualizar a sacola." },
+      403,
+    );
   }
 
   let payload: unknown;
   try {
     const body = await request.text();
     if (body.length > 131_072) {
-      return jsonResponse(json, { error: "A sacola excede o tamanho permitido." }, 413);
+      return jsonResponse(
+        json,
+        { error: "A sacola excede o tamanho permitido." },
+        413,
+      );
     }
     payload = JSON.parse(body);
   } catch {
-    return jsonResponse(json, { error: "Conteúdo inválido para a sacola." }, 400);
+    return jsonResponse(
+      json,
+      { error: "Conteúdo inválido para a sacola." },
+      400,
+    );
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    return jsonResponse(json, { error: "Conteúdo inválido para a sacola." }, 400);
+    return jsonResponse(
+      json,
+      { error: "Conteúdo inválido para a sacola." },
+      400,
+    );
   }
   const body = payload as Record<string, unknown>;
   const expectedRevision = body.revision;
@@ -3025,14 +3266,24 @@ async function saveClientStoreCart(
     Number(expectedRevision) < 0 ||
     (cartValue !== null && !validStoreCart(cartValue))
   ) {
-    return jsonResponse(json, { error: "Dados inválidos para atualizar a sacola." }, 400);
+    return jsonResponse(
+      json,
+      { error: "Dados inválidos para atualizar a sacola." },
+      400,
+    );
   }
   const cart = cartValue as StoreCartDocument | null;
   let storeId: string | null = null;
   if (cart !== null) {
-    const store = await findStore(env, cart.storeSlug, { includeInactive: true });
+    const store = await findStore(env, cart.storeSlug, {
+      includeInactive: true,
+    });
     if (!store || store.id !== cart.storeKey) {
-      return jsonResponse(json, { error: "A loja da sacola não foi encontrada." }, 409);
+      return jsonResponse(
+        json,
+        { error: "A loja da sacola não foi encontrada." },
+        409,
+      );
     }
     storeId = store.id;
   }
@@ -3079,7 +3330,7 @@ async function saveClientStoreCart(
              ("userId","storeId","cartJson","revision","updatedAt")
              VALUES (?,?,?,?,?)
              ON CONFLICT("userId") DO NOTHING`,
-          ).bind(user.id, storeId, serializedCart, revision, now),
+        ).bind(user.id, storeId, serializedCart, revision, now),
     env.DB.prepare(
       `INSERT INTO "ClientStoreCartEvent"
          ("id","userId","storeId","revision","eventType","itemCount",
@@ -3228,6 +3479,11 @@ export async function handleStorefrontRequest(
     return getCustomerStoreOrderTracking(env, orderId, user, json);
   }
 
+  const customerOrderCancellationResponse =
+    await handleCustomerStoreOrderCancellation(request, env, path, user, json);
+  if (customerOrderCancellationResponse)
+    return customerOrderCancellationResponse;
+
   if (path === "/client/store-orders" && request.method === "GET") {
     return getCustomerStoreOrders(env, user, json);
   }
@@ -3251,6 +3507,35 @@ export async function handleStorefrontRequest(
       json,
     );
   if (paymentManagementResponse) return paymentManagementResponse;
+
+  const pointManagementResponse =
+    await handleStoreMercadoPagoPointManagementRequest(
+      request,
+      env,
+      path,
+      user,
+      json,
+    );
+  if (pointManagementResponse) return pointManagementResponse;
+
+  const standalonePointChargeResponse =
+    await handleStoreStandalonePointChargeRequest(
+      request,
+      env,
+      path,
+      user,
+      json,
+    );
+  if (standalonePointChargeResponse) return standalonePointChargeResponse;
+
+  const pointOrderPaymentResponse = await handleStoreOrderPointPaymentRequest(
+    request,
+    env,
+    path,
+    user,
+    json,
+  );
+  if (pointOrderPaymentResponse) return pointOrderPaymentResponse;
 
   const orderPaymentResponse = await handleStoreOrderPaymentRequest(
     request,
@@ -3303,11 +3588,12 @@ export async function handleStorefrontRequest(
     return searchStores(request, env, json);
   }
 
-  if (
-    path === "/stores/pharmacy-products/search" &&
-    request.method === "GET"
-  ) {
+  if (path === "/stores/pharmacy-products/search" && request.method === "GET") {
     return searchPharmacyProducts(request, env, json);
+  }
+
+  if (path === "/stores/food-products/search" && request.method === "GET") {
+    return searchFoodProducts(request, env, json);
   }
 
   const deliveryQuoteMatch = path.match(/^\/stores\/([^/]+)\/delivery-quotes$/);
@@ -3349,11 +3635,18 @@ export async function handleStorefrontRequest(
     )
       .bind(store.id)
       .first<{ connected: number }>();
+    const pointConnection = await env.DB.prepare(
+      `SELECT 1 AS "connected" FROM "StoreMercadoPagoPointConnection"
+       WHERE "storeId"=? AND "deviceId" IS NOT NULL LIMIT 1`,
+    )
+      .bind(store.id)
+      .first<{ connected: number }>();
     return jsonResponse(json, {
       pixAvailable: Boolean(connection),
+      pointAvailable: Boolean(pointConnection),
       paymentMethods: [
         "CASH_ON_DELIVERY",
-        "CARD_ON_DELIVERY",
+        ...(pointConnection ? ["CARD_ON_DELIVERY"] : []),
         "CASH_AT_PICKUP",
         "CARD_AT_PICKUP",
         ...(connection ? ["PIX"] : []),

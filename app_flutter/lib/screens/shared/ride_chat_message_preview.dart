@@ -53,7 +53,7 @@ class RideChatMessagePreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final preview = _previewText;
-    const highlight = AppAppearance.colorFF7200A8;
+    const highlight = AppAppearance.primary;
     return AnimatedSize(
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeInOut,
@@ -63,7 +63,7 @@ class RideChatMessagePreview extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Material(
-            color: AppAppearance.paletteWhite,
+            color: AppAppearance.surface,
             borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
             child: InkWell(
               onTap: onTap,
@@ -81,7 +81,7 @@ class RideChatMessagePreview extends StatelessWidget {
                 ),
                 decoration: BoxDecoration(
                   color: emphasized
-                      ? AppAppearance.colorFFFAF5FF
+                      ? AppAppearance.neutralSurface
                       : AppAppearance.paletteWhite,
                   borderRadius: BorderRadius.circular(
                     AppAppearance.radiusCardSmall,

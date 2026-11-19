@@ -382,7 +382,7 @@ void main() {
               (widget.image as AssetImage).assetName ==
                   'assets/icon/018-bolsa.png',
         ),
-        findsOneWidget,
+        findsNothing,
       );
 
       cart.clear();

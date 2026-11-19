@@ -6,6 +6,7 @@ import 'group_place_page.dart';
 import 'place_detail_scaffold.dart';
 import 'place_group_config.dart';
 import 'fresh_buyer_storefront_widgets.dart';
+import 'skeleton.dart';
 import 'storefront_pages.dart';
 
 /// Perfil e cardápio de restaurantes, lanchonetes, padarias e lojas de comida.
@@ -50,11 +51,9 @@ class _FoodPlacePageState extends State<FoodPlacePage> {
     bool catalogLoadFailed,
   ) {
     if (loading) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(AppAppearance.spacing24),
-          child: CircularProgressIndicator(),
-        ),
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: AppAppearance.spacing12),
+        child: ClientListCardSkeletonList(itemCount: 3),
       );
     }
     if (catalogLoadFailed) {
@@ -181,7 +180,7 @@ class _FoodPlacePageState extends State<FoodPlacePage> {
     return Container(
       padding: const EdgeInsets.all(AppAppearance.spacing12),
       decoration: BoxDecoration(
-        color: AppAppearance.paletteWhite,
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
         border: Border.all(color: AppAppearance.colorFFE8E8E8),
       ),
@@ -255,7 +254,7 @@ class _FoodPlacePageState extends State<FoodPlacePage> {
                         storePhone,
                       ),
                       style: AppAppearance.iconButtonStyle(
-                        backgroundColor: AppAppearance.paletteWhite,
+                        backgroundColor: AppAppearance.surface,
                         foregroundColor: AppAppearance.foodPrimary,
                         minimumSize: const Size(
                           AppAppearance.layoutSize48,

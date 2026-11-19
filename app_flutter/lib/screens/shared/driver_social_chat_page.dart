@@ -21,6 +21,7 @@ import '../../services/chat_moderation.dart';
 import '../../services/provider_api.dart';
 import '../../services/ws_service.dart';
 import '../../widgets/app_ui/app_button.dart';
+import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/screen_layout_body.dart';
 import 'driver_social_screens.dart';
 import 'ride_chat_camera_page.dart';
@@ -49,8 +50,10 @@ class DriverSocialChatPage extends StatefulWidget {
     this.isGroup = false,
     this.rideServiceId,
     this.useRideChatLayout = false,
+    this.inlinePreview = false,
     this.mediaPath,
     this.sharedWebSocket,
+    this.onReply,
     this.embedded = false,
     this.onClose,
     this.textController,
@@ -67,8 +70,10 @@ class DriverSocialChatPage extends StatefulWidget {
   final bool isGroup;
   final String? rideServiceId;
   final bool useRideChatLayout;
+  final bool inlinePreview;
   final String? mediaPath;
   final WsService? sharedWebSocket;
+  final VoidCallback? onReply;
   final bool embedded;
   final VoidCallback? onClose;
   final TextEditingController? textController;
@@ -281,9 +286,9 @@ class ChatAudioDraftPreview extends StatelessWidget {
                   color: AppAppearance.paletteWhite,
                 ),
           style: AppAppearance.iconButtonStyle(
-            backgroundColor: AppAppearance.colorFF7200A8,
+            backgroundColor: AppAppearance.primary,
             foregroundColor: AppAppearance.paletteWhite,
-            disabledBackgroundColor: AppAppearance.colorFFC9A3D9,
+            disabledBackgroundColor: AppAppearance.neutralGray,
             disabledForegroundColor: AppAppearance.paletteWhite,
           ),
           constraints: DriverSocialAppearance.chatActionConstraints,
@@ -1055,10 +1060,9 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
   }
 
   Future<void> _showAttachments() async {
-    await showModalBottomSheet<void>(
+    await showAppFullScreenBottomSheet<void>(
       context: context,
-      showDragHandle: true,
-      backgroundColor: AppAppearance.paletteWhite,
+      backgroundColor: AppAppearance.surface,
       barrierColor: AppAppearance.paletteBlack54,
       builder: (context) => SafeArea(
         child: Padding(
@@ -1112,7 +1116,7 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
     required String label,
     required VoidCallback onTap,
   }) => Material(
-    color: AppAppearance.paletteWhite,
+    color: AppAppearance.surface,
     borderRadius: BorderRadius.circular(DriverSocialAppearance.listItemRadius),
     child: InkWell(
       onTap: onTap,
@@ -1132,7 +1136,7 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
             width: AppAppearance.layoutSize44,
             height: AppAppearance.layoutSize44,
             decoration: const BoxDecoration(
-              color: AppAppearance.paletteWhite,
+              color: AppAppearance.surface,
               shape: BoxShape.circle,
             ),
             child: Icon(icon, color: DriverSocialAppearance.primary),
@@ -1162,10 +1166,11 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
     return _online ? 'online' : 'offline';
   }
 
-  Widget _messageTile(_ChatMessage message) {
+  Widget _messageTile(_ChatMessage message, {bool expandAudioMessage = false}) {
     final mine = message['mine'] == true;
     final passengerChat = _isPassengerRideChat;
     final kind = message['kind']?.toString() ?? 'TEXT';
+    final fullWidthAudio = expandAudioMessage && kind == 'AUDIO';
     final outgoingAudio = passengerChat && mine && kind == 'AUDIO';
     final uploadStatus = message['_uploadStatus']?.toString();
     final createdAt = DateTime.tryParse(message['createdAt']?.toString() ?? '');
@@ -1185,9 +1190,10 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxWidth:
-              MediaQuery.sizeOf(context).width *
-              DriverSocialAppearance.chatImageMaxWidthFactor,
+          maxWidth: fullWidthAudio
+              ? double.infinity
+              : MediaQuery.sizeOf(context).width *
+                    DriverSocialAppearance.chatImageMaxWidthFactor,
         ),
         child: Container(
           key: kind == 'AUDIO'
@@ -1195,7 +1201,10 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
               : passengerChat
               ? ValueKey('ride-chat-instagram-bubble-$messageId')
               : null,
-          margin: DriverSocialAppearance.chatBubbleMargin,
+          width: fullWidthAudio ? double.infinity : null,
+          margin: fullWidthAudio
+              ? const EdgeInsets.symmetric(vertical: AppAppearance.spacing4)
+              : DriverSocialAppearance.chatBubbleMargin,
           padding: kind == 'AUDIO'
               ? const EdgeInsets.symmetric(horizontal: AppAppearance.spacing2)
               : passengerChat
@@ -1286,15 +1295,34 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
                       : null,
                 )
               else if (kind == 'AUDIO' && mediaId != null)
-                _ChatAudioPlayer(
-                  api: widget.api,
-                  mediaPath: '$_mediaPath/$mediaId',
-                  foregroundColor: outgoingAudio
-                      ? AppAppearance.colorFF262626
-                      : null,
-                  accentColor: outgoingAudio
-                      ? AppAppearance.colorFF262626
-                      : null,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _ChatAudioPlayer(
+                      api: widget.api,
+                      mediaPath: '$_mediaPath/$mediaId',
+                      fillAvailableWidth: fullWidthAudio,
+                      foregroundColor: outgoingAudio
+                          ? AppAppearance.colorFF262626
+                          : null,
+                      accentColor: outgoingAudio
+                          ? AppAppearance.colorFF262626
+                          : null,
+                    ),
+                    if (!mine &&
+                        (message['body']?.toString().trim().isNotEmpty ??
+                            false) &&
+                        message['body'] != 'Arquivo de audio') ...[
+                      const SizedBox(height: AppAppearance.spacing8),
+                      Text(
+                        'Transcrição: ${message['body']}',
+                        style: const TextStyle(
+                          color: AppAppearance.colorFF262626,
+                          fontSize: AppAppearance.fontSizeBodyCompact,
+                        ),
+                      ),
+                    ],
+                  ],
                 )
               else if (kind == 'VIDEO' && mediaId != null)
                 _ChatVideoPlayer(
@@ -1454,7 +1482,7 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
     child: Container(
       key: const ValueKey('ride-chat-instagram-composer'),
       decoration: const BoxDecoration(
-        color: AppAppearance.paletteWhite,
+        color: AppAppearance.surface,
         border: Border(top: BorderSide(color: AppAppearance.colorFFEFEFEF)),
       ),
       padding: const EdgeInsets.fromLTRB(
@@ -1881,9 +1909,9 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
                       color: AppAppearance.paletteWhite,
                     ),
               style: AppAppearance.iconButtonStyle(
-                backgroundColor: AppAppearance.colorFF7200A8,
+                backgroundColor: AppAppearance.primary,
                 foregroundColor: AppAppearance.paletteWhite,
-                disabledBackgroundColor: AppAppearance.colorFFC9A3D9,
+                disabledBackgroundColor: AppAppearance.neutralGray,
                 disabledForegroundColor: AppAppearance.paletteWhite,
               ),
               constraints: DriverSocialAppearance.chatActionConstraints,
@@ -1894,7 +1922,7 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
   );
 
   Widget _chatMessagesArea() => Container(
-    color: _isPassengerRideChat ? AppAppearance.paletteWhite : null,
+    color: _isPassengerRideChat ? AppAppearance.surface : null,
     child: Column(
       children: [
         if (_error != null && _messages.isNotEmpty)
@@ -1956,6 +1984,98 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
 
   Widget _chatComposerArea() =>
       Column(mainAxisSize: MainAxisSize.min, children: [_composer()]);
+
+  _ChatMessage? get _latestIncomingDriverMessage {
+    if (!_isPassengerRideChat) return null;
+    for (final message in _messages.reversed) {
+      if (message['mine'] != true) return message;
+    }
+    return null;
+  }
+
+  Widget _inlineRideChatPreview() {
+    final message = _latestIncomingDriverMessage;
+    return Material(
+      color: AppAppearance.surface,
+      child: Container(
+        key: const ValueKey('ride-chat-inline-driver-message'),
+        margin: const EdgeInsets.symmetric(vertical: AppAppearance.spacing8),
+        padding: const EdgeInsets.only(top: AppAppearance.spacing10),
+        decoration: BoxDecoration(
+          color: AppAppearance.surface,
+          borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppAppearance.spacing12,
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.mark_chat_unread_rounded,
+                    color: AppAppearance.appRed,
+                    size: AppAppearance.layoutSize20,
+                  ),
+                  SizedBox(width: AppAppearance.spacing8),
+                  Text(
+                    message == null
+                        ? 'Conversa com motorista'
+                        : 'Mensagem do motorista',
+                    style: TextStyle(
+                      color: AppAppearance.colorFF262626,
+                      fontWeight: AppAppearance.fontWeightBold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (message != null)
+              _messageTile(message, expandAudioMessage: true),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppAppearance.spacing12,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _error!,
+                        style: const TextStyle(color: AppAppearance.appRed),
+                      ),
+                    ),
+                    TextButton(onPressed: _load, child: const Text('Tentar')),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppAppearance.spacing12,
+                vertical: AppAppearance.spacing8,
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  key: const ValueKey('ride-chat-inline-reply-button'),
+                  onPressed: widget.onReply,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                    backgroundColor: AppAppearance.primary,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('Responder'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _chatBody() => Column(
     children: [
@@ -2029,7 +2149,7 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
   );
 
   Widget _embeddedHeader() => Material(
-    color: AppAppearance.paletteWhite,
+    color: AppAppearance.surface,
     child: Container(
       key: _isPassengerRideChat
           ? const ValueKey('ride-chat-instagram-header')
@@ -2068,7 +2188,7 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
   );
 
   Widget _rideChatHeader() => Material(
-    color: AppAppearance.paletteWhite,
+    color: AppAppearance.surface,
     child: Container(
       key: _isPassengerRideChat
           ? const ValueKey('ride-chat-instagram-header')
@@ -2127,10 +2247,13 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.inlinePreview && _isPassengerRideChat) {
+      return _inlineRideChatPreview();
+    }
     if (widget.useRideChatLayout && widget.rideServiceId != null) {
       if (widget.embedded) {
         return Material(
-          color: AppAppearance.paletteWhite,
+          color: AppAppearance.surface,
           child: _databaseRideChatLayout(),
         );
       }
@@ -2140,7 +2263,7 @@ class _DriverSocialChatPageState extends State<DriverSocialChatPage>
 
     if (widget.embedded) {
       return Material(
-        color: AppAppearance.paletteWhite,
+        color: AppAppearance.surface,
         child: SafeArea(
           top: false,
           child: Column(
@@ -2175,12 +2298,14 @@ class _ChatAudioPlayer extends StatefulWidget {
   const _ChatAudioPlayer({
     required this.api,
     required this.mediaPath,
+    this.fillAvailableWidth = false,
     this.foregroundColor,
     this.accentColor,
   });
 
   final ProviderApi api;
   final String mediaPath;
+  final bool fillAvailableWidth;
   final Color? foregroundColor;
   final Color? accentColor;
 
@@ -2244,13 +2369,13 @@ class _ChatAudioPlayerState extends State<_ChatAudioPlayer> {
       _audioFile = file;
       await _player.setFilePath(file.path);
       _loaded = true;
-      if (autoplay) await _player.play();
       if (mounted) {
         setState(() {
           _loading = false;
           _error = null;
         });
       }
+      if (autoplay) unawaited(_playLoadedAudio());
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -2261,6 +2386,19 @@ class _ChatAudioPlayerState extends State<_ChatAudioPlayer> {
     }
   }
 
+  Future<void> _playLoadedAudio() async {
+    try {
+      final duration = _player.duration;
+      if (_player.processingState == ProcessingState.completed ||
+          (duration != null && _player.position >= duration)) {
+        await _player.seek(Duration.zero);
+      }
+      await _player.play();
+    } catch (error) {
+      if (mounted) setState(() => _error = _chatError(error));
+    }
+  }
+
   Future<void> _togglePlayback(bool playing) async {
     try {
       if (playing) {
@@ -2268,7 +2406,7 @@ class _ChatAudioPlayerState extends State<_ChatAudioPlayer> {
       } else if (!_loaded) {
         await _loadAudio(autoplay: true);
       } else {
-        await _player.play();
+        await _playLoadedAudio();
       }
     } catch (error) {
       if (mounted) setState(() => _error = _chatError(error));
@@ -2277,27 +2415,33 @@ class _ChatAudioPlayerState extends State<_ChatAudioPlayer> {
 
   @override
   Widget build(BuildContext context) {
+    final playerWidth = widget.fillAvailableWidth
+        ? double.infinity
+        : DriverSocialAppearance.audioPlayerWidth;
     if (_error != null) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(
-            child: Text(
-              'Não foi possível carregar o áudio.',
-              style: TextStyle(color: widget.foregroundColor),
+      return SizedBox(
+        width: playerWidth,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                'Não foi possível carregar o áudio.',
+                style: TextStyle(color: widget.foregroundColor),
+              ),
             ),
-          ),
-          IconButton(
-            tooltip: 'Tentar carregar o áudio novamente',
-            onPressed: _loading ? null : () => _loadAudio(autoplay: true),
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-        ],
+            IconButton(
+              tooltip: 'Tentar carregar o áudio novamente',
+              onPressed: _loading ? null : () => _loadAudio(autoplay: true),
+              icon: const Icon(Icons.refresh_rounded),
+            ),
+          ],
+        ),
       );
     }
     if (_loading) {
       return SizedBox(
-        width: DriverSocialAppearance.audioPlayerWidth,
+        width: playerWidth,
         height: DriverSocialAppearance.touchTargetSize,
         child: Center(
           child: SizedBox.square(
@@ -2312,7 +2456,7 @@ class _ChatAudioPlayerState extends State<_ChatAudioPlayer> {
     }
     return SizedBox(
       key: const ValueKey('chat-audio-player-control'),
-      width: DriverSocialAppearance.audioPlayerWidth,
+      width: playerWidth,
       height: DriverSocialAppearance.chatActionConstraints.minHeight,
       child: Row(
         children: [

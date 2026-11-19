@@ -3,6 +3,15 @@ import 'package:flowai/models/store.dart';
 
 void main() {
   group('StoreTrackingLocation freshness', () {
+    test('reads the storefront slug', () {
+      final location = StoreTrackingLocation.fromJson({
+        'name': 'Farmácia Central',
+        'slug': 'farmacia-central',
+      });
+
+      expect(location.slug, 'farmacia-central');
+    });
+
     test('treats a recent GPS sample as live', () {
       final location = StoreTrackingLocation(
         locationUpdatedAt: DateTime.now().toUtc(),

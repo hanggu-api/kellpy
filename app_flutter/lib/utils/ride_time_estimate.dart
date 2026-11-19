@@ -5,6 +5,24 @@ int? estimateRideLegMinutes(double? distanceKm) {
   return math.max(1, (distanceKm / 30 * 60).ceil());
 }
 
+int? estimatePickupArrivalMinutes({
+  required double? distanceKm,
+  required double? speedKmh,
+  required bool isMoto,
+}) {
+  if (distanceKm == null || !distanceKm.isFinite || distanceKm <= 0) {
+    return null;
+  }
+  final reportedSpeed = speedKmh != null && speedKmh.isFinite && speedKmh > 0
+      ? speedKmh
+      : null;
+  final averageSpeed = (reportedSpeed ?? (isMoto ? 32.0 : 25.0)).clamp(
+    5.0,
+    120.0,
+  );
+  return math.max(1, (distanceKm / averageSpeed * 60).ceil());
+}
+
 int? estimateOfferTotalMinutes({
   required double? pickupDistanceKm,
   required double? passengerTripDistanceKm,

@@ -9,10 +9,18 @@ class RideChatPushScreen extends StatefulWidget {
     super.key,
     required this.serviceId,
     this.isClient = false,
+    this.embedded = false,
+    this.inlinePreview = false,
+    this.onReply,
+    this.onClose,
   });
 
   final String serviceId;
   final bool isClient;
+  final bool embedded;
+  final bool inlinePreview;
+  final VoidCallback? onReply;
+  final VoidCallback? onClose;
 
   @override
   State<RideChatPushScreen> createState() => _RideChatPushScreenState();
@@ -44,6 +52,10 @@ class _RideChatPushScreenState extends State<RideChatPushScreen> {
       rideServiceId: serviceId,
       useRideChatLayout: widget.isClient,
       title: 'Chat da corrida',
+      embedded: widget.embedded,
+      inlinePreview: widget.inlinePreview,
+      onReply: widget.onReply,
+      onClose: widget.onClose,
     );
   }
 }

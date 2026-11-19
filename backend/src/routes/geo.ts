@@ -240,6 +240,10 @@ router.get('/directions', requireAuth, asyncHandler(async (req, res) => {
     res.status(400).json({ error: 'Coordenadas inválidas' });
     return;
   }
+  if (req.query.profile !== undefined && req.query.profile !== 'driving') {
+    res.status(400).json({ error: 'Perfil de rota inválido' });
+    return;
+  }
 
   if (!mapboxConfigured()) {
     res.status(503).json({ error: 'Mapbox não configurado no servidor' });

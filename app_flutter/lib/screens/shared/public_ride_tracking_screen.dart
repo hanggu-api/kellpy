@@ -70,35 +70,12 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
     final markers = <Marker>[];
     final origin = _location('originLat', 'originLng');
     final destination = _location('destLat', 'destLng');
-    final driver = _ride?['driver'];
-    final driverLat = driver is Map ? driver['currentLat'] : null;
-    final driverLng = driver is Map ? driver['currentLng'] : null;
     if (origin != null) {
-      markers.add(
-        Marker(
-          point: origin,
-          width: AppAppearance.layoutSize42,
-          height: AppAppearance.layoutSize48,
-          child: const Icon(
-            Icons.trip_origin,
-            color: AppAppearance.paletteBlue,
-            size: AppAppearance.layoutSize34,
-          ),
-        ),
-      );
+      markers.add(homeMapPickupPin(point: origin, semanticLabel: 'Origem'));
     }
     if (destination != null) {
       markers.add(
-        Marker(
-          point: destination,
-          width: AppAppearance.layoutSize42,
-          height: AppAppearance.layoutSize48,
-          child: const Icon(
-            Icons.location_on,
-            color: AppAppearance.paletteGreen,
-            size: AppAppearance.layoutSize38,
-          ),
-        ),
+        homeMapDropoffPin(point: destination, semanticLabel: 'Destino'),
       );
     }
     final stops = _ride?['stops'];
@@ -109,38 +86,33 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
         final lng = rawStop['lng'];
         if (lat is! num || lng is! num) continue;
         markers.add(
-          Marker(
+          homeMapPin(
             point: LatLng(lat.toDouble(), lng.toDouble()),
-            width: AppAppearance.layoutSize42,
-            height: AppAppearance.layoutSize48,
-            child: Icon(
-              Icons.more_horiz_rounded,
-              color: rawStop['completed'] == true
-                  ? AppAppearance.paletteGrey
-                  : AppAppearance.paletteOrange,
-              size: AppAppearance.layoutSize34,
-            ),
+            semanticLabel: 'Parada',
           ),
         );
       }
     }
-    if (driverLat is num && driverLng is num) {
-      markers.add(
-        Marker(
-          point: LatLng(driverLat.toDouble(), driverLng.toDouble()),
-          width: AppAppearance.layoutSize48,
-          height: AppAppearance.layoutSize48,
-          child: const CircleAvatar(
-            backgroundColor: BrandColors.primary,
-            child: Icon(
-              Icons.directions_car_rounded,
-              color: AppAppearance.paletteWhite,
-            ),
-          ),
-        ),
-      );
-    }
     return markers;
+  }
+
+  List<MapboxVehicleMarker> _vehicleMarkers() {
+    final driver = _ride?['driver'];
+    if (driver is! Map) return const [];
+    final driverLat = driver['currentLat'];
+    final driverLng = driver['currentLng'];
+    if (driverLat is num && driverLng is num) {
+      final vehicleType = driver['vehicleType']?.toString();
+      return [
+        homeMapVehicleMarker(
+          id: 'public-ride-driver',
+          point: LatLng(driverLat.toDouble(), driverLng.toDouble()),
+          vehicleType: vehicleType,
+          title: vehicleType,
+        ),
+      ];
+    }
+    return const [];
   }
 
   List<LatLng> _routePoints() {
@@ -184,7 +156,12 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
           : _error != null && ride == null
           ? Center(
               child: Padding(
-                padding: const EdgeInsets.all(AppAppearance.spacing24),
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
+                  AppAppearance.spacing24,
+                  AppAppearance.pageGutter(context),
+                  AppAppearance.spacing24,
+                ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -210,8 +187,10 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
                   child: OsmMap(
                     controller: _mapController,
                     initialCenter: center,
-                    initialZoom: 13,
+                    initialZoom: homeMapZoom,
+                    fitPoints: _routePoints(),
                     markers: _markers(),
+                    vehicleMarkers: _vehicleMarkers(),
                     routePoints: _routePoints(),
                     routeColor: BrandColors.primary,
                     routeStrokeWidth: 5,

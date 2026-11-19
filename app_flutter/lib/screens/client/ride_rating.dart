@@ -7,6 +7,7 @@ import '../../theme/app_appearance.dart';
 import '../../theme/brand_theme.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/skeleton.dart';
 import '../../utils/avatar_image.dart';
 
 /// Formulário reutilizável de avaliação de viagem.
@@ -427,10 +428,10 @@ class ProviderPassengerRatingScreen extends StatelessWidget {
       appBar: AppBar(title: const Text('Avaliar passageiro')),
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing20,
-            AppAppearance.spacing20,
-            AppAppearance.spacing20,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing32,
           ),
           child: Column(
@@ -524,6 +525,7 @@ class _RideRatingScreenState extends State<RideRatingScreen> {
       body: ScreenLayoutBody(
         screenKey: 'client_rating',
         tokenProvider: () => context.read<AuthProvider>().token,
+        loadingWidget: const ClientScreenSkeleton(itemCount: 1),
         useChildWhenUnconfigured: true,
         renderScreenTitle: false,
         onLayoutLoaded: (layout) {
@@ -550,10 +552,10 @@ class _RideRatingScreenState extends State<RideRatingScreen> {
               context.go('/client/home?ratingDone=1'),
         },
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing20,
-            AppAppearance.spacing20,
-            AppAppearance.spacing20,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing32,
           ),
           child: Column(
@@ -562,7 +564,7 @@ class _RideRatingScreenState extends State<RideRatingScreen> {
               if (_driverLoading && _assignedDriver == null)
                 const Padding(
                   padding: EdgeInsets.only(bottom: AppAppearance.spacing16),
-                  child: LinearProgressIndicator(),
+                  child: ClientListCardSkeletonList(itemCount: 1),
                 ),
               if (_driverLoadError != null && _assignedDriver == null)
                 Padding(

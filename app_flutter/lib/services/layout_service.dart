@@ -78,6 +78,13 @@ class LayoutService {
   /// Carrega o layout da Home do passageiro/motorista.
   Future<HomeLayout> loadHome(String audience) async {
     final normalizedAudience = audience == 'PROVIDER' ? 'PROVIDER' : 'CLIENT';
+    if (!ApiConfig.serverDrivenLayoutsEnabled) {
+      final isProvider = normalizedAudience == 'PROVIDER';
+      return _nativeLayout(
+        isProvider ? 'provider_home' : 'client_home',
+        isProvider ? 'Home do motorista' : 'Home do passageiro',
+      );
+    }
     return _load(
       Uri.parse(
         '${ApiConfig.baseUrl}/layout/home',
@@ -91,6 +98,9 @@ class LayoutService {
   /// Sem layout no banco o backend devolve `source: 'none'` e o app segue no
   /// código fixo em Dart — nenhum bloco é inventado aqui.
   Future<HomeLayout> loadScreen(String key) async {
+    if (!ApiConfig.serverDrivenLayoutsEnabled) {
+      return _nativeLayout(key, _screenTitles[key] ?? key);
+    }
     return _load(
       Uri.parse(
         '${ApiConfig.baseUrl}/layout/screen',
@@ -297,6 +307,14 @@ class LayoutService {
   }
 
   void dispose() => _client.close();
+
+  HomeLayout _nativeLayout(String key, String title) => HomeLayout(
+    key: key,
+    title: title,
+    version: 0,
+    source: 'none',
+    blocks: const [],
+  );
 
   /// Espelha o layout padrão do backend para o app não depender da rede.
   HomeLayout _fallback(String key, List<LayoutBlock> blocks) {

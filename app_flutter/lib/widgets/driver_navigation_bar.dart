@@ -29,8 +29,8 @@ class DriverNavigationBar extends StatelessWidget {
     super.key,
     required this.destinations,
     this.padding = const EdgeInsets.symmetric(
-      horizontal: AppAppearance.spacing10,
-      vertical: AppAppearance.spacing4,
+      horizontal: AppAppearance.spacing12,
+      vertical: AppAppearance.spacing8,
     ),
   });
 
@@ -39,22 +39,34 @@ class DriverNavigationBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: padding,
-    decoration: BoxDecoration(
+    decoration: const BoxDecoration(
       color: AppAppearance.driverNavigationSurface,
-      borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
-      boxShadow: const [AppAppearance.componentShadow16],
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(AppAppearance.radiusSheet),
+      ),
+      boxShadow: [AppAppearance.componentShadow15],
     ),
-    child: Row(
-      children: [
-        for (final destination in destinations)
-          Expanded(
-            flex: destination.flex,
-            child:
-                destination.customChild ??
-                _DriverNavigationItem(destination: destination),
+    child: ClipRRect(
+      borderRadius: const BorderRadius.vertical(
+        top: Radius.circular(AppAppearance.radiusSheet),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: padding,
+          child: Row(
+            children: [
+              for (final destination in destinations)
+                Expanded(
+                  flex: destination.flex,
+                  child:
+                      destination.customChild ??
+                      _DriverNavigationItem(destination: destination),
+                ),
+            ],
           ),
-      ],
+        ),
+      ),
     ),
   );
 }
@@ -80,23 +92,15 @@ class _DriverNavigationItem extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOut,
+              Container(
                 width: AppAppearance.driverNavigationIconContainerSize,
                 height: AppAppearance.driverNavigationIconContainerSize,
                 alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: destination.selected
-                      ? DriverColors.primary
-                      : AppAppearance.paletteTransparent,
-                  shape: BoxShape.circle,
-                ),
                 child: Icon(
                   destination.icon,
-                  size: AppAppearance.iconSmall,
+                  size: AppAppearance.iconMedium,
                   color: destination.selected
-                      ? AppAppearance.background
+                      ? AppAppearance.paletteBlue
                       : DriverColors.muted,
                 ),
               ),
@@ -109,12 +113,12 @@ class _DriverNavigationItem extends StatelessWidget {
                 overflow: TextOverflow.clip,
                 softWrap: false,
                 style: TextStyle(
-                  fontSize: AppAppearance.fontSizeMicro,
+                  fontSize: AppAppearance.fontSizeCaption,
                   fontWeight: destination.selected
                       ? AppAppearance.fontWeightBold
                       : AppAppearance.fontWeightSemiBold,
                   color: destination.selected
-                      ? AppAppearance.paletteTransparent
+                      ? AppAppearance.paletteBlue
                       : DriverColors.muted,
                 ),
               ),

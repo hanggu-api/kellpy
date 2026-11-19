@@ -255,7 +255,7 @@ it('encaminha autocomplete para a Worker principal com parâmetros permitidos', 
   });
   const response = await worker.fetch(
     new Request(
-      'https://autocomplete.example/api/v1/geo/places/autocomplete?input=loja&lat=-5.52&lng=-47.47&placeOffset=10&admin=ignored',
+      'https://autocomplete.example/api/v1/geo/places/autocomplete?input=loja&lat=-5.52&lng=-47.47&placeOffset=10&kind=address&admin=ignored',
       {
         headers: {
           Authorization: 'Bearer passenger-token',
@@ -275,6 +275,7 @@ it('encaminha autocomplete para a Worker principal com parâmetros permitidos', 
   expect(upstreamUrl?.pathname).toBe('/api/v1/geo/places/autocomplete');
   expect(upstreamUrl?.searchParams.get('input')).toBe('loja');
   expect(upstreamUrl?.searchParams.get('placeOffset')).toBe('10');
+  expect(upstreamUrl?.searchParams.get('kind')).toBe('address');
   expect(upstreamUrl?.searchParams.has('admin')).toBe(false);
   expect(upstreamHeaders?.get('Authorization')).toBe('Bearer passenger-token');
   expect(upstreamHeaders?.has('X-Autocomplete-Worker-Secret')).toBe(false);
@@ -283,6 +284,23 @@ it('encaminha autocomplete para a Worker principal com parâmetros permitidos', 
     'https://app.example.test',
   );
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('rejeita tipos de autocomplete não permitidos', async () => {
+  const fetchMock = vi.fn();
+  const response = await worker.fetch(
+    new Request(
+      'https://autocomplete.example/api/v1/geo/places/autocomplete?input=Rua&kind=place',
+      { headers: { Authorization: 'Bearer test-token' } },
+    ),
+    {
+      ...environment,
+      PRIMARY_API: { fetch: fetchMock } as unknown as Fetcher,
+    },
+  );
+
+  expect(response.status).toBe(400);
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it('não consulta uma API externa quando a Worker principal retorna 404', async () => {

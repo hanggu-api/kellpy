@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 
 import '../constants/api_config.dart';
 import '../models/store.dart';
@@ -19,10 +20,12 @@ import 'fresh_buyer_storefront_widgets.dart';
 import 'fresh_buyer_search_overlay.dart';
 import 'app_ui/app_button.dart';
 import 'app_ui/app_dialog.dart';
+import 'app_ui/app_date_time_picker.dart';
 import 'client_section_navigation_bar.dart';
 import 'place_group_config.dart';
 import 'storefront_pages.dart';
 import 'remote_asset_image.dart';
+import 'skeleton.dart';
 
 class BackendStorefrontPage extends StatefulWidget {
   const BackendStorefrontPage({
@@ -33,6 +36,7 @@ class BackendStorefrontPage extends StatefulWidget {
     this.initialStore,
     this.storeService,
     this.fallbackToClientHomeOnLoadError = false,
+    this.loadingWidget,
   });
 
   final String slug;
@@ -41,6 +45,7 @@ class BackendStorefrontPage extends StatefulWidget {
   final StoreData? initialStore;
   final StoreService? storeService;
   final bool fallbackToClientHomeOnLoadError;
+  final Widget? loadingWidget;
 
   @override
   State<BackendStorefrontPage> createState() => _BackendStorefrontPageState();
@@ -76,6 +81,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
   final GlobalKey _availabilitySectionKey = GlobalKey();
   final Set<String> _favoriteProductIds = {};
   final Set<String> _savingProductFavoriteIds = {};
+  final Set<String> _promotionViewsRecorded = {};
 
   Color get _brandColor =>
       FreshBuyerStorefrontTheme.colorFromHex(_store?.brandColor);
@@ -290,10 +296,11 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
               )
             : null,
         body: _loading
-            ? const Center(child: CircularProgressIndicator())
+            ? widget.loadingWidget ??
+                  const Center(child: CircularProgressIndicator())
             : _error != null || store == null
             ? _loadError()
-            : CustomScrollView(slivers: _storefrontSlivers(store)),
+            : CustomScrollView(slivers: _storefrontSlivers(context, store)),
         bottomNavigationBar: store == null ? null : _storeActionsBar(store),
       ),
       brandColor: store?.brandColor,
@@ -323,7 +330,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     ),
   );
 
-  List<Widget> _storefrontSlivers(StoreData store) => [
+  List<Widget> _storefrontSlivers(BuildContext context, StoreData store) => [
     SliverAppBar(
       expandedHeight: 220,
       pinned: false,
@@ -364,7 +371,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                   height: AppAppearance.layoutSize20,
                   child: CircularProgressIndicator(
                     strokeWidth: AppAppearance.layoutSize2,
-                    color: AppAppearance.paletteWhite,
+                    color: AppAppearance.surface,
                   ),
                 )
               : Icon(
@@ -377,10 +384,10 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     ),
     SliverToBoxAdapter(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(
+        padding: EdgeInsets.fromLTRB(
+          AppAppearance.pageGutter(context),
           AppAppearance.spacing6,
-          AppAppearance.spacing6,
-          AppAppearance.spacing6,
+          AppAppearance.pageGutter(context),
           AppAppearance.spacing6,
         ),
         child: Column(
@@ -399,28 +406,28 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     if (_selectedProfileTab == 0)
       SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppAppearance.spacing20,
+          padding: EdgeInsets.symmetric(
+            horizontal: AppAppearance.pageGutter(context),
           ),
           child: _aboutStoreDetails(store),
         ),
       )
     else if (_selectedProfileTab == 1)
-      ..._productSlivers(store)
+      ..._productSlivers(context, store)
     else if (_selectedProfileTab == 2)
       SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppAppearance.spacing20,
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing0,
-            AppAppearance.spacing20,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing28,
           ),
           child: _reviewsTab(store),
         ),
       )
     else
-      ..._photosSlivers(store),
+      ..._photosSlivers(context, store),
     const SliverToBoxAdapter(
       child: SizedBox(height: AppAppearance.layoutSize28),
     ),
@@ -746,6 +753,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                                   height: AppAppearance.layoutSize28,
                                   fit: BoxFit.contain,
                                   excludeFromSemantics: true,
+                                  fallbackToLocal: false,
                                 ),
                                 const SizedBox(
                                   width: AppAppearance.layoutSize4,
@@ -1101,7 +1109,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     );
   }
 
-  List<Widget> _photosSlivers(StoreData store) {
+  List<Widget> _photosSlivers(BuildContext context, StoreData store) {
     final urls = <String>[];
     for (final url in [
       store.coverImage,
@@ -1113,12 +1121,12 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     }
     if (urls.isEmpty) {
       return [
-        const SliverToBoxAdapter(
+        SliverToBoxAdapter(
           child: Padding(
             padding: EdgeInsets.fromLTRB(
-              AppAppearance.spacing20,
+              AppAppearance.pageGutter(context),
               AppAppearance.spacing0,
-              AppAppearance.spacing20,
+              AppAppearance.pageGutter(context),
               AppAppearance.spacing28,
             ),
             child: FreshBuyerEmptyState(
@@ -1132,10 +1140,10 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     }
     return [
       SliverPadding(
-        padding: const EdgeInsets.fromLTRB(
-          AppAppearance.spacing20,
+        padding: EdgeInsets.fromLTRB(
+          AppAppearance.pageGutter(context),
           AppAppearance.spacing0,
-          AppAppearance.spacing20,
+          AppAppearance.pageGutter(context),
           AppAppearance.spacing28,
         ),
         sliver: SliverGrid(
@@ -1547,7 +1555,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     }
   }
 
-  List<Widget> _productSlivers(StoreData store) {
+  List<Widget> _productSlivers(BuildContext context, StoreData store) {
     final query = _searchQuery.trim().toLowerCase();
     final products = _matchingProducts(store, _searchQuery);
     final hasProducts = _catalog?.products.isNotEmpty ?? false;
@@ -1557,10 +1565,10 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     final slivers = <Widget>[
       SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppAppearance.spacing16,
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing0,
-            AppAppearance.spacing16,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing14,
           ),
           child: Column(
@@ -1585,7 +1593,11 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                       ),
                       child: SizedBox(
                         width: AppAppearance.layoutSize176,
-                        child: _productCard(store, featured[index]),
+                        child: _productCard(
+                          store,
+                          featured[index],
+                          exposureKey: 'featured-${featured[index].id}',
+                        ),
                       ),
                     ),
                   ),
@@ -1624,10 +1636,10 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
       ),
       if (products.isNotEmpty)
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(
-            AppAppearance.spacing16,
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing0,
-            AppAppearance.spacing16,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing24,
           ),
           sliver: SliverLayoutBuilder(
@@ -1640,7 +1652,11 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                   columns;
               return SliverGrid(
                 delegate: SliverChildBuilderDelegate(
-                  (context, index) => _productCard(store, products[index]),
+                  (context, index) => _productCard(
+                    store,
+                    products[index],
+                    exposureKey: 'catalog-${products[index].id}',
+                  ),
                   childCount: products.length,
                 ),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -1660,10 +1676,10 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
       slivers.add(
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppAppearance.spacing20,
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
               AppAppearance.spacing0,
-              AppAppearance.spacing20,
+              AppAppearance.pageGutter(context),
               AppAppearance.spacing24,
             ),
             child: Column(
@@ -1709,11 +1725,15 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         .toList(growable: false);
   }
 
-  Widget _productCard(StoreData store, StoreProduct product) {
+  Widget _productCard(
+    StoreData store,
+    StoreProduct product, {
+    required String exposureKey,
+  }) {
     final catalogItem = _catalogItem(product);
     final isFavorite = _favoriteProductIds.contains(product.id);
     final saving = _savingProductFavoriteIds.contains(product.id);
-    return Stack(
+    final card = Stack(
       children: [
         Positioned.fill(
           child: FreshBuyerProductCard(
@@ -1762,6 +1782,18 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         ),
       ],
     );
+    final promotionId = product.promotionId;
+    if (promotionId == null) return card;
+    return VisibilityDetector(
+      key: ValueKey('promotion-impression-$exposureKey'),
+      onVisibilityChanged: (info) {
+        if (info.visibleFraction >= 0.5 &&
+            _promotionViewsRecorded.add(promotionId)) {
+          unawaited(_recordPromotionEvent(store.slug, promotionId, 'VIEW'));
+        }
+      },
+      child: card,
+    );
   }
 
   PlaceCatalogItem _catalogItem(StoreProduct product) => PlaceCatalogItem(
@@ -1774,6 +1806,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         ? null
         : formatStorePrice(product.compareAtPriceCents!),
     priceCents: product.priceCents,
+    promotionId: product.promotionId,
     ratingAvg: product.ratingAvg,
     ratingCount: product.ratingCount,
     category: product.category ?? 'Outros',
@@ -1864,6 +1897,10 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
   }
 
   void _openProduct(StoreData store, PlaceCatalogItem product) {
+    final promotionId = product.promotionId;
+    if (promotionId != null) {
+      unawaited(_recordPromotionEvent(store.slug, promotionId, 'CLICK'));
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => StoreProductPage(
@@ -1878,6 +1915,27 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         ),
       ),
     );
+  }
+
+  Future<void> _recordPromotionEvent(
+    String slug,
+    String promotionId,
+    String eventType,
+  ) async {
+    try {
+      await _stores.recordPromotionEvent(
+        slug: slug,
+        promotionId: promotionId,
+        eventType: eventType,
+      );
+    } catch (error, stack) {
+      AppLogger.warn(
+        'BackendStorefrontPage',
+        'Não foi possível registrar a interação da promoção.',
+        error: error,
+        stack: stack,
+      );
+    }
   }
 
   Widget _services(StoreData store) {
@@ -1956,15 +2014,56 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
               style: TextStyle(color: FreshBuyerStorefrontTheme.muted),
             ),
           ),
-        OutlinedButton.icon(
-          onPressed: _loadingAvailability ? null : _pickAvailabilityDate,
-          icon: const Icon(Icons.calendar_today_rounded),
-          label: Text(_dateLabel(_availabilityDate)),
+        adaptiveDateTimeField(
+          context: context,
+          label: 'Data',
+          value: _dateLabel(_availabilityDate),
+          icon: Icons.calendar_today_rounded,
+          onTap: _pickAvailabilityDate,
+          enabled: !_loadingAvailability,
+          nonAndroidField: OutlinedButton.icon(
+            onPressed: _loadingAvailability ? null : _pickAvailabilityDate,
+            icon: const Icon(Icons.calendar_today_rounded),
+            label: Text(_dateLabel(_availabilityDate)),
+          ),
         ),
         if (_loadingAvailability)
           const Padding(
-            padding: EdgeInsets.all(AppAppearance.spacing16),
-            child: Center(child: CircularProgressIndicator()),
+            padding: EdgeInsets.symmetric(vertical: AppAppearance.spacing12),
+            child: Wrap(
+              spacing: AppAppearance.spacing8,
+              runSpacing: AppAppearance.spacing8,
+              children: [
+                Skeleton(
+                  width: 76,
+                  height: 40,
+                  borderRadius: BorderRadius.all(
+                    Radius.circular(AppAppearance.radiusPill),
+                  ),
+                ),
+                Skeleton(
+                  width: 76,
+                  height: 40,
+                  borderRadius: BorderRadius.all(
+                    Radius.circular(AppAppearance.radiusPill),
+                  ),
+                ),
+                Skeleton(
+                  width: 76,
+                  height: 40,
+                  borderRadius: BorderRadius.all(
+                    Radius.circular(AppAppearance.radiusPill),
+                  ),
+                ),
+                Skeleton(
+                  width: 76,
+                  height: 40,
+                  borderRadius: BorderRadius.all(
+                    Radius.circular(AppAppearance.radiusPill),
+                  ),
+                ),
+              ],
+            ),
           )
         else if (_availabilityError != null)
           _emptySection(
@@ -2012,7 +2111,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
   }
 
   Future<void> _pickAvailabilityDate() async {
-    final picked = await showDatePicker(
+    final picked = await showAppDatePicker(
       context: context,
       initialDate: _availabilityDate,
       firstDate: DateTime.now(),

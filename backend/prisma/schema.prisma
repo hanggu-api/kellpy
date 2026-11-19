@@ -357,10 +357,13 @@ model StorePromotion {
   startsAt      DateTime
   endsAt        DateTime
   active        Boolean      @default(true)
+  deletedAt     DateTime?
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
   store         Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
   product       StoreProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  orderItems    StoreOrderItem[]
+  analyticsEvents StorePromotionAnalyticsEvent[]
 
   @@index([storeId, active, startsAt, endsAt])
   @@index([productId, active, startsAt, endsAt])
@@ -401,10 +404,26 @@ model StoreOrderItem {
   unitPriceCents Int          @default(0)
   notes         String?
   originalUnitPriceCents Int?
+  promotionId   String?
   createdAt     DateTime      @default(now())
   order         StoreOrder    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  promotion     StorePromotion? @relation(fields: [promotionId], references: [id], onDelete: SetNull)
 
   @@index([orderId])
+  @@index([promotionId])
+}
+
+model StorePromotionAnalyticsEvent {
+  id           String         @id @default(cuid())
+  promotionId  String
+  userId       String
+  eventType    String
+  createdAt    DateTime       @default(now())
+  promotion    StorePromotion @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  user         User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([promotionId, eventType, createdAt])
+  @@index([userId, createdAt])
 }
 
 model Medicine {
@@ -1173,6 +1192,7 @@ model User {
   reviewsReceived                Review[]              @relation("ReviewTarget")
   notifications                  Notification[]
   storeAppointments              StoreAppointment[]
+  promotionAnalyticsEvents       StorePromotionAnalyticsEvent[]
   sessions                       UserSession[]
   offers                         ServiceOffer[]
   requests                       ServiceRequest[]      @relation("ClientRequests")

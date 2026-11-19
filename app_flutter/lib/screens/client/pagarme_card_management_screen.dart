@@ -10,6 +10,7 @@ import '../../services/pagarme_payment_service.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/skeleton.dart';
 
 class PagarmeCardManagementScreen extends StatefulWidget {
   const PagarmeCardManagementScreen({super.key});
@@ -240,15 +241,16 @@ class _PagarmeCardManagementScreenState
       body: ScreenLayoutBody(
         screenKey: 'client_card_registration',
         tokenProvider: () => context.read<AuthProvider>().token,
+        loadingWidget: const ClientScreenSkeleton(itemCount: 1),
         renderScreenTitle: false,
         useChildWhenUnconfigured: true,
         child: _loading
-            ? const Center(child: CircularProgressIndicator())
+            ? const Center(child: ClientListCardSkeletonList(itemCount: 1))
             : ListView(
-                padding: const EdgeInsets.fromLTRB(
-                  AppAppearance.spacing20,
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing16,
-                  AppAppearance.spacing20,
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing32,
                 ),
                 children: [

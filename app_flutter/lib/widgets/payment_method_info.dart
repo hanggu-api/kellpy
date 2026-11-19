@@ -1,32 +1,60 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_appearance.dart';
 import 'remote_asset_image.dart';
 
 class PaymentMethodInfo extends StatelessWidget {
-  const PaymentMethodInfo({super.key, required this.method});
+  const PaymentMethodInfo({
+    super.key,
+    required this.method,
+    this.pointTender = 'PIX',
+  });
 
   final String method;
+  final String pointTender;
 
-  String get _label => switch (method) {
-    'CARD' => 'Cartão',
-    'CASH' => 'Dinheiro direto com motorista',
-    'MERCADOPAGO_POINT' => 'Maquininha Point (R\$ 0,50 para a plataforma)',
-    'PIX' => 'Pix',
-    'DIRECT' => 'Pagamento direto',
-    _ => method,
-  };
+  static String labelFor(String method, {String pointTender = 'PIX'}) =>
+      switch (method) {
+        'CARD' => 'Cartão',
+        'MERCADOPAGO_CARD' => 'Cartão',
+        'CASH' => 'Dinheiro direto com motorista',
+        'MERCADOPAGO_POINT' => switch (pointTender) {
+          'PIX' => 'Pix na maquininha Point',
+          'DEBIT' => 'Débito na maquininha Point',
+          'CREDIT' => 'Crédito na maquininha Point',
+          _ => 'Pagamento na maquininha Point',
+        },
+        'PIX' => 'Pix',
+        'DIRECT' => 'Pagamento direto',
+        _ => method,
+      };
+
+  static String compactLabelFor(String method, {String pointTender = 'PIX'}) =>
+      switch (method) {
+        'CARD' || 'MERCADOPAGO_CARD' => 'Cartão',
+        'CASH' || 'DIRECT' => 'Dinheiro',
+        'MERCADOPAGO_POINT' => pointTender == 'PIX' ? 'Pix' : 'Cartão',
+        'PIX' => 'Pix',
+        _ => method,
+      };
+
+  static String iconAssetPathFor(String method) => method == 'CASH'
+      ? 'assets/icon/016-dinheiro.webp'
+      : 'assets/icon/017-pagamento.webp';
+
+  String get _label => labelFor(method, pointTender: pointTender);
 
   Widget _buildIcon() {
     if (method == 'MERCADOPAGO_POINT') {
-      return const PaymentMachineIcon(color: Color(0xFF1565C0));
+      return const PaymentMachineIcon(color: AppAppearance.primary);
     }
     final icon = switch (method) {
-      'CARD' => Icons.credit_card_rounded,
+      'CARD' || 'MERCADOPAGO_CARD' => Icons.credit_card_rounded,
       'CASH' => Icons.payments_rounded,
       'PIX' => Icons.pix_rounded,
       _ => Icons.account_balance_wallet_rounded,
     };
-    return Icon(icon, color: const Color(0xFF1565C0));
+    return Icon(icon, color: AppAppearance.primary);
   }
 
   @override
@@ -35,7 +63,7 @@ class PaymentMethodInfo extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFFF0F4FA),
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
@@ -46,10 +74,6 @@ class PaymentMethodInfo extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Forma de pagamento',
-                  style: TextStyle(fontSize: 11, color: Colors.black54),
-                ),
                 Text(
                   _label,
                   style: const TextStyle(
@@ -58,6 +82,11 @@ class PaymentMethodInfo extends StatelessWidget {
                     color: Colors.black,
                   ),
                 ),
+                if (method == 'MERCADOPAGO_POINT')
+                  const Text(
+                    'R\$ 0,50 da corrida vão para a plataforma, sem cobrança extra ao passageiro.',
+                    style: TextStyle(fontSize: 12, color: Colors.black54),
+                  ),
               ],
             ),
           ),
@@ -88,5 +117,6 @@ class PaymentMachineIcon extends StatelessWidget {
     fit: BoxFit.contain,
     color: color,
     semanticLabel: 'Maquininha de cartão',
+    fallbackToLocal: false,
   );
 }

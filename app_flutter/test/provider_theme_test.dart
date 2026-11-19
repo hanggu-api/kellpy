@@ -2,7 +2,9 @@ import 'dart:io';
 
 import 'package:flowai/theme/app_appearance.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flowai/widgets/remote_asset_image.dart';
 
 void main() {
   test('screen appearance primitives are defined in the central file', () {
@@ -53,11 +55,11 @@ void main() {
   test('shared brand theme applies the passenger button color', () {
     final theme = AppAppearance.buildTheme();
 
-    expect(BrandColors.background, Colors.white);
+    expect(BrandColors.background, const Color(0xFFFFFFFF));
     expect(BrandColors.ink, const Color(0xFF111111));
-    expect(BrandColors.primary, const Color(0xFF6C06A3));
-    expect(AppAppearance.deslizar, const Color(0xFF1F67E0));
-    expect(theme.scaffoldBackgroundColor, Colors.white);
+    expect(BrandColors.primary, const Color(0xFF4B67CA));
+    expect(AppAppearance.deslizar, const Color(0xFF4B67CA));
+    expect(theme.scaffoldBackgroundColor, const Color(0xFFFFFFFF));
     expect(theme.colorScheme.primary, BrandColors.primary);
     expect(
       theme.filledButtonTheme.style?.backgroundColor?.resolve(const {}),
@@ -83,22 +85,26 @@ void main() {
       theme.floatingActionButtonTheme.backgroundColor,
       BrandColors.primary,
     );
-    expect(DriverColors.primary, Colors.black);
+    expect(DriverColors.primary, AppAppearance.primary);
     expect(DriverColors.accent, AppAppearance.deslizar);
   });
 
-  test('shared theme gives dialogs and sheets matching rounded corners', () {
+  test('shared theme centers dialogs and keeps sheets square-cornered', () {
     final theme = AppAppearance.buildTheme();
 
     expect(
       (theme.dialogTheme.shape! as RoundedRectangleBorder).borderRadius,
-      BorderRadius.circular(AppAppearance.radiusDialog),
+      BorderRadius.zero,
     );
+    expect(theme.dialogTheme.alignment, Alignment.center);
+    expect(
+      theme.dialogTheme.insetPadding,
+      const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+    );
+    expect(theme.dialogTheme.constraints, isNull);
     expect(
       (theme.bottomSheetTheme.shape! as RoundedRectangleBorder).borderRadius,
-      const BorderRadius.vertical(
-        top: Radius.circular(AppAppearance.radiusDialog),
-      ),
+      BorderRadius.zero,
     );
   });
 
@@ -124,7 +130,7 @@ void main() {
     expect(AppAppearance.mapRouteEndColor, AppAppearance.destino);
     expect(AppAppearance.mapRouteWidth, 5);
     expect(AppAppearance.mapActiveRouteWidth, 7);
-    expect(AppAppearance.mapMarkerBackgroundColor, Colors.white);
+    expect(AppAppearance.mapMarkerBackgroundColor, AppAppearance.neutralGray);
     expect(AppAppearance.mapMarkerBorderColor, const Color(0xFF202124));
     expect(AppAppearance.mapMarkerSize, 28);
   });
@@ -157,16 +163,23 @@ void main() {
     expect(AppAppearance.radiusDialog, 24);
     expect(AppAppearance.radiusSheet, 28);
     expect(AppAppearance.radiusPill, 999);
-    expect(AppAppearance.background, Colors.white);
-    expect(AppAppearance.surfaceLow, Colors.white);
-    expect(AppAppearance.surface, Colors.white);
-    expect(AppAppearance.surfaceHigh, Colors.white);
-    expect(AppAppearance.inputBackground, Colors.white);
-    expect(AppAppearance.cardSurfaceSubtle, Colors.white);
-    expect(AppAppearance.cardBorderSubtle, const Color(0xFFDCE5F4));
+    expect(AppAppearance.background, const Color(0xFFFFFFFF));
+    expect(AppAppearance.neutralCanvas, const Color(0xFFFFFFFF));
+    expect(AppAppearance.surfaceLow, AppAppearance.background);
+    expect(AppAppearance.surface, const Color(0xFFFFFFFF));
+    expect(AppAppearance.neutralGray, const Color(0xFFFFFFFF));
+    expect(AppAppearance.neutralSurface, const Color(0xFFFFFFFF));
+    expect(AppAppearance.surfaceHigh, AppAppearance.surface);
+    expect(AppAppearance.inputBackground, AppAppearance.surface);
+    expect(AppAppearance.cardSurfaceSubtle, AppAppearance.background);
+    expect(AppAppearance.cardBorderSubtle, AppAppearance.neutralGray);
     expect(AppAppearance.placeInk, const Color(0xFF3F3F41));
     expect(AppAppearance.placeMuted, const Color(0xFF7A7676));
-    expect(AppAppearance.rideStatusError, const Color(0xFFB42318));
+    expect(AppAppearance.rideStatusError, AppAppearance.appRed);
+    expect(AppAppearance.error, AppAppearance.appRed);
+    expect(AppAppearance.colorFFDC2626, AppAppearance.appRed);
+    expect(AppAppearance.colorFFEE3038, AppAppearance.appRed);
+    expect(AppAppearance.deliveryDeclineBorder, AppAppearance.appRed);
   });
 
   test('role-specific button styles come from shared appearance', () {
@@ -258,6 +271,25 @@ void main() {
     expect(baseTokens, isNull);
   });
 
+  test('provider appearance keeps the shared brand primary', () {
+    final remoteAppearance = AppAppearanceConfig.defaults(
+      'PROVIDER',
+    ).withPrimary(Colors.black);
+    final theme = AppAppearance.applyDriverTheme(
+      AppAppearance.buildTheme(appearance: remoteAppearance),
+    );
+
+    expect(theme.colorScheme.primary, AppAppearance.primary);
+    expect(
+      theme.extension<AppAppearanceTokens>()?.appearance.primary,
+      AppAppearance.primary,
+    );
+    expect(
+      theme.extension<ProviderThemeTokens>()?.primary,
+      AppAppearance.primary,
+    );
+  });
+
   testWidgets('brand mark displays the full supplied Keep artwork', (
     tester,
   ) async {
@@ -266,23 +298,26 @@ void main() {
         home: Scaffold(body: Center(child: BrandMark())),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
 
-    final logo = tester.widget<Image>(find.byType(Image).first);
-    expect(
-      (logo.image as AssetImage).assetName,
-      'assets/branding/killpy_full_logo.png',
-    );
+    final logo = tester.widget<RemoteAssetImage>(find.byType(RemoteAssetImage));
+    expect(logo.assetPath, 'assets/branding/killpy_full_logo.webp');
+    expect(logo.width, 340);
+    expect(logo.height, 320);
     expect(logo.fit, BoxFit.contain);
     expect(
       logo.semanticLabel,
       'Marca Keep com símbolos de transporte, compras e loja',
     );
+    expect(
+      (await rootBundle.load(logo.assetPath)).lengthInBytes,
+      greaterThan(0),
+    );
     expect(find.text('Killpy'), findsNothing);
     expect(find.byIcon(Icons.directions_car_filled_rounded), findsNothing);
   });
 
-  testWidgets('uses black accents on driver screens only', (tester) async {
+  testWidgets('uses shared brand accents on provider screens', (tester) async {
     late ButtonStyle filledButtonStyle;
     late ButtonStyle elevatedButtonStyle;
     late ThemeData driverTheme;
@@ -304,7 +339,7 @@ void main() {
       ),
     );
 
-    expect(driverTheme.colorScheme.primary, Colors.black);
+    expect(driverTheme.colorScheme.primary, AppAppearance.primary);
     expect(driverTheme.scaffoldBackgroundColor, AppAppearance.background);
     expect(driverTheme.textTheme.bodyMedium?.fontFamily, 'Roboto');
     expect(driverTheme.iconTheme.color, AppAppearance.ink);
@@ -313,24 +348,27 @@ void main() {
       AppAppearance.buildTheme().cardTheme.shape,
     );
     for (final style in [filledButtonStyle, elevatedButtonStyle]) {
-      expect(style.foregroundColor?.resolve(const {}), Colors.white);
-      expect(style.backgroundColor?.resolve(const {}), Colors.black);
+      expect(
+        style.foregroundColor?.resolve(const {}),
+        AppAppearance.background,
+      );
+      expect(style.backgroundColor?.resolve(const {}), AppAppearance.primary);
     }
   });
 
-  test('uses black accents in the driver social network only', () {
+  test('uses shared brand accents in the driver social network', () {
     final passengerTheme = AppAppearance.buildTheme();
     final socialTheme = DriverSocialAppearance.apply(passengerTheme);
 
-    expect(socialTheme.colorScheme.primary, Colors.black);
+    expect(socialTheme.colorScheme.primary, AppAppearance.primary);
     expect(passengerTheme.colorScheme.primary, AppAppearance.primary);
     expect(socialTheme.textTheme.bodyMedium?.fontFamily, 'Roboto');
     expect(socialTheme.cardTheme.shape, passengerTheme.cardTheme.shape);
-    expect(DriverSocialAppearance.primary, Colors.black);
-    expect(DriverSocialAppearance.secondary, AppAppearance.deslizar);
+    expect(DriverSocialAppearance.primary, AppAppearance.primary);
+    expect(DriverSocialAppearance.secondary, AppAppearance.secondary);
     expect(
       socialTheme.filledButtonTheme.style?.minimumSize?.resolve(const {}),
-      const Size(0, AppAppearance.buttonHeight),
+      const Size(48, AppAppearance.buttonHeight),
     );
   });
 }

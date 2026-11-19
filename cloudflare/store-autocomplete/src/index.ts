@@ -30,6 +30,7 @@ const forwardedAutocompleteKeys = [
   'lng',
   'radius',
   'placeOffset',
+  'kind',
 ] as const;
 
 type ContentRoute = {
@@ -217,6 +218,8 @@ function validatePlaceDetailsQuery(params: URLSearchParams): string | null {
 function validateAutocomplete(params: URLSearchParams): string | null {
   const input = queryValue(params, 'input');
   if (input === null || input.length > 160) return 'Texto de busca inválido.';
+  const kind = queryValue(params, 'kind');
+  if (kind !== null && kind !== 'address') return 'Tipo de busca inválido.';
 
   for (const key of ['sessionToken', 'language', 'region']) {
     const value = queryValue(params, key);

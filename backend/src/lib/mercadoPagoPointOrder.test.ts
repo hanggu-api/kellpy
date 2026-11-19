@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildStandalonePointOrderPayload,
   buildPointOrderPayload,
+  buildStorePointOrderPayload,
   isValidPointChargeAmount,
   isValidStandalonePointChargeAmount,
 } from "./mercadoPagoPointOrder";
@@ -49,6 +50,41 @@ describe("Mercado Pago Point order payload", () => {
         category: "carro",
         amountCents: 50,
         terminalId: "device-123",
+      }),
+    ).toThrow(RangeError);
+  });
+
+  it("builds a store order for the merchant terminal with the fixed marketplace fee", () => {
+    expect(
+      buildStorePointOrderPayload({
+        orderId: "store-order-123",
+        storeName: "Smille Foods",
+        amountCents: 5500,
+        terminalId: "store-device-123",
+      }),
+    ).toEqual({
+      type: "point",
+      external_reference: "store-order-123",
+      expiration_time: "PT16M",
+      description: "Pedido Smille Foods",
+      transactions: { payments: [{ amount: "55.00" }] },
+      config: {
+        point: {
+          terminal_id: "store-device-123",
+          print_on_terminal: "no_ticket",
+        },
+      },
+      marketplace_fee: 0.5,
+    });
+  });
+
+  it("rejects store orders that cannot cover the fixed platform fee", () => {
+    expect(() =>
+      buildStorePointOrderPayload({
+        orderId: "store-order-123",
+        storeName: "Smille Foods",
+        amountCents: 50,
+        terminalId: "store-device-123",
       }),
     ).toThrow(RangeError);
   });

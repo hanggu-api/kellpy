@@ -6,7 +6,10 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../constants/api_config.dart';
 import '../services/maps_service.dart';
+import '../theme/app_appearance.dart';
+import '../../widgets/skeleton.dart';
 import '../theme/brand_theme.dart';
+import '../utils/place_category_translation.dart';
 import 'hours_section.dart';
 import 'remote_asset_image.dart';
 
@@ -14,15 +17,15 @@ import 'remote_asset_image.dart';
 class AccentColors {
   static const Color black = Color(0xFF000000);
   static const Color greenPrimary = black;
-  static const Color greenLight = Color(0xFFEDEEF0);
+  static const Color greenLight = AppAppearance.neutralSurface;
   static const Color greenDark = black;
   static const Color yellowPrimary = black;
   static const Color yellowPrimary1 = black;
-  static const Color yellowLight = Color(0xFFEDEEF0);
+  static const Color yellowLight = AppAppearance.neutralSurface;
   static const Color yellowDark = black;
   static const Color ink = Color(0xFF3F3F41);
   static const Color muted = Color(0xFF7A7676);
-  static const Color bg = Color(0xFFFFFFFF);
+  static const Color bg = AppAppearance.background;
   static const Color whatsappGreen = black;
 }
 
@@ -313,7 +316,12 @@ class _PlacePageState extends State<PlacePage>
                     SliverToBoxAdapter(
                       child: Container(
                         width: double.infinity,
-                        padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
+                        padding: EdgeInsets.fromLTRB(
+                          AppAppearance.pageGutter(context),
+                          22,
+                          AppAppearance.pageGutter(context),
+                          0,
+                        ),
                         decoration: const BoxDecoration(
                           color: BrandColors.surface,
                           borderRadius: BorderRadius.vertical(
@@ -354,7 +362,7 @@ class _PlacePageState extends State<PlacePage>
                                     'place-selected-category-title',
                                   ),
                                   child: _sectionTitle(
-                                    _translateCategory(_selectedCategory!),
+                                    translatePlaceCategory(_selectedCategory!),
                                   ),
                                 ),
                               const SizedBox(height: 12),
@@ -368,21 +376,36 @@ class _PlacePageState extends State<PlacePage>
                     if (profile?.editorial case final editorial?
                         when editorial.isNotEmpty)
                       SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
+                        padding: EdgeInsets.fromLTRB(
+                          AppAppearance.pageGutter(context),
+                          22,
+                          AppAppearance.pageGutter(context),
+                          0,
+                        ),
                         sliver: SliverToBoxAdapter(
                           child: _buildAbout(editorial),
                         ),
                       ),
                     if (_hasContacts(profile))
                       SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
+                        padding: EdgeInsets.fromLTRB(
+                          AppAppearance.pageGutter(context),
+                          22,
+                          AppAppearance.pageGutter(context),
+                          0,
+                        ),
                         sliver: SliverToBoxAdapter(
                           child: _buildContacts(profile!),
                         ),
                       ),
                     if (profile != null && profile.openingHours.isNotEmpty)
                       SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
+                        padding: EdgeInsets.fromLTRB(
+                          AppAppearance.pageGutter(context),
+                          22,
+                          AppAppearance.pageGutter(context),
+                          0,
+                        ),
                         sliver: SliverToBoxAdapter(child: _buildHours(profile)),
                       ),
                   ],
@@ -393,20 +416,12 @@ class _PlacePageState extends State<PlacePage>
                   child: Padding(
                     padding: EdgeInsets.only(top: 24),
                     child: Center(
-                      child: SizedBox(
-                        width: 26,
-                        height: 26,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.5,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            AccentColors.greenPrimary,
-                          ),
-                        ),
-                      ),
+                      child: StoreListingCardSkeletonList(itemCount: 1),
                     ),
                   ),
                 ),
               // Reserva de espaço para o card flutuante "Chamar carro".
+              // (placeholder)
               const SliverToBoxAdapter(child: SizedBox(height: 110)),
             ],
           ),
@@ -603,7 +618,7 @@ class _PlacePageState extends State<PlacePage>
             if (category != null && category.isNotEmpty)
               _chip(
                 icon: Icons.category_rounded,
-                label: _translateCategory(category),
+                label: translatePlaceCategory(category),
                 bg: BrandColors.primary,
                 fg: Colors.white,
               ),
@@ -667,7 +682,7 @@ class _PlacePageState extends State<PlacePage>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: AccentColors.yellowPrimary, width: 1.5),
       ),
@@ -700,50 +715,6 @@ class _PlacePageState extends State<PlacePage>
     );
   }
 
-  /// Traduz a categoria que vem do Google (em inglês) para português.
-  String _translateCategory(String raw) {
-    final key = raw.trim().toLowerCase();
-    const map = <String, String>{
-      'gym': 'Academia',
-      'fitness': 'Academia',
-      'pharmacy': 'Farmácia',
-      'drugstore': 'Farmácia',
-      'restaurant': 'Restaurante',
-      'food': 'Alimentação',
-      'cafe': 'Cafeteria',
-      'bakery': 'Padaria',
-      'bar': 'Bar',
-      'supermarket': 'Supermercado',
-      'grocery': 'Mercado',
-      'store': 'Loja',
-      'clothing_store': 'Moda',
-      'shoe_store': 'Calçados',
-      'electronics_store': 'Eletrônicos',
-      'spa': 'Spa',
-      'beauty_salon': 'Beleza',
-      'hair_care': 'Beleza',
-      'pet_store': 'Pet',
-      'meal_delivery': 'Delivery',
-      'hotel': 'Hotel',
-      'lodging': 'Hospedagem',
-      'hostel': 'Pousada',
-      'gas_station': 'Posto de combustível',
-      'fuel': 'Combustível',
-      'doctor': 'Consultório médico',
-      'medical_clinic': 'Clínica médica',
-      'clinic': 'Clínica',
-      'dentist': 'Dentista',
-      'health': 'Saúde',
-    };
-    return map[key] ?? _capitalize(raw);
-  }
-
-  String _capitalize(String text) {
-    final t = text.trim();
-    if (t.isEmpty) return t;
-    return t[0].toUpperCase() + t.substring(1);
-  }
-
   // ── Card de informações (endereço / WhatsApp) ───────────────────────────
   Widget _buildInfoCard(PlaceProfileData? profile, PlacePrediction p) {
     final address = (profile?.address.isNotEmpty == true)
@@ -752,7 +723,7 @@ class _PlacePageState extends State<PlacePage>
     final phone = profile?.phone;
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(22),
         boxShadow: [
           BoxShadow(
@@ -784,6 +755,7 @@ class _PlacePageState extends State<PlacePage>
                 assetPath: 'assets/icon/icons8-whatsapp-50.png',
                 width: 24,
                 height: 24,
+                fallbackToLocal: false,
               ),
               iconBg: AccentColors.greenLight,
               iconFg: AccentColors.whatsappGreen,
@@ -847,7 +819,7 @@ class _PlacePageState extends State<PlacePage>
       width: double.infinity,
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(22),
         boxShadow: [
           BoxShadow(
@@ -924,7 +896,7 @@ class _PlacePageState extends State<PlacePage>
           final selected = _selectedCategory == c;
           return _categoryItem(
             image: _categoryImageFor(c),
-            label: _translateCategory(c),
+            label: translatePlaceCategory(c),
             selected: selected,
             onTap: () =>
                 setState(() => _selectedCategory = selected ? null : c),
@@ -951,7 +923,7 @@ class _PlacePageState extends State<PlacePage>
               width: 58,
               height: 58,
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: AppAppearance.surface,
                 shape: BoxShape.circle,
                 border: selected
                     ? Border.all(color: AccentColors.greenPrimary, width: 3)
@@ -1010,7 +982,7 @@ class _PlacePageState extends State<PlacePage>
       width: double.infinity,
       padding: const EdgeInsets.symmetric(vertical: 32),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(22),
       ),
       child: const Center(
@@ -1053,9 +1025,9 @@ class _PlacePageState extends State<PlacePage>
 
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0xFFE9EAEC)),
+        border: Border.all(color: AppAppearance.neutralGray),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
@@ -1113,7 +1085,7 @@ class _PlacePageState extends State<PlacePage>
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        _translateCategory(item.category),
+                        translatePlaceCategory(item.category),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -1258,6 +1230,7 @@ class _PlacePageState extends State<PlacePage>
                 assetPath: 'assets/icon/icons8-whatsapp-50.png',
                 width: 18,
                 height: 18,
+                fallbackToLocal: false,
               ),
               const SizedBox(width: 7),
               Text(
@@ -1266,7 +1239,7 @@ class _PlacePageState extends State<PlacePage>
                 style: const TextStyle(
                   fontSize: 13.5,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white,
+                  color: AppAppearance.surface,
                 ),
               ),
             ],
@@ -1322,9 +1295,9 @@ class _PlacePageState extends State<PlacePage>
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFE4E7EC)),
+        border: Border.all(color: AppAppearance.neutralGray),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1359,6 +1332,7 @@ class _PlacePageState extends State<PlacePage>
             assetPath: 'assets/icon/icons8-whatsapp-50.png',
             width: 24,
             height: 24,
+            fallbackToLocal: false,
           ),
           color: AccentColors.whatsappGreen,
           label: 'WhatsApp',
@@ -1390,7 +1364,7 @@ class _PlacePageState extends State<PlacePage>
       actions.add(
         _contactCircle(
           icon: const FaIcon(FontAwesomeIcons.bowlFood),
-          color: const Color(0xFFEA1D2C),
+          color: AppAppearance.appRed,
           label: 'Pedir online',
           onTap: () => _launch(p.social.orderUrl!),
         ),

@@ -36,6 +36,14 @@ class StoreOrderProgressTimeline extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (status == 'CANCELLATION_PENDING') {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: AppAppearance.spacing12),
+        child: Text(
+          'Cancelamento solicitado. Aguardando confirmação do pagamento.',
+        ),
+      );
+    }
     if (status == 'CANCELLED') {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: AppAppearance.spacing12),

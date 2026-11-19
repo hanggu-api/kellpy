@@ -231,10 +231,10 @@ class _ProviderVerificationScreenState
         },
         child: SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(
-              AppAppearance.spacing20,
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
               AppAppearance.spacing8,
-              AppAppearance.spacing20,
+              AppAppearance.pageGutter(context),
               AppAppearance.spacing32,
             ),
             child: Column(
@@ -284,7 +284,7 @@ class _ProviderVerificationScreenState
                     child: Text(
                       _error!,
                       style: TextStyle(
-                        color: AppAppearance.paletteRed.shade700,
+                        color: AppAppearance.appRed,
                         fontSize: AppAppearance.fontSizeSmall,
                       ),
                     ),
@@ -438,7 +438,7 @@ class _StatusHero extends StatelessWidget {
       ),
       'REJECTED' => (
         Icons.error_rounded,
-        AppAppearance.paletteRed.shade700,
+        AppAppearance.appRed,
         'Não aprovado',
         status?.rejectionReason ??
             'Reenvie os arquivos com as correções indicadas.',
@@ -512,7 +512,7 @@ class _StatusLine extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = switch (status) {
       'APPROVED' => DriverColors.success,
-      'REJECTED' => AppAppearance.paletteRed.shade700,
+      'REJECTED' => AppAppearance.appRed,
       'IN_REVIEW' => DriverColors.primary,
       _ => DriverColors.muted,
     };

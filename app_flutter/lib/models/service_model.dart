@@ -112,6 +112,15 @@ class ServiceRequest {
   bool get canShowStartPin =>
       status == 'ARRIVED' && (startPin?.isNotEmpty ?? false);
 
+  ({double lat, double lng}) get pickupPhotoLocation {
+    final driverLat = assignedDriver?.lat;
+    final driverLng = assignedDriver?.lng;
+    if (status == 'ARRIVED' && driverLat != null && driverLng != null) {
+      return (lat: driverLat, lng: driverLng);
+    }
+    return (lat: originLat, lng: originLng);
+  }
+
   factory ServiceRequest.fromJson(Map<String, dynamic> json) => ServiceRequest(
     id: json['id'] as String,
     clientId: json['clientId'] as String,

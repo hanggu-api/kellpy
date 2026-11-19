@@ -407,6 +407,44 @@ void main() {
     },
   );
 
+  test('envia o tipo de pagamento escolhido na maquininha Point', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((req) async {
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        expect(body['paymentMethod'], 'MERCADOPAGO_POINT');
+        expect(body['pointTender'], 'DEBIT');
+        return http.Response(
+          jsonEncode({
+            ...ride('PENDING'),
+            'paymentMethod': 'MERCADOPAGO_POINT',
+            'pointTender': 'DEBIT',
+          }),
+          201,
+        );
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final result = await provider.createService(
+      title: 'Viagem',
+      category: 'carro',
+      originAddress: 'Origem',
+      originLat: -7.1,
+      originLng: -48.2,
+      destAddress: 'Destino',
+      destLat: -7.2,
+      destLng: -48.3,
+      paymentMethod: 'MERCADOPAGO_POINT',
+      pointTender: 'DEBIT',
+      fareQuoteToken: 'signed-fare-quote',
+      idempotencyKey: 'ride:point-tender-test',
+    );
+
+    expect(result.paymentMethod, 'MERCADOPAGO_POINT');
+    expect(result.pointTender, 'DEBIT');
+  });
+
   test(
     'confirma a autorização Stripe antes de atualizar a corrida local',
     () async {

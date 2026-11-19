@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../constants/api_config.dart';
 import '../services/maps_service.dart';
+import '../theme/app_appearance.dart';
 import '../theme/brand_theme.dart';
 import 'hours_section.dart';
 import 'place_group_config.dart';
@@ -12,12 +13,12 @@ import 'remote_asset_image.dart';
 /// Paleta monocromatica (mesma da PlacePage).
 class PlaceDetailColors {
   static const Color black = Color(0xFF000000);
-  static const Color greenLight = Color(0xFFEDEEF0);
+  static const Color greenLight = AppAppearance.neutralSurface;
   static const Color greenDark = black;
   static const Color yellowPrimary = black;
   static const Color ink = Color(0xFF3F3F41);
   static const Color muted = Color(0xFF7A7676);
-  static const Color bg = Color(0xFFFFFFFF);
+  static const Color bg = AppAppearance.background;
 }
 
 class PlaceCatalogEmptyState extends StatelessWidget {
@@ -38,9 +39,9 @@ class PlaceCatalogEmptyState extends StatelessWidget {
     constraints: const BoxConstraints(minHeight: 270),
     padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
     decoration: BoxDecoration(
-      color: const Color(0xFFF5F6F8),
+      color: AppAppearance.neutralSurface,
       borderRadius: BorderRadius.circular(22),
-      border: Border.all(color: const Color(0xFFE3E5E8)),
+      border: Border.all(color: AppAppearance.neutralGray),
     ),
     child: Column(
       mainAxisAlignment: MainAxisAlignment.center,
@@ -49,7 +50,7 @@ class PlaceCatalogEmptyState extends StatelessWidget {
           width: 76,
           height: 76,
           decoration: const BoxDecoration(
-            color: Colors.white,
+            color: AppAppearance.surface,
             shape: BoxShape.circle,
           ),
           child: Icon(icon, size: 38, color: PlaceDetailColors.ink),
@@ -129,17 +130,26 @@ class PlaceDetailScaffold extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: BrandColors.background,
-      body: CustomScrollView(slivers: [_appBar(context), _businessContent()]),
+      body: CustomScrollView(
+        slivers: [_appBar(context), _businessContent(context)],
+      ),
       bottomNavigationBar: storeKey == null
           ? null
           : StoreCartBar(storeKey: storeKey!),
     );
   }
 
-  SliverToBoxAdapter _businessContent() => SliverToBoxAdapter(
+  SliverToBoxAdapter _businessContent(
+    BuildContext context,
+  ) => SliverToBoxAdapter(
     child: Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
+      padding: EdgeInsets.fromLTRB(
+        AppAppearance.pageGutter(context),
+        22,
+        AppAppearance.pageGutter(context),
+        0,
+      ),
       decoration: const BoxDecoration(
         color: BrandColors.surface,
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
@@ -238,7 +248,7 @@ class PlaceDetailScaffold extends StatelessWidget {
                 tooltip: 'Compartilhar página da loja',
                 onPressed: onShare!,
                 icon: const Icon(Icons.share_outlined),
-                backgroundColor: const Color(0xFFEDEEF0),
+                backgroundColor: AppAppearance.placeSurface,
                 foregroundColor: PlaceDetailColors.ink,
               ),
             if (showPlaceActions && onRideHere != null)
@@ -246,7 +256,7 @@ class PlaceDetailScaffold extends StatelessWidget {
                 tooltip: 'Ver rota no mapa',
                 onPressed: onRideHere!,
                 icon: const Icon(Icons.map_outlined),
-                backgroundColor: const Color(0xFFEDEEF0),
+                backgroundColor: AppAppearance.placeSurface,
                 foregroundColor: PlaceDetailColors.ink,
               ),
             if (showPlaceActions && infoPhone?.isNotEmpty == true)
@@ -266,6 +276,7 @@ class PlaceDetailScaffold extends StatelessWidget {
                   assetPath: 'assets/icon/icons8-whatsapp-50.png',
                   width: 24,
                   height: 24,
+                  fallbackToLocal: false,
                 ),
                 backgroundColor: Colors.transparent,
                 foregroundColor: const Color(0xFF25D366),
@@ -338,7 +349,7 @@ class PlaceDetailScaffold extends StatelessWidget {
   Widget _ratingPill() => Container(
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
     decoration: BoxDecoration(
-      color: Colors.white,
+      color: AppAppearance.surface,
       borderRadius: BorderRadius.circular(20),
       border: Border.all(color: PlaceDetailColors.yellowPrimary, width: 1.5),
     ),
@@ -369,7 +380,7 @@ class PlaceDetailScaffold extends StatelessWidget {
 
   Widget _infoCard() => Container(
     decoration: BoxDecoration(
-      color: Colors.white,
+      color: AppAppearance.surface,
       borderRadius: BorderRadius.circular(22),
       boxShadow: [
         BoxShadow(
@@ -395,6 +406,7 @@ class PlaceDetailScaffold extends StatelessWidget {
               assetPath: 'assets/icon/icons8-whatsapp-50.png',
               width: 24,
               height: 24,
+              fallbackToLocal: false,
             ),
             'Click aqui para mandar mensagem',
             () => _launch(

@@ -316,7 +316,7 @@ function osmCategoryLabel(tags: Record<string, string>): string {
   const a = tags.amenity ?? '';
   const s = tags.shop ?? '';
   if (a === 'restaurant') return 'Restaurante';
-  if (a === 'fast_food') return 'Fast Food';
+  if (a === 'fast_food') return 'Restaurante de comida rápida';
   if (a === 'cafe') return 'Café';
   if (a === 'bakery' || s === 'bakery') return 'Padaria';
   if (a === 'pharmacy' || tags.healthcare === 'pharmacy') return 'Farmácia';

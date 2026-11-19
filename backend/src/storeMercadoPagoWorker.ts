@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import { mercadoPagoOAuthCallbackPage } from './lib/mercadoPagoOAuthCallbackPage';
 
 type StoreMercadoPagoEnvironment = {
   DB: D1Database;
@@ -51,6 +52,21 @@ type StoreOrderPaymentSummary = {
   paidAt: string | null;
 };
 
+type StoreOrderCancellationPayment = {
+  id: string;
+  storeId: string;
+  providerPaymentId: string;
+  idempotencyKey: string;
+  amountCents: number;
+};
+
+export type CustomerStoreOrderCancellationState = {
+  status: string;
+  storeType: string;
+  paymentMethod: string;
+  pickedUp: boolean;
+};
+
 const authorizationEndpoint = 'https://auth.mercadopago.com.br/authorization';
 const mercadoPagoApi = 'https://api.mercadopago.com';
 const oauthStateLifetimeMs = 10 * 60_000;
@@ -63,19 +79,13 @@ function jsonResponse(json: JsonResponse, body: unknown, status = 200): Response
   return result;
 }
 
-function htmlResponse(title: string, message: string, status: number): Response {
-  return new Response(
-    `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="referrer" content="no-referrer"><title>${title}</title><body><main><h1>${title}</h1><p>${message}</p><p>Volte ao app e atualize o status da conexão.</p></main></body></html>`,
-    {
-      status,
-      headers: {
-        'Cache-Control': 'no-store',
-        'Content-Type': 'text/html; charset=utf-8',
-        'Referrer-Policy': 'no-referrer',
-        'X-Content-Type-Options': 'nosniff',
-      },
-    },
-  );
+function htmlResponse(
+  title: string,
+  message: string,
+  status: number,
+  storeId?: string,
+): Response {
+  return mercadoPagoOAuthCallbackPage({ title, message, status, storeId });
 }
 
 function isOAuthConfigured(env: StoreMercadoPagoEnvironment): boolean {
@@ -346,6 +356,7 @@ export async function handleStoreMercadoPagoCallback(
       'Conexão expirada',
       'Inicie novamente a conexão Mercado Pago pelo painel da loja.',
       400,
+      pending?.storeId,
     );
   }
 
@@ -360,6 +371,7 @@ export async function handleStoreMercadoPagoCallback(
       'Conexão inválida',
       'Esta tentativa de autorização já foi usada.',
       400,
+      pending.storeId,
     );
   }
   if (errors[0] || !codes[0] || codes[0].length > 2048) {
@@ -367,6 +379,7 @@ export async function handleStoreMercadoPagoCallback(
       'Conexão não concluída',
       'A autorização não foi concedida. Você pode tentar novamente pelo painel.',
       400,
+      pending.storeId,
     );
   }
 
@@ -382,22 +395,51 @@ export async function handleStoreMercadoPagoCallback(
       'Acesso revogado',
       'O usuário não administra mais esta loja.',
       403,
+      pending.storeId,
     );
   }
 
-  const verifier = await decryptSecret(env, pending.codeVerifierEncrypted);
-  const tokenResponse = await fetch(`${mercadoPagoApi}/oauth/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      grant_type: 'authorization_code',
-      client_id: env.MERCADOPAGO_CLIENT_ID!.trim(),
-      client_secret: env.MERCADOPAGO_CLIENT_SECRET!.trim(),
-      code: codes[0],
-      redirect_uri: env.MERCADOPAGO_REDIRECT_URI!.trim(),
-      code_verifier: verifier,
-    }),
-  });
+  let verifier: string;
+  try {
+    verifier = await decryptSecret(env, pending.codeVerifierEncrypted);
+  } catch (error) {
+    console.error('Falha ao validar estado OAuth Mercado Pago', {
+      errorName: error instanceof Error ? error.name : 'unknown',
+      storeId: pending.storeId,
+    });
+    return htmlResponse(
+      'Falha ao conectar',
+      'Não foi possível validar esta autorização. Inicie novamente pelo painel da loja.',
+      500,
+      pending.storeId,
+    );
+  }
+  let tokenResponse: Response;
+  try {
+    tokenResponse = await fetch(`${mercadoPagoApi}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grant_type: 'authorization_code',
+        client_id: env.MERCADOPAGO_CLIENT_ID!.trim(),
+        client_secret: env.MERCADOPAGO_CLIENT_SECRET!.trim(),
+        code: codes[0],
+        redirect_uri: env.MERCADOPAGO_REDIRECT_URI!.trim(),
+        code_verifier: verifier,
+      }),
+    });
+  } catch (error) {
+    console.error('Falha na requisição OAuth Mercado Pago', {
+      errorName: error instanceof Error ? error.name : 'unknown',
+      storeId: pending.storeId,
+    });
+    return htmlResponse(
+      'Falha ao conectar',
+      'Não foi possível concluir a autorização agora. Tente novamente pelo painel da loja.',
+      502,
+      pending.storeId,
+    );
+  }
   if (!tokenResponse.ok) {
     console.error('Falha ao trocar código OAuth Mercado Pago', {
       status: tokenResponse.status,
@@ -407,15 +449,31 @@ export async function handleStoreMercadoPagoCallback(
       'Falha ao conectar',
       'Não foi possível concluir a autorização. Tente novamente pelo painel da loja.',
       502,
+      pending.storeId,
     );
   }
 
-  const token: unknown = await tokenResponse.json();
+  let token: unknown;
+  try {
+    token = await tokenResponse.json();
+  } catch (error) {
+    console.error('Resposta OAuth inválida do Mercado Pago', {
+      errorName: error instanceof Error ? error.name : 'unknown',
+      storeId: pending.storeId,
+    });
+    return htmlResponse(
+      'Falha ao conectar',
+      'O Mercado Pago retornou uma resposta inválida.',
+      502,
+      pending.storeId,
+    );
+  }
   if (!token || typeof token !== 'object' || Array.isArray(token)) {
     return htmlResponse(
       'Falha ao conectar',
       'O Mercado Pago retornou uma resposta inválida.',
       502,
+      pending.storeId,
     );
   }
   const tokenData = token as Record<string, unknown>;
@@ -434,6 +492,7 @@ export async function handleStoreMercadoPagoCallback(
       'Falha ao conectar',
       'O Mercado Pago retornou credenciais inválidas.',
       502,
+      pending.storeId,
     );
   }
 
@@ -471,8 +530,9 @@ export async function handleStoreMercadoPagoCallback(
     .run();
   return htmlResponse(
     'Mercado Pago conectado',
-    'A conta da loja foi conectada. Volte ao app para atualizar o status.',
+    'A conta da loja foi conectada. O app será reaberto para atualizar o status.',
     200,
+    pending.storeId,
   );
 }
 
@@ -582,6 +642,345 @@ function paymentStatus(status: string | undefined): string {
   return 'PENDING';
 }
 
+export function canCustomerCancelStoreOrder(
+  order: CustomerStoreOrderCancellationState,
+): boolean {
+  if (order.pickedUp) return false;
+  if (order.status === 'CANCELLATION_PENDING') return true;
+
+  const foodStore = ['food', 'restaurant'].includes(
+    String(order.storeType ?? '').trim().toLowerCase(),
+  );
+  if (foodStore) {
+    return order.status === 'PENDING' && order.paymentMethod === 'PIX';
+  }
+  return ['PENDING', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP'].includes(
+    order.status,
+  );
+}
+
+async function finalizeCustomerStoreOrderCancellation(
+  env: StoreMercadoPagoEnvironment,
+  orderId: string,
+  paymentStatusValue: 'FAILED' | 'REFUNDED' | null,
+): Promise<void> {
+  const now = new Date().toISOString();
+  const statements = [];
+  if (paymentStatusValue) {
+    statements.push(
+      env.DB.prepare(
+        `UPDATE "StoreOrderPayment" SET "status"=?,"updatedAt"=?
+         WHERE "orderId"=?`,
+      ).bind(paymentStatusValue, now, orderId),
+    );
+    statements.push(
+      env.DB.prepare(
+        `UPDATE "StoreOrder" SET "paymentStatus"=?,"status"='CANCELLED',"updatedAt"=?
+         WHERE "id"=? AND "status"='CANCELLATION_PENDING'`,
+      ).bind(paymentStatusValue, now, orderId),
+    );
+  } else {
+    statements.push(
+      env.DB.prepare(
+        `UPDATE "StoreOrder" SET "status"='CANCELLED',"updatedAt"=?
+         WHERE "id"=? AND "status"='CANCELLATION_PENDING'`,
+      ).bind(now, orderId),
+    );
+  }
+  await env.DB.batch(statements);
+  await env.DB.prepare(
+    `UPDATE "StoreDeliveryAssignment" SET "status"='RELEASED',"updatedAt"=?
+     WHERE "orderId"=? AND "status" IN ('OFFERED','ASSIGNED')`,
+  )
+    .bind(now, orderId)
+    .run();
+}
+
+async function cancelCustomerPixPayment(
+  env: StoreMercadoPagoEnvironment,
+  orderId: string,
+  paymentRecord: StoreOrderCancellationPayment,
+  json: JsonResponse,
+): Promise<Response> {
+  const connection = await connectionForStore(env, paymentRecord.storeId);
+  if (!connection) {
+    return jsonResponse(
+      json,
+      { error: 'Não foi possível acessar a conta de pagamento da loja.' },
+      503,
+    );
+  }
+  const token = await sellerAccessToken(env, connection);
+  const paymentUrl =
+    `${mercadoPagoApi}/v1/payments/${encodeURIComponent(paymentRecord.providerPaymentId)}`;
+  const paymentResponse = await fetch(paymentUrl, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!paymentResponse.ok) {
+    console.error('Falha ao consultar Pix durante cancelamento do pedido', {
+      status: paymentResponse.status,
+      orderId,
+      paymentId: paymentRecord.providerPaymentId,
+    });
+    return jsonResponse(
+      json,
+      { error: 'Não foi possível confirmar o pagamento. Tente novamente.' },
+      502,
+    );
+  }
+  const remoteValue: unknown = await paymentResponse.json();
+  if (!remoteValue || typeof remoteValue !== 'object' || Array.isArray(remoteValue)) {
+    throw new Error('Resposta inválida ao consultar Pix para cancelamento.');
+  }
+  const remotePayment = remoteValue as MercadoPagoPayment;
+  if (
+    String(remotePayment.id ?? '') !== paymentRecord.providerPaymentId ||
+    remotePayment.external_reference !== orderId ||
+    moneyInCents(remotePayment.transaction_amount) !== paymentRecord.amountCents ||
+    remotePayment.currency_id !== 'BRL' ||
+    String(remotePayment.collector_id ?? '') !== connection.accountId
+  ) {
+    console.error('Pix consultado não corresponde ao pedido em cancelamento', {
+      orderId,
+      paymentId: paymentRecord.providerPaymentId,
+    });
+    return jsonResponse(
+      json,
+      { error: 'O pagamento não corresponde ao pedido.' },
+      409,
+    );
+  }
+
+  const currentStatus = paymentStatus(remotePayment.status);
+  if (currentStatus === 'DISPUTED') {
+    return jsonResponse(
+      json,
+      { error: 'Este pagamento precisa ser analisado pelo suporte.' },
+      409,
+    );
+  }
+  if (currentStatus === 'FAILED') {
+    await finalizeCustomerStoreOrderCancellation(env, orderId, 'FAILED');
+    return jsonResponse(json, { status: 'CANCELLED', paymentStatus: 'FAILED' });
+  }
+  if (currentStatus === 'REFUNDED') {
+    await finalizeCustomerStoreOrderCancellation(env, orderId, 'REFUNDED');
+    return jsonResponse(json, { status: 'CANCELLED', paymentStatus: 'REFUNDED' });
+  }
+
+  if (currentStatus === 'PAID') {
+    const refundResponse = await fetch(`${paymentUrl}/refunds`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': `${paymentRecord.idempotencyKey}-refund`,
+      },
+      body: JSON.stringify({
+        amount: Number((paymentRecord.amountCents / 100).toFixed(2)),
+      }),
+    });
+    if (!refundResponse.ok) {
+      console.error('Falha ao solicitar estorno Pix do pedido', {
+        status: refundResponse.status,
+        orderId,
+        paymentId: paymentRecord.providerPaymentId,
+      });
+      return jsonResponse(
+        json,
+        { error: 'Não foi possível solicitar o estorno. Tente novamente.' },
+        502,
+      );
+    }
+    const refundValue: unknown = await refundResponse.json();
+    if (!refundValue || typeof refundValue !== 'object' || Array.isArray(refundValue)) {
+      throw new Error('Resposta inválida ao solicitar estorno do Pix.');
+    }
+    const refund = refundValue as {
+      payment_id?: string | number;
+      amount?: number;
+      status?: string;
+    };
+    if (
+      String(refund.payment_id ?? '') !== paymentRecord.providerPaymentId ||
+      moneyInCents(refund.amount) !== paymentRecord.amountCents ||
+      !['approved', 'pending'].includes(refund.status ?? '')
+    ) {
+      console.error('Resposta de estorno Pix não corresponde ao pedido', {
+        orderId,
+        paymentId: paymentRecord.providerPaymentId,
+      });
+      return jsonResponse(
+        json,
+        { error: 'Não foi possível confirmar o estorno do Pix.' },
+        502,
+      );
+    }
+    if (refund.status === 'approved') {
+      await finalizeCustomerStoreOrderCancellation(env, orderId, 'REFUNDED');
+      return jsonResponse(json, { status: 'CANCELLED', paymentStatus: 'REFUNDED' });
+    }
+    return jsonResponse(
+      json,
+      { status: 'CANCELLATION_PENDING', paymentStatus: 'PENDING' },
+      202,
+    );
+  }
+
+  const cancelResponse = await fetch(paymentUrl, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'X-Idempotency-Key': `${paymentRecord.idempotencyKey}-cancel`,
+    },
+    body: JSON.stringify({ status: 'cancelled' }),
+  });
+  if (!cancelResponse.ok) {
+    console.error('Falha ao cancelar Pix pendente do pedido', {
+      status: cancelResponse.status,
+      orderId,
+      paymentId: paymentRecord.providerPaymentId,
+    });
+    return jsonResponse(
+      json,
+      { error: 'Não foi possível cancelar o Pix pendente. Tente novamente.' },
+      502,
+    );
+  }
+  const cancelValue: unknown = await cancelResponse.json();
+  if (!cancelValue || typeof cancelValue !== 'object' || Array.isArray(cancelValue)) {
+    throw new Error('Resposta inválida ao cancelar Pix pendente.');
+  }
+  const cancelledPayment = cancelValue as MercadoPagoPayment;
+  if (
+    String(cancelledPayment.id ?? '') !== paymentRecord.providerPaymentId ||
+    cancelledPayment.external_reference !== orderId ||
+    paymentStatus(cancelledPayment.status) !== 'FAILED'
+  ) {
+    return jsonResponse(
+      json,
+      { status: 'CANCELLATION_PENDING', paymentStatus: 'PENDING' },
+      202,
+    );
+  }
+  await finalizeCustomerStoreOrderCancellation(env, orderId, 'FAILED');
+  return jsonResponse(json, { status: 'CANCELLED', paymentStatus: 'FAILED' });
+}
+
+export async function handleCustomerStoreOrderCancellation(
+  request: Request,
+  env: StoreMercadoPagoEnvironment,
+  path: string,
+  user: StoreMercadoPagoUser,
+  json: JsonResponse,
+): Promise<Response | null> {
+  const match = path.match(/^\/client\/store-orders\/([^/]+)\/cancel$/);
+  if (!match) return null;
+  if (request.method !== 'POST') {
+    return jsonResponse(json, { error: 'Método não permitido.' }, 405);
+  }
+  if (user.role !== 'CLIENT') {
+    return jsonResponse(json, { error: 'Somente clientes podem cancelar pedidos.' }, 403);
+  }
+  const orderId = decodeURIComponent(match[1]!);
+  const order = await env.DB.prepare(
+    `SELECT o."id",o."storeId",o."status",o."paymentMethod",o."paymentStatus",
+            o."totalCents",s."type" AS "storeType",
+            EXISTS(SELECT 1 FROM "StoreDeliveryAssignment" a
+                   WHERE a."orderId"=o."id" AND a."status"='PICKED_UP')
+              AS "pickedUp"
+     FROM "StoreOrder" o
+     JOIN "Store" s ON s."id"=o."storeId"
+     WHERE o."id"=? AND o."userId"=? LIMIT 1`,
+  )
+    .bind(orderId, user.id)
+    .first<{
+      id: string;
+      storeId: string;
+      status: string;
+      paymentMethod: string;
+      paymentStatus: string;
+      totalCents: number;
+      storeType: string;
+      pickedUp: number;
+    }>();
+  if (!order) return jsonResponse(json, { error: 'Pedido não encontrado.' }, 404);
+  if (order.status === 'CANCELLED') {
+    return jsonResponse(json, { status: 'CANCELLED', paymentStatus: order.paymentStatus });
+  }
+  if (!canCustomerCancelStoreOrder({
+    status: order.status,
+    storeType: order.storeType,
+    paymentMethod: order.paymentMethod,
+    pickedUp: Boolean(order.pickedUp),
+  })) {
+    return jsonResponse(
+      json,
+      { error: 'Este pedido não pode mais ser cancelado pelo aplicativo.' },
+      409,
+    );
+  }
+
+  const payment = await env.DB.prepare(
+    `SELECT "id","storeId","providerPaymentId","idempotencyKey","amountCents"
+     FROM "StoreOrderPayment" WHERE "orderId"=? LIMIT 1`,
+  )
+    .bind(orderId)
+    .first<StoreOrderCancellationPayment>();
+  if (
+    order.paymentMethod === 'PIX' &&
+    order.paymentStatus === 'PENDING' &&
+    !payment
+  ) {
+    return jsonResponse(
+      json,
+      { error: 'O Pix está sendo iniciado. Aguarde alguns segundos e tente novamente.' },
+      409,
+    );
+  }
+  if (order.paymentStatus === 'PAID' && (order.paymentMethod !== 'PIX' || !payment)) {
+    return jsonResponse(
+      json,
+      { error: 'Não foi possível iniciar o estorno. Entre em contato com o suporte.' },
+      409,
+    );
+  }
+  if (order.paymentStatus === 'DISPUTED') {
+    return jsonResponse(
+      json,
+      { error: 'Este pagamento precisa ser analisado pelo suporte.' },
+      409,
+    );
+  }
+
+  if (order.status !== 'CANCELLATION_PENDING') {
+    const reservation = await env.DB.prepare(
+      `UPDATE "StoreOrder" SET "status"='CANCELLATION_PENDING',"updatedAt"=?
+       WHERE "id"=? AND "userId"=? AND "status"=?
+         AND NOT EXISTS (
+           SELECT 1 FROM "StoreDeliveryAssignment" a
+           WHERE a."orderId"="StoreOrder"."id" AND a."status"='PICKED_UP'
+         )`,
+    )
+      .bind(new Date().toISOString(), orderId, user.id, order.status)
+      .run();
+    if (Number(reservation.meta.changes ?? 0) !== 1) {
+      return jsonResponse(
+        json,
+        { error: 'O pedido mudou de status. Atualize e tente novamente.' },
+        409,
+      );
+    }
+  }
+
+  if (order.paymentMethod === 'PIX' && payment) {
+    return cancelCustomerPixPayment(env, orderId, payment, json);
+  }
+  await finalizeCustomerStoreOrderCancellation(env, orderId, null);
+  return jsonResponse(json, { status: 'CANCELLED', paymentStatus: order.paymentStatus });
+}
+
 function paymentSummary(
   payment: StoreOrderPaymentSummary | null,
   order: {
@@ -620,6 +1019,21 @@ async function orderPaymentRecord(
   )
     .bind(orderId)
     .first<StoreOrderPaymentSummary>();
+}
+
+async function releasePixInitiation(
+  env: StoreMercadoPagoEnvironment,
+  orderId: string,
+): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE "StoreOrder" SET "paymentStatus"='UNPAID',"updatedAt"=?
+     WHERE "id"=? AND "status"='PENDING' AND "paymentStatus"='PENDING'
+       AND NOT EXISTS (
+         SELECT 1 FROM "StoreOrderPayment" WHERE "orderId"="StoreOrder"."id"
+       )`,
+  )
+    .bind(new Date().toISOString(), orderId)
+    .run();
 }
 
 function moneyInCents(value: unknown): number | null {
@@ -680,6 +1094,13 @@ async function createPixPayment(
 
   const existing = await orderPaymentRecord(env, order.id);
   if (existing) return jsonResponse(json, paymentSummary(existing, order));
+  if (order.paymentStatus === 'PENDING') {
+    return jsonResponse(
+      json,
+      { error: 'O Pix está sendo iniciado. Aguarde alguns segundos e tente novamente.' },
+      409,
+    );
+  }
   const connection = await connectionForStore(env, order.storeId);
   if (!connection) {
     return jsonResponse(
@@ -709,24 +1130,49 @@ async function createPixPayment(
   webhookUrl.pathname = '/api/v1/payments/webhooks/mercadopago/stores';
   webhookUrl.search = '';
 
-  const response = await fetch(`${mercadoPagoApi}/v1/payments`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      'X-Idempotency-Key': idempotencyKey,
-    },
-    body: JSON.stringify({
-      transaction_amount: Number((order.totalCents / 100).toFixed(2)),
-      description: `Pedido ${order.storeName}`.slice(0, 255),
-      payment_method_id: 'pix',
-      payer: { email: order.userEmail.trim() },
-      external_reference: order.id,
-      application_fee: Number((storeApplicationFeeCents / 100).toFixed(2)),
-      notification_url: webhookUrl.toString(),
-    }),
-  });
+  const initiation = await env.DB.prepare(
+    `UPDATE "StoreOrder" SET "paymentStatus"='PENDING',"updatedAt"=?
+     WHERE "id"=? AND "status"='PENDING' AND "paymentMethod"='PIX'
+       AND "paymentStatus"='UNPAID'
+       AND NOT EXISTS (
+         SELECT 1 FROM "StoreOrderPayment" WHERE "orderId"="StoreOrder"."id"
+       )`,
+  )
+    .bind(new Date().toISOString(), order.id)
+    .run();
+  if (Number(initiation.meta.changes ?? 0) !== 1) {
+    return jsonResponse(
+      json,
+      { error: 'O pedido ou o pagamento mudou. Atualize e tente novamente.' },
+      409,
+    );
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${mercadoPagoApi}/v1/payments`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify({
+        transaction_amount: Number((order.totalCents / 100).toFixed(2)),
+        description: `Pedido ${order.storeName}`.slice(0, 255),
+        payment_method_id: 'pix',
+        payer: { email: order.userEmail.trim() },
+        external_reference: order.id,
+        application_fee: Number((storeApplicationFeeCents / 100).toFixed(2)),
+        notification_url: webhookUrl.toString(),
+      }),
+    });
+  } catch (error) {
+    await releasePixInitiation(env, order.id);
+    throw error;
+  }
   if (!response.ok) {
+    await releasePixInitiation(env, order.id);
     console.error('Falha ao criar pagamento Pix da loja', {
       status: response.status,
       storeId: order.storeId,
@@ -741,6 +1187,7 @@ async function createPixPayment(
 
   const rawPayment: unknown = await response.json();
   if (!rawPayment || typeof rawPayment !== 'object' || Array.isArray(rawPayment)) {
+    await releasePixInitiation(env, order.id);
     return jsonResponse(
       json,
       { error: 'O Mercado Pago retornou um pagamento inválido.' },
@@ -759,6 +1206,7 @@ async function createPixPayment(
     String(payment.collector_id ?? '') !== connection.accountId ||
     (paymentStatus(payment.status) === 'PENDING' && !qrData?.qr_code)
   ) {
+    await releasePixInitiation(env, order.id);
     console.error('Resposta de pagamento Pix não corresponde ao pedido', {
       storeId: order.storeId,
       orderId: order.id,
@@ -773,36 +1221,42 @@ async function createPixPayment(
   const status = paymentStatus(payment.status);
   const now = new Date().toISOString();
   const paymentRecordId = crypto.randomUUID();
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO "StoreOrderPayment"
-        ("id","orderId","storeId","providerPaymentId","idempotencyKey",
-         "amountCents","applicationFeeCents","status","pixQrCode",
-         "pixQrCodeBase64","pixTicketUrl","expiresAt","paidAt","createdAt","updatedAt")
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-       ON CONFLICT("orderId") DO NOTHING`,
-    ).bind(
-      paymentRecordId,
-      order.id,
-      order.storeId,
-      paymentId,
-      idempotencyKey,
-      order.totalCents,
-      storeApplicationFeeCents,
-      status,
-      qrData?.qr_code ?? null,
-      qrData?.qr_code_base64 ?? null,
-      qrData?.ticket_url ?? null,
-      payment.date_of_expiration ?? null,
-      status === 'PAID' ? now : null,
-      now,
-      now,
-    ),
-    env.DB.prepare(
-      `UPDATE "StoreOrder" SET "paymentStatus"=?,"updatedAt"=?
-       WHERE "id"=? AND "paymentMethod"='PIX'`,
-    ).bind(status, now, order.id),
-  ]);
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO "StoreOrderPayment"
+          ("id","orderId","storeId","providerPaymentId","idempotencyKey",
+           "amountCents","applicationFeeCents","status","pixQrCode",
+           "pixQrCodeBase64","pixTicketUrl","expiresAt","paidAt","createdAt","updatedAt")
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT("orderId") DO NOTHING`,
+      ).bind(
+        paymentRecordId,
+        order.id,
+        order.storeId,
+        paymentId,
+        idempotencyKey,
+        order.totalCents,
+        storeApplicationFeeCents,
+        status,
+        qrData?.qr_code ?? null,
+        qrData?.qr_code_base64 ?? null,
+        qrData?.ticket_url ?? null,
+        payment.date_of_expiration ?? null,
+        status === 'PAID' ? now : null,
+        now,
+        now,
+      ),
+      env.DB.prepare(
+        `UPDATE "StoreOrder" SET "paymentStatus"=?,"updatedAt"=?
+         WHERE "id"=? AND "paymentMethod"='PIX'
+           AND "status"='PENDING' AND "paymentStatus"='PENDING'`,
+      ).bind(status, now, order.id),
+    ]);
+  } catch (error) {
+    await releasePixInitiation(env, order.id);
+    throw error;
+  }
   const saved = await orderPaymentRecord(env, order.id);
   if (!saved) throw new Error('O pagamento Pix não foi persistido no pedido.');
   return jsonResponse(
@@ -1005,6 +1459,14 @@ export async function handleStoreOrderPaymentWebhook(
        WHERE "id"=? AND "paymentMethod"='PIX'`,
     ).bind(status, now, record.orderId),
   ]);
+  if (status === 'REFUNDED') {
+    await env.DB.prepare(
+      `UPDATE "StoreOrder" SET "status"='CANCELLED',"updatedAt"=?
+       WHERE "id"=? AND "status"='CANCELLATION_PENDING'`,
+    )
+      .bind(now, record.orderId)
+      .run();
+  }
   return new Response(null, {
     status: 204,
     headers: { 'Cache-Control': 'no-store' },

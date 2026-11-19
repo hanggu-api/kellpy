@@ -37,7 +37,7 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     return Scaffold(
-      backgroundColor: AppAppearance.paletteWhite,
+      backgroundColor: AppAppearance.background,
       body: ScreenLayoutBody(
         screenKey: 'login',
         client: widget.layoutClient,
@@ -83,13 +83,10 @@ class _LoginScreenState extends State<LoginScreen> {
                       // "viewport flapping"). O ConstrainedBox ja garante a altura
                       // minima e o Column alinha o conteudo ao fundo.
                       child: Padding(
-                        // Margem lateral de 2% da largura visivel: o bloco de
-                        // login (campos, botoes e link de cadastro) ocupa
-                        // praticamente toda a tela.
                         padding: EdgeInsets.fromLTRB(
-                          constraints.maxWidth * AppAppearance.spacingPoint02,
+                          AppAppearance.pageGutter(context),
                           AppAppearance.spacing8,
-                          constraints.maxWidth * AppAppearance.spacingPoint02,
+                          AppAppearance.pageGutter(context),
                           AppAppearance.spacing51,
                         ),
                         child: Column(
@@ -101,11 +98,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                 height: AppAppearance.layoutSize14,
                               ),
                             ],
-                            // O card dos inputs e' mais largo que os botoes: recebe a largura
-                            // total da tela, e o Column (centralizado) centraliza
-                            // o card estendendo-o alem da margem de 2%.
                             SizedBox(
-                              width: constraints.maxWidth,
+                              width: double.infinity,
                               child: Container(
                                 decoration: BoxDecoration(
                                   color: AppAppearance.paletteWhite,
@@ -422,7 +416,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             ElevatedButton(
                               onPressed: () => context.push('/register'),
                               style: AppAppearance.elevatedButtonStyle(
-                                backgroundColor: AppAppearance.paletteWhite,
+                                backgroundColor: AppAppearance.surface,
                                 foregroundColor: BrandColors.primary,
                                 minimumSize: const Size.fromHeight(
                                   BrandColors.buttonHeight,

@@ -85,3 +85,30 @@ export function buildPointOrderPayload(input: {
     marketplace_fee: POINT_MARKETPLACE_FEE_CENTS / 100,
   };
 }
+
+export function buildStorePointOrderPayload(input: {
+  orderId: string;
+  storeName: string;
+  amountCents: number;
+  terminalId: string;
+}) {
+  if (!isValidPointChargeAmount(input.amountCents)) {
+    throw new RangeError("Point charge must exceed the fixed R$ 0.50 platform fee");
+  }
+  return {
+    type: "point",
+    external_reference: input.orderId,
+    expiration_time: "PT16M",
+    description: `Pedido ${input.storeName}`.slice(0, 250),
+    transactions: {
+      payments: [{ amount: (input.amountCents / 100).toFixed(2) }],
+    },
+    config: {
+      point: {
+        terminal_id: input.terminalId,
+        print_on_terminal: "no_ticket",
+      },
+    },
+    marketplace_fee: POINT_MARKETPLACE_FEE_CENTS / 100,
+  };
+}

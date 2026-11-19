@@ -12,6 +12,7 @@ import '../services/layout_service.dart';
 import '../utils/app_logger.dart';
 import 'block_renderer.dart';
 import 'layout_document_renderer.dart';
+import 'app_ui/app_page_content.dart';
 
 typedef ScreenAction = Future<void> Function(Map<String, dynamic> values);
 
@@ -35,10 +36,13 @@ class ScreenLayoutBody extends StatefulWidget {
     this.isAvailable = false,
     this.renderScreenTitle = true,
     this.expandNativeContent = true,
+    this.applyPageGutter = true,
     this.requireDatabaseLayout,
     this.useChildWhenUnconfigured = false,
     this.useChildForConfiguredLayout = false,
+    this.useChildForLegacyLayout = false,
     this.onLayoutLoaded,
+    this.loadingWidget,
   });
 
   final String screenKey;
@@ -56,10 +60,13 @@ class ScreenLayoutBody extends StatefulWidget {
   final bool isAvailable;
   final bool renderScreenTitle;
   final bool expandNativeContent;
+  final bool applyPageGutter;
   final bool? requireDatabaseLayout;
   final bool useChildWhenUnconfigured;
   final bool useChildForConfiguredLayout;
+  final bool useChildForLegacyLayout;
   final ValueChanged<HomeLayout>? onLayoutLoaded;
+  final Widget? loadingWidget;
 
   @override
   State<ScreenLayoutBody> createState() => _ScreenLayoutBodyState();
@@ -76,12 +83,16 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
   bool get _requiresDatabaseLayout =>
       widget.requireDatabaseLayout ?? ApiConfig.requireDatabaseLayouts;
 
+  Widget _pageContent(Widget child) =>
+      widget.applyPageGutter ? AppPageContent(child: child) : child;
+
   @override
   void initState() {
     super.initState();
     _layouts = LayoutService(
       widget.client ?? http.Client(),
       tokenProvider: widget.tokenProvider,
+      requireDatabaseLayouts: _requiresDatabaseLayout,
     );
     _layout = _loadLayout();
   }
@@ -349,59 +360,77 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
   };
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<HomeLayout>(
-    future: _layout,
-    builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
-        return const Center(child: CircularProgressIndicator());
-      }
-      final layout = snapshot.data;
-      if (snapshot.hasError ||
-          layout == null ||
-          (_requiresDatabaseLayout &&
-              (layout.source != 'db' ||
-                  (layout.blocks.isEmpty && layout.document == null))) ||
-          (layout.blocks.isEmpty &&
-              layout.document == null &&
-              !_requiresDatabaseLayout &&
-              !(widget.useChildWhenUnconfigured && layout.source == 'none'))) {
-        return Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('Esta tela não está configurada para a versão atual.'),
-              TextButton(
-                onPressed: () => setState(
-                  () => _layout = _layouts.loadScreen(widget.screenKey),
-                ),
-                child: const Text('Tentar novamente'),
+  Widget build(BuildContext context) {
+    if (!ApiConfig.serverDrivenLayoutsEnabled) {
+      return widget.child;
+    }
+    return FutureBuilder<HomeLayout>(
+      future: _layout,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return widget.loadingWidget ??
+              const Center(child: CircularProgressIndicator());
+        }
+        final layout = snapshot.data;
+        if (snapshot.hasError ||
+            layout == null ||
+            (_requiresDatabaseLayout &&
+                (layout.source != 'db' ||
+                    (layout.blocks.isEmpty && layout.document == null))) ||
+            (layout.blocks.isEmpty &&
+                layout.document == null &&
+                !_requiresDatabaseLayout &&
+                !(widget.useChildWhenUnconfigured && layout.source == 'none') &&
+                !widget.useChildForLegacyLayout)) {
+          return _pageContent(
+            Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Esta tela não está configurada para a versão atual.',
+                  ),
+                  TextButton(
+                    onPressed: () => setState(
+                      () => _layout = _layouts.loadScreen(widget.screenKey),
+                    ),
+                    child: const Text('Tentar novamente'),
+                  ),
+                ],
               ),
-            ],
+            ),
+          );
+        }
+        if (widget.useChildForConfiguredLayout) return widget.child;
+        if (widget.useChildForLegacyLayout && layout.document == null) {
+          return widget.child;
+        }
+        if (layout.document case final document?) {
+          return _pageContent(
+            LayoutDocumentRenderer(
+              document: document,
+              nativeSlots: {
+                ...widget.nativeSlots,
+                'native_content': (_, _) => widget.child,
+              },
+              states: widget.states,
+            ),
+          );
+        }
+        if (layout.blocks.isEmpty && !_requiresDatabaseLayout) {
+          return widget.child;
+        }
+        return _pageContent(
+          Form(
+            key: _formKey,
+            child: BlockRenderer(
+              layout: layout,
+              builders: _blockBuilders,
+              isAvailable: widget.isAvailable,
+            ),
           ),
         );
-      }
-      if (widget.useChildForConfiguredLayout) return widget.child;
-      if (layout.document case final document?) {
-        return LayoutDocumentRenderer(
-          document: document,
-          nativeSlots: {
-            ...widget.nativeSlots,
-            'native_content': (_, _) => widget.child,
-          },
-          states: widget.states,
-        );
-      }
-      if (layout.blocks.isEmpty && !_requiresDatabaseLayout) {
-        return widget.child;
-      }
-      return Form(
-        key: _formKey,
-        child: BlockRenderer(
-          layout: layout,
-          builders: _blockBuilders,
-          isAvailable: widget.isAvailable,
-        ),
-      );
-    },
-  );
+      },
+    );
+  }
 }

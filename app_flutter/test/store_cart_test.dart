@@ -73,6 +73,58 @@ void main() {
     },
   );
 
+  test('locks navigation to its store until the cart is cleared', () async {
+    final cart = StoreCart();
+    cart.addProduct(
+      storeKey: 'store-1',
+      storeSlug: 'smille-foods',
+      storeName: 'Smille Foods',
+      storePhone: null,
+      product: product,
+      selectedOptions: const [],
+      quantity: 1,
+      note: '',
+    );
+    await cart.flushPendingChanges();
+
+    expect(cart.activeRoute, '/smille-foods?cartFocus=1');
+    expect(cart.blocksNavigationTo(Uri.parse('/client/home')), isTrue);
+    expect(cart.blocksNavigationTo(Uri.parse('/other-store')), isTrue);
+    expect(cart.blocksNavigationTo(Uri.parse('/smille-foods')), isFalse);
+    expect(cart.blocksNavigationTo(Uri.parse('/loja/smille-foods')), isFalse);
+    expect(cart.blocksNavigationTo(Uri.parse('/cart')), isFalse);
+    expect(cart.blocksNavigationTo(Uri.parse('/login')), isFalse);
+    expect(
+      cart.blocksNavigationTo(
+        Uri.parse('/client/home?cartCatalogUnavailable=1'),
+      ),
+      isFalse,
+    );
+
+    cart.clear();
+    await cart.flushPendingChanges();
+    expect(cart.activeRoute, isNull);
+    expect(cart.blocksNavigationTo(Uri.parse('/client/home')), isFalse);
+    cart.dispose();
+
+    final cartWithoutSlug = StoreCart();
+    cartWithoutSlug.addProduct(
+      storeKey: 'store-2',
+      storeName: 'Outra loja',
+      storePhone: null,
+      product: product,
+      selectedOptions: const [],
+      quantity: 1,
+      note: '',
+    );
+    expect(cartWithoutSlug.activeRoute, '/cart');
+    expect(
+      cartWithoutSlug.blocksNavigationTo(Uri.parse('/other-store')),
+      isTrue,
+    );
+    cartWithoutSlug.dispose();
+  });
+
   test(
     'formats the full WhatsApp order without adding a payment method',
     () async {

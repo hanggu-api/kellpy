@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
+import type { Ai, D1Database, R2Bucket } from '@cloudflare/workers-types';
 import { handleRideChatRequest } from './rideChatWorker';
 
 const serviceId = '33333333-3333-4333-8333-333333333333';
@@ -12,7 +12,15 @@ type TestOptions = {
   status?: string;
   clientId?: string;
   providerUserId?: string | null;
-  media?: { objectKey: string; status: string } | null;
+  media?: {
+    id?: string;
+    objectKey: string;
+    contentType?: string;
+    status: string;
+  } | null;
+  transcription?: string;
+  transcriptionError?: Error;
+  audioObject?: boolean;
   prohibitedTerms?: string[];
 };
 
@@ -37,7 +45,14 @@ function createEnv(options: TestOptions = {}) {
             };
           }
           if (sql.includes('FROM "RideChatMedia"')) {
-            return options.media ?? null;
+            return options.media
+              ? {
+                  id: options.media.id ?? '44444444-4444-4444-8444-444444444444',
+                  objectKey: options.media.objectKey,
+                  contentType: options.media.contentType ?? 'audio/webm',
+                  status: options.media.status,
+                }
+              : null;
           }
           if (sql.includes('FROM "ServiceRequest" service')) {
             return {
@@ -95,7 +110,13 @@ function createEnv(options: TestOptions = {}) {
       return items.map(() => ({ success: true, meta: { changes: 1 } }));
     },
   };
-  const get = vi.fn(async () => null);
+  const get = vi.fn(async () => options.audioObject
+    ? { arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }
+    : null);
+  const run = vi.fn(async () => {
+    if (options.transcriptionError) throw options.transcriptionError;
+    return { text: options.transcription ?? 'Estou chegando.' };
+  });
   const put = vi.fn(async () => undefined);
   const head = vi.fn(async () => null);
   const remove = vi.fn(async () => undefined);
@@ -107,8 +128,10 @@ function createEnv(options: TestOptions = {}) {
       head,
       delete: remove,
     } as unknown as R2Bucket,
+    AI: { run } as unknown as Ai,
     statements,
     get,
+    run,
     put,
     head,
     remove,
@@ -265,6 +288,82 @@ describe('ride chat Worker routes', () => {
         }),
       }),
     );
+  });
+
+  it('transcribes driver audio and keeps its audio attachment', async () => {
+    const mediaId = '44444444-4444-4444-8444-444444444444';
+    const env = createEnv({
+      media: {
+        id: mediaId,
+        objectKey: `ride-chat/${serviceId}/${driverUserId}/${mediaId}`,
+        contentType: 'audio/webm',
+        status: 'READY',
+      },
+      audioObject: true,
+      transcription: 'Estou chegando.',
+    });
+    const response = await handleRideChatRequest(
+      `/services/${serviceId}/chat/messages`,
+      request(`/services/${serviceId}/chat/messages`, 'POST', {
+        kind: 'AUDIO',
+        mediaId,
+      }),
+      env,
+      { id: driverUserId, role: 'PROVIDER' },
+      respondJson,
+    );
+
+    expect(response?.status).toBe(201);
+    expect(await response?.json()).toMatchObject({
+      body: 'Estou chegando.',
+      kind: 'AUDIO',
+      mediaId,
+    });
+    expect(env.get).toHaveBeenCalledWith(
+      `ride-chat/${serviceId}/${driverUserId}/${mediaId}`,
+    );
+    expect(env.run).toHaveBeenCalledWith(
+      '@cf/openai/whisper-large-v3-turbo',
+      expect.objectContaining({
+        task: 'transcribe',
+        language: 'portuguese',
+      }),
+    );
+    expect(env.statements.some(({ sql, values }) =>
+      sql.includes('INSERT INTO "RideChatMessage"')
+      && values.includes('Estou chegando.'),
+    )).toBe(true);
+  });
+
+  it('keeps driver audio sendable and reports when transcription is unavailable', async () => {
+    const mediaId = '44444444-4444-4444-8444-444444444444';
+    const env = createEnv({
+      media: {
+        id: mediaId,
+        objectKey: `ride-chat/${serviceId}/${driverUserId}/${mediaId}`,
+        contentType: 'audio/webm',
+        status: 'READY',
+      },
+      audioObject: true,
+      transcriptionError: new Error('Workers AI unavailable'),
+    });
+    const response = await handleRideChatRequest(
+      `/services/${serviceId}/chat/messages`,
+      request(`/services/${serviceId}/chat/messages`, 'POST', {
+        kind: 'AUDIO',
+        mediaId,
+      }),
+      env,
+      { id: driverUserId, role: 'PROVIDER' },
+      respondJson,
+    );
+
+    expect(response?.status).toBe(201);
+    expect(await response?.json()).toMatchObject({
+      body: 'Não foi possível transcrever este áudio.',
+      kind: 'AUDIO',
+      mediaId,
+    });
   });
 
   it('blocks prohibited ride-chat text before storing or publishing it', async () => {

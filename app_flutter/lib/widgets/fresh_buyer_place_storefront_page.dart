@@ -7,6 +7,7 @@ import '../theme/app_appearance.dart';
 import 'fresh_buyer_storefront_widgets.dart';
 import 'fresh_buyer_search_overlay.dart';
 import 'place_group_config.dart';
+import 'skeleton.dart';
 import 'storefront_pages.dart';
 
 class FreshBuyerPlaceStorefrontPage extends StatefulWidget {
@@ -127,10 +128,10 @@ class _FreshBuyerPlaceStorefrontPageState
               ],
             ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(
+              padding: EdgeInsets.fromLTRB(
+                AppAppearance.pageGutter(context),
                 AppAppearance.spacing5,
-                AppAppearance.spacing5,
-                AppAppearance.spacing5,
+                AppAppearance.pageGutter(context),
                 AppAppearance.spacing5,
               ),
               sliver: SliverToBoxAdapter(
@@ -256,12 +257,7 @@ class _FreshBuyerPlaceStorefrontPageState
               ),
             ),
             if (widget.loading)
-              const SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.all(AppAppearance.spacing24),
-                  child: Center(child: CircularProgressIndicator()),
-                ),
-              )
+              const SliverProductCardSkeletonGrid(itemCount: 4)
             else if (widget.catalogLoadFailed)
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(
@@ -281,10 +277,10 @@ class _FreshBuyerPlaceStorefrontPageState
               )
             else if (products.isEmpty)
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing5,
-                  AppAppearance.spacing5,
-                  AppAppearance.spacing5,
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing5,
                 ),
                 sliver: SliverToBoxAdapter(
@@ -303,10 +299,10 @@ class _FreshBuyerPlaceStorefrontPageState
               )
             else
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppAppearance.spacing5,
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing0,
-                  AppAppearance.spacing5,
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing18,
                 ),
                 sliver: SliverLayoutBuilder(
@@ -336,10 +332,10 @@ class _FreshBuyerPlaceStorefrontPageState
                 ),
               ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(
-                AppAppearance.spacing20,
+              padding: EdgeInsets.fromLTRB(
+                AppAppearance.pageGutter(context),
                 AppAppearance.spacing10,
-                AppAppearance.spacing20,
+                AppAppearance.pageGutter(context),
                 AppAppearance.spacing28,
               ),
               sliver: SliverToBoxAdapter(
@@ -379,7 +375,10 @@ class _FreshBuyerPlaceStorefrontPageState
     VoidCallback onRetry,
   ) {
     if (widget.loading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: AppAppearance.spacing8),
+        child: ClientListCardSkeletonList(itemCount: 2),
+      );
     }
     if (widget.catalogLoadFailed) {
       return const FreshBuyerEmptyState(

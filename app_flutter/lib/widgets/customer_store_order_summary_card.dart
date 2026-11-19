@@ -12,12 +12,14 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
     required this.storeName,
     required this.statusLabel,
     this.deliveryAddress,
+    this.initiallyExpanded = false,
   });
 
   final StoreOrderTracking order;
   final String storeName;
   final String statusLabel;
   final String? deliveryAddress;
+  final bool initiallyExpanded;
 
   StoreOrderItemSummary? get _firstItem =>
       order.items.isEmpty ? null : order.items.first;
@@ -52,10 +54,14 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
       if (description?.isNotEmpty == true) description!,
       '$storeName • $statusLabel',
     ].join('\n');
+    final itemsSubtotalCents = order.items.fold<int>(
+      0,
+      (subtotal, item) => subtotal + item.quantity * item.unitPriceCents,
+    );
 
     return Card(
       margin: EdgeInsets.zero,
-      color: AppAppearance.paletteWhite,
+      color: AppAppearance.surface,
       elevation: AppAppearance.layoutSize0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppAppearance.radiusDialog),
@@ -64,6 +70,7 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
         key: PageStorageKey<String>('store-order-details-${order.id}'),
+        initiallyExpanded: initiallyExpanded,
         tilePadding: const EdgeInsets.symmetric(
           horizontal: AppAppearance.spacing14,
           vertical: AppAppearance.spacing6,
@@ -133,7 +140,13 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
             _paymentStatusLabel(order.paymentStatus),
           ),
           if (order.deliveryMethod != 'PICKUP')
-            _detailRow('Taxa de entrega', _currency(order.deliveryFeeCents)),
+            _detailRow(
+              'Taxa de entrega',
+              order.deliveryFeeCents == 0
+                  ? 'Grátis'
+                  : _currency(order.deliveryFeeCents),
+            ),
+          _detailRow('Subtotal dos itens', _currency(itemsSubtotalCents)),
           if (order.notes?.isNotEmpty == true)
             _detailRow('Observação do pedido', order.notes!),
           if (order.createdAt != null)
@@ -143,7 +156,7 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
                 'dd/MM/yyyy \'às\' HH:mm',
               ).format(order.createdAt!.toLocal()),
             ),
-          _detailRow('Número do pedido', order.id),
+          _detailRow('Código para consulta', order.id),
           const Divider(height: AppAppearance.layoutSize20),
           _detailRow('Total', _currency(order.totalCents), emphasize: true),
         ],
@@ -175,6 +188,21 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
                 ),
                 if (item.variantName?.isNotEmpty == true)
                   Text('Opção: ${item.variantName}'),
+                Text(
+                  '${item.quantity} un. × ${_currency(item.unitPriceCents)}',
+                  style: const TextStyle(
+                    color: AppAppearance.paletteBlack54,
+                    fontSize: AppAppearance.fontSizeCaption,
+                  ),
+                ),
+                if (item.productId?.isNotEmpty == true)
+                  Text(
+                    'Código do produto: ${item.productId}',
+                    style: const TextStyle(
+                      color: AppAppearance.paletteBlack54,
+                      fontSize: AppAppearance.fontSizeCaption,
+                    ),
+                  ),
                 if (item.description?.isNotEmpty == true)
                   Text(item.description!),
                 if (item.notes?.isNotEmpty == true)

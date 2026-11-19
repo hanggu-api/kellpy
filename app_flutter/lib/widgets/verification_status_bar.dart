@@ -75,7 +75,7 @@ class _VerificationStatusBarState extends State<VerificationStatusBar> {
           ? 'Verificación en análisis'
           : 'Completa tu verificación';
     } else {
-      color = AppAppearance.paletteRed.shade700;
+      color = AppAppearance.appRed;
       icon = Icons.error_rounded;
       text = 'Verificación rechazada — revisar';
     }

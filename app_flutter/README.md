@@ -24,13 +24,26 @@ Imagens raster usadas durante a execução são convertidas para WebP por
 `tool/optimize_assets.py` e servidas do prefixo privado
 `uber-assets/app-assets/v1/` pela função Pages `functions/app-assets/[[path]].ts`.
 O endpoint expõe somente objetos WebP desse prefixo; não torne o bucket público.
-O app usa `RemoteAssetImage` sem fallback de imagem local quando a rede falha.
+`RemoteAssetImage` usa o WebP empacotado como fallback quando a rede falha.
+Ícones raster de `assets/icon` usam somente a URL remota; seus chamadores mantêm
+um placeholder quando necessário, sem tentar carregar outra cópia local.
+Para servir imagens remotas, publique a função Pages e mantenha os objetos
+correspondentes no R2; uma resposta `200 text/html` indica que a rota da função
+não está ativa.
 Ícones do launcher, splash, AVIF e SVGs permanecem no pacote.
 
 Para regenerar as imagens, execute `python3 tool/optimize_assets.py` a partir de
 `app_flutter`. Ao publicar uma nova coleção, use uma nova versão do prefixo e
 atualize `remoteAppAssetUrl` junto com `ASSET_PREFIX` para invalidar o cache
-imutável com segurança.
+imutável com segurança. Para publicar um único ícone já otimizado:
+
+```bash
+wrangler r2 object put uber-assets/app-assets/v1/icon/carro.webp \
+  --file assets/icon/carro.webp \
+  --remote \
+  --content-type image/webp \
+  --cache-control "public, max-age=31536000, immutable"
+```
 
 ## Aparência Flutter
 
@@ -52,6 +65,10 @@ os tokens e temas de `AppAppearance`: `AppButton` (incluindo ações destrutivas
 suas cores de contexto; altere apenas a composição visual para os componentes
 compartilhados. A migração será feita por grupos, começando por pagamentos,
 campos e confirmações de cancelamento.
+
+Diálogos (`showDialog`, `AlertDialog` e `AppDialog`) ficam centralizados
+verticalmente e usam a altura necessária ao conteúdo; quando o conteúdo excede
+a área disponível, ele pode rolar. Bottom sheets mantêm o alinhamento inferior.
 
 `AppQuantityStepper` padroniza os controles de quantidade da sacola com botões
 neutros e áreas de toque de 48 px. Na tela de produto, os grupos de opções

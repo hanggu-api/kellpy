@@ -69,6 +69,7 @@ function createDatabase(
     driverLocation?: Record<string, unknown> | null;
     offer?: Record<string, unknown> | null;
     activeRequests?: Array<Record<string, unknown>>;
+    activeStoreOrder?: Record<string, unknown> | null;
     dispatchProviders?: Array<Record<string, unknown>>;
     trackedRide?: Record<string, unknown> | null;
     rideStops?: Array<Record<string, unknown>>;
@@ -117,6 +118,18 @@ function createDatabase(
           return statement;
         },
         async first() {
+          if (sql.includes('SELECT 1 FROM "Store" WHERE "logoImage"=?')) {
+            return options.publicStore?.logoImage === statement.boundValues[0]
+              ? { id: options.publicStore.id ?? 'store-1' }
+              : null;
+          }
+          if (sql.includes('SELECT "id" FROM "StoreOrder"') && sql.includes('"status" NOT IN')) {
+            const order = options.activeStoreOrder;
+            return order &&
+                !['COMPLETED', 'CANCELLED'].includes(String(order.status))
+              ? order
+              : null;
+          }
           if (sql.includes('FROM "ImportedPlace" p')) return options.placeProfile ?? null;
           if (sql.includes('FROM "Store" s') && sql.includes('JOIN "ImportedPlace" p')) {
             return options.publicStore ?? null;
@@ -697,6 +710,37 @@ describe('Cloudflare Worker routes', () => {
     expect(database.statements.some((sql) => sql.includes('ON CONFLICT("userId")'))).toBe(true);
   });
 
+  it('serves a store logo only while a store references its image URL', async () => {
+    const imageId = '11111111-1111-4111-8111-111111111111';
+    const logoImage = `https://worker.test/api/v1/store-images/${imageId}`;
+    const database = createDatabase({ publicStore: { logoImage } });
+    const env = makeEnv(database);
+    const png = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    env.ASSETS_BUCKET = {
+      get: vi.fn(async () => ({
+        body: new Blob([png]).stream(),
+        httpMetadata: { contentType: 'image/png' },
+      })),
+    } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await worker.fetch(
+      new Request(`https://worker.test/api/v1/store-images/${imageId}`),
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('image/png');
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(png);
+
+    const unreferencedResponse = await worker.fetch(
+      new Request(`https://worker.test/api/v1/store-images/${imageId}`),
+      makeEnv(createDatabase()),
+    );
+    expect(unreferencedResponse.status).toBe(404);
+  });
+
   it.each([
     ['absolute external URL', 'https://evil.example/'],
     ['query parameters', '/client/home?rideAddress=private'],
@@ -731,6 +775,45 @@ describe('Cloudflare Worker routes', () => {
     expect(await response.json()).toMatchObject({ route: null, updatedAt: null });
     expect(database.runs).toHaveLength(0);
   });
+
+  it('accepts a route within the client route-distance limit', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({
+        routes: [{
+          distance: 14_000,
+          duration: 1_000,
+          geometry: { coordinates: [[0, 0], [0, 0.02]] },
+        }],
+      }), { status: 200 })),
+    );
+
+    const response = await request(
+      '/geo/directions?originLat=0&originLng=0&destLat=0&destLng=0.02',
+      makeEnv(),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      distanceM: 14_000,
+      provider: 'osrm',
+    });
+  });
+
+  it.each(['cycling', 'walking'])(
+    'rejects unsupported directions profile %s',
+    async (profile) => {
+      const response = await request(
+        `/geo/directions?originLat=0&originLng=0&destLat=0&destLng=0.02&profile=${profile}`,
+        makeEnv(),
+      );
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({
+        error: 'Perfil de rota inválido',
+      });
+    },
+  );
 
   it('allows ADMIN users to load the staging dashboard from D1', async () => {
     const database = createDatabase({ role: 'ADMIN' });
@@ -769,6 +852,158 @@ describe('Cloudflare Worker routes', () => {
     expect(
       database.statements.some((sql) => sql.includes('AS storeImageUrl') && sql.includes('LEFT JOIN "Store"')),
     ).toBe(true);
+  });
+
+  it('uses the Google Maps secret for ride address autocomplete and place details', async () => {
+    const database = createDatabase();
+    const env = makeEnv(database);
+    env.GOOGLE_MAPS_API_KEY = 'test-google-maps-key';
+    const googleFetch = vi.fn(async (input: unknown, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/places:autocomplete')) {
+        return new Response(JSON.stringify({
+          suggestions: [{
+            placePrediction: {
+              placeId: 'google-place-id',
+              text: { text: 'Rua das Flores, Imperatriz - MA' },
+              structuredFormat: {
+                mainText: { text: 'Rua das Flores' },
+                secondaryText: { text: 'Imperatriz - MA' },
+              },
+              types: ['route'],
+            },
+          }],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        formattedAddress: 'Rua das Flores, Imperatriz - MA',
+        location: { latitude: -5.53, longitude: -47.47 },
+      }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', googleFetch);
+
+    const response = await request(
+      '/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address&lat=-5.53&lng=-47.47&sessionToken=ride-session',
+      env,
+    );
+    const body = await response.json() as {
+      provider: string;
+      predictions: Array<{ place_id: string; meta: Record<string, unknown> }>;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.provider).toBe('google');
+    expect(body.predictions).toEqual([expect.objectContaining({
+      place_id: 'google-place-id',
+      meta: { kind: 'address', sessionToken: 'ride-session' },
+    })]);
+    const autocompleteCall = googleFetch.mock.calls.find(([url]) =>
+      String(url).endsWith('/places:autocomplete'),
+    );
+    expect(autocompleteCall).toBeDefined();
+    expect(new Headers(autocompleteCall![1]?.headers).get('X-Goog-Api-Key'))
+      .toBe('test-google-maps-key');
+    expect(JSON.parse(String(autocompleteCall![1]?.body)))
+      .toMatchObject({ sessionToken: 'ride-session' });
+    expect(database.statements.some((sql) => sql.includes('FROM "ImportedPlace"')))
+      .toBe(false);
+
+    const details = await request(
+      '/geo/places/details?placeId=google-place-id&sessionToken=ride-session',
+      env,
+    );
+    expect(details.status).toBe(200);
+    const detailsCall = googleFetch.mock.calls.find(([url]) =>
+      String(url).includes('/places/google-place-id?'),
+    );
+    expect(detailsCall).toBeDefined();
+    expect(new URL(String(detailsCall![0])).searchParams.get('sessionToken'))
+      .toBe('ride-session');
+  });
+
+  it('falls back to OpenStreetMap when Google address autocomplete fails', async () => {
+    const env = makeEnv();
+    env.GOOGLE_MAPS_API_KEY = 'test-google-maps-key';
+    const googleFetch = vi.fn(async (input: unknown) => {
+      if (String(input).startsWith('https://places.googleapis.com/')) {
+        return new Response('{}', { status: 503 });
+      }
+      return new Response(JSON.stringify([{
+        place_id: 17,
+        display_name: 'Rua das Flores, Centro, Imperatriz',
+        lat: '-5.53',
+        lon: '-47.47',
+        type: 'road',
+      }]), { status: 200 });
+    });
+    vi.stubGlobal('fetch', googleFetch);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const response = await request(
+      '/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address',
+      env,
+    );
+    const body = await response.json() as {
+      provider: string;
+      predictions: Array<{ place_id: string; meta: Record<string, unknown> }>;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.provider).toBe('nominatim');
+    expect(body.predictions).toEqual([expect.objectContaining({
+      place_id: 'nominatim:17',
+      meta: { lat: -5.53, lng: -47.47, kind: 'address' },
+    })]);
+  });
+
+  it('uses OpenStreetMap for ride address autocomplete before the Google secret is configured', async () => {
+    const env = makeEnv();
+    const nominatimFetch = vi.fn(async () => new Response(JSON.stringify([{
+      place_id: 17,
+      display_name: 'Rua das Flores, Centro, Imperatriz',
+      lat: '-5.53',
+      lon: '-47.47',
+      type: 'road',
+    }]), { status: 200 }));
+    vi.stubGlobal('fetch', nominatimFetch);
+
+    const response = await request(
+      '/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address',
+      env,
+    );
+    const body = await response.json() as {
+      provider: string;
+      predictions: Array<{ meta: Record<string, unknown> }>;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.provider).toBe('nominatim');
+    expect(body.predictions[0]?.meta).toMatchObject({
+      lat: -5.53,
+      lng: -47.47,
+      kind: 'address',
+    });
+    expect(nominatimFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves Street View photos with the Google Maps secret alias', async () => {
+    const env = makeEnv();
+    env.GOOGLE_MAPS_API_KEY = 'test-google-maps-key';
+    const googleFetch = vi.fn(async (input: unknown) => {
+      expect(new URL(String(input)).searchParams.get('key'))
+        .toBe('test-google-maps-key');
+      return new Response(new Uint8Array([0xff, 0xd8, 0xff]), { status: 200 });
+    });
+    vi.stubGlobal('fetch', googleFetch);
+
+    const response = await request(
+      '/geo/streetview/photo?lat=-5.53&lng=-47.47',
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('image/jpeg');
+    expect((await response.arrayBuffer()).byteLength).toBe(3);
   });
 
   it('rejects non-admin users from administrative Worker routes', async () => {
@@ -1282,7 +1517,7 @@ describe('Cloudflare Worker routes', () => {
     env.MERCADOPAGO_POINT_CLIENT_ID = 'point-client';
     env.MERCADOPAGO_POINT_CLIENT_SECRET = 'point-secret';
     env.MERCADOPAGO_POINT_REDIRECT_URI = 'https://worker.test/api/v1/payments/mercadopago-point/provider/callback';
-    env.MERCADOPAGO_POINT_WEBHOOK_URL = 'https://worker.test/api/v1/payments/webhooks/mercadopago';
+    env.MERCADOPAGO_POINT_WEBHOOK_URL = 'https://worker.test/api/v1/payments/webhooks/mercadopago/point';
     env.MERCADOPAGO_POINT_WEBHOOK_SECRET = 'webhook-secret';
     env.MERCADOPAGO_ENCRYPTION_KEY = 'e'.repeat(64);
 
@@ -3255,7 +3490,7 @@ describe('Cloudflare Worker routes', () => {
     expect(config.availablePaymentMethods).not.toContain('MERCADOPAGO_POINT');
   });
 
-  it('accepts a webhook signed with the Point application secret', async () => {
+  it('rejects a Point webhook signature on the online payment webhook endpoint', async () => {
     const env = makeEnv();
     env.MERCADOPAGO_POINT_WEBHOOK_SECRET = 'point-webhook-secret';
     const dataId = 'point-order-1';
@@ -3285,7 +3520,7 @@ describe('Cloudflare Worker routes', () => {
       env,
     );
 
-    expect(response.status).toBe(204);
+    expect(response.status).toBe(401);
   });
 
   it('returns a signed, client-bound fare quote for the Point payment flow', async () => {
@@ -3305,7 +3540,7 @@ describe('Cloudflare Worker routes', () => {
     env.MERCADOPAGO_POINT_CLIENT_ID = 'point-client';
     env.MERCADOPAGO_POINT_CLIENT_SECRET = 'point-secret';
     env.MERCADOPAGO_POINT_REDIRECT_URI = 'https://worker.test/api/v1/payments/mercadopago-point/provider/callback';
-    env.MERCADOPAGO_POINT_WEBHOOK_URL = 'https://worker.test/api/v1/payments/webhooks/mercadopago';
+    env.MERCADOPAGO_POINT_WEBHOOK_URL = 'https://worker.test/api/v1/payments/webhooks/mercadopago/point';
     env.MERCADOPAGO_POINT_WEBHOOK_SECRET = 'webhook-secret';
     env.MERCADOPAGO_ENCRYPTION_KEY = 'a'.repeat(64);
     const response = await request(
@@ -3338,13 +3573,88 @@ describe('Cloudflare Worker routes', () => {
     expect(quote.amount).toBeGreaterThanOrEqual(8);
   });
 
+  it('blocks ride quotes and creation while the client has an active store order', async () => {
+    const database = createDatabase({
+      activeStoreOrder: { id: 'store-order-active', status: 'PREPARING' },
+    });
+    const env = makeEnv(database);
+    const quoteResponse = await request('/services/quote', env, {
+      method: 'POST',
+      body: JSON.stringify({
+        category: 'carro',
+        originAddress: 'Origem',
+        originLat: -5.53,
+        originLng: -47.47,
+        destAddress: 'Destino',
+        destLat: -5.54,
+        destLng: -47.48,
+        paymentMethod: 'CASH',
+      }),
+    });
+    expect(quoteResponse.status).toBe(409);
+    expect(await quoteResponse.json()).toMatchObject({
+      code: 'ACTIVE_STORE_ORDER',
+    });
+
+    const rideResponse = await request('/services', env, {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'Corrida de teste',
+        category: 'carro',
+        originAddress: 'Origem',
+        originLat: -5.53,
+        originLng: -47.47,
+        destAddress: 'Destino',
+        destLat: -5.54,
+        destLng: -47.48,
+        paymentMethod: 'CASH',
+        fareQuoteToken: 'quote-token',
+      }),
+    });
+    expect(rideResponse.status).toBe(409);
+    expect(await rideResponse.json()).toMatchObject({
+      code: 'ACTIVE_STORE_ORDER',
+    });
+    expect(
+      database.statements.filter((sql) =>
+        sql.includes('SELECT "id" FROM "StoreOrder"'),
+      ),
+    ).toHaveLength(2);
+  });
+
+  it.each(['COMPLETED', 'CANCELLED'])(
+    'allows a ride after a store order is %s',
+    async (status) => {
+      const database = createDatabase({
+        activeStoreOrder: { id: 'store-order-finished', status },
+      });
+      const response = await request('/services', makeEnv(database), {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Corrida de teste',
+          category: 'carro',
+          originAddress: 'Origem',
+          originLat: -5.53,
+          originLng: -47.47,
+          destAddress: 'Destino',
+          destLat: -5.54,
+          destLng: -47.48,
+          paymentMethod: 'CASH',
+          fareQuoteToken: 'quote-token',
+        }),
+      });
+
+      expect(response.status).toBe(201);
+    },
+  );
+
   it('accepts Point as the ride payment method and creates the request for dispatch', async () => {
     const database = createDatabase();
     const env = makeEnv(database);
     env.MERCADOPAGO_POINT_CLIENT_ID = 'point-client';
     env.MERCADOPAGO_POINT_CLIENT_SECRET = 'point-secret';
     env.MERCADOPAGO_POINT_REDIRECT_URI = 'https://worker.test/api/v1/payments/mercadopago-point/provider/callback';
-    env.MERCADOPAGO_POINT_WEBHOOK_URL = 'https://worker.test/api/v1/payments/webhooks/mercadopago';
+    env.MERCADOPAGO_POINT_WEBHOOK_URL = 'https://worker.test/api/v1/payments/webhooks/mercadopago/point';
     env.MERCADOPAGO_POINT_WEBHOOK_SECRET = 'webhook-secret';
     env.MERCADOPAGO_ENCRYPTION_KEY = 'a'.repeat(64);
     const response = await request('/services', env, {
@@ -4900,17 +5210,63 @@ describe('Cloudflare Worker routes', () => {
   it('serves default app appearance publicly and validates audience', async () => {
     const env = makeEnv();
     const response = await worker.fetch(new Request('https://worker.test/api/v1/layout/appearance?audience=CLIENT'), env);
+    const provider = await worker.fetch(new Request('https://worker.test/api/v1/layout/appearance?audience=PROVIDER'), env);
     const invalid = await worker.fetch(new Request('https://worker.test/api/v1/layout/appearance?audience=UNKNOWN'), env);
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
       audience: 'CLIENT',
       version: 0,
-      primary: '#6C06A3',
+      primary: '#4B67CA',
       background: '#FFFFFF',
+      surface: '#FFFFFF',
+      border: '#FFFFFF',
       cardRadius: 22,
     });
+    await expect(provider.json()).resolves.toMatchObject({
+      audience: 'PROVIDER',
+      primary: '#000000',
+      background: '#FFFFFF',
+      surface: '#FFFFFF',
+      border: '#FFFFFF',
+    });
     expect(invalid.status).toBe(400);
+  });
+
+  it('normalizes legacy appearance palette colors from stored settings', async () => {
+    const legacyConfig = {
+      primary: '#6C06A3',
+      background: '#F8F4F0',
+      surface: '#DEDBD7',
+      text: '#111111',
+      muted: '#6B6B6B',
+      border: '#DEDBD7',
+      buttonRadius: 14,
+      cardRadius: 22,
+      inputRadius: 14,
+      buttonHeight: 52,
+    };
+    const env = makeEnv(
+      createDatabase({
+        appearance: {
+          config: JSON.stringify(legacyConfig),
+          version: 4,
+        },
+      }),
+    );
+    const response = await worker.fetch(
+      new Request('https://worker.test/api/v1/layout/appearance?audience=CLIENT'),
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      version: 4,
+      primary: '#4B67CA',
+      background: '#FFFFFF',
+      surface: '#FFFFFF',
+      border: '#FFFFFF',
+    });
   });
 
   it('publishes validated appearance changes only for administrators', async () => {

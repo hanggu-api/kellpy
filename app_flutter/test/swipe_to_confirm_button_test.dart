@@ -102,6 +102,37 @@ void main() {
     expect(confirmed, isFalse);
   });
 
+  testWidgets('a drag starting outside the thumb does not confirm', (
+    tester,
+  ) async {
+    var confirmed = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            child: SwipeToConfirmButton(
+              label: 'Deslize para aceitar',
+              onConfirmed: () => confirmed = true,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final thumbRect = tester.getRect(
+      find.byKey(const Key('swipe-confirm-thumb')),
+    );
+    final gesture = await tester.startGesture(
+      Offset(thumbRect.right + 2, thumbRect.center.dy),
+    );
+    await gesture.moveBy(const Offset(240, 0));
+    await gesture.up();
+    await tester.pump();
+
+    expect(confirmed, isFalse);
+  });
+
   testWidgets('a sensor lock prevents confirmation and explains why', (
     tester,
   ) async {

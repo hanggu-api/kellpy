@@ -14,6 +14,7 @@ import '../../theme/brand_theme.dart';
 import '../../widgets/mercado_pago_card_fields.dart';
 import '../../widgets/mercado_pago_card_form_html.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/skeleton.dart';
 
 class MercadoPagoCardManagementScreen extends StatefulWidget {
   const MercadoPagoCardManagementScreen({
@@ -210,15 +211,16 @@ class _MercadoPagoCardManagementScreenState
       body: ScreenLayoutBody(
         screenKey: 'client_card_registration',
         tokenProvider: () => context.read<AuthProvider>().token,
+        loadingWidget: const ClientScreenSkeleton(itemCount: 1),
         renderScreenTitle: false,
         useChildWhenUnconfigured: true,
         child: _loading
-            ? const Center(child: CircularProgressIndicator())
+            ? const Center(child: ClientListCardSkeletonList(itemCount: 1))
             : ListView(
-                padding: const EdgeInsets.fromLTRB(
-                  AppAppearance.spacing20,
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing16,
-                  AppAppearance.spacing20,
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing32,
                 ),
                 children: [
@@ -610,12 +612,12 @@ class _MercadoPagoRidePaymentScreenState
         ),
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: ClientListCardSkeletonList(itemCount: 1))
           : ListView(
-              padding: const EdgeInsets.fromLTRB(
-                AppAppearance.spacing20,
+              padding: EdgeInsets.fromLTRB(
+                AppAppearance.pageGutter(context),
                 AppAppearance.spacing16,
-                AppAppearance.spacing20,
+                AppAppearance.pageGutter(context),
                 AppAppearance.spacing32,
               ),
               children: [

@@ -4,101 +4,75 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flowai/screens/provider/provider_home_bottom_nav.dart';
 
 void main() {
-  testWidgets('shows Radar, Point charge, Rede and Ajustes', (
+  testWidgets('shows driver destinations and routes taps to their screens', (
     tester,
   ) async {
-    var radarTaps = 0;
-    var chargeTaps = 0;
-    var networkTaps = 0;
-    var settingsTaps = 0;
+    var homeTaps = 0;
+    var ridesTaps = 0;
+    var earningsTaps = 0;
+    var profileTaps = 0;
 
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           bottomNavigationBar: ProviderHomeBottomNav(
             selectedTab: 0,
-            pointSelected: false,
-            pointLoading: false,
-            pointReady: true,
-            pointConnected: true,
-            pointError: null,
-            pointMessage: 'Pronta para receber pagamentos',
-            onRadarTap: () => radarTaps++,
-            onPointChargeTap: () => chargeTaps++,
-            onNetworkTap: () => networkTaps++,
-            onSettingsTap: () => settingsTaps++,
+            onHomeTap: () => homeTaps++,
+            onRidesTap: () => ridesTaps++,
+            onEarningsTap: () => earningsTaps++,
+            onProfileTap: () => profileTaps++,
           ),
         ),
       ),
     );
 
-    expect(find.text('Radar'), findsOneWidget);
-    expect(find.text('Cobrar'), findsOneWidget);
-    expect(find.text('Rede'), findsOneWidget);
-    expect(find.text('Ajustes'), findsOneWidget);
-    expect(find.text('Carteira'), findsNothing);
-    expect(find.text('Atividade'), findsNothing);
-    expect(find.byIcon(Icons.check_circle), findsOneWidget);
+    expect(find.text('Início'), findsOneWidget);
+    expect(find.text('Corridas'), findsOneWidget);
+    expect(find.text('Ganhos'), findsOneWidget);
+    expect(find.text('Perfil'), findsOneWidget);
     expect(
-      tester
-          .widget<Image>(find.byKey(const ValueKey('payment-machine-icon')))
-          .width,
-      29,
-    );
-    expect(tester.widget<Text>(find.text('Cobrar')).style!.fontSize, 10);
-    expect(
-      tester
-          .widget<Material>(
-            find.byKey(const ValueKey('point-charge-nav-button')),
-          )
-          .color,
-      Colors.transparent,
+      tester.widget<Text>(find.text('Início')).style!.color,
+      AppAppearance.paletteBlue,
     );
 
-    await tester.tap(find.text('Radar'));
-    await tester.tap(find.text('Cobrar'));
-    await tester.tap(find.text('Rede'));
-    await tester.tap(find.text('Ajustes'));
+    await tester.tap(find.text('Início'));
+    await tester.tap(find.text('Corridas'));
+    await tester.tap(find.text('Ganhos'));
+    await tester.tap(find.text('Perfil'));
 
-    expect(radarTaps, 1);
-    expect(chargeTaps, 1);
-    expect(networkTaps, 1);
-    expect(settingsTaps, 1);
+    expect(homeTaps, 1);
+    expect(ridesTaps, 1);
+    expect(earningsTaps, 1);
+    expect(profileTaps, 1);
   });
 
-  testWidgets('shows a warning marker when Point needs adjustment', (
+  testWidgets('highlights the selected destination after the tab reorder', (
     tester,
   ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          bottomNavigationBar: ProviderHomeBottomNav(
-            selectedTab: 0,
-            pointSelected: true,
-            pointLoading: false,
-            pointReady: false,
-            pointConnected: true,
-            pointError: null,
-            pointMessage: 'Ative o PDV e reinicie a maquininha',
-            onRadarTap: () {},
-            onPointChargeTap: () {},
-            onNetworkTap: () {},
-            onSettingsTap: () {},
+    for (final destination in [
+      (0, 'Início'),
+      (2, 'Corridas'),
+      (1, 'Ganhos'),
+      (3, 'Perfil'),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            bottomNavigationBar: ProviderHomeBottomNav(
+              selectedTab: destination.$1,
+              onHomeTap: () {},
+              onRidesTap: () {},
+              onEarningsTap: () {},
+              onProfileTap: () {},
+            ),
           ),
         ),
-      ),
-    );
+      );
 
-    expect(find.byIcon(Icons.warning_rounded), findsOneWidget);
-    expect(find.text('Cobrar'), findsOneWidget);
-    expect(
-      tester
-          .widget<Material>(
-            find.byKey(const ValueKey('point-charge-nav-button')),
-          )
-          .color,
-      DriverColors.primary,
-    );
-    expect(tester.widget<Text>(find.text('Cobrar')).style!.color, Colors.white);
+      expect(
+        tester.widget<Text>(find.text(destination.$2)).style!.color,
+        AppAppearance.paletteBlue,
+      );
+    }
   });
 }

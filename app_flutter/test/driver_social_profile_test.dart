@@ -30,21 +30,18 @@ void main() {
     );
     expect(DriverSocialAppearance.profileHeaderRadius, 14);
     expect(DriverSocialAppearance.quickLinkIconSize, 23);
-    expect(DriverSocialAppearance.primary, AppAppearance.freshBuyerFood);
-    expect(theme.scaffoldBackgroundColor, AppAppearance.neutralSurface);
-    expect(theme.cardTheme.color, AppAppearance.freshBuyerCard);
+    expect(DriverSocialAppearance.primary, AppAppearance.primary);
+    expect(theme.scaffoldBackgroundColor, AppAppearance.background);
+    expect(theme.cardTheme.color, AppAppearance.surface);
     expect(
       theme.filledButtonTheme.style!.backgroundColor!.resolve({}),
-      AppAppearance.freshBuyerProfileTabSelected,
+      AppAppearance.primary,
     );
     expect(
       theme.filledButtonTheme.style!.foregroundColor!.resolve({}),
       AppAppearance.freshBuyerOnBrand,
     );
-    expect(
-      theme.navigationBarTheme.backgroundColor,
-      AppAppearance.freshBuyerCard,
-    );
+    expect(theme.navigationBarTheme.backgroundColor, AppAppearance.surface);
   });
 
   testWidgets('driver chat sends text in an immersive conversation page', (
@@ -95,6 +92,7 @@ void main() {
             'mine': true,
             'readAt': null,
           });
+
           return http.Response(
             jsonEncode({'id': 'message-${messages.length}'}),
             201,
@@ -130,7 +128,7 @@ void main() {
     );
     expect(
       sendButton.style?.backgroundColor?.resolve({}),
-      const Color(0xFF7200A8),
+      AppAppearance.primary,
     );
     expect(
       tester
@@ -172,6 +170,130 @@ void main() {
     final readIcon = tester.widget<Icon>(find.byIcon(Icons.done_all));
     expect(readIcon.color, DriverSocialAppearance.secondary);
   });
+
+  testWidgets(
+    'inline ride chat shows a driver message and opens the full chat to reply',
+    (tester) async {
+      final serviceId = '33333333-3333-4333-8333-333333333333';
+      final messages = <Map<String, dynamic>>[];
+      var replyOpened = false;
+      final api = ProviderApi(
+        token: () => null,
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/chat/moderation/terms') &&
+              request.method == 'GET') {
+            return http.Response(
+              jsonEncode({'terms': <String>[]}),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (request.url.path.endsWith('/messages') &&
+              request.method == 'GET') {
+            return http.Response(
+              jsonEncode({
+                'presence': {'isOnline': true, 'isTyping': false},
+                'messages': messages,
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (request.url.path.endsWith('/chat/presence')) {
+            return http.Response(
+              jsonEncode({'ok': true}),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          fail('Unexpected ride chat API path: ${request.url.path}');
+        }),
+      );
+      addTearDown(api.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DriverSocialChatPage(
+              api: api,
+              messagePath: '/services/$serviceId/chat/messages',
+              mediaPath: '/services/$serviceId/chat/media',
+              rideServiceId: serviceId,
+              useRideChatLayout: true,
+              inlinePreview: true,
+              onReply: () => replyOpened = true,
+              title: 'Motorista',
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        find.byKey(const ValueKey('ride-chat-inline-driver-message')),
+        findsOneWidget,
+      );
+      expect(find.text('Responder'), findsOneWidget);
+      messages.add({
+        'id': 'driver-audio-1',
+        'kind': 'AUDIO',
+        'mediaId': 'audio-1',
+        'body': 'Estou chegando ao local.',
+        'createdAt': DateTime.now().toIso8601String(),
+        'mine': false,
+      });
+      await tester.pump(const Duration(seconds: 15));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('ride-chat-inline-driver-message')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Transcrição: Estou chegando ao local.'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('ride-chat-instagram-composer')),
+        findsNothing,
+      );
+      expect(find.byTooltip('Gravar mensagem de voz'), findsNothing);
+      expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+      final card = tester.widget<Container>(
+        find.byKey(const ValueKey('ride-chat-inline-driver-message')),
+      );
+      final decoration = card.decoration! as BoxDecoration;
+      expect(decoration.border, isNull);
+      expect(
+        tester
+            .getSize(find.byKey(const ValueKey('chat-audio-message-bubble')))
+            .width,
+        closeTo(
+          tester
+              .getSize(
+                find.byKey(const ValueKey('ride-chat-inline-driver-message')),
+              )
+              .width,
+          1,
+        ),
+      );
+
+      final responder = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('ride-chat-inline-reply-button')),
+      );
+      final buttonColors = responder.style!.backgroundColor!;
+      expect(buttonColors.resolve({}), AppAppearance.primary);
+      expect(responder.style!.foregroundColor!.resolve({}), Colors.white);
+      await tester.tap(
+        find.byKey(const ValueKey('ride-chat-inline-reply-button')),
+      );
+      expect(replyOpened, isTrue);
+      expect(
+        find.byKey(const ValueKey('ride-chat-inline-driver-message')),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets('audio upload indicator shows progress and offers retry', (
     tester,

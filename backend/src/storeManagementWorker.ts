@@ -287,7 +287,7 @@ async function updateStore(
     ? Number(store.bookingEnabled) === 1
     : input.bookingEnabled;
   const brandColor = input.brandColor === undefined
-    ? store.brandColor ?? '#6426D6'
+    ? store.brandColor ?? '#4B67CA'
     : input.brandColor;
   const logoImage = input.logoImage === undefined
     ? store.logoImage ?? null
@@ -750,26 +750,10 @@ function matchesImageSignature(bytes: Uint8Array, contentType: string): boolean 
     String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP';
 }
 
-async function uploadCategoryImage(
+async function readImageUpload(
   request: Request,
-  env: StoreManagementEnvironment,
-  store: ManagedStore,
-  categoryId: string,
   json: JsonResponse,
-): Promise<Response> {
-  if (!env.ASSETS_BUCKET) {
-    return response(json, { error: 'Armazenamento de imagens indisponível.' }, 503);
-  }
-  const category = await env.DB.prepare(
-    `SELECT "imageObjectKey" FROM "StoreCategory"
-     WHERE "id"=? AND "storeId"=? LIMIT 1`,
-  )
-    .bind(categoryId, store.id)
-    .first<{ imageObjectKey: string | null }>();
-  if (!category) {
-    return response(json, { error: 'Categoria não encontrada.' }, 404);
-  }
-
+): Promise<{ bytes: Uint8Array; contentType: string } | Response> {
   const contentType = request.headers.get('content-type')?.toLowerCase() ?? '';
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(contentType)) {
     return response(json, { error: 'Use uma imagem JPG, PNG ou WEBP.' }, 415);
@@ -809,6 +793,33 @@ async function uploadCategoryImage(
   if (!matchesImageSignature(bytes, contentType)) {
     return response(json, { error: 'O conteúdo não corresponde ao formato da imagem.' }, 415);
   }
+  return { bytes, contentType };
+}
+
+async function uploadCategoryImage(
+  request: Request,
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  categoryId: string,
+  json: JsonResponse,
+): Promise<Response> {
+  if (!env.ASSETS_BUCKET) {
+    return response(json, { error: 'Armazenamento de imagens indisponível.' }, 503);
+  }
+  const category = await env.DB.prepare(
+    `SELECT "imageObjectKey" FROM "StoreCategory"
+     WHERE "id"=? AND "storeId"=? LIMIT 1`,
+  )
+    .bind(categoryId, store.id)
+    .first<{ imageObjectKey: string | null }>();
+  if (!category) {
+    return response(json, { error: 'Categoria não encontrada.' }, 404);
+  }
+
+  const image = await readImageUpload(request, json);
+  if (image instanceof Response) return image;
+  const { bytes, contentType } = image;
+  const totalSize = bytes.length;
 
   const key = crypto.randomUUID();
   const objectKey = `store-category-images/${key}`;
@@ -847,6 +858,76 @@ async function uploadCategoryImage(
     await env.ASSETS_BUCKET.delete(category.imageObjectKey);
   }
   return response(json, { imageUrl, isUploadedImage: true }, 201);
+}
+
+function managedStoreImageObjectKey(
+  imageUrl: string | null,
+  origin: string,
+): string | null {
+  if (!imageUrl) return null;
+  try {
+    const url = new URL(imageUrl);
+    if (url.origin !== origin) return null;
+    const match = url.pathname.match(/^\/api\/v1\/store-images\/([0-9a-f-]{36})$/i);
+    return match ? `store-images/${match[1]}` : null;
+  } catch {
+    return null;
+  }
+}
+
+async function uploadStoreLogoImage(
+  request: Request,
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  json: JsonResponse,
+): Promise<Response> {
+  if (!env.ASSETS_BUCKET) {
+    return response(json, { error: 'Armazenamento de imagens indisponível.' }, 503);
+  }
+  const image = await readImageUpload(request, json);
+  if (image instanceof Response) return image;
+  const { bytes, contentType } = image;
+  const key = crypto.randomUUID();
+  const objectKey = `store-images/${key}`;
+  await env.ASSETS_BUCKET.put(objectKey, bytes, {
+    httpMetadata: {
+      contentType,
+      cacheControl: 'public, max-age=31536000, immutable',
+    },
+  });
+  const uploaded = await env.ASSETS_BUCKET.head(objectKey);
+  if (
+    !uploaded ||
+    uploaded.size !== bytes.length ||
+    uploaded.httpMetadata?.contentType !== contentType
+  ) {
+    await env.ASSETS_BUCKET.delete(objectKey);
+    return response(json, { error: 'Não foi possível confirmar a imagem enviada.' }, 502);
+  }
+
+  const origin = new URL(request.url).origin;
+  const logoImage = `${origin}/api/v1/store-images/${key}`;
+  const now = new Date().toISOString();
+  let updated = false;
+  try {
+    const result = await env.DB.prepare(
+      `UPDATE "Store" SET "logoImage"=?,"updatedAt"=? WHERE "id"=?`,
+    )
+      .bind(logoImage, now, store.id)
+      .run();
+    updated = (result.meta?.changes ?? 0) > 0;
+  } catch (error) {
+    await env.ASSETS_BUCKET.delete(objectKey);
+    throw error;
+  }
+  if (!updated) {
+    await env.ASSETS_BUCKET.delete(objectKey);
+    return response(json, { error: 'A loja foi alterada. Atualize e tente novamente.' }, 409);
+  }
+
+  const previousObjectKey = managedStoreImageObjectKey(store.logoImage, origin);
+  if (previousObjectKey) await env.ASSETS_BUCKET.delete(previousObjectKey);
+  return response(json, { ...store, logoImage }, 201);
 }
 
 async function deactivateCategory(
@@ -1172,7 +1253,7 @@ async function listOrders(
   const status = url.searchParams.get('status')?.trim() ?? '';
   if (
     url.searchParams.getAll('status').length > 1 ||
-    (status && !/^(PENDING|ACCEPTED|PREPARING|READY_FOR_PICKUP|OUT_FOR_DELIVERY|COMPLETED|CANCELLED)$/.test(status))
+    (status && !/^(PENDING|ACCEPTED|PREPARING|READY_FOR_PICKUP|OUT_FOR_DELIVERY|COMPLETED|CANCELLED|CANCELLATION_PENDING)$/.test(status))
   ) {
     return response(json, { error: 'Filtro de pedidos inválido.' }, 400);
   }
@@ -1375,7 +1456,8 @@ async function confirmOrderPayment(
     }>();
   if (!order) return response(json, { error: 'Pedido não encontrado.' }, 404);
   if (
-    !['CASH_ON_DELIVERY', 'CARD_ON_DELIVERY', 'CASH_AT_PICKUP', 'CARD_AT_PICKUP']
+    order.paymentMethod === 'CARD_ON_DELIVERY' ||
+    !['CASH_ON_DELIVERY', 'CASH_AT_PICKUP', 'CARD_AT_PICKUP']
       .includes(order.paymentMethod) ||
     order.status !== 'COMPLETED' ||
     order.paymentStatus !== 'UNPAID'
@@ -1391,7 +1473,7 @@ async function confirmOrderPayment(
      WHERE "id"=? AND "storeId"=? AND "status"='COMPLETED'
        AND "paymentStatus"='UNPAID'
        AND "paymentMethod" IN (
-         'CASH_ON_DELIVERY','CARD_ON_DELIVERY','CASH_AT_PICKUP','CARD_AT_PICKUP'
+         'CASH_ON_DELIVERY','CASH_AT_PICKUP','CARD_AT_PICKUP'
        )`,
   )
     .bind(new Date().toISOString(), orderId, store.id)
@@ -1707,7 +1789,8 @@ async function handleDeliveryDriverRoute(
     const action = assignmentMatch[2]!;
     const assignment = await env.DB.prepare(
       `SELECT a."id",a."orderId",a."storeId",a."status",o."userId",
-              o."pickupPinHash",o."deliveryPinHash",o."status" AS "orderStatus"
+              o."pickupPinHash",o."deliveryPinHash",o."status" AS "orderStatus",
+              o."paymentMethod",o."paymentStatus"
        FROM "StoreDeliveryAssignment" a JOIN "StoreOrder" o ON o."id"=a."orderId"
        WHERE a."id"=? AND a."courierId"=? LIMIT 1`,
     )
@@ -1721,6 +1804,8 @@ async function handleDeliveryDriverRoute(
         pickupPinHash: string | null;
         deliveryPinHash: string | null;
         orderStatus: string;
+        paymentMethod: string;
+        paymentStatus: string;
       }>();
     if (!assignment) return response(json, { error: 'Entrega não encontrada.' }, 404);
     const now = new Date().toISOString();
@@ -1917,6 +2002,19 @@ async function handleDeliveryDriverRoute(
       );
       return response(json, { status: 'PICKED_UP' });
     }
+    if (
+      assignment.paymentMethod === 'CARD_ON_DELIVERY' &&
+      assignment.paymentStatus !== 'PAID'
+    ) {
+      return response(
+        json,
+        {
+          code: 'POINT_PAYMENT_NOT_CONFIRMED',
+          error: 'Confirme o pagamento na maquininha Point antes de concluir a entrega.',
+        },
+        409,
+      );
+    }
     const attempts = await env.DB.prepare(
       `UPDATE "StoreOrder" SET "deliveryPinAttempts"="deliveryPinAttempts"+1
        WHERE "id"=? AND "status"='OUT_FOR_DELIVERY' AND "deliveryPinAttempts"<5
@@ -1942,7 +2040,8 @@ async function handleDeliveryDriverRoute(
       ).bind(now, assignmentId, user.id, assignment.orderId),
       env.DB.prepare(
         `UPDATE "StoreOrder" SET "status"='COMPLETED',"updatedAt"=?
-         WHERE "id"=? AND "status"='OUT_FOR_DELIVERY'`,
+         WHERE "id"=? AND "status"='OUT_FOR_DELIVERY'
+           AND ("paymentMethod"<>'CARD_ON_DELIVERY' OR "paymentStatus"='PAID')`,
       ).bind(now, assignment.orderId),
     ]);
     if (
@@ -2073,6 +2172,9 @@ async function handleProviderRoute(
   }
   if (!rest && request.method === 'PATCH') {
     return updateStore(request, env, store, json);
+  }
+  if (rest === 'logo-image' && request.method === 'PUT') {
+    return uploadStoreLogoImage(request, env, store, json);
   }
   if (rest === 'categories' && request.method === 'GET') {
     return listCategories(request, env, store.id, json);

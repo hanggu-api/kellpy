@@ -24,6 +24,21 @@ void main() {
     'buttonHeight': 60,
   };
 
+  test('uses the approved brand and surface colors by default', () {
+    final client = AppAppearanceConfig.defaults('CLIENT');
+    final provider = AppAppearanceConfig.defaults('PROVIDER');
+    final theme = AppAppearance.buildTheme(appearance: client);
+
+    expect(client.primary, const Color(0xFF4B67CA));
+    expect(AppAppearance.appRed, const Color(0xFFFF3D65));
+    expect(client.background, const Color(0xFFFFFFFF));
+    expect(client.surface, const Color(0xFFFFFFFF));
+    expect(client.border, const Color(0xFFFFFFFF));
+    expect(theme.colorScheme.primary, const Color(0xFF4B67CA));
+    expect(provider.primary, Colors.black);
+    expect(provider.background, const Color(0xFFFFFFFF));
+  });
+
   test('parses published settings and applies them to the shared theme', () {
     final config = AppAppearanceConfig.fromJson(jsonConfig);
     final theme = AppAppearance.buildTheme(appearance: config);

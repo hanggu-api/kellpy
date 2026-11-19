@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
@@ -13,10 +12,13 @@ import '../../providers/auth_provider.dart';
 import '../../providers/location_provider.dart';
 import '../../services/store_service.dart';
 import '../../utils/app_logger.dart';
+import '../../utils/store_navigation.dart';
 import '../../widgets/client_section_navigation_bar.dart';
 import '../../widgets/osm_map.dart';
 import '../../widgets/remote_asset_image.dart';
-import '../../widgets/store_listing_card.dart';
+import '../../widgets/store_directory_card.dart';
+
+import 'package:flowai/widgets/skeleton.dart';
 
 class ClientExploreScreen extends StatefulWidget {
   const ClientExploreScreen({super.key, this.storeService});
@@ -44,21 +46,6 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
 
     try {
       await _location.startMonitoring();
-      if (mounted && !kIsWeb && !_location.backgroundMonitoringEnabled) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text(
-              'Permita localização "Sempre" nas configurações para manter '
-              'as atualizações em segundo plano.',
-            ),
-            action: SnackBarAction(
-              label: 'Configurar',
-              onPressed: () =>
-                  unawaited(Geolocator.openAppSettings().then((_) {})),
-            ),
-          ),
-        );
-      }
     } catch (error, stack) {
       AppLogger.warn(
         'ClientExploreScreen',
@@ -86,10 +73,10 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
       backgroundColor: _DiscoveryColors.canvas,
 
       body: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppAppearance.spacing16,
+        padding: EdgeInsets.fromLTRB(
+          AppAppearance.pageGutter(context),
           AppAppearance.spacing8,
-          AppAppearance.spacing16,
+          AppAppearance.pageGutter(context),
           AppAppearance.spacing16,
         ),
         child: ClientStoreDiscoverySection(
@@ -109,49 +96,7 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
   }
 
   void _requestRideToStore(StoreData store) {
-    final lat = store.location.lat;
-    final lng = store.location.lng;
-    if (lat == null ||
-        lng == null ||
-        !lat.isFinite ||
-        !lng.isFinite ||
-        lat < -90 ||
-        lat > 90 ||
-        lng < -180 ||
-        lng > 180) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Este estabelecimento não tem endereço para a rota.'),
-        ),
-      );
-      return;
-    }
-
-    final address =
-        [
-              store.name,
-              store.location.address,
-              store.location.neighborhood,
-              store.location.city,
-              store.location.state,
-            ]
-            .whereType<String>()
-            .map((part) => part.trim())
-            .where((part) => part.isNotEmpty)
-            .toSet()
-            .join(', ');
-
-    context.go(
-      Uri(
-        path: '/client/home',
-        queryParameters: {
-          'rideRequest': 'carro',
-          'rideLat': '$lat',
-          'rideLng': '$lng',
-          'rideAddress': address.isEmpty ? store.name : address,
-        },
-      ).toString(),
-    );
+    navigateToStoreDestination(context, store, rideCategory: 'carro');
   }
 }
 
@@ -197,6 +142,11 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
       label: 'Restaurantes',
       type: 'food',
       icon: Icons.restaurant_outlined,
+    ),
+    _StoreCategory(
+      label: 'Beleza e estética',
+      type: 'beauty',
+      icon: Icons.content_cut_outlined,
     ),
     _StoreCategory(label: 'Pet Shops', type: 'pet', icon: Icons.pets_outlined),
     _StoreCategory(
@@ -410,7 +360,7 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
                 showCheckmark: false,
                 onSelected: (_) => _selectCategory(category),
                 selectedColor: _DiscoveryColors.primary,
-                backgroundColor: AppAppearance.paletteWhite,
+                backgroundColor: AppAppearance.surface,
                 side: BorderSide(
                   color: selected
                       ? _DiscoveryColors.primary
@@ -649,11 +599,19 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
           (store) => store.location.lat != null && store.location.lng != null,
         )
         .toList(growable: false);
-    final center = widget.lat != null && widget.lng != null
+    final currentLocation = widget.lat != null && widget.lng != null
         ? LatLng(widget.lat!, widget.lng!)
-        : places.isNotEmpty
-        ? LatLng(places.first.location.lat!, places.first.location.lng!)
-        : const LatLng(-5.5058, -47.4537);
+        : null;
+    final center =
+        currentLocation ??
+        (places.isNotEmpty
+            ? LatLng(places.first.location.lat!, places.first.location.lng!)
+            : const LatLng(-5.5058, -47.4537));
+    final fitPoints = <LatLng>[
+      for (final store in places)
+        LatLng(store.location.lat!, store.location.lng!),
+      ?currentLocation,
+    ];
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
@@ -663,39 +621,15 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
           key: ValueKey('explore-map-$_selectedType'),
           controller: _mapController,
           initialCenter: center,
-          initialZoom: 12.5,
+          initialZoom: homeMapZoom,
+          fitPoints: fitPoints,
+          myLocationEnabled: currentLocation != null,
+          myLocation: currentLocation,
           markers: [
             for (final store in places)
-              Marker(
+              homeMapPin(
                 point: LatLng(store.location.lat!, store.location.lng!),
-                width: AppAppearance.layoutSize18,
-                height: AppAppearance.layoutSize18,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: _DiscoveryColors.primary,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: AppAppearance.paletteWhite,
-                      width: AppAppearance.layoutSize2,
-                    ),
-                  ),
-                ),
-              ),
-            if (widget.lat != null && widget.lng != null)
-              Marker(
-                point: LatLng(widget.lat!, widget.lng!),
-                width: AppAppearance.layoutSize24,
-                height: AppAppearance.layoutSize24,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: AppAppearance.colorFF2585F5,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: AppAppearance.paletteWhite,
-                      width: AppAppearance.layoutSize3,
-                    ),
-                  ),
-                ),
+                semanticLabel: 'Estabelecimento',
               ),
           ],
         ),
@@ -705,9 +639,17 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
 
   Widget _compactResults() {
     if (_loading && _stores.isEmpty) {
-      return const SizedBox(
-        height: AppAppearance.layoutSize170,
-        child: Center(child: CircularProgressIndicator()),
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final cardWidth = ((constraints.maxWidth - 10) / 2)
+              .clamp(150.0, 220.0)
+              .toDouble();
+          return StoreListingCardSkeletonList(
+            itemCount: 2,
+            scrollDirection: Axis.horizontal,
+            itemWidth: cardWidth,
+          );
+        },
       );
     }
     if (_error != null && _stores.isEmpty) return _emptyState(isError: true);
@@ -731,6 +673,9 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
                 store: _stores[index],
                 width: cardWidth,
                 onRequestRide: widget.onRequestRide,
+                storeService: _storeService,
+                originLat: widget.lat,
+                originLng: widget.lng,
               ),
             ),
           ),
@@ -741,7 +686,12 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
 
   Widget _expandedResults() {
     if (_loading && _stores.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      return LayoutBuilder(
+        builder: (context, constraints) => StoreListingCardSkeletonList(
+          itemCount: 4,
+          height: constraints.maxHeight,
+        ),
+      );
     }
     if (_error != null && _stores.isEmpty) return _emptyState(isError: true);
     if (_stores.isEmpty) return _emptyState(isError: false);
@@ -761,7 +711,10 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
             if (_loadingMore) {
               return const Padding(
                 padding: EdgeInsets.all(AppAppearance.spacing16),
-                child: Center(child: CircularProgressIndicator()),
+                child: StoreListingCardSkeletonList(
+                  itemCount: 2,
+                  shrinkWrap: true,
+                ),
               );
             }
             return Center(
@@ -776,6 +729,9 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
             store: _stores[index],
             vertical: true,
             onRequestRide: widget.onRequestRide,
+            storeService: _storeService,
+            originLat: widget.lat,
+            originLng: widget.lng,
           );
         },
       ),
@@ -821,60 +777,46 @@ class _StoreDiscoveryCard extends StatelessWidget {
     this.vertical = false,
     this.width,
     this.onRequestRide,
+    this.storeService,
+    this.originLat,
+    this.originLng,
   });
 
   final StoreData store;
   final bool vertical;
   final double? width;
   final ValueChanged<StoreData>? onRequestRide;
+  final StoreService? storeService;
+  final double? originLat;
+  final double? originLng;
 
   @override
   Widget build(BuildContext context) {
     final image = store.heroImage ?? store.coverImage;
-    final imageAsset = _localStoreImageAsset(store);
+    final imageAsset = storeCardImageAsset(store);
     if (!vertical) return _homeCard(context, image, imageAsset);
 
-    final address = [store.location.address, store.location.neighborhood]
-        .whereType<String>()
-        .map((value) => value.trim())
-        .where((value) => value.isNotEmpty)
-        .toSet()
-        .join(' • ');
-    final category = store.categories.isNotEmpty
-        ? store.categories.first.name
-        : store.type;
-    final distanceLabel = store.distanceKm == null
-        ? ''
-        : '${store.distanceKm!.toStringAsFixed(1).replaceAll('.', ',')} km';
-    return StoreListingCard(
-      name: store.name,
-      category: category,
-      address: address,
-      imageUrl: image,
-      imageAsset: imageAsset,
-      distanceLabel: distanceLabel,
-      statusLabel: store.status.toLowerCase() == 'active'
-          ? null
-          : 'Sem loja ativa no app',
-      imageFallback: const Icon(
-        Icons.storefront_rounded,
-        size: AppAppearance.layoutSize28,
-        color: _DiscoveryColors.primary,
-      ),
-      goThereKey: ValueKey('request-ride-${store.id}'),
+    return StoreDirectoryCard(
+      key: ValueKey('store-directory-card-${store.id}'),
+      store: store,
+      storeService: storeService,
+      originLat: originLat,
+      originLng: originLng,
       onDetails: store.slug.isEmpty
           ? null
           : () => context.push(
               '/loja/${Uri.encodeComponent(store.slug)}',
               extra: store,
             ),
-      onGoThere: () {
-        if (onRequestRide != null) {
-          onRequestRide!(store);
-          return;
-        }
-        _openStoreDirections(context, store);
-      },
+      onRequestCar: onRequestRide == null
+          ? () => navigateToStoreDestination(
+              context,
+              store,
+              rideCategory: 'carro',
+            )
+          : () => onRequestRide!(store),
+      onRequestMoto: () =>
+          navigateToStoreDestination(context, store, rideCategory: 'moto'),
     );
   }
 
@@ -1190,49 +1132,6 @@ class _StoreDiscoveryCard extends StatelessWidget {
   }
 }
 
-String? _localStoreImageAsset(StoreData store) {
-  final identity = '${store.slug} ${store.name}'.toLowerCase().replaceAll(
-    RegExp(r'[^a-z0-9]+'),
-    ' ',
-  );
-  if (identity.contains('smille')) return 'assets/icon/smille';
-  if (identity.contains('vitta farma')) return 'assets/icon/vittafarma';
-  return null;
-}
-
-void _openStoreDirections(BuildContext context, StoreData store) {
-  final lat = store.location.lat;
-  final lng = store.location.lng;
-  if (lat == null ||
-      lng == null ||
-      !lat.isFinite ||
-      !lng.isFinite ||
-      lat.abs() > 90 ||
-      lng.abs() > 180) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Este local não tem coordenadas para traçar a rota.'),
-      ),
-    );
-    return;
-  }
-  final address = [
-    store.location.address,
-    store.location.neighborhood,
-    store.location.city,
-    store.location.state,
-  ].whereType<String>().where((part) => part.trim().isNotEmpty).join(', ');
-  final uri = Uri(
-    path: '/client/home',
-    queryParameters: {
-      'rideLat': '$lat',
-      'rideLng': '$lng',
-      'rideAddress': address.isEmpty ? store.name : address,
-    },
-  );
-  context.go(uri.toString());
-}
-
 class _StoreImage extends StatelessWidget {
   const _StoreImage({
     required this.url,
@@ -1252,13 +1151,14 @@ class _StoreImage extends StatelessWidget {
       return ClipRRect(
         borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
         child: ColoredBox(
-          color: AppAppearance.colorFFEE3038,
+          color: AppAppearance.appRed,
           child: RemoteAssetImage(
             assetPath: asset,
             key: ValueKey(asset),
             width: width,
             height: height,
             fit: asset == 'assets/icon/smille' ? BoxFit.contain : BoxFit.cover,
+            fallbackToLocal: false,
             errorBuilder: (_, _, _) => _placeholder(),
           ),
         ),
@@ -1351,11 +1251,11 @@ class _StoreCategory {
 }
 
 class _DiscoveryColors {
-  static const primary = AppAppearance.colorFF5B21B6;
-  static const rideButton = AppAppearance.colorFFEDE4FF;
-  static const soft = AppAppearance.colorFFF2EAF8;
-  static const canvas = AppAppearance.colorFFFAF8FC;
+  static const primary = AppAppearance.primary;
+  static const rideButton = AppAppearance.neutralSurface;
+  static const soft = AppAppearance.neutralSurface;
+  static const canvas = AppAppearance.background;
   static const ink = AppAppearance.colorFF201A25;
   static const muted = AppAppearance.colorFF6D6574;
-  static const border = AppAppearance.colorFFE8E1ED;
+  static const border = AppAppearance.neutralGray;
 }

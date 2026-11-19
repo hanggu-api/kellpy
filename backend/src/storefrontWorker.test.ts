@@ -15,6 +15,8 @@ const store = {
   deliveryFeeCents: 500,
   deliveryFeeMode: "FIXED",
   deliveryFreeDistanceMeters: 0,
+  openingHours: "Mo-Su 09:00-18:00",
+  openNow: 1,
   heroImage: null,
   coverImage: null,
   ratingAvg: null,
@@ -45,8 +47,10 @@ function createEnvironment(
     deliveryQuote?: Record<string, unknown> | null;
     platformPricing?: Record<string, unknown> | null;
     storePixConnected?: boolean;
+    storePointConnected?: boolean;
     mapboxToken?: string;
     pharmacyProducts?: Array<Record<string, unknown>>;
+    foodProducts?: Array<Record<string, unknown>>;
     dishIllustrationCache?: string;
     dishIllustrationCacheKey?: string;
   } = {},
@@ -119,6 +123,9 @@ function createEnvironment(
           if (sql.includes('FROM "StoreMercadoPagoConnection"')) {
             return options.storePixConnected ? { connected: 1 } : null;
           }
+          if (sql.includes('FROM "StoreMercadoPagoPointConnection"')) {
+            return options.storePointConnected ? { connected: 1 } : null;
+          }
           if (
             sql.includes('FROM "StoreOrder"') &&
             sql.includes('"idempotencyKey"')
@@ -139,7 +146,12 @@ function createEnvironment(
         },
         async all() {
           if (sql.includes('FROM "StoreProduct" product')) {
-            return { results: options.pharmacyProducts ?? [] };
+            const products = sql.includes(
+              `store."type" IN ('food','restaurant')`,
+            )
+              ? options.foodProducts
+              : options.pharmacyProducts;
+            return { results: products ?? [] };
           }
           if (sql.includes('FROM "StoreAdmin"')) {
             return { results: options.storeAdmins ?? [] };
@@ -924,6 +936,8 @@ describe("Cloudflare D1 storefront routes", () => {
       id: "store-1",
       name: "Smille Foods",
       distanceKm: 0,
+      openingHours: "Mo-Su 09:00-18:00",
+      openNow: true,
       categories: [{ name: "Lanches", slug: "lanches" }],
       location: { lat: -5.52, lng: -47.48, city: "Imperatriz" },
     });
@@ -1045,10 +1059,10 @@ describe("Cloudflare D1 storefront routes", () => {
     const searchQuery = environment.queries.find((query) =>
       query.includes('FROM "StoreProduct" product'),
     );
-    expect(searchQuery).toContain('store."status"=\'active\'');
+    expect(searchQuery).toContain("store.\"status\"='active'");
     expect(searchQuery).toContain('place."active"=1');
     expect(searchQuery).toContain('product."active"=1');
-    expect(searchQuery).toContain('INSTR(');
+    expect(searchQuery).toContain("INSTR(");
   });
 
   it("rejects pharmacy product searches shorter than two characters", async () => {
@@ -1067,7 +1081,118 @@ describe("Cloudflare D1 storefront routes", () => {
     expect(environment.queries).toHaveLength(0);
   });
 
+  it("searches nearby active food dishes as separate restaurant offers", async () => {
+    const environment = createEnvironment({
+      foodProducts: [
+        {
+          id: "dish-1",
+          name: "X-tudo",
+          description: "Carne, queijo e salada",
+          priceCents: 2500,
+          compareAtPriceCents: null,
+          promotionName: null,
+          promotionEndsAt: null,
+          imageUrl: null,
+          featured: 1,
+          categoryId: "category-1",
+          category: "Lanches",
+          storeId: store.id,
+          storeSlug: store.slug,
+          storeType: store.type,
+          storeName: store.name,
+          storeDescription: store.description,
+          storeWhatsapp: store.whatsapp,
+          deliveryEnabled: store.deliveryEnabled,
+          storeLat: store.lat,
+          storeLng: store.lng,
+          storeAddress: store.address,
+          storeNeighborhood: store.neighborhood,
+          storeCity: store.city,
+          storeState: store.state,
+          storePhone: store.phone,
+        },
+      ],
+    });
+
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/food-products/search?q=X-tudo&lat=-5.52&lng=-47.48",
+      ),
+      environment.env,
+      "/stores/food-products/search",
+      { id: "", role: "PUBLIC" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    const body = await json(response!);
+    expect(body.products).toHaveLength(1);
+    expect(body.products[0]).toMatchObject({
+      product: { id: "dish-1", name: "X-tudo", category: "Lanches" },
+      store: { id: "store-1", name: "Smille Foods", type: "food" },
+      distanceKm: 0,
+    });
+    const searchQuery = environment.queries.find((query) =>
+      query.includes('FROM "StoreProduct" product'),
+    );
+    expect(searchQuery).toContain(
+      `store."type" IN ('food','restaurant')`,
+    );
+    expect(searchQuery).toContain('product."active"=1');
+    expect(searchQuery).toContain('INSTR(LOWER(');
+    const searchBinding = environment.bindings.find((binding) =>
+      binding.sql.includes('FROM "StoreProduct" product'),
+    );
+    expect(searchBinding?.values.slice(-3)).toEqual([
+      "x-tudo",
+      "x-tudo",
+      "x-tudo",
+    ]);
+  });
+
   describe("Customer store-order tracking routes", () => {
+    it("exposes cancellation for pharmacy orders until courier pickup", async () => {
+      const environment = createCustomerTrackingEnvironment({
+        order: {
+          id: "order-1",
+          status: "PENDING",
+          deliveryMethod: "DELIVERY",
+          totalCents: 3200,
+          deliveryFeeCents: 700,
+          paymentMethod: "CARD_ON_DELIVERY",
+          paymentStatus: "UNPAID",
+          createdAt: "2026-11-09T12:00:00.000Z",
+          storeName: "Farmácia",
+          storeSlug: "farmacia-central",
+          storeType: "pharmacy",
+          pickedUpOrderId: null,
+          storeLat: null,
+          storeLng: null,
+          courierName: null,
+          courierLat: null,
+          courierLng: null,
+          courierLocationUpdatedAt: null,
+        },
+      });
+
+      const response = await handleStorefrontRequest(
+        new Request(
+          "https://api.example/api/v1/client/store-orders/order-1/tracking",
+        ),
+        environment.env,
+        "/client/store-orders/order-1/tracking",
+        { id: "client-1", role: "CLIENT" },
+        respond,
+      );
+
+      expect(response?.status).toBe(200);
+      expect(await json(response!)).toMatchObject({
+        status: "PENDING",
+        canCancel: true,
+        store: { slug: "farmacia-central" },
+      });
+    });
+
     it("returns a client order with the assigned courier location", async () => {
       const tracking = {
         id: "order-1",
@@ -1083,6 +1208,7 @@ describe("Cloudflare D1 storefront routes", () => {
         createdAt: "2026-11-09T12:00:00.000Z",
         updatedAt: "2026-11-09T12:20:00.000Z",
         storeName: "Smille Foods",
+        storeSlug: "smille-foods",
         storeLat: -5.52,
         storeLng: -47.48,
         courierName: "Entregador Teste",
@@ -1108,7 +1234,12 @@ describe("Cloudflare D1 storefront routes", () => {
       expect(await json(response!)).toMatchObject({
         id: "order-1",
         status: "OUT_FOR_DELIVERY",
-        store: { name: "Smille Foods", lat: -5.52, lng: -47.48 },
+        store: {
+          name: "Smille Foods",
+          slug: "smille-foods",
+          lat: -5.52,
+          lng: -47.48,
+        },
         courier: {
           name: "Entregador Teste",
           lat: -5.525,
@@ -1200,6 +1331,9 @@ describe("Cloudflare D1 storefront routes", () => {
       expect(environment.queries[1]?.values).toEqual(["order-1"]);
       expect(environment.queries[1]?.sql).toContain(
         'LEFT JOIN "StoreService" svc',
+      );
+      expect(environment.queries[0]?.sql).toMatch(
+        /COALESCE\(NULLIF\(TRIM\(s\."heroImage"\),''\),\s*NULLIF\(TRIM\(s\."coverImage"\),''\),\s*NULLIF\(TRIM\(p\."imageUrl"\),''\)\) AS "storeImageUrl"/,
       );
     });
 
@@ -1315,6 +1449,58 @@ describe("Cloudflare D1 storefront routes", () => {
     expect(notifications).toEqual([
       { userId: "merchant-1", type: "STORE_ORDER_NEW" },
     ]);
+  });
+
+  it("persists the promotion that discounted each purchased item", async () => {
+    const environment = createEnvironment({
+      products: [
+        {
+          id: "product-1",
+          name: "Combo",
+          priceCents: 2000,
+          originalPriceCents: 2500,
+          promotionId: "promotion-1",
+        },
+      ],
+      order: {
+        id: "order-1",
+        status: "PENDING",
+        totalCents: 2000,
+        deliveryMethod: "PICKUP",
+        paymentMethod: "CONTACT_STORE",
+        paymentStatus: "UNPAID",
+        createdAt: "2026-11-07T12:00:00.000Z",
+      },
+    });
+
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "checkout-promotion-1",
+        },
+        body: JSON.stringify({
+          deliveryMethod: "PICKUP",
+          items: [{ productId: "product-1", quantity: 1 }],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(201);
+    expect(environment.statements[0]?.values).toContain(2000);
+    expect(environment.statements[1]?.sql).toContain('"promotionId"');
+    expect(environment.statements[1]?.values).toContain("promotion-1");
+    expect(environment.statements[1]?.values).toContain(2500);
+    expect(
+      environment.queries.some((sql) =>
+        sql.includes('active."deletedAt" IS NULL'),
+      ),
+    ).toBe(true);
   });
 
   it("creates Pix orders only for stores with a Mercado Pago connection", async () => {
@@ -1453,6 +1639,7 @@ describe("Cloudflare D1 storefront routes", () => {
     );
     expect(await disconnectedResponse.json()).toMatchObject({
       pixAvailable: false,
+      pointAvailable: false,
     });
 
     const connected = createEnvironment({ storePixConnected: true });
@@ -1469,6 +1656,40 @@ describe("Cloudflare D1 storefront routes", () => {
       pixAvailable: true,
       paymentMethods: expect.arrayContaining(["PIX"]),
     });
+  });
+
+  it("only offers card-on-delivery when the store has a selected Point terminal", async () => {
+    const disconnected = createEnvironment();
+    const disconnectedResponse = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/smille-foods/payment-options",
+      ),
+      disconnected.env,
+      "/stores/smille-foods/payment-options",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+    const disconnectedBody = (await disconnectedResponse.json()) as {
+      paymentMethods: string[];
+    };
+    expect(disconnectedBody.paymentMethods).not.toContain("CARD_ON_DELIVERY");
+
+    const connected = createEnvironment({ storePointConnected: true });
+    const connectedResponse = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/smille-foods/payment-options",
+      ),
+      connected.env,
+      "/stores/smille-foods/payment-options",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+    const connectedBody = (await connectedResponse.json()) as {
+      pointAvailable: boolean;
+      paymentMethods: string[];
+    };
+    expect(connectedBody).toMatchObject({ pointAvailable: true });
+    expect(connectedBody.paymentMethods).toContain("CARD_ON_DELIVERY");
   });
 
   it("creates a delivery quote with the store configured fixed fee", async () => {
@@ -1570,6 +1791,69 @@ describe("Cloudflare D1 storefront routes", () => {
         pricePerKmCents: 200,
       });
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("previews a GPS-based delivery estimate without saving a quote", async () => {
+    const environment = createEnvironment({
+      stores: [
+        {
+          ...store,
+          deliveryFeeMode: "ABSORB_UP_TO_DISTANCE",
+          deliveryFreeDistanceMeters: 3000,
+        },
+      ],
+      platformPricing: { pricePerKmCents: 200, maxFeeCents: 1000 },
+      mapboxToken: "pk.test-token",
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          routes: [{ distance: 14_000, duration: 901 }],
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const response = await handleStorefrontRequest(
+        new Request(
+          "https://api.example/api/v1/stores/smille-foods/delivery-quotes",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              preview: true,
+              deliveryLat: -5.51,
+              deliveryLng: -47.46,
+            }),
+          },
+        ),
+        environment.env,
+        "/stores/smille-foods/delivery-quotes",
+        { id: "client-1", role: "CLIENT" },
+        respond,
+      );
+
+      expect(response?.status).toBe(200);
+      expect(await json(response!)).toMatchObject({
+        storeId: store.id,
+        deliveryAddress: "Localização atual",
+        deliveryFeeCents: 1000,
+        deliveryDistanceMeters: 14_000,
+        deliveryDurationSeconds: 901,
+        deliveryFeeMode: "ABSORB_UP_TO_DISTANCE",
+        destinationLat: -5.51,
+        destinationLng: -47.46,
+        estimate: true,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(environment.statements).not.toContainEqual(
+        expect.objectContaining({
+          sql: expect.stringContaining('INSERT INTO "StoreDeliveryQuote"'),
+        }),
+      );
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1773,9 +2057,7 @@ describe("Cloudflare D1 storefront routes", () => {
     const productsQuery = environment.queries.find((query) =>
       query.includes('FROM "StoreProduct" p'),
     );
-    expect(productsQuery).toContain(
-      'MAX(p."priceCents"-m."discountValue",0)',
-    );
+    expect(productsQuery).toContain('MAX(p."priceCents"-m."discountValue",0)');
   });
 
   it("keeps payment options unavailable for inactive stores", async () => {
@@ -1975,6 +2257,36 @@ describe("Cloudflare D1 storefront routes", () => {
       orderStatus: "COMPLETED",
       orderPaymentMethod: "PIX",
       orderPaymentStatus: "PENDING",
+    });
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/provider/stores/store-1/orders/order-1/payment",
+        { method: "PATCH" },
+      ),
+      environment.env,
+      "/provider/stores/store-1/orders/order-1/payment",
+      { id: "provider-1", role: "PROVIDER" },
+      respond,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it("does not let the store manually confirm a Point card payment", async () => {
+    const environment = createStoreAdminEnvironment({
+      managedStore: {
+        id: "store-1",
+        placeId: "place-1",
+        slug: "smille-foods",
+        name: "Smille Foods",
+        status: "active",
+        deliveryEnabled: 1,
+        deliveryFeeCents: 500,
+      },
+      orderStatus: "COMPLETED",
+      orderPaymentMethod: "CARD_ON_DELIVERY",
+      orderPaymentStatus: "UNPAID",
     });
     const response = await handleStorefrontRequest(
       new Request(

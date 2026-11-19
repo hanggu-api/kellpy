@@ -84,8 +84,8 @@ class _KutukuHomePageState extends State<KutukuHomePage> {
       backgroundColor: AppAppearance.colorFFFAFAFA,
       appBar: _buildAppBar(),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppAppearance.spacing20,
+        padding: EdgeInsets.symmetric(
+          horizontal: AppAppearance.pageGutter(context),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -235,7 +235,7 @@ class _KutukuHomePageState extends State<KutukuHomePage> {
           ElevatedButton(
             onPressed: () {},
             style: AppAppearance.elevatedButtonStyle(
-              backgroundColor: AppAppearance.paletteWhite,
+              backgroundColor: AppAppearance.surface,
               foregroundColor: AppAppearance.paletteBlack,
               elevation: AppAppearance.layoutSize0,
               padding: const EdgeInsets.symmetric(
@@ -418,7 +418,7 @@ class _KutukuHomePageState extends State<KutukuHomePage> {
                   right: 8,
                   child: CircleAvatar(
                     radius: 14,
-                    backgroundColor: AppAppearance.paletteWhite.withValues(
+                    backgroundColor: AppAppearance.surface.withValues(
                       alpha: 0.8,
                     ),
                     child: const Icon(

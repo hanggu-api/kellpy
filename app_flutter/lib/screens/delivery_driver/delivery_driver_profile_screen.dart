@@ -12,6 +12,7 @@ import '../../services/store_service.dart';
 import '../../services/verification_service.dart';
 import '../../theme/provider_theme.dart';
 import '../../utils/avatar_image.dart';
+import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/delivery_driver_logout_dialog.dart';
 import '../../widgets/driver_profile_header.dart';
 import '../../widgets/vehicle_form_fields.dart';
@@ -249,7 +250,7 @@ class _DeliveryDriverProfileScreenState
     final auth = context.read<AuthProvider>();
     final hasPhoto = avatarImageProvider(auth.user?.avatarUrl) != null;
     try {
-      final action = await showModalBottomSheet<String>(
+      final action = await showAppFullScreenBottomSheet<String>(
         context: context,
         builder: (sheetContext) => SafeArea(
           child: Column(
@@ -788,10 +789,10 @@ class _DeliveryDriverProfileScreenState
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(
-                  AppAppearance.spacing16,
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing8,
-                  AppAppearance.spacing16,
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing32,
                 ),
                 children: [

@@ -15,6 +15,36 @@ void main() {
     },
   );
 
+  test('pickup ETA uses driver speed and the vehicle fallback speed', () {
+    expect(
+      estimatePickupArrivalMinutes(distanceKm: 2, speedKmh: 30, isMoto: false),
+      4,
+    );
+    expect(
+      estimatePickupArrivalMinutes(distanceKm: 2, speedKmh: null, isMoto: true),
+      4,
+    );
+  });
+
+  test('pickup ETA is omitted when distance is unavailable or invalid', () {
+    expect(
+      estimatePickupArrivalMinutes(
+        distanceKm: null,
+        speedKmh: 25,
+        isMoto: false,
+      ),
+      isNull,
+    );
+    expect(
+      estimatePickupArrivalMinutes(
+        distanceKm: double.nan,
+        speedKmh: 25,
+        isMoto: false,
+      ),
+      isNull,
+    );
+  });
+
   test('total offer distance sums the pickup and passenger trip legs', () {
     expect(
       estimateOfferTotalDistanceKm(

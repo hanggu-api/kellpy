@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
@@ -12,14 +11,18 @@ import 'package:go_router/go_router.dart';
 import '../../theme/brand_theme.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/maps_service.dart';
-import '../../constants/api_config.dart';
 import '../../widgets/notifying_driver_card.dart';
 import '../../widgets/payment_method_info.dart';
-import '../../widgets/remote_asset_image.dart';
+import '../../widgets/skeleton.dart';
+import '../../theme/app_appearance.dart';
 import '../../utils/address_format.dart';
 import '../../utils/avatar_image.dart';
 import '../../utils/geo_distance.dart';
+import '../../utils/ride_time_estimate.dart';
 import '../../utils/service_status.dart';
+import '../../widgets/app_ui/app_dialog.dart';
+import '../../widgets/client_ride_progress_card.dart';
+import '../../widgets/google_street_view_embed.dart';
 
 class RideStatusScreen extends StatefulWidget {
   final String serviceId;
@@ -38,7 +41,6 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   List<LatLng> _driverRoute = const [];
   String? _driverRouteKey;
   bool _mapUserInteracted = false;
-  bool _closeDriverZoomed = false;
 
   /// Garante que a tela de avaliação apareça apenas uma vez por viagem.
   bool _ratingShown = false;
@@ -230,64 +232,12 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
         ..add(LatLng(targetLat, targetLng));
     }
 
-    final trimmedRoute = _trimRouteFromDriver(
+    final trimmedRoute = trimRouteFromPosition(
       calculatedRoute,
       LatLng(driver.lat!, driver.lng!),
     );
 
     setState(() => _driverRoute = trimmedRoute);
-    if (!_mapUserInteracted) {
-      final driverPoint = LatLng(driver.lat!, driver.lng!);
-      final pickupPoint = LatLng(request.originLat, request.originLng);
-      final isApproachingPickup =
-          request.status != 'IN_PROGRESS' &&
-          distanceBetweenMeters(driverPoint, pickupPoint) <= 200;
-      if (isApproachingPickup && !_closeDriverZoomed) {
-        _closeDriverZoomed = true;
-        fitMapToPoints(
-          _mapController,
-          [driverPoint, pickupPoint],
-          padding: const EdgeInsets.all(44),
-          maxZoom: 19,
-        );
-      } else if (!_closeDriverZoomed) {
-        fitMapToPoints(_mapController, [
-          driverPoint,
-          LatLng(targetLat, targetLng),
-          if (request.status != 'IN_PROGRESS')
-            LatLng(request.originLat, request.originLng),
-          if (request.status != 'IN_PROGRESS' &&
-              request.destLat != null &&
-              request.destLng != null)
-            LatLng(request.destLat!, request.destLng!),
-          ..._driverRoute,
-        ]);
-      }
-    }
-  }
-
-  List<LatLng> _trimRouteFromDriver(List<LatLng> route, LatLng driverPosition) {
-    if (route.length < 2) return route;
-
-    var bestIndex = 0;
-    var bestDistance = double.infinity;
-
-    for (var i = 0; i < route.length; i++) {
-      final distance = _haversineKm(route[i], driverPosition);
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        bestIndex = i;
-      }
-    }
-
-    final trimmed = route.sublist(bestIndex);
-    if (trimmed.isEmpty) return route;
-
-    final firstDistance = _haversineKm(trimmed.first, driverPosition);
-    if (firstDistance > 0.02) {
-      return [driverPosition, ...trimmed];
-    }
-    return trimmed;
   }
 
   /// Chamado quando o servidor fecha o WS com 1008 (sessão inválida):
@@ -377,10 +327,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   }
 
   void _showSos() {
-    showModalBottomSheet(
+    showAppFullScreenBottomSheet(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFFB42318),
+      backgroundColor: AppAppearance.appRed,
       builder: (sheetContext) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -420,15 +369,15 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                           content: Text(
                             'SOS acionado — localização compartilhada com contatos de confiança',
                           ),
-                          backgroundColor: Color(0xFFB42318),
+                          backgroundColor: AppAppearance.appRed,
                           duration: Duration(seconds: 5),
                         ),
                       );
                   });
                 },
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: const Color(0xFFB42318),
+                  backgroundColor: AppAppearance.surface,
+                  foregroundColor: AppAppearance.appRed,
                   minimumSize: const Size.fromHeight(52),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
@@ -503,7 +452,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                       ),
                     ],
                   )
-                : const CircularProgressIndicator(),
+                : const ClientListCardSkeletonList(itemCount: 1),
           ),
         ),
       );
@@ -530,7 +479,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
       floatingActionButton:
           request.status != 'COMPLETED' && request.status != 'CANCELLED'
           ? FloatingActionButton(
-              backgroundColor: const Color(0xFFB42318),
+              backgroundColor: AppAppearance.appRed,
               heroTag: 'rideSosButton',
               onPressed: _showSos,
               child: const Icon(
@@ -542,7 +491,12 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
           : null,
       body: SingleChildScrollView(
         controller: _pageScrollController,
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+        padding: EdgeInsets.fromLTRB(
+          AppAppearance.pageGutter(context),
+          8,
+          AppAppearance.pageGutter(context),
+          28,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -578,7 +532,10 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                 children: [
                   _rideSummaryCard(request),
                   const SizedBox(height: 18),
-                  PaymentMethodInfo(method: request.paymentMethod),
+                  PaymentMethodInfo(
+                    method: request.paymentMethod,
+                    pointTender: request.pointTender,
+                  ),
                   if (request.canShowStartPin) ...[
                     const SizedBox(height: 10),
                     _startPinCard(request.startPin!),
@@ -605,8 +562,6 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                   ),
                   if (request.assignedDriver != null) ...[
                     const SizedBox(height: 18),
-                    _driverProgress(request, request.assignedDriver!),
-                    const SizedBox(height: 14),
                     if (request.assignedDriver!.lat != null &&
                         request.assignedDriver!.lng != null)
                       _driverMap(request, request.assignedDriver!),
@@ -767,14 +722,14 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
         children: [
           Row(
             children: const [
-              Icon(Icons.error_outline_rounded, color: Color(0xFFB42318)),
+              Icon(Icons.error_outline_rounded, color: AppAppearance.appRed),
               SizedBox(width: 8),
               Text(
                 'Corrida cancelada pelo motorista',
                 style: TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w900,
-                  color: Color(0xFFB42318),
+                  color: AppAppearance.appRed,
                 ),
               ),
             ],
@@ -874,22 +829,15 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   }
 
   Widget _pickupPreview(ServiceRequest request) {
-    final token = context.read<AuthProvider>().token;
-    final uri =
-        '${ApiConfig.baseUrl}/geo/streetview/photo?lat=${request.originLat}&lng=${request.originLng}&width=640&height=320';
+    final pickupLocation = request.pickupPhotoLocation;
     return ClipRRect(
       borderRadius: BorderRadius.circular(14),
       child: AspectRatio(
         aspectRatio: 2,
-        child: Image.network(
-          uri,
-          fit: BoxFit.cover,
-          headers: token == null ? null : {'Authorization': 'Bearer $token'},
-          errorBuilder: (_, _, _) => Container(
-            color: const Color(0xFFE8EDF5),
-            alignment: Alignment.center,
-            child: const Text('Foto do local indisponível; veja o mapa.'),
-          ),
+        child: GoogleStreetViewEmbed(
+          latitude: pickupLocation.lat,
+          longitude: pickupLocation.lng,
+          unavailableMessage: 'Foto do local indisponível; veja o mapa.',
         ),
       ),
     );
@@ -897,108 +845,42 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
 
   Widget _rideSummaryCard(ServiceRequest request) {
     final isMoto = request.category.toLowerCase().contains('moto');
-    final progress = switch (request.status) {
-      'PAYMENT_AUTHORIZING' || 'PENDING' || 'OFFERED' => .12,
-      'ACCEPTED' || 'MISSED_PICKUP' => .35,
-      'ARRIVED' => .55,
-      'IN_PROGRESS' => .78,
-      'COMPLETED' => 1.0,
-      _ => .08,
-    };
-    final status = _statusLabel(request.status);
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 14, 12),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF0F4FA),
-        borderRadius: BorderRadius.circular(16),
+    final driver = request.assignedDriver;
+    final isApproaching = const {
+      'ACCEPTED',
+      'MISSED_PICKUP',
+    }.contains(request.status);
+    final routeMeters = distanceAlongRouteMeters(_driverRoute);
+    final driverLat = driver?.lat;
+    final driverLng = driver?.lng;
+    final directMeters = driverLat != null && driverLng != null
+        ? distanceBetweenMeters(
+            LatLng(driverLat, driverLng),
+            LatLng(request.originLat, request.originLng),
+          )
+        : null;
+    final distanceMeters = routeMeters ?? directMeters;
+    final remainingDistanceKm =
+        isApproaching &&
+            distanceMeters != null &&
+            distanceMeters.isFinite &&
+            distanceMeters > 0
+        ? distanceMeters / 1000
+        : null;
+
+    return ClientRideProgressCard(
+      status: request.status,
+      vehicleLabel: isMoto ? 'Moto' : 'Carro',
+      fareAmount: request.finalAmount,
+      remainingDistanceKm: remainingDistanceKm,
+      remainingMinutes: estimatePickupArrivalMinutes(
+        distanceKm: remainingDistanceKm,
+        speedKmh: driver?.speedKmh,
+        isMoto: isMoto,
       ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 58,
-                height: 48,
-                padding: const EdgeInsets.all(5),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: RemoteAssetImage(
-                  assetPath: isMoto
-                      ? 'assets/map_markers/motorcycle.png'
-                      : 'assets/map_markers/car.png',
-                  fit: BoxFit.contain,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      isMoto ? 'Moto' : 'Carro',
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: BrandColors.ink,
-                      ),
-                    ),
-                    Text(
-                      status,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: BrandColors.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Text(
-                'R\$ ${request.finalAmount.toStringAsFixed(2)}',
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w900,
-                  color: BrandColors.ink,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Etapa da corrida',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: BrandColors.muted,
-                ),
-              ),
-              Text(
-                status,
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: BrandColors.ink,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(99),
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 7,
-              backgroundColor: Colors.white,
-              valueColor: const AlwaysStoppedAnimation<Color>(Colors.black),
-            ),
-          ),
-        ],
-      ),
+      speedKmh: isApproaching ? driver?.speedKmh : null,
+      hasStartPin: request.canShowStartPin,
+      paymentStatus: request.paymentStatus,
     );
   }
 
@@ -1027,7 +909,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFFF7F9FD),
+        color: AppAppearance.rideSummarySurface,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: const Color(0xFFDCE5F4)),
       ),
@@ -1164,85 +1046,21 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     ),
   );
 
-  double _distanceKm(List<LatLng> points) {
-    var total = 0.0;
-    for (var index = 1; index < points.length; index++) {
-      total += _haversineKm(points[index - 1], points[index]);
-    }
-    return total;
-  }
-
-  double _haversineKm(LatLng a, LatLng b) {
-    const earthRadiusKm = 6371.0;
-    final lat1 = a.latitude * math.pi / 180;
-    final lat2 = b.latitude * math.pi / 180;
-    final dLat = (b.latitude - a.latitude) * math.pi / 180;
-    final dLng = (b.longitude - a.longitude) * math.pi / 180;
-    final h =
-        math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(lat1) *
-            math.cos(lat2) *
-            math.sin(dLng / 2) *
-            math.sin(dLng / 2);
-    return 2 * earthRadiusKm * math.asin(math.sqrt(h));
-  }
-
-  Widget _driverProgress(ServiceRequest request, AssignedDriver driver) {
-    final speed = (driver.speedKmh ?? (driver.vehicleType == 'moto' ? 32 : 25))
-        .clamp(5, 120)
-        .toDouble();
-    final distance = _driverRoute.length >= 2
-        ? _distanceKm(_driverRoute)
-        : (driver.lat != null && driver.lng != null
-              ? _haversineKm(
-                  LatLng(driver.lat!, driver.lng!),
-                  LatLng(request.originLat, request.originLng),
-                )
-              : 0.0);
-    final minutes = math.max(1, (distance / speed * 60).ceil());
-    return Row(
-      children: [
-        _progressMetric(
-          Icons.speed_rounded,
-          '${speed.toStringAsFixed(0)} km/h',
-          'Velocidade atual',
-        ),
-        _progressMetric(
-          Icons.social_distance_rounded,
-          '${distance.toStringAsFixed(1)} km',
-          'Distância restante',
-        ),
-        _progressMetric(
-          Icons.schedule_rounded,
-          '$minutes min',
-          'Tempo restante',
-        ),
-      ],
-    );
-  }
-
-  Widget _progressMetric(IconData icon, String value, String label) => Expanded(
-    child: Column(
-      children: [
-        Icon(icon, color: BrandColors.primary, size: 20),
-        const SizedBox(height: 3),
-        Text(
-          value,
-          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
-        ),
-        Text(
-          label,
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: BrandColors.muted, fontSize: 10),
-        ),
-      ],
-    ),
-  );
-
   Widget _driverMap(ServiceRequest request, AssignedDriver driver) {
     final point = LatLng(driver.lat!, driver.lng!);
     final passengerPoint = LatLng(request.originLat, request.originLng);
     final distanceMeters = distanceBetweenMeters(point, passengerPoint);
+    final isInTrip = request.status == 'IN_PROGRESS';
+    final targetPoint =
+        isInTrip && request.destLat != null && request.destLng != null
+        ? LatLng(request.destLat!, request.destLng!)
+        : passengerPoint;
+    final isNearTarget =
+        request.status == 'ARRIVED' ||
+        distanceBetweenMeters(point, targetPoint) <= 200;
+    final fitPoints = _mapUserInteracted
+        ? const <LatLng>[]
+        : [point, targetPoint, if (!isNearTarget) ..._driverRoute];
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: SizedBox(
@@ -1253,38 +1071,55 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
               child: OsmMap(
                 controller: _mapController,
                 initialCenter: point,
-                initialZoom: 15,
+                initialZoom: homeMapZoom,
                 pitch: 22,
+                fitPoints: fitPoints,
+                fitPadding: const EdgeInsets.all(28),
+                fitMaxZoom: isNearTarget ? 19 : homeMapFollowZoom,
                 routePoints: _driverRoute,
                 routeColor: const Color(0xFF14532D),
                 routeStrokeWidth: 7,
-                onUserInteraction: () => _mapUserInteracted = true,
+                onUserInteraction: () {
+                  if (!_mapUserInteracted) {
+                    setState(() => _mapUserInteracted = true);
+                  }
+                },
                 markers: [
-                  osmPin(
-                    point:
-                        request.status == 'IN_PROGRESS' &&
-                            request.destLat != null &&
-                            request.destLng != null
-                        ? LatLng(request.destLat!, request.destLng!)
-                        : passengerPoint,
-                    icon: request.status == 'IN_PROGRESS'
-                        ? Icons.location_on_rounded
-                        : Icons.person_pin_circle_rounded,
-                    color: BrandColors.secondary,
-                  ),
+                  if (request.status == 'IN_PROGRESS' &&
+                      request.destLat != null &&
+                      request.destLng != null)
+                    homeMapDropoffPin(
+                      point: LatLng(request.destLat!, request.destLng!),
+                      semanticLabel: 'Destino',
+                    )
+                  else
+                    homeMapPickupPin(
+                      point: passengerPoint,
+                      semanticLabel: request.status == 'IN_PROGRESS'
+                          ? 'Destino'
+                          : 'Passageiro',
+                    ),
                 ],
                 vehicleMarkers: [
-                  MapboxVehicleMarker(
+                  homeMapVehicleMarker(
                     id: 'assigned-driver',
-                    position: point,
-                    assetPath: driver.vehicleType == 'moto'
-                        ? 'assets/map_markers/motorcycle.png'
-                        : 'assets/map_markers/car.png',
+                    point: point,
+                    vehicleType: driver.vehicleType,
                     title: driver.vehicleType == 'moto' ? 'Moto' : 'Carro',
                   ),
                 ],
               ),
             ),
+            if (_mapUserInteracted)
+              Positioned(
+                top: 10,
+                right: 10,
+                child: IconButton.filled(
+                  tooltip: 'Voltar para a rota',
+                  onPressed: () => setState(() => _mapUserInteracted = false),
+                  icon: const Icon(Icons.my_location_rounded),
+                ),
+              ),
             if (request.status != 'IN_PROGRESS')
               Positioned(
                 top: 10,
@@ -1299,7 +1134,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: .96),
+                      color: AppAppearance.surface.withValues(alpha: .96),
                       borderRadius: BorderRadius.circular(18),
                       boxShadow: const [
                         BoxShadow(

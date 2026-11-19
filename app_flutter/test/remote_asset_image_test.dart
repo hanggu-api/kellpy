@@ -1,8 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flowai/widgets/remote_asset_image.dart';
 
 void main() {
+  test('bundles the map marker WebPs for local image fallback', () async {
+    final car = await rootBundle.load('assets/map_markers/car.webp');
+    final motorcycle = await rootBundle.load(
+      'assets/map_markers/motorcycle.webp',
+    );
+
+    expect(car.lengthInBytes, greaterThan(0));
+    expect(motorcycle.lengthInBytes, greaterThan(0));
+  });
+
   testWidgets('uses the bundled WebP when the remote asset is unavailable', (
     tester,
   ) async {
@@ -28,11 +39,44 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('can show remote-only images without loading a local asset', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RemoteAssetImage(
+            assetPath: 'assets/icon/carro.webp',
+            fallbackToLocal: false,
+            errorBuilder: (_, _, _) => const Icon(
+              Icons.broken_image_outlined,
+              key: Key('remote-asset-error'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('remote-asset-error')), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Image && widget.image is AssetImage,
+      ),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   group('remoteAppAssetUrl', () {
     test('maps raster assets to versioned WebP URLs', () {
       expect(
         remoteAppAssetUrl('assets/map_markers/car.png'),
         'https://velodireto-passageiro.pages.dev/app-assets/v1/map_markers/car.webp',
+      );
+      expect(
+        remoteAppAssetUrl('assets/icon/apartamento.webp'),
+        'https://velodireto-passageiro.pages.dev/app-assets/v1/icon/apartamento.webp',
       );
     });
 

@@ -447,7 +447,7 @@ const demoStores = <DemoStore>[
         'Veja perfis, especialidades e modalidade. O pedido contém apenas dados necessários para agendar.',
     searchTerms: 'psicologo psicologa psicologia consultorio terapia clinica',
     icon: Icons.psychology_rounded,
-    accent: AppAppearance.colorFF6956A5,
+    accent: AppAppearance.primary,
     kind: DemoStoreKind.psychology,
     group: PlaceGroup.generic,
     services: [

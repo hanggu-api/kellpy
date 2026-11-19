@@ -8,6 +8,7 @@ import '../services/store_cart.dart';
 import '../theme/app_appearance.dart';
 import '../utils/app_logger.dart';
 import 'app_ui/app_button.dart';
+import 'app_ui/app_dialog.dart';
 import 'place_group_config.dart';
 import 'remote_asset_image.dart';
 
@@ -720,9 +721,8 @@ class _StorefrontProductImageState extends State<StorefrontProductImage> {
   Future<void> _showIllustrationCredit(
     DishIllustrationImage illustration,
   ) async {
-    await showModalBottomSheet<void>(
+    await showAppFullScreenBottomSheet<void>(
       context: context,
-      showDragHandle: true,
       builder: (context) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(
@@ -943,7 +943,7 @@ class _FreshBuyerOfferCarouselState extends State<FreshBuyerOfferCarousel> {
                                 colors: [
                                   AppAppearance.colorFFFFF3E9,
                                   AppAppearance.colorFFFFFDFC,
-                                  AppAppearance.colorFFF2ECFF,
+                                  AppAppearance.neutralSurface,
                                 ],
                                 stops: [0, 0.55, 1],
                               ),
@@ -1101,10 +1101,22 @@ class FreshBuyerProductCard extends StatelessWidget {
     super.key,
     required this.product,
     required this.onTap,
+    this.supportingText,
+    this.imageCategory,
+    this.illustrationService,
+    this.actionTooltip,
+    this.onAction,
+    this.isActionLoading = false,
   });
 
   final PlaceCatalogItem product;
   final VoidCallback onTap;
+  final String? supportingText;
+  final String? imageCategory;
+  final DishIllustrationService? illustrationService;
+  final String? actionTooltip;
+  final VoidCallback? onAction;
+  final bool isActionLoading;
 
   @override
   Widget build(BuildContext context) {
@@ -1144,8 +1156,9 @@ class FreshBuyerProductCard extends StatelessWidget {
                     aspectRatio: 1.4,
                     child: StorefrontProductImage(
                       productName: product.name,
-                      category: product.category,
+                      category: imageCategory ?? product.category,
                       imageUrl: product.image,
+                      illustrationService: illustrationService,
                     ),
                   ),
                 ),
@@ -1218,6 +1231,27 @@ class FreshBuyerProductCard extends StatelessWidget {
                 ),
               ),
             ),
+            if (supportingText?.trim().isNotEmpty == true) ...[
+              const SizedBox(height: AppAppearance.layoutSize3),
+              SizedBox(
+                width: double.infinity,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppAppearance.spacing10,
+                  ),
+                  child: Text(
+                    supportingText!,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: FreshBuyerStorefrontTheme.muted,
+                      fontSize: AppAppearance.fontSizeCaption,
+                      fontWeight: AppAppearance.fontWeightSemiBold,
+                    ),
+                  ),
+                ),
+              ),
+            ],
             if (product.ratingAvg != null && product.ratingCount > 0) ...[
               const SizedBox(height: AppAppearance.layoutSize3),
               Row(
@@ -1283,18 +1317,27 @@ class FreshBuyerProductCard extends StatelessWidget {
                   ),
                   const SizedBox(width: AppAppearance.layoutSize4),
                   IconButton(
-                    tooltip: 'Ver detalhes de ${product.name}',
-                    onPressed: onTap,
+                    tooltip: actionTooltip ?? 'Ver detalhes de ${product.name}',
+                    onPressed: isActionLoading ? null : onAction ?? onTap,
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(
                       minWidth: 64,
                       minHeight: 64,
                     ),
-                    icon: RemoteAssetImage(
-                      assetPath: 'assets/icon/sacola-de-compras.png',
-                      width: AppAppearance.layoutSize56,
-                      height: AppAppearance.layoutSize56,
-                    ),
+                    icon: isActionLoading
+                        ? const SizedBox(
+                            width: AppAppearance.layoutSize20,
+                            height: AppAppearance.layoutSize20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: AppAppearance.layoutSize2,
+                            ),
+                          )
+                        : RemoteAssetImage(
+                            assetPath: 'assets/icon/sacola-de-compras.png',
+                            width: AppAppearance.layoutSize56,
+                            height: AppAppearance.layoutSize56,
+                            fallbackToLocal: false,
+                          ),
                   ),
                 ],
               ),

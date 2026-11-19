@@ -135,6 +135,9 @@ Future<void> _bootstrap() async {
   debugPrint('WEB_TRACE auth init finished');
 
   final user = globalAuthProvider.user;
+  if (user == null || user.role == 'CLIENT') {
+    await globalStoreCart.synchronizeSession(user?.id, canSync: false);
+  }
   if (user != null) {
     final defaultRoute = switch (user.role) {
       'CLIENT' => '/client/home',
@@ -143,18 +146,26 @@ Future<void> _bootstrap() async {
       'STORE_OWNER' => '/store-owner/home',
       _ => '/client/home',
     };
-    _initialRoute =
-        await LastVisitedRouteService.instance.readInitialRoute(
-          userId: user.id,
-          role: user.role,
-        ) ??
-        defaultRoute;
+    final savedRoute = await LastVisitedRouteService.instance.readInitialRoute(
+      userId: user.id,
+      role: user.role,
+    );
+    _initialRoute = user.role == 'CLIENT'
+        ? globalStoreCart.activeRoute ??
+              (_isClientStorefrontRoute(savedRoute)
+                  ? defaultRoute
+                  : savedRoute ?? defaultRoute)
+        : savedRoute ?? defaultRoute;
     _holdInitialClientHomeUntilRecovery =
         user.role == 'CLIENT' && _initialRoute == '/client/home';
   } else if (!kIsWeb) {
+    final savedRoute = await LastVisitedRouteService.instance
+        .restoreGuestRouteAtRoot();
     _initialRoute =
-        await LastVisitedRouteService.instance.restoreGuestRouteAtRoot() ??
-        '/client/home';
+        globalStoreCart.activeRoute ??
+        (_isClientStorefrontRoute(savedRoute)
+            ? '/client/home'
+            : savedRoute ?? '/client/home');
   }
 
   AppLogger.info('Main', 'Killpy iniciando | baseUrl: ${ApiConfig.baseUrl}');
@@ -168,8 +179,31 @@ bool _firebaseOk = false;
 /// Provider de autenticação global, inicializado no main antes do runApp
 /// (compartilhado entre o MultiProvider e o refreshListenable do GoRouter).
 late final AuthProvider globalAuthProvider;
+final StoreCart globalStoreCart = StoreCart(
+  tokenProvider: () => globalAuthProvider.token,
+);
 String _initialRoute = '/client/home';
 bool _holdInitialClientHomeUntilRecovery = false;
+
+bool _isClientStorefrontRoute(String? route) {
+  if (route == null) return false;
+  final uri = Uri.tryParse(route);
+  if (uri == null) return false;
+  final segments = uri.pathSegments;
+  if (segments.length == 2 && segments.first == 'loja') return true;
+  return segments.length == 1 &&
+      segments.single.isNotEmpty &&
+      !const {
+        'login',
+        'register',
+        'client',
+        'provider',
+        'delivery-driver',
+        'store-owner',
+        'cart',
+      }.contains(segments.single);
+}
+
 String? _safeLoginReturnPath(String? value) {
   if (value == null) return null;
   final uri = Uri.tryParse(value);
@@ -196,20 +230,28 @@ String? _safeLoginReturnPath(String? value) {
 
 final _router = GoRouter(
   initialLocation: kIsWeb ? '/' : _initialRoute,
-  // Reavalia os redirects sempre que o estado de autenticação mudar.
-  refreshListenable: globalAuthProvider,
+  refreshListenable: Listenable.merge([globalAuthProvider, globalStoreCart]),
   observers: [_RouteLogger()],
   redirect: (context, state) async {
     final auth = context.read<AuthProvider>();
     final loc = state.uri.path;
     if (loc.startsWith('/ride-share/')) return null;
+    final cart = context.read<StoreCart?>();
+    if ((auth.user == null || auth.user?.role == 'CLIENT') &&
+        cart?.blocksNavigationTo(state.uri) == true) {
+      return cart!.activeRoute;
+    }
     if (kIsWeb && loc == '/' && state.uri.fragment.startsWith('/')) {
       return state.uri.fragment;
     }
     if (loc == '/' && auth.user == null) {
       final guestRoute = await LastVisitedRouteService.instance
           .restoreGuestRouteAtRoot();
-      if (guestRoute != null && guestRoute != '/') return guestRoute;
+      if (guestRoute != null && guestRoute != '/') {
+        return _isClientStorefrontRoute(guestRoute)
+            ? '/client/home'
+            : guestRoute;
+      }
     }
     if (loc == '/' && auth.user != null) {
       return _initialRoute;
@@ -329,6 +371,10 @@ final _router = GoRouter(
       builder: (context, state) {
         final lat = double.tryParse(state.uri.queryParameters['rideLat'] ?? '');
         final lng = double.tryParse(state.uri.queryParameters['rideLng'] ?? '');
+        final rideRequest = state.uri.queryParameters['rideRequest'];
+        final rideCategory = rideRequest == 'carro' || rideRequest == 'moto'
+            ? rideRequest
+            : null;
         final address =
             state.uri.queryParameters['rideAddress'] ??
             state.uri.queryParameters['rideName'];
@@ -336,8 +382,8 @@ final _router = GoRouter(
         _holdInitialClientHomeUntilRecovery = false;
         return ClientHomeScreen(
           waitForStartupRecovery: holdUntilStartupRecovery,
-          openTransportRequest:
-              state.uri.queryParameters['rideRequest'] == 'carro',
+          openTransportRequest: rideCategory != null,
+          initialRideCategory: rideCategory,
           initialDestination: lat == null || lng == null
               ? null
               : PlaceLocation(lat: lat, lng: lng, formattedAddress: address),
@@ -512,7 +558,14 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/provider/storefront',
-      builder: (context, state) => const ProviderStoreDashboardScreen(),
+      builder: (context, state) {
+        final query = state.uri.queryParameters;
+        return ProviderStoreDashboardScreen(
+          key: ValueKey(query['oauth_refresh'] ?? 'default'),
+          preferredStoreId: query['store_id'],
+          skipStartupRouteRestore: query.containsKey('mercadopago_result'),
+        );
+      },
     ),
     GoRoute(
       path: '/provider/verification',
@@ -610,11 +663,9 @@ class _AppRoot extends StatelessWidget {
           },
         ),
         ChangeNotifierProxyProvider<AuthProvider, StoreCart>(
-          create: (context) => StoreCart(
-            tokenProvider: () => context.read<AuthProvider>().token,
-          ),
+          create: (_) => globalStoreCart,
           update: (context, auth, cart) {
-            final current = cart ?? StoreCart(tokenProvider: () => auth.token);
+            final current = cart ?? globalStoreCart;
             unawaited(
               current.synchronizeSession(
                 auth.user?.id,
@@ -706,6 +757,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   String? _requestedAppearanceAudience;
   String? _routeSessionKey;
   String? _lastRecordedRoute;
+  StoreCart? _observedCart;
+  bool? _cartWasOpen;
 
   @override
   void initState() {
@@ -726,13 +779,59 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final cart = context.read<StoreCart>();
+    if (identical(_observedCart, cart)) return;
+    _observedCart?.removeListener(_handleCartChanged);
+    _observedCart = cart;
+    _cartWasOpen = !cart.isEmpty;
+    cart.addListener(_handleCartChanged);
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _router.routerDelegate.removeListener(_persistCurrentRoute);
     globalAuthProvider.removeListener(_prepareLastVisitedRoute);
+    _observedCart?.removeListener(_handleCartChanged);
     _appearanceRefreshTimer.cancel();
     _appearanceService.close();
     super.dispose();
+  }
+
+  void _handleCartChanged() {
+    final cart = _observedCart;
+    if (cart == null) return;
+    final wasOpen = _cartWasOpen ?? !cart.isEmpty;
+    final isOpen = !cart.isEmpty;
+    _cartWasOpen = isOpen;
+    if (wasOpen && !isOpen) {
+      unawaited(_saveClientHomeAfterCartCleared());
+    }
+  }
+
+  Future<void> _saveClientHomeAfterCartCleared() async {
+    final user = globalAuthProvider.user;
+    try {
+      if (user?.role == 'CLIENT') {
+        await _lastVisitedRouteService.saveRoute(
+          '/client/home',
+          userId: user!.id,
+          role: user.role,
+          token: globalAuthProvider.token,
+        );
+      } else if (user == null) {
+        await _lastVisitedRouteService.saveGuestRoute('/client/home');
+      }
+    } catch (error, stack) {
+      AppLogger.error(
+        'LastVisitedRoute',
+        'Não foi possível liberar a Home após esvaziar a sacola.',
+        error: error,
+        stack: stack,
+      );
+    }
   }
 
   void _prepareLastVisitedRoute() {

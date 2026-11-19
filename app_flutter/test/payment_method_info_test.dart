@@ -12,8 +12,8 @@ void main() {
       ),
     );
 
-    expect(find.text('Forma de pagamento'), findsOneWidget);
     expect(find.text('Dinheiro direto com motorista'), findsOneWidget);
+    expect(find.text('Forma de pagamento'), findsNothing);
   });
 
   testWidgets('shows the card label for a legacy card payment', (tester) async {
@@ -27,37 +27,58 @@ void main() {
     expect(find.byKey(const ValueKey('payment-machine-icon')), findsNothing);
   });
 
-  testWidgets('uses the machine image for Point payments', (tester) async {
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(body: PaymentMethodInfo(method: 'MERCADOPAGO_POINT')),
-      ),
-    );
-
-    expect(
-      find.text('Crédito, Pix ou débito direto com motorista'),
-      findsOneWidget,
-    );
-    expect(find.byKey(const ValueKey('payment-machine-icon')), findsOneWidget);
-  });
-
-  testWidgets('makes Point payment card tappable when a handler is provided', (
+  testWidgets('shows the selected Point tender with the machine image', (
     tester,
   ) async {
-    var tapped = false;
     await tester.pumpWidget(
-      MaterialApp(
+      const MaterialApp(
         home: Scaffold(
           body: PaymentMethodInfo(
             method: 'MERCADOPAGO_POINT',
-            onTap: () => tapped = true,
+            pointTender: 'CREDIT',
           ),
         ),
       ),
     );
 
-    expect(find.byIcon(Icons.chevron_right_rounded), findsOneWidget);
-    await tester.tap(find.text('Crédito, Pix ou débito direto com motorista'));
-    expect(tapped, isTrue);
+    expect(find.text('Crédito na maquininha Point'), findsOneWidget);
+    expect(find.byKey(const ValueKey('payment-machine-icon')), findsOneWidget);
+    expect(find.text('Forma de pagamento'), findsNothing);
+    expect(
+      find.text(
+        'R\$ 0,50 da corrida vão para a plataforma, sem cobrança extra ao passageiro.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  test('labels each Point tender explicitly', () {
+    expect(
+      PaymentMethodInfo.labelFor('MERCADOPAGO_POINT', pointTender: 'PIX'),
+      'Pix na maquininha Point',
+    );
+    expect(
+      PaymentMethodInfo.labelFor('MERCADOPAGO_POINT', pointTender: 'DEBIT'),
+      'Débito na maquininha Point',
+    );
+  });
+
+  test('uses compact payment names for the ride summary', () {
+    expect(PaymentMethodInfo.compactLabelFor('CASH'), 'Dinheiro');
+    expect(PaymentMethodInfo.compactLabelFor('MERCADOPAGO_CARD'), 'Cartão');
+    expect(
+      PaymentMethodInfo.compactLabelFor(
+        'MERCADOPAGO_POINT',
+        pointTender: 'PIX',
+      ),
+      'Pix',
+    );
+    expect(
+      PaymentMethodInfo.compactLabelFor(
+        'MERCADOPAGO_POINT',
+        pointTender: 'DEBIT',
+      ),
+      'Cartão',
+    );
   });
 }

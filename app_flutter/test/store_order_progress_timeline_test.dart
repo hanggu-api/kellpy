@@ -119,6 +119,23 @@ void main() {
       ),
     );
     expect(find.text('Este pedido foi cancelado.'), findsOneWidget);
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: StoreOrderProgressTimeline(
+            status: 'CANCELLATION_PENDING',
+            deliveryMethod: 'PICKUP',
+          ),
+        ),
+      ),
+    );
+    expect(
+      find.text(
+        'Cancelamento solicitado. Aguardando confirmação do pagamento.',
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('shows only the current and next delivery stages when compact', (

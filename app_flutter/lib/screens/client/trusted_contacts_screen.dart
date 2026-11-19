@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/ride_safety_service.dart';
 import '../../theme/app_appearance.dart';
+import '../../widgets/skeleton.dart';
 
 class TrustedContactsScreen extends StatefulWidget {
   const TrustedContactsScreen({super.key});
@@ -145,7 +146,7 @@ class _TrustedContactsScreenState extends State<TrustedContactsScreen> {
         label: const Text('Adicionar'),
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: ClientListCardSkeletonList(itemCount: 3))
           : _error != null
           ? Center(
               child: Padding(
@@ -166,14 +167,14 @@ class _TrustedContactsScreenState extends State<TrustedContactsScreen> {
             )
           : Column(
               children: [
-                const Padding(
+                Padding(
                   padding: EdgeInsets.fromLTRB(
-                    AppAppearance.spacing20,
+                    AppAppearance.pageGutter(context),
                     AppAppearance.spacing16,
-                    AppAppearance.spacing20,
+                    AppAppearance.pageGutter(context),
                     AppAppearance.spacing8,
                   ),
-                  child: Text(
+                  child: const Text(
                     'Ao acionar o SOS durante uma corrida, o Killpy enviará um SMS com um link temporário para acompanhar a localização. Cadastre até 5 pessoas que você confia.',
                   ),
                 ),
@@ -183,10 +184,10 @@ class _TrustedContactsScreenState extends State<TrustedContactsScreen> {
                           child: Text('Nenhum contato cadastrado ainda.'),
                         )
                       : ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(
-                            AppAppearance.spacing12,
+                          padding: EdgeInsets.fromLTRB(
+                            AppAppearance.pageGutter(context),
                             AppAppearance.spacing8,
-                            AppAppearance.spacing12,
+                            AppAppearance.pageGutter(context),
                             AppAppearance.spacing96,
                           ),
                           itemCount: _contacts.length,

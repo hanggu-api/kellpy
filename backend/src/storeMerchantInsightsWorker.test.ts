@@ -2,7 +2,12 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { describe, expect, it } from 'vitest';
 import { handleStoreMerchantInsightsRequest } from './storeMerchantInsightsWorker';
 
-function createEnvironment() {
+function createEnvironment(
+  options: {
+    promotionRows?: Array<Record<string, unknown>>;
+    promotionSummary?: Record<string, unknown>;
+  } = {},
+) {
   const statements: Array<{ sql: string; values: unknown[] }> = [];
   const queries: string[] = [];
   const bindings: Array<{ sql: string; values: unknown[] }> = [];
@@ -30,10 +35,19 @@ function createEnvironment() {
           if (sql.includes('SELECT "id" FROM "StorePromotion"')) {
             return { id: 'promotion-1' };
           }
+          if (sql.includes('SELECT p."id" FROM "StorePromotion" p')) {
+            return { id: 'promotion-1' };
+          }
+          if (sql.includes('WITH event_summary')) {
+            return options.promotionSummary ?? null;
+          }
           if (sql.includes('FROM "StorePromotion"')) return null;
           return null;
         },
         async all() {
+          if (sql.includes('WITH event_metrics')) {
+            return { results: options.promotionRows ?? [] };
+          }
           return { results: [] };
         },
         async run() {
@@ -52,8 +66,7 @@ function createEnvironment() {
   };
 }
 
-const json = (body: unknown, status = 200) =>
-  Response.json(body, { status });
+const json = (body: unknown, status = 200) => Response.json(body, { status });
 
 describe('Cloudflare store merchant insights routes', () => {
   it('creates a promotion for an owned product with a bounded discount', async () => {
@@ -127,9 +140,7 @@ describe('Cloudflare store merchant insights routes', () => {
       ...design,
     });
     expect(environment.statements).toHaveLength(1);
-    expect(environment.statements[0]?.sql).toContain(
-      '"artworkTemplateId"=?',
-    );
+    expect(environment.statements[0]?.sql).toContain('"artworkTemplateId"=?');
     expect(environment.statements[0]?.values).toContain('split-editorial');
   });
 
@@ -227,5 +238,124 @@ describe('Cloudflare store merchant insights routes', () => {
       'place-1',
       'place-1',
     ]);
+  });
+
+  it('records client promotion views and clicks only for active promotions', async () => {
+    const environment = createEnvironment();
+    const response = await handleStoreMerchantInsightsRequest(
+      new Request(
+        'https://api.example/api/v1/stores/smille-foods/promotions/promotion-1/events',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ eventType: 'CLICK' }),
+        },
+      ),
+      environment.env,
+      '/stores/smille-foods/promotions/promotion-1/events',
+      { id: 'client-1', role: 'CLIENT' },
+      json,
+    );
+
+    expect(response?.status).toBe(201);
+    expect(await response!.json()).toEqual({
+      recorded: true,
+      deduplicated: false,
+    });
+    expect(environment.queries[0]).toContain('p."deletedAt" IS NULL');
+    expect(environment.statements[0]?.sql).toContain(
+      'INSERT INTO "StorePromotionAnalyticsEvent"',
+    );
+    expect(environment.statements[0]?.values).toContain('promotion-1');
+    expect(environment.statements[0]?.values).toContain('client-1');
+    expect(environment.statements[0]?.values).toContain('CLICK');
+    expect(environment.statements[0]?.sql).toContain('WHERE NOT EXISTS');
+    expect(environment.statements[0]?.sql).toContain("date(?,'-3 hours')");
+  });
+
+  it('rejects invalid promotion event types without writing analytics', async () => {
+    const environment = createEnvironment();
+    const response = await handleStoreMerchantInsightsRequest(
+      new Request(
+        'https://api.example/api/v1/stores/smille-foods/promotions/promotion-1/events',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ eventType: 'PURCHASE' }),
+        },
+      ),
+      environment.env,
+      '/stores/smille-foods/promotions/promotion-1/events',
+      { id: 'client-1', role: 'CLIENT' },
+      json,
+    );
+
+    expect(response?.status).toBe(400);
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it('returns period totals and retains archived promotion metrics', async () => {
+    const environment = createEnvironment({
+      promotionSummary: {
+        views: 12,
+        clicks: 5,
+        orders: 2,
+        redemptions: 3,
+        revenueCents: 5100,
+      },
+      promotionRows: [
+        {
+          id: 'promotion-1',
+          name: 'Oferta arquivada',
+          productId: 'product-1',
+          productName: 'Hambúrguer',
+          discountType: 'PERCENT',
+          discountValue: 15,
+          active: 0,
+          deletedAt: '2026-11-16T12:00:00.000Z',
+          views: 8,
+          clicks: 3,
+          orders: 1,
+          redemptions: 2,
+          revenueCents: 3400,
+        },
+      ],
+    });
+    const response = await handleStoreMerchantInsightsRequest(
+      new Request(
+        'https://api.example/api/v1/provider/stores/store-1/promotion-analytics?period=30d',
+      ),
+      environment.env,
+      '/provider/stores/store-1/promotion-analytics',
+      { id: 'provider-1', role: 'PROVIDER' },
+      json,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toMatchObject({
+      period: '30d',
+      summary: {
+        views: 12,
+        clicks: 5,
+        orders: 2,
+        redemptions: 3,
+        revenueCents: 5100,
+      },
+      promotions: [
+        {
+          id: 'promotion-1',
+          archived: true,
+          views: 8,
+          clicks: 3,
+          orders: 1,
+          redemptions: 2,
+          revenueCents: 3400,
+        },
+      ],
+    });
+    const metricsQuery = environment.queries.find((sql) =>
+      sql.includes('WITH event_metrics'),
+    );
+    expect(metricsQuery).toContain('o."paymentStatus"=\'PAID\'');
   });
 });

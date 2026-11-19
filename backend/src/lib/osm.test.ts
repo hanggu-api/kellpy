@@ -36,4 +36,30 @@ describe('OSM', () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('retorna categorias OSM em português', async () => {
+    vi.resetModules();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          elements: [
+            {
+              id: 123,
+              type: 'node',
+              lat: -5.52,
+              lon: -47.48,
+              tags: { name: 'Lanchonete', amenity: 'fast_food' },
+            },
+          ],
+        }),
+      })),
+    );
+    const { overpassPOISearch } = await import('./osm');
+
+    const places = await overpassPOISearch('fast food', -5.52, -47.48);
+
+    expect(places[0]?.category).toBe('Restaurante de comida rápida');
+  });
 });

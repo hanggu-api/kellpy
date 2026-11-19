@@ -34,6 +34,8 @@ class RidePaymentMethodSelector extends StatelessWidget {
     required this.methods,
     required this.onChanged,
     this.title = 'Forma de pagamento',
+    this.changeLabel = 'Alterar',
+    this.showTitle = true,
     this.activeColor = AppAppearance.ridePaymentGreen,
   });
 
@@ -41,6 +43,8 @@ class RidePaymentMethodSelector extends StatelessWidget {
   final List<RidePaymentMethodOption> methods;
   final ValueChanged<String> onChanged;
   final String title;
+  final String changeLabel;
+  final bool showTitle;
   final Color activeColor;
 
   @override
@@ -57,11 +61,15 @@ class RidePaymentMethodSelector extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          title,
-          style: const TextStyle(fontWeight: AppAppearance.fontWeightExtraBold),
-        ),
-        const SizedBox(height: AppAppearance.spacing8),
+        if (showTitle) ...[
+          Text(
+            title,
+            style: const TextStyle(
+              fontWeight: AppAppearance.fontWeightExtraBold,
+            ),
+          ),
+          const SizedBox(height: AppAppearance.spacing8),
+        ],
         Material(
           color: AppAppearance.paletteTransparent,
           child: InkWell(
@@ -113,7 +121,7 @@ class RidePaymentMethodSelector extends StatelessWidget {
                   ),
                   TextButton(
                     onPressed: () => _showMethods(context),
-                    child: const Text('Alterar'),
+                    child: Text(changeLabel),
                   ),
                   const Icon(
                     Icons.chevron_right_rounded,
@@ -133,8 +141,6 @@ class RidePaymentMethodSelector extends StatelessWidget {
       key: const ValueKey('payment-method-sheet'),
       context: context,
       title: title,
-      heightFactor: 0.68,
-      handleColor: AppAppearance.ridePaymentDivider,
       child: ListView.separated(
         padding: const EdgeInsets.fromLTRB(
           AppAppearance.spacing16,
@@ -219,16 +225,11 @@ class RidePaymentMethodSelector extends StatelessWidget {
   }) {
     if (method.useMachineIcon) {
       return PaymentMachineIcon(
-        color: AppAppearance.ridePaymentGreen,
+        color: activeColor,
         size: size,
         imageKey: imageKey ?? ValueKey('payment-machine-${method.key}'),
       );
     }
-    return Icon(
-      method.icon,
-      key: imageKey,
-      size: size,
-      color: AppAppearance.ridePaymentGreen,
-    );
+    return Icon(method.icon, key: imageKey, size: size, color: activeColor);
   }
 }

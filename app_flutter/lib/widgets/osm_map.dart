@@ -19,6 +19,12 @@ export 'package:latlong2/latlong.dart' show LatLng;
 export 'mapbox_map_widget_types.dart'
     show MapboxMarker, MapboxRouteLine, MapboxVehicleMarker;
 
+const double homeMapZoom = 15;
+const double homeMapFollowZoom = 15.5;
+const String homeMapPinAsset = 'assets/icon/pin_user.png';
+const String homeMapPickupPinAsset = 'assets/icon/pickupmarker.webp';
+const String homeMapDropoffPinAsset = 'assets/icon/dropmarker.webp';
+
 /// Enquadra todos os pontos importantes sem deixar origem ou destino fora da
 /// viewport. O try/catch cobre a primeira montagem, quando o mapa ainda não
 /// recebeu dimensões do layout.
@@ -26,7 +32,7 @@ void fitMapToPoints(
   MapController controller,
   Iterable<LatLng> points, {
   EdgeInsets padding = const EdgeInsets.all(AppAppearance.spacing56),
-  double maxZoom = 16,
+  double maxZoom = homeMapFollowZoom,
 }) {
   final visiblePoints = points.toList(growable: false);
   if (visiblePoints.length < 2) return;
@@ -43,18 +49,144 @@ void fitMapToPoints(
             maxZoom: maxZoom,
           ),
         );
-      } catch (_) {
-        // O mapa pode ainda estar montando ou ter sido desmontado.
+      } on StateError catch (error) {
+        debugPrint('Não foi possível ajustar o enquadramento do mapa: $error');
       }
     });
   });
 }
+
+Widget homeMapPinImage({
+  double width = 52,
+  double height = 58,
+  bool excludeFromSemantics = false,
+  bool useLocalAsset = false,
+  String assetPath = homeMapPinAsset,
+}) {
+  if (useLocalAsset) {
+    return Image.asset(
+      assetPath,
+      width: width,
+      height: height,
+      fit: BoxFit.contain,
+      excludeFromSemantics: excludeFromSemantics,
+    );
+  }
+  return RemoteAssetImage(
+    assetPath: assetPath,
+    width: width,
+    height: height,
+    fit: BoxFit.contain,
+    excludeFromSemantics: excludeFromSemantics,
+  );
+}
+
+Marker homeMapPin({
+  required LatLng point,
+  required String semanticLabel,
+  double width = 52,
+  double height = 58,
+  bool useLocalAsset = false,
+  String assetPath = homeMapPinAsset,
+}) => Marker(
+  point: point,
+  width: width,
+  height: height,
+  alignment: Alignment.bottomCenter,
+  child: Semantics(
+    label: semanticLabel,
+    child: homeMapPinImage(
+      width: width,
+      height: height,
+      excludeFromSemantics: true,
+      useLocalAsset: useLocalAsset,
+      assetPath: assetPath,
+    ),
+  ),
+);
+
+Marker homeMapPickupPin({
+  required LatLng point,
+  required String semanticLabel,
+  double width = 52,
+  double height = 58,
+}) => homeMapPin(
+  point: point,
+  semanticLabel: semanticLabel,
+  width: width,
+  height: height,
+  useLocalAsset: true,
+  assetPath: homeMapPickupPinAsset,
+);
+
+Marker homeMapDropoffPin({
+  required LatLng point,
+  required String semanticLabel,
+  double width = 52,
+  double height = 58,
+}) => homeMapPin(
+  point: point,
+  semanticLabel: semanticLabel,
+  width: width,
+  height: height,
+  useLocalAsset: true,
+  assetPath: homeMapDropoffPinAsset,
+);
+
+String homeMapVehicleAssetPath(String? vehicleType) {
+  final normalized = vehicleType?.trim().toLowerCase() ?? '';
+  return normalized.contains('moto') ||
+          normalized.contains('bike') ||
+          normalized.contains('bicicleta')
+      ? 'assets/map_markers/motorcycle.png'
+      : 'assets/map_markers/car.png';
+}
+
+MapboxVehicleMarker homeMapVehicleMarker({
+  required String id,
+  required LatLng point,
+  String? vehicleType,
+  double? heading,
+  bool pulsing = false,
+  bool keepUpright = false,
+  String? title,
+}) => MapboxVehicleMarker(
+  id: id,
+  position: point,
+  assetPath: homeMapVehicleAssetPath(vehicleType),
+  heading: heading,
+  pulsing: pulsing,
+  keepUpright: keepUpright,
+  title: title,
+);
+
+Marker homeMapVehiclePin({
+  required LatLng point,
+  String? vehicleType,
+  double? headingDegrees,
+}) => Marker(
+  point: point,
+  width: AppAppearance.mapVehiclePinSize,
+  height: AppAppearance.mapVehiclePinSize,
+  child: Transform.rotate(
+    angle: (headingDegrees ?? 0) * math.pi / 180,
+    child: RemoteAssetImage(
+      assetPath: homeMapVehicleAssetPath(vehicleType),
+      width: AppAppearance.mapVehicleImageSize,
+      height: AppAppearance.mapVehicleImageSize,
+      fit: BoxFit.contain,
+    ),
+  ),
+);
 
 /// Mapa raster via `flutter_map`, com tiles Mapbox ou Carto.
 class OsmMap extends StatefulWidget {
   final MapController controller;
   final LatLng initialCenter;
   final double initialZoom;
+  final List<LatLng> fitPoints;
+  final EdgeInsets fitPadding;
+  final double fitMaxZoom;
   final List<Marker> markers;
   final List<MapboxVehicleMarker> vehicleMarkers;
   final List<LatLng> routePoints;
@@ -85,7 +217,10 @@ class OsmMap extends StatefulWidget {
     super.key,
     required this.controller,
     required this.initialCenter,
-    this.initialZoom = 15,
+    this.initialZoom = homeMapZoom,
+    this.fitPoints = const [],
+    this.fitPadding = const EdgeInsets.all(AppAppearance.spacing56),
+    this.fitMaxZoom = homeMapFollowZoom,
     this.markers = const [],
     this.vehicleMarkers = const [],
     this.routePoints = const [],
@@ -99,7 +234,7 @@ class OsmMap extends StatefulWidget {
     this.myLocationHeading,
     this.cameraFollowPosition,
     this.cameraFollowHeading,
-    this.cameraFollowZoom = 15.5,
+    this.cameraFollowZoom = homeMapFollowZoom,
     this.pitch = 0.0,
     this.onUserInteraction,
     this.onCenterChanged,
@@ -107,6 +242,48 @@ class OsmMap extends StatefulWidget {
 
   @override
   State<OsmMap> createState() => _OsmMapState();
+}
+
+List<LatLng> rideArrivalGuidanceLine({
+  required String status,
+  required LatLng? carStop,
+  required LatLng? passengerPosition,
+}) {
+  if (status != 'ARRIVED' || carStop == null || passengerPosition == null) {
+    return const [];
+  }
+  return [carStop, passengerPosition];
+}
+
+List<Polyline> rideTrackingRoutePolylines({
+  required List<LatLng> toPassenger,
+  required List<LatLng> passengerTrip,
+  List<LatLng> arrivalGuidanceLine = const [],
+  bool showToPassenger = true,
+}) {
+  Polyline route(List<LatLng> points, Color color) => Polyline(
+    points: points,
+    color: color,
+    strokeWidth: AppAppearance.mapTrackingRouteWidth,
+    borderColor: AppAppearance.mapRouteBorderColor,
+    borderStrokeWidth: AppAppearance.mapRouteBorderWidth,
+  );
+
+  return [
+    if (showToPassenger && toPassenger.length >= 2)
+      route(toPassenger, AppAppearance.mapToPassengerRouteColor),
+    if (passengerTrip.length >= 2)
+      route(passengerTrip, AppAppearance.mapPassengerTripRouteColor),
+    if (arrivalGuidanceLine.length >= 2)
+      Polyline(
+        points: arrivalGuidanceLine,
+        color: AppAppearance.mapArrivalGuidanceColor,
+        strokeWidth: AppAppearance.mapTrackingRouteWidth,
+        pattern: const StrokePattern.dotted(spacingFactor: 2),
+        borderColor: AppAppearance.mapRouteBorderColor,
+        borderStrokeWidth: AppAppearance.mapRouteBorderWidth,
+      ),
+  ];
 }
 
 class MapPitchToggle extends StatelessWidget {
@@ -167,17 +344,23 @@ class MapPitchToggle extends StatelessWidget {
   }
 }
 
-class _OsmMapState extends State<OsmMap> with SingleTickerProviderStateMixin {
+class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
   String _cacheDir = '';
   late final AnimationController _cameraFollowAnimation;
+  late final AnimationController _fitCameraAnimation;
   LatLng? _cameraStartCenter;
   LatLng? _cameraTargetCenter;
+  LatLng? _fitCameraStartCenter;
+  LatLng? _fitCameraTargetCenter;
   LatLng? _previousFollowPosition;
   double _cameraStartZoom = 15;
   double _cameraTargetZoom = 15;
+  double _fitCameraStartZoom = 15;
+  double _fitCameraTargetZoom = 15;
   double _cameraStartRotation = 0;
   double _cameraRotationDelta = 0;
   int _cameraFollowGeneration = 0;
+  int _fitCameraGeneration = 0;
 
   // Keep options stable: flutter_map notifies its viewer when options change.
   late final MapOptions _mapOptions = MapOptions(
@@ -188,6 +371,9 @@ class _OsmMapState extends State<OsmMap> with SingleTickerProviderStateMixin {
     onTap: _handleTap,
     onPositionChanged: (camera, hasGesture) {
       if (hasGesture) {
+        _cameraFollowAnimation.stop();
+        _fitCameraAnimation.stop();
+        _fitCameraGeneration++;
         widget.onUserInteraction?.call();
         widget.onCenterChanged?.call(camera.center);
       }
@@ -201,6 +387,11 @@ class _OsmMapState extends State<OsmMap> with SingleTickerProviderStateMixin {
       vsync: this,
       duration: const Duration(milliseconds: 1100),
     )..addListener(_applyCameraFollow);
+    _fitCameraAnimation = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 850),
+    )..addListener(_applyCameraFit);
+    _scheduleFitPoints();
     _scheduleCameraFollow();
     _loadOfflineCache();
   }
@@ -213,6 +404,58 @@ class _OsmMapState extends State<OsmMap> with SingleTickerProviderStateMixin {
         widget.cameraFollowZoom != oldWidget.cameraFollowZoom) {
       _scheduleCameraFollow();
     }
+    if (!_samePoints(oldWidget.fitPoints, widget.fitPoints) ||
+        oldWidget.fitPadding != widget.fitPadding ||
+        oldWidget.fitMaxZoom != widget.fitMaxZoom) {
+      _scheduleFitPoints();
+    }
+  }
+
+  bool _samePoints(List<LatLng> first, List<LatLng> second) {
+    if (first.length != second.length) return false;
+    for (var index = 0; index < first.length; index++) {
+      if ((first[index].latitude * 10000).round() !=
+              (second[index].latitude * 10000).round() ||
+          (first[index].longitude * 10000).round() !=
+              (second[index].longitude * 10000).round()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _scheduleFitPoints() {
+    final generation = ++_fitCameraGeneration;
+    _fitCameraAnimation.stop();
+    if (widget.fitPoints.length < 2) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _fitCameraGeneration) return;
+      Future<void>.delayed(Duration.zero, () {
+        if (!mounted || generation != _fitCameraGeneration) return;
+        try {
+          final camera = widget.controller.camera;
+          final target = CameraFit.bounds(
+            bounds: LatLngBounds.fromPoints(widget.fitPoints),
+            padding: widget.fitPadding,
+            maxZoom: widget.fitMaxZoom,
+          ).fit(camera);
+          if (camera.center == target.center && camera.zoom == target.zoom) {
+            return;
+          }
+          _cameraFollowAnimation.stop();
+          _fitCameraStartCenter = camera.center;
+          _fitCameraTargetCenter = target.center;
+          _fitCameraStartZoom = camera.zoom;
+          _fitCameraTargetZoom = target.zoom;
+          _fitCameraAnimation.forward(from: 0);
+        } on StateError catch (error) {
+          debugPrint(
+            'Não foi possível ajustar o enquadramento do mapa: $error',
+          );
+        }
+      });
+    });
   }
 
   void _scheduleCameraFollow() {
@@ -232,6 +475,7 @@ class _OsmMapState extends State<OsmMap> with SingleTickerProviderStateMixin {
     final targetCenter = widget.cameraFollowPosition;
     if (targetCenter == null) return;
 
+    _fitCameraAnimation.stop();
     final camera = widget.controller.camera;
     final previousPosition = _previousFollowPosition;
     final distanceMeters = previousPosition == null
@@ -284,6 +528,23 @@ class _OsmMapState extends State<OsmMap> with SingleTickerProviderStateMixin {
     );
   }
 
+  void _applyCameraFit() {
+    final start = _fitCameraStartCenter;
+    final target = _fitCameraTargetCenter;
+    if (!mounted || start == null || target == null) return;
+
+    final progress = Curves.easeInOutCubic.transform(_fitCameraAnimation.value);
+    widget.controller.move(
+      LatLng(
+        start.latitude + (target.latitude - start.latitude) * progress,
+        start.longitude + (target.longitude - start.longitude) * progress,
+      ),
+      _fitCameraStartZoom +
+          (_fitCameraTargetZoom - _fitCameraStartZoom) * progress,
+      id: 'osm-map-route-fit',
+    );
+  }
+
   static double _normalizeSignedDegrees(double degrees) =>
       ((degrees + 180) % 360 + 360) % 360 - 180;
 
@@ -311,6 +572,7 @@ class _OsmMapState extends State<OsmMap> with SingleTickerProviderStateMixin {
 
   @override
   void dispose() {
+    _fitCameraAnimation.dispose();
     _cameraFollowAnimation.dispose();
     super.dispose();
   }
@@ -884,18 +1146,23 @@ class _PulsingVehicleState extends State<_PulsingVehicle>
                 AppAppearance.mapPulseMinScale +
                 (_controller.value * AppAppearance.mapPulseScaleRange),
             child: Container(
+              key: const Key('vehicle-pulse-circle'),
               width: AppAppearance.mapPulseSize,
               height: AppAppearance.mapPulseSize,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: AppAppearance.mapMarkerBackgroundColor.withValues(
-                  alpha: 0.48 * (1 - _controller.value),
+                color: AppAppearance.mapPulseColor.withValues(
+                  alpha:
+                      AppAppearance.mapPulseFillOpacity *
+                      (1 - _controller.value),
                 ),
                 border: Border.all(
-                  color: AppAppearance.mapMarkerBorderColor.withValues(
-                    alpha: 1 - _controller.value,
+                  color: AppAppearance.mapPulseBorderColor.withValues(
+                    alpha:
+                        AppAppearance.mapPulseBorderOpacity *
+                        (1 - _controller.value),
                   ),
-                  width: AppAppearance.mapMarkerBorderWidth,
+                  width: AppAppearance.mapPulseBorderWidth,
                 ),
               ),
             ),

@@ -9,6 +9,7 @@ import '../../theme/app_appearance.dart';
 import '../../theme/brand_theme.dart';
 import '../../utils/app_logger.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/skeleton.dart';
 
 class NotificationsScreen extends StatefulWidget {
   const NotificationsScreen({super.key});
@@ -145,6 +146,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       body: ScreenLayoutBody(
         screenKey: 'client_notifications',
         tokenProvider: () => context.read<AuthProvider>().token,
+        loadingWidget: const ClientScreenSkeleton(itemCount: 5),
         renderScreenTitle: false,
         onLayoutLoaded: (layout) {
           final title = layout.screenTitle;
@@ -172,11 +174,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             ),
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
+                  ? const Center(
+                      child: ClientListCardSkeletonList(itemCount: 5),
+                    )
                   : _error != null
                   ? Center(
                       child: Padding(
-                        padding: const EdgeInsets.all(AppAppearance.spacing20),
+                        padding: EdgeInsets.fromLTRB(
+                          AppAppearance.pageGutter(context),
+                          AppAppearance.spacing20,
+                          AppAppearance.pageGutter(context),
+                          AppAppearance.spacing20,
+                        ),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -193,10 +202,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   : visible.isEmpty
                   ? const Center(child: Text('Nenhuma notificação ainda'))
                   : ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(
-                        AppAppearance.spacing20,
+                      padding: EdgeInsets.fromLTRB(
+                        AppAppearance.pageGutter(context),
                         AppAppearance.spacing12,
-                        AppAppearance.spacing20,
+                        AppAppearance.pageGutter(context),
                         AppAppearance.spacing32,
                       ),
                       itemCount: visible.length,
@@ -222,8 +231,8 @@ class _FilterBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SingleChildScrollView(
     scrollDirection: Axis.horizontal,
-    padding: const EdgeInsets.symmetric(
-      horizontal: AppAppearance.spacing20,
+    padding: EdgeInsets.symmetric(
+      horizontal: AppAppearance.pageGutter(context),
       vertical: AppAppearance.spacing10,
     ),
     child: Row(
@@ -265,7 +274,7 @@ class _FilterChip extends StatelessWidget {
         vertical: AppAppearance.spacing8,
       ),
       decoration: BoxDecoration(
-        color: active ? BrandColors.primary : AppAppearance.paletteWhite,
+        color: active ? BrandColors.primary : AppAppearance.surface,
         borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
         border: Border.all(
           color: active ? BrandColors.primary : AppAppearance.borderSoft,
@@ -299,7 +308,7 @@ class _NotificationTile extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(AppAppearance.spacing14),
       decoration: BoxDecoration(
-        color: AppAppearance.paletteWhite,
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
         border: Border.all(
           color: unread

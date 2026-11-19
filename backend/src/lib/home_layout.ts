@@ -129,7 +129,7 @@ function defaultClientBlocks(): LayoutBlock[] {
       title: 'Escolha seu meio de transporte',
       props: {
         options: [
-          { key: 'carro', label: 'Carro', icon: 'directions_car', color: '#1565C0', enabled: true },
+          { key: 'carro', label: 'Carro', icon: 'directions_car',           color: '#4B67CA', enabled: true },
           { key: 'moto', label: 'Moto', icon: 'two_wheeler', color: '#0B8F72', enabled: true },
         ],
         selectionHint: 'Preço calculado pela rota',
@@ -157,10 +157,10 @@ function defaultClientBlocks(): LayoutBlock[] {
       title: 'Aparência do mapa',
       props: {
         originIcon: 'trip_origin_rounded',
-        originColor: '#1565C0',
+        originColor: '#FF3D65',
         destinationIcon: 'flag_rounded',
-        destinationColor: '#D32F2F',
-        routeColor: '#1565C0',
+        destinationColor: '#4B67CA',
+        routeColor: '#FF3D65',
         routeWidth: 5,
       },
       visibleWhen: {},

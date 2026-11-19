@@ -17,6 +17,7 @@ import 'demo_storefront_page.dart';
 import 'place_router.dart';
 import 'place_distance_time_metrics.dart';
 import 'store_listing_card.dart';
+import 'skeleton.dart';
 
 /// Campo de busca inteligente — usa a IA do backend (Cloudflare AI) para
 /// entender intenções em linguagem natural e exibe seções dinâmicas por tipo.
@@ -37,6 +38,7 @@ class AddressAutocompleteField extends StatefulWidget {
   final bool showRecentHistory;
   final bool showDemoStores;
   final bool searchBackendStores;
+  final bool addressOnly;
   final Widget? emptyResultsContent;
   final TokenProvider? tokenProvider;
   final double? biasLat;
@@ -60,6 +62,7 @@ class AddressAutocompleteField extends StatefulWidget {
     this.showRecentHistory = false,
     this.showDemoStores = false,
     this.searchBackendStores = false,
+    this.addressOnly = false,
     this.emptyResultsContent,
     this.tokenProvider,
     this.biasLat,
@@ -222,6 +225,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
           biasLng: widget.biasLng,
           radiusMeters: MapsService.defaultSearchRadiusMeters,
           placeOffset: 0,
+          addressOnly: widget.addressOnly,
         );
         placesSearchError = _maps.lastSearchError;
         return predictions;
@@ -326,40 +330,48 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
     });
   }
 
-  Widget _buildNoResultsState() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppAppearance.spacing4,
-          AppAppearance.spacing18,
-          AppAppearance.spacing4,
-          AppAppearance.spacing10,
-        ),
-        child: Text(
-          _searchError ?? 'Nenhum lugar encontrado nesta região.',
-          style: TextStyle(
-            fontSize: AppAppearance.fontSizeSmall,
-            color: _searchError == null
-                ? BrandColors.muted
-                : AppAppearance.error,
+  Widget _buildNoResultsState() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing4,
+            AppAppearance.spacing18,
+            AppAppearance.spacing4,
+            AppAppearance.spacing10,
+          ),
+          child: Text(
+            _searchError ?? 'Nenhum lugar encontrado nesta região.',
+            style: TextStyle(
+              fontSize: AppAppearance.fontSizeSmall,
+              color: _searchError == null
+                  ? BrandColors.muted
+                  : AppAppearance.error,
+            ),
           ),
         ),
-      ),
-      if (_searchError != null)
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            key: const Key('address-autocomplete-retry'),
-            onPressed: () => _scheduleAnalysis(_textCtrl.text),
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('Tentar novamente'),
+        if (_searchError != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const Key('address-autocomplete-retry'),
+              onPressed: () => _scheduleAnalysis(_textCtrl.text),
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Tentar novamente'),
+            ),
           ),
-        )
-      else
-        _LocateOnMap(onTap: widget.onLocateOnMap),
-    ],
-  );
+      ],
+    );
+  }
+
+  Widget? _buildLocateOnMapAction() {
+    final onLocateOnMap = widget.onLocateOnMap;
+    if (_textCtrl.text.trim().length < 3 || onLocateOnMap == null) {
+      return null;
+    }
+    return _LocateOnMap(onTap: onLocateOnMap);
+  }
 
   Future<void> _loadMorePlaces() async {
     if (!_hasMorePlaces ||
@@ -503,6 +515,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
           builder: (_) => BackendStorefrontPage(
             slug: storeSlug,
             tokenProvider: widget.tokenProvider,
+            loadingWidget: const ClientScreenSkeleton(itemCount: 3),
           ),
         ),
       );
@@ -1036,6 +1049,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
             ),
           );
 
+    final locateOnMapAction = _buildLocateOnMapAction();
     final content = widget.expandPlaceResults
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1065,6 +1079,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
                       )
                     : expandedResults,
               ),
+              ?locateOnMapAction,
             ],
           )
         : Column(
@@ -1087,6 +1102,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
                 ),
               ],
               ...resultSections.children,
+              ?locateOnMapAction,
             ],
           );
 
@@ -1142,11 +1158,8 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
           padding: EdgeInsets.zero,
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
-          itemCount: _options.length + 1,
+          itemCount: _options.length,
           itemBuilder: (context, index) {
-            if (index == _options.length) {
-              return _LocateOnMap(onTap: widget.onLocateOnMap);
-            }
             final option = _options[index];
             return InkWell(
               onTap: () => _onSelected(option),
@@ -1696,8 +1709,8 @@ class _PlaceCard extends StatelessWidget {
 }
 
 class _LocateOnMap extends StatelessWidget {
-  final VoidCallback? onTap;
-  const _LocateOnMap({this.onTap});
+  final VoidCallback onTap;
+  const _LocateOnMap({required this.onTap});
 
   @override
   Widget build(BuildContext context) => InkWell(
@@ -1713,12 +1726,12 @@ class _LocateOnMap extends StatelessWidget {
         children: [
           CircleAvatar(
             radius: 20,
-            backgroundColor: AppAppearance.paletteWhite,
+            backgroundColor: AppAppearance.surface,
             child: Icon(Icons.map_rounded, color: BrandColors.ink),
           ),
           SizedBox(width: AppAppearance.layoutSize12),
           Text(
-            'Localizar no mapa',
+            'Adicionar local no mapa',
             style: TextStyle(
               fontSize: AppAppearance.fontSizeBody,
               fontWeight: AppAppearance.fontWeightExtraBold,

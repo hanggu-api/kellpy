@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -18,13 +20,23 @@ import '../../services/store_service.dart';
 import '../../services/support_service.dart';
 import '../../utils/avatar_image.dart';
 import '../../widgets/account_deletion_button.dart';
+import '../../widgets/app_ui/app_page_content.dart';
+import '../../widgets/app_ui/app_date_time_picker.dart';
 import '../../widgets/app_ui/app_dialog.dart';
+import '../../widgets/backend_storefront_page.dart';
 import '../../widgets/promotion_artwork.dart';
 
 class ProviderStoreDashboardScreen extends StatefulWidget {
-  const ProviderStoreDashboardScreen({super.key, this.service});
+  const ProviderStoreDashboardScreen({
+    super.key,
+    this.service,
+    this.preferredStoreId,
+    this.skipStartupRouteRestore = false,
+  });
 
   final StoreService? service;
+  final String? preferredStoreId;
+  final bool skipStartupRouteRestore;
 
   @override
   State<ProviderStoreDashboardScreen> createState() =>
@@ -33,15 +45,18 @@ class ProviderStoreDashboardScreen extends StatefulWidget {
 
 class _ProviderStoreDashboardScreenState
     extends State<ProviderStoreDashboardScreen> {
-  static const _ink = AppAppearance.colorFF241533;
-  static const _muted = AppAppearance.colorFF71677A;
-  static const _border = AppAppearance.colorFFE9E2F0;
-  static const _brand = AppAppearance.colorFF4A08A8;
-  static const _brandDeep = AppAppearance.colorFF300078;
-  static const _canvas = AppAppearance.colorFFFAF8FC;
+  static const _legacyInk = AppAppearance.colorFF241533;
+  static const _legacyMuted = AppAppearance.colorFF71677A;
+  static const _legacyBorder = AppAppearance.colorFFE9E2F0;
+  static const _legacyBrand = AppAppearance.primary;
+  static const _legacyBrandDeep = AppAppearance.primary;
+  static const _legacyCanvas = AppAppearance.background;
+  static const _pointTestAmountCents = 100;
+  static const _pointTestDescription = 'Teste Point da loja';
 
   late final StoreService _service;
   late final bool _ownsService;
+  final _merchantImagePicker = ImagePicker();
   final _promotionNameController = TextEditingController();
   final _promotionValueController = TextEditingController();
   final _money = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
@@ -55,19 +70,66 @@ class _ProviderStoreDashboardScreenState
   List<StoreAvailabilitySlot> _availability = const [];
   List<StorePromotion> _promotions = const [];
   StoreMerchantAnalytics? _analytics;
+  StorePromotionAnalytics? _promotionAnalytics;
   StoreData? _store;
   StoreMercadoPagoStatus? _mercadoPagoStatus;
+  StoreMercadoPagoPointStatus? _mercadoPagoPointStatus;
+  StoreMercadoPagoPointDevices? _mercadoPagoPointDevices;
+  Map<String, dynamic>? _storePointCharge;
+  Timer? _storePointChargeTimer;
   bool _loadingStores = true;
   bool _loadingContent = false;
   bool _loadingAnalytics = false;
+  bool _loadingPromotionAnalytics = false;
   bool _connectingMercadoPago = false;
+  bool _connectingMercadoPagoPoint = false;
+  bool _loadingMercadoPagoPointDevices = false;
+  bool _savingMercadoPagoPointDevice = false;
+  bool _activatingStoreMercadoPagoPointDevice = false;
+  bool _creatingStorePointCharge = false;
+  bool _refreshingStorePointCharge = false;
+  bool _loadingStorePointCharge = false;
+  bool _storePointChargeLookupFailed = false;
+  bool _storePointChargeTimedOut = false;
   bool _startupRouteRestoreChecked = false;
+  bool _savingProfileAvatar = false;
   bool _saving = false;
   int _selectedTab = 0;
+  int _moreReturnTab = 0;
   String _analyticsPeriod = '7d';
+  String _promotionAnalyticsPeriod = '7d';
   String? _error;
   String? _contentError;
   String? _analyticsError;
+  String? _promotionAnalyticsError;
+  String? _storePointChargeStoreId;
+  String? _storePointChargeError;
+  String? _storePointChargeErrorStoreId;
+  String? _storePointChargeIdempotencyKey;
+  DateTime? _storePointChargeStartedAt;
+
+  bool get _isAndroidDashboard =>
+      Theme.of(context).platform == TargetPlatform.android;
+
+  Color get _ink => _isAndroidDashboard ? BrandColors.ink : _legacyInk;
+  Color get _muted => _isAndroidDashboard ? BrandColors.muted : _legacyMuted;
+  Color get _border =>
+      _isAndroidDashboard ? BrandColors.inputBorder : _legacyBorder;
+  Color get _brand => _isAndroidDashboard ? BrandColors.primary : _legacyBrand;
+  Color get _brandDeep =>
+      _isAndroidDashboard ? BrandColors.primary : _legacyBrandDeep;
+  Color get _canvas =>
+      _isAndroidDashboard ? BrandColors.background : _legacyCanvas;
+  Color get _surface =>
+      _isAndroidDashboard ? BrandColors.surface       : AppAppearance.background;
+  Color get _brandContainer => _isAndroidDashboard
+      ? BrandColors.primary.withValues(alpha: 0.1)
+      : AppAppearance.neutralSurface;
+  Color get _navigationIndicator => _isAndroidDashboard
+      ? BrandColors.primary.withValues(alpha: 0.12)
+      : AppAppearance.neutralSurface;
+  Color get _panelAccent =>
+      _isAndroidDashboard ? BrandColors.primary : AppAppearance.primary;
 
   @override
   void initState() {
@@ -81,6 +143,7 @@ class _ProviderStoreDashboardScreenState
 
   @override
   void dispose() {
+    _storePointChargeTimer?.cancel();
     _promotionNameController.dispose();
     _promotionValueController.dispose();
     if (_ownsService) _service.dispose();
@@ -97,10 +160,11 @@ class _ProviderStoreDashboardScreenState
       if (!mounted) return;
       setState(() {
         _stores = stores;
+        final selectedStoreId = _store?.id ?? widget.preferredStoreId;
         _store = stores.isEmpty
             ? null
             : stores.firstWhere(
-                (store) => store.id == _store?.id,
+                (store) => store.id == selectedStoreId,
                 orElse: () => stores.first,
               );
         _loadingStores = false;
@@ -119,12 +183,14 @@ class _ProviderStoreDashboardScreenState
     setState(() {
       _loadingContent = true;
       _contentError = null;
+      _mercadoPagoPointDevices = null;
     });
     try {
       final results = await Future.wait<dynamic>([
         _service.getManagedProducts(store.id),
         _service.getManagedOrders(store.id),
         _service.getManagedStoreMercadoPagoStatus(store.id),
+        _service.getManagedStoreMercadoPagoPointStatus(store.id),
         _service.getManagedCategories(store.id),
         _service.getManagedAppointments(store.id),
         _service.getManagedServices(store.id),
@@ -138,26 +204,33 @@ class _ProviderStoreDashboardScreenState
         _products = results[0] as List<StoreProduct>;
         _orders = results[1] as List<StoreOrderSummary>;
         _mercadoPagoStatus = results[2] as StoreMercadoPagoStatus;
-        _categories = results[3] as List<StoreCategory>;
-        _appointments = results[4] as List<StoreAppointment>;
-        _services = results[5] as List<StoreOffering>;
-        _professionals = results[6] as List<StoreProfessional>;
-        _availability = results[7] as List<StoreAvailabilitySlot>;
-        _promotions = results[8] as List<StorePromotion>;
-        _analytics = results[9] as StoreMerchantAnalytics;
+        _mercadoPagoPointStatus = results[3] as StoreMercadoPagoPointStatus;
+        _categories = results[4] as List<StoreCategory>;
+        _appointments = results[5] as List<StoreAppointment>;
+        _services = results[6] as List<StoreOffering>;
+        _professionals = results[7] as List<StoreProfessional>;
+        _availability = results[8] as List<StoreAvailabilitySlot>;
+        _promotions = results[9] as List<StorePromotion>;
+        _analytics = results[10] as StoreMerchantAnalytics;
         _loadingContent = false;
       });
+      if (_mercadoPagoPointStatus?.connected == true) {
+        unawaited(_loadStorePendingPointCharge(store.id));
+        unawaited(_loadStoreMercadoPagoPointDevices());
+      }
       if (!_startupRouteRestoreChecked) {
         _startupRouteRestoreChecked = true;
-        unawaited(
-          LastVisitedRouteService.instance.restoreAtHome(
-            context,
-            hasActiveOperation: _orders.any(
-              (order) =>
-                  !const {'COMPLETED', 'CANCELLED'}.contains(order.status),
+        if (!widget.skipStartupRouteRestore) {
+          unawaited(
+            LastVisitedRouteService.instance.restoreAtHome(
+              context,
+              hasActiveOperation: _orders.any(
+                (order) =>
+                    !const {'COMPLETED', 'CANCELLED'}.contains(order.status),
+              ),
             ),
-          ),
-        );
+          );
+        }
       }
     } catch (error) {
       if (!mounted) return;
@@ -194,6 +267,35 @@ class _ProviderStoreDashboardScreenState
     }
   }
 
+  Future<void> _loadPromotionAnalytics(
+    StoreData store, {
+    String? period,
+  }) async {
+    final selectedPeriod = period ?? _promotionAnalyticsPeriod;
+    setState(() {
+      _loadingPromotionAnalytics = true;
+      _promotionAnalyticsError = null;
+    });
+    try {
+      final analytics = await _service.getStorePromotionAnalytics(
+        store.id,
+        period: selectedPeriod,
+      );
+      if (!mounted) return;
+      setState(() {
+        _promotionAnalyticsPeriod = selectedPeriod;
+        _promotionAnalytics = analytics;
+        _loadingPromotionAnalytics = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loadingPromotionAnalytics = false;
+        _promotionAnalyticsError = _errorMessage(error);
+      });
+    }
+  }
+
   String _errorMessage(Object error) {
     if (error is StoreApiException) return error.message;
     return 'Não foi possível carregar os dados da loja. Tente novamente.';
@@ -212,11 +314,9 @@ class _ProviderStoreDashboardScreenState
   Future<void> _editProduct([StoreProduct? product]) async {
     final store = _store;
     if (store == null || _saving) return;
-    final values = await showModalBottomSheet<Map<String, Object?>>(
+    final values = await showAppFullScreenBottomSheet<Map<String, Object?>>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: AppAppearance.paletteWhite,
+      backgroundColor: AppAppearance.surface,
       builder: (_) =>
           _ProductEditorSheet(product: product, categories: _categories),
     );
@@ -305,11 +405,9 @@ class _ProviderStoreDashboardScreenState
   Future<void> _editStore() async {
     final store = _store;
     if (store == null || _saving) return;
-    final values = await showModalBottomSheet<Map<String, Object?>>(
+    final values = await showAppFullScreenBottomSheet<Map<String, Object?>>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: AppAppearance.paletteWhite,
+      backgroundColor: AppAppearance.surface,
       builder: (_) => _StoreEditorSheet(store: store),
     );
     if (values == null || !mounted) return;
@@ -329,6 +427,154 @@ class _ProviderStoreDashboardScreenState
       if (mounted) _showMessage(_errorMessage(error));
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _openStorefront() async {
+    final store = _store;
+    if (store == null || store.slug.trim().isEmpty) {
+      _showMessage('A vitrine pública desta loja ainda não está disponível.');
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => BackendStorefrontPage(
+          slug: store.slug,
+          initialStore: store,
+          storeService: _service,
+          tokenProvider: () => context.read<AuthProvider>().token,
+        ),
+      ),
+    );
+  }
+
+  Future<ImageSource?> _chooseMerchantImageSource() =>
+      showAppFullScreenBottomSheet<ImageSource>(
+        context: context,
+        backgroundColor: AppAppearance.surface,
+        builder: (sheetContext) => AppBottomSheet(
+          title: 'Atualizar imagem',
+          child: Column(
+            children: [
+              Material(
+                color: AppAppearance.paletteWhite,
+                child: ListTile(
+                  leading: const Icon(Icons.photo_camera_outlined),
+                  title: const Text('Tirar foto'),
+                  onTap: () =>
+                      Navigator.of(sheetContext).pop(ImageSource.camera),
+                ),
+              ),
+              Material(
+                color: AppAppearance.paletteWhite,
+                child: ListTile(
+                  leading: const Icon(Icons.photo_library_outlined),
+                  title: const Text('Escolher da galeria'),
+                  onTap: () =>
+                      Navigator.of(sheetContext).pop(ImageSource.gallery),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+  Future<void> _updateStoreLogo() async {
+    final store = _store;
+    if (store == null || _saving) return;
+    final source = await _chooseMerchantImageSource();
+    if (source == null || !mounted) return;
+    try {
+      final file = await _merchantImagePicker.pickImage(
+        source: source,
+        imageQuality: 82,
+        maxWidth: 1280,
+        maxHeight: 1280,
+      );
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      final contentType = _imageContentTypeFor(file);
+      if (bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
+        throw const FormatException('A imagem deve ter até 5 MB.');
+      }
+      if (contentType == null ||
+          !const {
+            'image/jpeg',
+            'image/png',
+            'image/webp',
+          }.contains(contentType)) {
+        throw const FormatException('Use uma imagem JPG, PNG ou WEBP.');
+      }
+
+      setState(() => _saving = true);
+      final updated = await _service.uploadManagedStoreLogo(
+        store.id,
+        bytes: bytes,
+        contentType: contentType,
+      );
+      if (!mounted) return;
+      setState(() {
+        _store = updated;
+        _stores = [
+          for (final item in _stores)
+            if (item.id == updated.id) updated else item,
+        ];
+      });
+      _showMessage('Imagem da loja atualizada.');
+    } catch (error) {
+      if (!mounted) return;
+      final message = error is FormatException
+          ? error.message
+          : error is StoreApiException
+          ? error.message
+          : 'Não foi possível atualizar a imagem da loja.';
+      _showMessage(message);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _editProfileAvatar() async {
+    if (_savingProfileAvatar) return;
+    final authProvider = context.read<AuthProvider>();
+    final source = await _chooseMerchantImageSource();
+    if (source == null || !mounted) return;
+    try {
+      final file = await _merchantImagePicker.pickImage(
+        source: source,
+        imageQuality: 60,
+        maxWidth: 512,
+        maxHeight: 512,
+      );
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      final contentType = _imageContentTypeFor(file);
+      if (bytes.isEmpty ||
+          contentType == null ||
+          !const {
+            'image/jpeg',
+            'image/png',
+            'image/webp',
+          }.contains(contentType)) {
+        throw const FormatException('Escolha uma imagem JPG, PNG ou WEBP.');
+      }
+      final dataUrl = 'data:$contentType;base64,${base64Encode(bytes)}';
+      if (dataUrl.length > 800000) {
+        throw const FormatException('A imagem deve ter até 600 KB.');
+      }
+
+      setState(() => _savingProfileAvatar = true);
+      await authProvider.saveUserAvatar(dataUrl);
+      if (mounted) _showMessage('Foto do perfil atualizada.');
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage(
+        error is FormatException
+            ? error.message
+            : 'Não foi possível atualizar a foto do perfil.',
+      );
+    } finally {
+      if (mounted) setState(() => _savingProfileAvatar = false);
     }
   }
 
@@ -519,7 +765,7 @@ class _ProviderStoreDashboardScreenState
   Future<void> _settleCourierFreight(StoreOrderSummary order) async {
     final store = _store;
     if (store == null || _saving) return;
-    final method = await showModalBottomSheet<String>(
+    final method = await showAppFullScreenBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
         child: Wrap(
@@ -620,6 +866,587 @@ class _ProviderStoreDashboardScreenState
     }
   }
 
+  Future<void> _connectStoreMercadoPagoPoint() async {
+    final store = _store;
+    final status = _mercadoPagoPointStatus;
+    if (store == null || status == null || _connectingMercadoPagoPoint) return;
+    if (!status.configured) {
+      _showMessage(
+        'Configure as credenciais Mercado Pago Point no Cloudflare Worker antes de conectar.',
+      );
+      return;
+    }
+    setState(() => _connectingMercadoPagoPoint = true);
+    try {
+      final authorizationUrl = await _service
+          .connectManagedStoreMercadoPagoPoint(store.id);
+      final launched = await launchUrl(
+        authorizationUrl,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched) {
+        throw const StoreApiException(
+          'Não foi possível abrir a autorização do Mercado Pago Point.',
+        );
+      }
+      if (mounted) {
+        _showMessage(
+          'Conclua a autorização da conta da loja no Mercado Pago e atualize o status.',
+        );
+      }
+    } catch (error) {
+      if (mounted) _showMessage(_errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _connectingMercadoPagoPoint = false);
+    }
+  }
+
+  Future<void> _refreshStoreMercadoPagoPointStatus() async {
+    final store = _store;
+    if (store == null) return;
+    try {
+      final status = await _service.getManagedStoreMercadoPagoPointStatus(
+        store.id,
+      );
+      if (mounted) {
+        setState(() => _mercadoPagoPointStatus = status);
+        if (status.connected) unawaited(_loadStoreMercadoPagoPointDevices());
+      }
+    } catch (error) {
+      if (mounted) _showMessage(_errorMessage(error));
+    }
+  }
+
+  Future<void> _loadStoreMercadoPagoPointDevices() async {
+    final store = _store;
+    if (store == null || _loadingMercadoPagoPointDevices) return;
+    setState(() => _loadingMercadoPagoPointDevices = true);
+    try {
+      final devices = await _service.getManagedStoreMercadoPagoPointDevices(
+        store.id,
+      );
+      if (mounted) setState(() => _mercadoPagoPointDevices = devices);
+    } catch (error) {
+      if (mounted) _showMessage(_errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _loadingMercadoPagoPointDevices = false);
+    }
+  }
+
+  Future<void> _selectStoreMercadoPagoPointDevice(String? deviceId) async {
+    final store = _store;
+    if (store == null || deviceId == null || _savingMercadoPagoPointDevice) {
+      return;
+    }
+    setState(() => _savingMercadoPagoPointDevice = true);
+    try {
+      await _service.selectManagedStoreMercadoPagoPointDevice(
+        store.id,
+        deviceId,
+      );
+      if (mounted) {
+        setState(() {
+          _mercadoPagoPointStatus = StoreMercadoPagoPointStatus(
+            configured: _mercadoPagoPointStatus?.configured ?? false,
+            connected: true,
+            pointReady: true,
+            applicationFeeCents:
+                _mercadoPagoPointStatus?.applicationFeeCents ?? 50,
+            connectedAt: _mercadoPagoPointStatus?.connectedAt,
+            pointDeviceId: deviceId,
+            environment: _mercadoPagoPointStatus?.environment,
+          );
+          _mercadoPagoPointDevices = StoreMercadoPagoPointDevices(
+            devices: _mercadoPagoPointDevices?.devices ?? const [],
+            selectedDeviceId: deviceId,
+          );
+        });
+        _showMessage('Maquininha Point da loja selecionada.');
+      }
+    } catch (error) {
+      if (mounted) _showMessage(_errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _savingMercadoPagoPointDevice = false);
+    }
+  }
+
+  bool get _selectedStorePointTerminalIsPdv {
+    final status = _mercadoPagoPointStatus;
+    final devices = _mercadoPagoPointDevices;
+    final selectedDeviceId = devices?.selectedDeviceId ?? status?.pointDeviceId;
+    return status?.connected == true &&
+        status?.pointReady == true &&
+        selectedDeviceId != null &&
+        devices?.devices.any(
+              (device) =>
+                  device.id == selectedDeviceId &&
+                  device.operatingMode == 'PDV',
+            ) ==
+            true;
+  }
+
+  Future<void> _activateStoreMercadoPagoPointDevice() async {
+    final store = _store;
+    final selectedDeviceId =
+        _mercadoPagoPointDevices?.selectedDeviceId ??
+        _mercadoPagoPointStatus?.pointDeviceId;
+    if (store == null ||
+        selectedDeviceId == null ||
+        _activatingStoreMercadoPagoPointDevice) {
+      return;
+    }
+
+    final confirmed = await showAppConfirmationDialog(
+      context: context,
+      title: 'Ativar modo PDV?',
+      message:
+          'O modo PDV permite que o app envie cobranças para esta maquininha. '
+          'Depois da ativação, será necessário desligar e ligar o terminal. '
+          'A cobrança que já está pendente não deve ser enviada novamente.',
+      confirmLabel: 'Ativar modo PDV',
+      cancelLabel: 'Agora não',
+      barrierDismissible: false,
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _activatingStoreMercadoPagoPointDevice = true);
+    try {
+      final result = await _service.activateManagedStoreMercadoPagoPointDevice(
+        store.id,
+        selectedDeviceId,
+      );
+      if (!mounted) return;
+      final devices = _mercadoPagoPointDevices;
+      setState(() {
+        if (devices != null) {
+          _mercadoPagoPointDevices = StoreMercadoPagoPointDevices(
+            devices: [
+              for (final device in devices.devices)
+                if (device.id == selectedDeviceId)
+                  StoreMercadoPagoPointDevice(
+                    id: device.id,
+                    operatingMode: 'PDV',
+                    storeId: device.storeId,
+                    externalPosId: device.externalPosId,
+                  )
+                else
+                  device,
+            ],
+            selectedDeviceId: selectedDeviceId,
+          );
+        }
+      });
+      if (result['restartMayBeRequired'] == true) {
+        await showAppDialog<void>(
+          context: context,
+          title: const Text('Reinicie a maquininha'),
+          content: const Text(
+            'O Mercado Pago confirmou o modo PDV. Desligue e ligue a '
+            'maquininha para aplicar a mudança. A cobrança que já está '
+            'pendente pode aparecer depois do reinício; não envie outra.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Entendi'),
+            ),
+          ],
+        );
+      }
+    } catch (error) {
+      if (mounted) _showMessage(_errorMessage(error));
+    } finally {
+      if (mounted) {
+        setState(() => _activatingStoreMercadoPagoPointDevice = false);
+      }
+    }
+  }
+
+  Future<void> _createStorePointTestCharge() async {
+    final store = _store;
+    if (store == null ||
+        _mercadoPagoPointStatus?.connected != true ||
+        !_selectedStorePointTerminalIsPdv ||
+        _isAnyStorePointChargePending ||
+        _creatingStorePointCharge) {
+      return;
+    }
+
+    final confirmed = await showAppConfirmationDialog(
+      context: context,
+      title: 'Enviar teste para a maquininha?',
+      message:
+          'Esta é uma cobrança real de R\$ 1,00. Se aprovada, o cartão será '
+          'debitado e o valor será creditado na conta Mercado Pago da loja. '
+          'Confirme somente se a maquininha selecionada estiver ligada.',
+      confirmLabel: 'Enviar R\$ 1,00',
+      cancelLabel: 'Não enviar',
+      barrierDismissible: false,
+    );
+    if (confirmed != true || !mounted) return;
+
+    if (_storePointCharge != null &&
+        _storePointCharge?['paymentStatus'] != 'PENDING') {
+      _storePointChargeTimer?.cancel();
+      _storePointCharge = null;
+      _storePointChargeStoreId = null;
+      _storePointChargeIdempotencyKey = null;
+    }
+
+    setState(() {
+      _creatingStorePointCharge = true;
+      _storePointChargeError = null;
+      _storePointChargeErrorStoreId = store.id;
+      _storePointChargeStoreId = store.id;
+      _storePointChargeStartedAt = DateTime.now();
+      _storePointChargeTimedOut = false;
+    });
+
+    try {
+      _storePointChargeIdempotencyKey ??=
+          'store-point-test-${DateTime.now().microsecondsSinceEpoch}-'
+          '${math.Random.secure().nextInt(0x7fffffff)}';
+      final charge = await _service.createManagedStorePointCharge(
+        store.id,
+        amountCents: _pointTestAmountCents,
+        description: _pointTestDescription,
+        idempotencyKey: _storePointChargeIdempotencyKey!,
+      );
+      if (mounted) _applyStorePointCharge(store.id, charge);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _storePointChargeError = _errorMessage(error);
+          _storePointChargeErrorStoreId = store.id;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _creatingStorePointCharge = false);
+    }
+  }
+
+  Future<void> _loadStorePendingPointCharge(String storeId) async {
+    if (_loadingStorePointCharge) return;
+    setState(() {
+      _loadingStorePointCharge = true;
+      _storePointChargeLookupFailed = false;
+    });
+    try {
+      final charge = await _service.getManagedStorePendingPointCharge(storeId);
+      if (!mounted || _store?.id != storeId) return;
+      if (charge != null) {
+        _storePointChargeStartedAt = DateTime.now();
+        _applyStorePointCharge(storeId, charge);
+      } else {
+        _storePointChargeTimer?.cancel();
+        _storePointChargeTimer = null;
+        _storePointChargeStartedAt = null;
+        if (_storePointChargeStoreId == storeId &&
+            _isAnyStorePointChargePending) {
+          setState(() {
+            _storePointCharge = null;
+            _storePointChargeStoreId = null;
+          });
+        }
+      }
+      setState(() {
+        _storePointChargeLookupFailed = false;
+        if (_storePointChargeErrorStoreId == storeId) {
+          _storePointChargeError = null;
+          _storePointChargeErrorStoreId = null;
+        }
+      });
+    } catch (error) {
+      if (mounted && _store?.id == storeId) {
+        setState(() {
+          _storePointChargeLookupFailed = true;
+          _storePointChargeError = _errorMessage(error);
+          _storePointChargeErrorStoreId = storeId;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _loadingStorePointCharge = false);
+    }
+  }
+
+  void _applyStorePointCharge(String storeId, Map<String, dynamic> charge) {
+    final isPending = charge['paymentStatus'] == 'PENDING';
+    setState(() {
+      _storePointCharge = charge;
+      _storePointChargeStoreId = storeId;
+      _storePointChargeError = null;
+      _storePointChargeErrorStoreId = null;
+      _storePointChargeLookupFailed = false;
+      _storePointChargeTimedOut = false;
+    });
+    if (isPending) {
+      _startStorePointChargePolling();
+    } else {
+      _storePointChargeTimer?.cancel();
+      _storePointChargeTimer = null;
+      _storePointChargeStartedAt = null;
+      _storePointChargeIdempotencyKey = null;
+    }
+  }
+
+  void _startStorePointChargePolling() {
+    if (_storePointChargeTimer != null) return;
+    _storePointChargeTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      final startedAt = _storePointChargeStartedAt;
+      if (startedAt == null ||
+          DateTime.now().difference(startedAt) >= const Duration(minutes: 5)) {
+        _storePointChargeTimer?.cancel();
+        _storePointChargeTimer = null;
+        if (mounted) setState(() => _storePointChargeTimedOut = true);
+        return;
+      }
+      unawaited(_refreshStorePointCharge());
+    });
+  }
+
+  Future<void> _refreshStorePointCharge() async {
+    final storeId = _storePointChargeStoreId;
+    final chargeId = _storePointCharge?['chargeId'];
+    if (storeId == null ||
+        chargeId is! String ||
+        _refreshingStorePointCharge ||
+        !_isAnyStorePointChargePending) {
+      return;
+    }
+    setState(() {
+      _refreshingStorePointCharge = true;
+      _storePointChargeError = null;
+      _storePointChargeErrorStoreId = storeId;
+    });
+    try {
+      final charge = await _service.getManagedStorePointCharge(
+        storeId,
+        chargeId,
+      );
+      if (mounted) _applyStorePointCharge(storeId, charge);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _storePointChargeError = _errorMessage(error);
+          _storePointChargeErrorStoreId = storeId;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _refreshingStorePointCharge = false);
+    }
+  }
+
+  bool get _isAnyStorePointChargePending =>
+      _storePointCharge?['paymentStatus'] == 'PENDING';
+
+  String _storePointChargeStatusLabel(String status) => switch (status) {
+    'PAID' => 'Pagamento confirmado',
+    'FAILED' => 'Pagamento recusado ou expirado',
+    'REFUNDED' => 'Pagamento estornado',
+    'DISPUTED' => 'Pagamento contestado',
+    _ => 'Aguardando pagamento na maquininha',
+  };
+
+  Widget _storePointTestChargeSection(
+    String storeId, {
+    required bool canSendTestCharge,
+    required String? operatingMode,
+  }) {
+    final charge = _storePointChargeStoreId == storeId
+        ? _storePointCharge
+        : null;
+    final error = _storePointChargeErrorStoreId == storeId
+        ? _storePointChargeError
+        : null;
+    final chargeStatus = charge?['paymentStatus'];
+    final isPending = chargeStatus == 'PENDING';
+    final hasAnotherPendingCharge =
+        _isAnyStorePointChargePending && charge == null;
+    final statusColor = chargeStatus == 'PAID'
+        ? AppAppearance.colorFF17803D
+        : isPending
+        ? AppAppearance.colorFFB96800
+        : AppAppearance.colorFFDC2626;
+    final statusIcon = chargeStatus == 'PAID'
+        ? Icons.check_circle_outline
+        : isPending
+        ? Icons.hourglass_top
+        : Icons.error_outline;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (canSendTestCharge) ...[
+          const SizedBox(height: AppAppearance.layoutSize12),
+          Text(
+            'O teste envia uma cobrança real de R\$ 1,00. O cliente precisa '
+            'pagar na maquininha.',
+            style: TextStyle(color: _muted),
+          ),
+          const SizedBox(height: AppAppearance.layoutSize8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed:
+                  _creatingStorePointCharge ||
+                      _isAnyStorePointChargePending ||
+                      _refreshingStorePointCharge ||
+                      _loadingStorePointCharge ||
+                      _storePointChargeLookupFailed
+                  ? null
+                  : _createStorePointTestCharge,
+              icon: _creatingStorePointCharge
+                  ? const SizedBox(
+                      width: AppAppearance.layoutSize18,
+                      height: AppAppearance.layoutSize18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.point_of_sale_outlined),
+              label: Text(
+                _creatingStorePointCharge
+                    ? 'Enviando para a maquininha...'
+                    : 'Testar cobrança de R\$ 1,00',
+              ),
+            ),
+          ),
+        ],
+        if (_loadingStorePointCharge)
+          const Padding(
+            padding: EdgeInsets.only(top: AppAppearance.spacing8),
+            child: Text('Verificando se já existe uma cobrança pendente...'),
+          ),
+        if (_storePointChargeLookupFailed)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _loadingStorePointCharge
+                  ? null
+                  : () => _loadStorePendingPointCharge(storeId),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Verificar cobrança pendente'),
+            ),
+          ),
+        if (!canSendTestCharge && charge == null && !hasAnotherPendingCharge)
+          Padding(
+            padding: const EdgeInsets.only(top: AppAppearance.spacing8),
+            child: Text(
+              operatingMode == null
+                  ? 'Carregue a lista de maquininhas para confirmar o modo PDV.'
+                  : 'Ative o modo PDV e reinicie a maquininha antes de enviar uma cobrança.',
+              style: TextStyle(color: _muted),
+            ),
+          ),
+        if (hasAnotherPendingCharge) ...[
+          const SizedBox(height: AppAppearance.layoutSize8),
+          Text(
+            'Conclua ou atualize a cobrança pendente antes de enviar outra.',
+            style: TextStyle(color: _muted),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _refreshingStorePointCharge
+                  ? null
+                  : _refreshStorePointCharge,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Atualizar cobrança pendente'),
+            ),
+          ),
+        ],
+        if (charge != null) ...[
+          const SizedBox(height: AppAppearance.layoutSize12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(AppAppearance.spacing12),
+            decoration: BoxDecoration(
+              color: statusColor.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
+              border: Border.all(color: statusColor.withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(statusIcon, color: statusColor),
+                    const SizedBox(width: AppAppearance.layoutSize8),
+                    Expanded(
+                      child: Text(
+                        _storePointChargeStatusLabel('$chargeStatus'),
+                        style: TextStyle(
+                          color: statusColor,
+                          fontWeight: AppAppearance.fontWeightBold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (isPending) ...[
+                  const SizedBox(height: AppAppearance.layoutSize4),
+                  Text(
+                    canSendTestCharge
+                        ? 'A cobrança está na maquininha. Pague nela e não '
+                              'envie outra enquanto esta estiver pendente.'
+                        : operatingMode == null
+                        ? 'O modo da maquininha ainda não foi confirmado. '
+                              'Carregue a lista de terminais antes de tentar '
+                              'qualquer nova cobrança.'
+                        : 'A maquininha ainda não está em modo PDV. Ative o '
+                              'modo e reinicie o terminal. Esta cobrança já '
+                              'está pendente; não a envie novamente.',
+                  ),
+                  if (_storePointChargeTimedOut)
+                    const Padding(
+                      padding: EdgeInsets.only(top: AppAppearance.spacing4),
+                      child: Text(
+                        'A atualização automática pausou. Confira o status '
+                        'antes de tentar novamente.',
+                      ),
+                    ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: _refreshingStorePointCharge
+                          ? null
+                          : _refreshStorePointCharge,
+                      icon: _refreshingStorePointCharge
+                          ? const SizedBox(
+                              width: AppAppearance.layoutSize16,
+                              height: AppAppearance.layoutSize16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh),
+                      label: const Text('Atualizar cobrança'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+        if (error != null) ...[
+          const SizedBox(height: AppAppearance.layoutSize8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(
+                Icons.error_outline,
+                color: AppAppearance.colorFFDC2626,
+              ),
+              const SizedBox(width: AppAppearance.layoutSize8),
+              Expanded(
+                child: Text(
+                  error,
+                  style: const TextStyle(color: AppAppearance.colorFFDC2626),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
   Future<void> _editCategory([StoreCategory? category]) async {
     final store = _store;
     if (store == null || _saving) return;
@@ -704,6 +1531,46 @@ class _ProviderStoreDashboardScreenState
     var endsAt =
         promotion?.endsAt ?? DateTime.now().add(const Duration(days: 7));
     var active = promotion?.active ?? true;
+    Future<void> pickStartDate(StateSetter setDialogState) async {
+      final date = await showAppDatePicker(
+        context: context,
+        initialDate: startsAt,
+        firstDate: DateTime.now().subtract(const Duration(days: 1)),
+        lastDate: DateTime.now().add(const Duration(days: 365)),
+      );
+      if (date != null) {
+        setDialogState(() {
+          startsAt = DateTime(
+            date.year,
+            date.month,
+            date.day,
+            startsAt.hour,
+            startsAt.minute,
+          );
+        });
+      }
+    }
+
+    Future<void> pickEndDate(StateSetter setDialogState) async {
+      final date = await showAppDatePicker(
+        context: context,
+        initialDate: endsAt,
+        firstDate: DateTime.now(),
+        lastDate: DateTime.now().add(const Duration(days: 365)),
+      );
+      if (date != null) {
+        setDialogState(() {
+          endsAt = DateTime(
+            date.year,
+            date.month,
+            date.day,
+            endsAt.hour,
+            endsAt.minute,
+          );
+        });
+      }
+    }
+
     final values = await showDialog<Map<String, Object?>>(
       context: context,
       barrierDismissible: false,
@@ -797,61 +1664,35 @@ class _ProviderStoreDashboardScreenState
                         setDialogState(() => active = value);
                       },
                     ),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Início'),
-                      subtitle: Text(DateFormat('dd/MM/yyyy').format(startsAt)),
-                      trailing: const Icon(Icons.calendar_today_outlined),
-                      onTap: () async {
-                        final date = await showDatePicker(
-                          context: context,
-                          initialDate: startsAt,
-                          firstDate: DateTime.now().subtract(
-                            const Duration(days: 1),
-                          ),
-                          lastDate: DateTime.now().add(
-                            const Duration(days: 365),
-                          ),
-                        );
-                        if (date != null) {
-                          setDialogState(() {
-                            startsAt = DateTime(
-                              date.year,
-                              date.month,
-                              date.day,
-                              startsAt.hour,
-                              startsAt.minute,
-                            );
-                          });
-                        }
-                      },
+                    adaptiveDateTimeField(
+                      context: context,
+                      label: 'Início',
+                      value: DateFormat('dd/MM/yyyy').format(startsAt),
+                      icon: Icons.calendar_today_outlined,
+                      onTap: () => pickStartDate(setDialogState),
+                      nonAndroidField: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Início'),
+                        subtitle: Text(
+                          DateFormat('dd/MM/yyyy').format(startsAt),
+                        ),
+                        trailing: const Icon(Icons.calendar_today_outlined),
+                        onTap: () => pickStartDate(setDialogState),
+                      ),
                     ),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Término'),
-                      subtitle: Text(DateFormat('dd/MM/yyyy').format(endsAt)),
-                      trailing: const Icon(Icons.event_outlined),
-                      onTap: () async {
-                        final date = await showDatePicker(
-                          context: context,
-                          initialDate: endsAt,
-                          firstDate: DateTime.now(),
-                          lastDate: DateTime.now().add(
-                            const Duration(days: 365),
-                          ),
-                        );
-                        if (date != null) {
-                          setDialogState(() {
-                            endsAt = DateTime(
-                              date.year,
-                              date.month,
-                              date.day,
-                              endsAt.hour,
-                              endsAt.minute,
-                            );
-                          });
-                        }
-                      },
+                    adaptiveDateTimeField(
+                      context: context,
+                      label: 'Término',
+                      value: DateFormat('dd/MM/yyyy').format(endsAt),
+                      icon: Icons.event_outlined,
+                      onTap: () => pickEndDate(setDialogState),
+                      nonAndroidField: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Término'),
+                        subtitle: Text(DateFormat('dd/MM/yyyy').format(endsAt)),
+                        trailing: const Icon(Icons.event_outlined),
+                        onTap: () => pickEndDate(setDialogState),
+                      ),
                     ),
                   ],
                 ),
@@ -929,6 +1770,9 @@ class _ProviderStoreDashboardScreenState
         values: savedValues,
       );
       await _loadStoreContent(store);
+      if (_selectedTab == 6) {
+        await _loadPromotionAnalytics(store);
+      }
       var promotionForArtwork = artworkPromotion;
       for (final savedPromotion in _promotions) {
         if ((promotion != null && savedPromotion.id == promotion.id) ||
@@ -960,11 +1804,9 @@ class _ProviderStoreDashboardScreenState
     StoreData store,
     StoreProduct product,
     StorePromotion promotion,
-  ) => showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (context) => Dialog.fullscreen(
-      child: PromotionArtworkPage(
+  ) => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (context) => PromotionArtworkPage(
         store: store,
         product: product,
         promotion: promotion,
@@ -998,14 +1840,79 @@ class _ProviderStoreDashboardScreenState
     _showPromotionArtwork(store, product, promotion);
   }
 
+  Future<void> _setPromotionActive(
+    StorePromotion promotion,
+    bool active,
+  ) async {
+    final store = _store;
+    final startsAt = promotion.startsAt;
+    final endsAt = promotion.endsAt;
+    if (store == null || _saving) return;
+    if (startsAt == null || endsAt == null) {
+      _showMessage('Não foi possível identificar a validade da promoção.');
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await _service.saveManagedPromotion(
+        store.id,
+        promotionId: promotion.id,
+        values: {
+          'productId': promotion.productId,
+          'name': promotion.name,
+          'discountType': promotion.discountType,
+          'discountValue': promotion.discountValue,
+          'startsAt': startsAt.toUtc().toIso8601String(),
+          'endsAt': endsAt.toUtc().toIso8601String(),
+          'active': active,
+        },
+      );
+      await _loadStoreContent(store);
+      if (_selectedTab == 6) {
+        await _loadPromotionAnalytics(store);
+      }
+      if (mounted) {
+        _showMessage(active ? 'Promoção ativada.' : 'Promoção pausada.');
+      }
+    } catch (error) {
+      if (mounted) _showMessage(_errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   Future<void> _removePromotion(StorePromotion promotion) async {
     final store = _store;
     if (store == null || _saving) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Excluir promoção?'),
+        content: const Text(
+          'Ela será removida das ofertas, mas o histórico continuará '
+          'disponível nas métricas.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Excluir e arquivar'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     setState(() => _saving = true);
     try {
       await _service.deleteManagedPromotion(store.id, promotion.id);
       await _loadStoreContent(store);
-      if (mounted) _showMessage('Promoção encerrada.');
+      if (_selectedTab == 6) {
+        await _loadPromotionAnalytics(store);
+      }
+      if (mounted) _showMessage('Promoção arquivada; histórico mantido.');
     } catch (error) {
       if (mounted) _showMessage(_errorMessage(error));
     } finally {
@@ -1210,6 +2117,32 @@ class _ProviderStoreDashboardScreenState
     var end = const TimeOfDay(hour: 9, minute: 30);
     String? serviceId;
     String? professionalId;
+    Future<void> pickDate(StateSetter setDialogState) async {
+      final picked = await showAppDatePicker(
+        context: context,
+        initialDate: date,
+        firstDate: DateTime.now(),
+        lastDate: DateTime.now().add(const Duration(days: 90)),
+      );
+      if (picked != null) setDialogState(() => date = picked);
+    }
+
+    Future<void> pickStartTime(StateSetter setDialogState) async {
+      final picked = await showAppTimePicker(
+        context: context,
+        initialTime: start,
+      );
+      if (picked != null) setDialogState(() => start = picked);
+    }
+
+    Future<void> pickEndTime(StateSetter setDialogState) async {
+      final picked = await showAppTimePicker(
+        context: context,
+        initialTime: end,
+      );
+      if (picked != null) setDialogState(() => end = picked);
+    }
+
     final values = await showDialog<Map<String, Object?>>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -1219,48 +2152,47 @@ class _ProviderStoreDashboardScreenState
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Data'),
-                  subtitle: Text(DateFormat('dd/MM/yyyy').format(date)),
-                  trailing: const Icon(Icons.calendar_today_outlined),
-                  onTap: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: date,
-                      firstDate: DateTime.now(),
-                      lastDate: DateTime.now().add(const Duration(days: 90)),
-                    );
-                    if (picked != null) {
-                      setDialogState(() => date = picked);
-                    }
-                  },
+                adaptiveDateTimeField(
+                  context: context,
+                  label: 'Data',
+                  value: DateFormat('dd/MM/yyyy').format(date),
+                  icon: Icons.calendar_today_outlined,
+                  onTap: () => pickDate(setDialogState),
+                  nonAndroidField: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Data'),
+                    subtitle: Text(DateFormat('dd/MM/yyyy').format(date)),
+                    trailing: const Icon(Icons.calendar_today_outlined),
+                    onTap: () => pickDate(setDialogState),
+                  ),
                 ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Início'),
-                  subtitle: Text(start.format(context)),
-                  trailing: const Icon(Icons.access_time),
-                  onTap: () async {
-                    final picked = await showTimePicker(
-                      context: context,
-                      initialTime: start,
-                    );
-                    if (picked != null) setDialogState(() => start = picked);
-                  },
+                adaptiveDateTimeField(
+                  context: context,
+                  label: 'Início',
+                  value: start.format(context),
+                  icon: Icons.access_time,
+                  onTap: () => pickStartTime(setDialogState),
+                  nonAndroidField: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Início'),
+                    subtitle: Text(start.format(context)),
+                    trailing: const Icon(Icons.access_time),
+                    onTap: () => pickStartTime(setDialogState),
+                  ),
                 ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Término'),
-                  subtitle: Text(end.format(context)),
-                  trailing: const Icon(Icons.access_time),
-                  onTap: () async {
-                    final picked = await showTimePicker(
-                      context: context,
-                      initialTime: end,
-                    );
-                    if (picked != null) setDialogState(() => end = picked);
-                  },
+                adaptiveDateTimeField(
+                  context: context,
+                  label: 'Término',
+                  value: end.format(context),
+                  icon: Icons.access_time,
+                  onTap: () => pickEndTime(setDialogState),
+                  nonAndroidField: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Término'),
+                    subtitle: Text(end.format(context)),
+                    trailing: const Icon(Icons.access_time),
+                    onTap: () => pickEndTime(setDialogState),
+                  ),
                 ),
                 DropdownButtonFormField<String?>(
                   initialValue: serviceId,
@@ -1503,16 +2435,74 @@ class _ProviderStoreDashboardScreenState
     if (tab == 2 && _store != null) {
       _loadAnalytics(_store!);
     }
+    if (tab == 6 && _store != null) {
+      _loadPromotionAnalytics(_store!);
+    }
   }
+
+  void _openMoreDetail(int tab) {
+    if (!_isAndroidDashboard) {
+      if (tab == 6) _moreReturnTab = 3;
+      _selectTab(tab);
+      return;
+    }
+    final currentTab = _selectedTab;
+    setState(() {
+      if (currentTab != 2 && currentTab != 4) {
+        _moreReturnTab = currentTab;
+      }
+      _selectedTab = tab;
+    });
+    if (tab == 2 && _store != null) _loadAnalytics(_store!);
+    if (tab == 6 && _store != null) _loadPromotionAnalytics(_store!);
+  }
+
+  void _handleNavigationSelection(int index) {
+    if (!_isAndroidDashboard) {
+      _selectTab(index);
+      return;
+    }
+    _selectTab(switch (index) {
+      0 => 0,
+      1 => 1,
+      2 => 3,
+      _ => 5,
+    });
+  }
+
+  int get _navigationSelectedIndex {
+    if (!_isAndroidDashboard) return _selectedTab == 6 ? 3 : _selectedTab;
+    return switch (_selectedTab) {
+      0 => 0,
+      1 => 1,
+      3 => 2,
+      _ => 3,
+    };
+  }
+
+  List<NavigationDestination> get _currentNavigationDestinations =>
+      _isAndroidDashboard
+      ? _androidNavigationDestinations
+      : _navigationDestinations;
+
+  void _returnFromMoreDetail() => _selectTab(_moreReturnTab);
 
   @override
   Widget build(BuildContext context) {
     final store = _store;
     final wideLayout = MediaQuery.sizeOf(context).width >= 1000;
-    final theme = Theme.of(context).copyWith(
-      colorScheme: Theme.of(
-        context,
-      ).colorScheme.copyWith(primary: _brand, secondary: _brand),
+    final baseTheme = Theme.of(context);
+    final destinations = _currentNavigationDestinations;
+    final theme = baseTheme.copyWith(
+      colorScheme: baseTheme.colorScheme.copyWith(
+        primary: _brand,
+        onPrimary: AppAppearance.paletteWhite,
+        secondary: _brand,
+        surface: _isAndroidDashboard ? BrandColors.surface : null,
+        onSurface: _ink,
+        onSurfaceVariant: _muted,
+        outline: _border,
+      ),
       scaffoldBackgroundColor: _canvas,
     );
     return Theme(
@@ -1522,19 +2512,27 @@ class _ProviderStoreDashboardScreenState
         appBar: _selectedTab == 0
             ? null
             : AppBar(
-                backgroundColor: AppAppearance.paletteWhite,
+                backgroundColor: AppAppearance.surface,
                 foregroundColor: _ink,
-                title: Text(
-                  switch (_selectedTab) {
-                    1 => 'Pedidos',
-                    2 => 'Relatórios',
-                    3 => 'Loja',
-                    _ => 'Suporte',
-                  },
-                  style: const TextStyle(
-                    fontWeight: AppAppearance.fontWeightBold,
-                  ),
-                ),
+                leading:
+                    (_isAndroidDashboard &&
+                            (_selectedTab == 2 || _selectedTab == 4)) ||
+                        _selectedTab == 6
+                    ? IconButton(
+                        tooltip: 'Voltar',
+                        onPressed: _returnFromMoreDetail,
+                        icon: const Icon(Icons.arrow_back_rounded),
+                      )
+                    : null,
+                title: Text(switch (_selectedTab) {
+                  1 => 'Pedidos',
+                  2 => 'Relatórios',
+                  3 => 'Loja',
+                  4 => _isAndroidDashboard ? 'Conta e suporte' : 'Suporte',
+                  5 => 'Mais opções',
+                  6 => 'Painel de promoções',
+                  _ => 'Suporte',
+                }, style: TextStyle(fontWeight: AppAppearance.fontWeightBold)),
                 actions: [
                   if (store != null && _selectedTab == 3)
                     IconButton(
@@ -1548,10 +2546,14 @@ class _ProviderStoreDashboardScreenState
                       onPressed: _editStore,
                       icon: const Icon(Icons.tune),
                     ),
-                  if (_selectedTab != 4)
+                  if (_selectedTab != 4 && _selectedTab != 5)
                     IconButton(
                       tooltip: 'Atualizar',
-                      onPressed: _loadingStores ? null : _loadStores,
+                      onPressed: _loadingStores
+                          ? null
+                          : _selectedTab == 6 && store != null
+                          ? () => _loadPromotionAnalytics(store)
+                          : _loadStores,
                       icon: const Icon(Icons.refresh),
                     ),
                 ],
@@ -1564,13 +2566,15 @@ class _ProviderStoreDashboardScreenState
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final content = Center(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: wideLayout ? 1120 : 760,
-                    ),
-                    child: SizedBox(
-                      height: constraints.maxHeight,
-                      child: _buildBody(store),
+                  child: AppPageContent(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: wideLayout ? 1120 : 760,
+                      ),
+                      child: SizedBox(
+                        height: constraints.maxHeight,
+                        child: _buildBody(store),
+                      ),
                     ),
                   ),
                 );
@@ -1578,12 +2582,12 @@ class _ProviderStoreDashboardScreenState
                 return Row(
                   children: [
                     NavigationRail(
-                      backgroundColor: AppAppearance.paletteWhite,
-                      selectedIndex: _selectedTab,
-                      onDestinationSelected: _selectTab,
+                      backgroundColor: AppAppearance.surface,
+                      selectedIndex: _navigationSelectedIndex,
+                      onDestinationSelected: _handleNavigationSelection,
                       labelType: NavigationRailLabelType.all,
-                      indicatorColor: AppAppearance.colorFFEBDDFF,
-                      destinations: _navigationDestinations
+                      indicatorColor: _navigationIndicator,
+                      destinations: destinations
                           .map(
                             (destination) => NavigationRailDestination(
                               icon: destination.icon,
@@ -1603,11 +2607,11 @@ class _ProviderStoreDashboardScreenState
         bottomNavigationBar: wideLayout
             ? null
             : NavigationBar(
-                backgroundColor: AppAppearance.paletteWhite,
-                indicatorColor: AppAppearance.colorFFEBDDFF,
-                selectedIndex: _selectedTab,
-                onDestinationSelected: _selectTab,
-                destinations: _navigationDestinations,
+                backgroundColor: AppAppearance.surface,
+                indicatorColor: _navigationIndicator,
+                selectedIndex: _navigationSelectedIndex,
+                onDestinationSelected: _handleNavigationSelection,
+                destinations: destinations,
               ),
       ),
     );
@@ -1641,7 +2645,110 @@ class _ProviderStoreDashboardScreenState
     ),
   ];
 
+  static const _androidNavigationDestinations = [
+    NavigationDestination(
+      label: 'Início',
+      icon: Icon(Icons.home_outlined),
+      selectedIcon: Icon(Icons.home_rounded),
+    ),
+    NavigationDestination(
+      label: 'Pedidos',
+      icon: Icon(Icons.receipt_long_outlined),
+      selectedIcon: Icon(Icons.receipt_long_rounded),
+    ),
+    NavigationDestination(
+      label: 'Loja',
+      icon: Icon(Icons.storefront_outlined),
+      selectedIcon: Icon(Icons.storefront_rounded),
+    ),
+    NavigationDestination(
+      label: 'Mais',
+      icon: Icon(Icons.grid_view_rounded),
+      selectedIcon: Icon(Icons.apps_rounded),
+    ),
+  ];
+
+  Widget _merchantActionCard({
+    required Key key,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback? onTap,
+  }) => Material(
+    color: AppAppearance.neutralSurface,
+    borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+    child: InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+      onTap: onTap,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 144),
+        padding: const EdgeInsets.all(AppAppearance.spacing14),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+          border: Border.all(color: BrandColors.inputBorder),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: AppAppearance.neutralSurface,
+                borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
+              ),
+              child: SizedBox(
+                width: AppAppearance.layoutSize44,
+                height: AppAppearance.layoutSize44,
+                child: Icon(icon, color: BrandColors.primary),
+              ),
+            ),
+            const SizedBox(height: AppAppearance.spacing10),
+            Text(
+              title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                color: BrandColors.ink,
+                fontWeight: AppAppearance.fontWeightBold,
+              ),
+            ),
+            const SizedBox(height: AppAppearance.spacing4),
+            Text(
+              subtitle,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: BrandColors.muted,
+                height: AppAppearance.layoutSize1_3,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _merchantActionGrid(List<Widget> actions) => LayoutBuilder(
+    builder: (context, constraints) {
+      final columns = constraints.maxWidth >= 900
+          ? 4
+          : constraints.maxWidth >= 560
+          ? 3
+          : 2;
+      const gap = AppAppearance.spacing12;
+      final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        children: [
+          for (final action in actions) SizedBox(width: width, child: action),
+        ],
+      );
+    },
+  );
+
   Widget _merchantHomeHeader(StoreData store) {
+    if (_isAndroidDashboard) return _androidMerchantHomeHeader(store);
     final logo = store.logoImage;
     final address = [
       store.location.address,
@@ -1655,7 +2762,7 @@ class _ProviderStoreDashboardScreenState
         AppAppearance.spacing20,
         AppAppearance.spacing20,
       ),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -1716,7 +2823,7 @@ class _ProviderStoreDashboardScreenState
                   height: AppAppearance.layoutSize58,
                   color: AppAppearance.paletteWhite,
                   child: logo == null
-                      ? const Icon(
+                      ? Icon(
                           Icons.storefront_rounded,
                           color: _brand,
                           size: AppAppearance.layoutSize30,
@@ -1727,7 +2834,7 @@ class _ProviderStoreDashboardScreenState
                           cacheWidth: 174,
                           errorBuilder: (_, _, _) => const Icon(
                             Icons.storefront_rounded,
-                            color: _brand,
+                            color: AppAppearance.primary,
                             size: AppAppearance.layoutSize30,
                           ),
                         ),
@@ -1799,6 +2906,136 @@ class _ProviderStoreDashboardScreenState
     );
   }
 
+  Widget _androidMerchantHomeHeader(StoreData store) {
+    final address = [
+      store.location.address,
+      store.location.city,
+      store.location.state,
+    ].whereType<String>().where((part) => part.trim().isNotEmpty).join(', ');
+    final logo = store.logoImage;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(
+        AppAppearance.spacing16,
+        AppAppearance.spacing12,
+        AppAppearance.spacing16,
+        AppAppearance.spacing0,
+      ),
+      padding: const EdgeInsets.all(AppAppearance.spacing16),
+      decoration: BoxDecoration(
+        color: BrandColors.surface,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
+        border: Border.all(color: BrandColors.inputBorder),
+      ),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
+            child: Material(
+              color: AppAppearance.neutralSurface,
+              child: Semantics(
+                button: true,
+                label: 'Atualizar imagem da loja',
+                child: InkWell(
+                  key: const ValueKey('merchant-store-logo-edit'),
+                  onTap: _saving ? null : _updateStoreLogo,
+                  child: SizedBox(
+                    width: AppAppearance.layoutSize56,
+                    height: AppAppearance.layoutSize56,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (logo == null)
+                          const Icon(
+                            Icons.storefront_rounded,
+                            color: BrandColors.primary,
+                            size: AppAppearance.layoutSize30,
+                          )
+                        else
+                          Image.network(
+                            logo,
+                            fit: BoxFit.cover,
+                            cacheWidth: 168,
+                            errorBuilder: (_, _, _) => const Icon(
+                              Icons.storefront_rounded,
+                              color: BrandColors.primary,
+                              size: AppAppearance.layoutSize30,
+                            ),
+                          ),
+                        Positioned(
+                          right: AppAppearance.spacing2,
+                          bottom: AppAppearance.spacing2,
+                          child: IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: BrandColors.surface,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: BrandColors.inputBorder,
+                                ),
+                              ),
+                              child: SizedBox(
+                                width: AppAppearance.layoutSize24,
+                                height: AppAppearance.layoutSize24,
+                                child: Icon(
+                                  _saving
+                                      ? Icons.hourglass_top_rounded
+                                      : Icons.photo_camera_outlined,
+                                  color: BrandColors.primary,
+                                  size: AppAppearance.layoutSize14,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: AppAppearance.spacing12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Painel da loja',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.labelLarge?.copyWith(color: BrandColors.muted),
+                ),
+                Text(
+                  store.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: BrandColors.ink,
+                    fontWeight: AppAppearance.fontWeightBold,
+                  ),
+                ),
+                if (address.isNotEmpty)
+                  Text(
+                    address,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: BrandColors.muted),
+                  ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Atualizar painel',
+            onPressed: _loadingStores ? null : _loadStores,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _homeMetricCard({
     required String title,
     required String value,
@@ -1856,7 +3093,7 @@ class _ProviderStoreDashboardScreenState
     return Container(
       padding: const EdgeInsets.all(AppAppearance.spacing14),
       decoration: BoxDecoration(
-        color: AppAppearance.colorFFF0E3FF,
+        color: _brandContainer,
         borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
       ),
       child: LayoutBuilder(
@@ -1864,13 +3101,13 @@ class _ProviderStoreDashboardScreenState
           final compact = constraints.maxWidth < 390;
           final message = Row(
             children: [
-              const Icon(
+              Icon(
                 Icons.campaign_rounded,
                 color: _brand,
                 size: AppAppearance.layoutSize40,
               ),
               const SizedBox(width: AppAppearance.layoutSize10),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1942,7 +3179,7 @@ class _ProviderStoreDashboardScreenState
     return Container(
       padding: const EdgeInsets.all(AppAppearance.spacing14),
       decoration: BoxDecoration(
-        color: AppAppearance.colorFFE8F1FF,
+        color: _brandContainer,
         borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
       ),
       child: LayoutBuilder(
@@ -1950,7 +3187,7 @@ class _ProviderStoreDashboardScreenState
           final compact = constraints.maxWidth < 390;
           final info = Row(
             children: [
-              const Icon(
+              Icon(
                 Icons.storefront_rounded,
                 color: _brand,
                 size: AppAppearance.layoutSize34,
@@ -1964,7 +3201,7 @@ class _ProviderStoreDashboardScreenState
                       'Sua loja',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: _ink,
                         fontSize: AppAppearance.fontSizeBody,
                         fontWeight: AppAppearance.fontWeightExtraBold,
@@ -1976,7 +3213,7 @@ class _ProviderStoreDashboardScreenState
                           : address,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: _muted,
                         fontSize: AppAppearance.fontSizeCaptionSmall,
                         height: AppAppearance.layoutSize1_25,
@@ -1998,7 +3235,7 @@ class _ProviderStoreDashboardScreenState
               padding: const EdgeInsets.symmetric(
                 horizontal: AppAppearance.spacing10,
               ),
-              side: const BorderSide(color: _brand),
+              side: BorderSide(color: _brand),
             ),
             child: const Text('Gerenciar loja'),
           );
@@ -2095,7 +3332,7 @@ class _ProviderStoreDashboardScreenState
                               store.status == 'active'
                                   ? 'Sua loja está visível para os clientes.'
                                   : 'A vitrine não está recebendo pedidos.',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 color: _muted,
                                 fontSize: AppAppearance.fontSizeCaptionSmall,
                               ),
@@ -2104,12 +3341,54 @@ class _ProviderStoreDashboardScreenState
                         ),
                       ),
                       TextButton(
-                        onPressed: () => _selectTab(3),
+                        key: const ValueKey('merchant-view-storefront'),
+                        onPressed: _openStorefront,
                         child: const Text('Ver loja'),
                       ),
                     ],
                   ),
                 ),
+                if (_isAndroidDashboard) ...[
+                  const SizedBox(height: AppAppearance.spacing20),
+                  Text(
+                    'Atalhos rápidos',
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: BrandColors.ink,
+                      fontWeight: AppAppearance.fontWeightBold,
+                    ),
+                  ),
+                  const SizedBox(height: AppAppearance.spacing10),
+                  _merchantActionGrid([
+                    _merchantActionCard(
+                      key: const ValueKey('merchant-action-orders'),
+                      icon: Icons.receipt_long_rounded,
+                      title: 'Pedidos',
+                      subtitle: 'Aceite e acompanhe os pedidos dos clientes.',
+                      onTap: () => _selectTab(1),
+                    ),
+                    _merchantActionCard(
+                      key: const ValueKey('merchant-action-store'),
+                      icon: Icons.storefront_rounded,
+                      title: 'Organizar loja',
+                      subtitle: 'Edite produtos, dados e horários.',
+                      onTap: () => _selectTab(3),
+                    ),
+                    _merchantActionCard(
+                      key: const ValueKey('merchant-action-couriers'),
+                      icon: Icons.delivery_dining_rounded,
+                      title: 'Entregadores',
+                      subtitle: 'Convide e gerencie a equipe de entrega.',
+                      onTap: _manageCouriers,
+                    ),
+                    _merchantActionCard(
+                      key: const ValueKey('merchant-action-reports'),
+                      icon: Icons.bar_chart_rounded,
+                      title: 'Relatórios',
+                      subtitle: 'Confira vendas e desempenho da loja.',
+                      onTap: () => _openMoreDetail(2),
+                    ),
+                  ]),
+                ],
                 const SizedBox(height: AppAppearance.layoutSize14),
                 _sectionHeader('Resumo de hoje'),
                 if (_analyticsError != null)
@@ -2121,8 +3400,8 @@ class _ProviderStoreDashboardScreenState
                     onAction: () => _loadAnalytics(store),
                   )
                 else if (_loadingAnalytics && analytics == null)
-                  const Padding(
-                    padding: EdgeInsets.all(AppAppearance.spacing20),
+                  Padding(
+                    padding: const EdgeInsets.all(AppAppearance.spacing20),
                     child: Center(
                       child: CircularProgressIndicator(color: _brand),
                     ),
@@ -2142,7 +3421,7 @@ class _ProviderStoreDashboardScreenState
                             (analytics?.todayRevenueCents ?? 0) / 100,
                           ),
                           icon: Icons.payments_rounded,
-                          background: AppAppearance.colorFFEFE1FF,
+                          background: _brandContainer,
                           foreground: _brand,
                         ),
                         _homeMetricCard(
@@ -2185,7 +3464,7 @@ class _ProviderStoreDashboardScreenState
                 _sectionHeader(
                   'Desempenho recente',
                   actionLabel: 'Relatórios',
-                  onAction: () => _selectTab(2),
+                  onAction: () => _openMoreDetail(2),
                 ),
                 _salesBars(analytics?.salesByDay ?? const []),
                 const SizedBox(height: AppAppearance.layoutSize18),
@@ -2241,10 +3520,52 @@ class _ProviderStoreDashboardScreenState
     );
   }
 
+  Widget _buildMoreTab() => ListView(
+    padding: const EdgeInsets.fromLTRB(
+      AppAppearance.spacing16,
+      AppAppearance.spacing20,
+      AppAppearance.spacing16,
+      AppAppearance.spacing28,
+    ),
+    children: [
+      Text(
+        'Acesse relatórios, sua conta e a ajuda da loja.',
+        style: Theme.of(
+          context,
+        ).textTheme.bodyMedium?.copyWith(color: BrandColors.muted),
+      ),
+      const SizedBox(height: AppAppearance.spacing18),
+      _merchantActionGrid([
+        _merchantActionCard(
+          key: const ValueKey('merchant-more-promotions'),
+          icon: Icons.local_offer_rounded,
+          title: 'Painel de promoções',
+          subtitle: 'Gerencie ofertas e acompanhe resultados.',
+          onTap: () => _openMoreDetail(6),
+        ),
+        _merchantActionCard(
+          key: const ValueKey('merchant-more-reports'),
+          icon: Icons.insights_rounded,
+          title: 'Relatórios',
+          subtitle: 'Vendas, produtos e horários de maior movimento.',
+          onTap: () => _openMoreDetail(2),
+        ),
+        _merchantActionCard(
+          key: const ValueKey('merchant-more-account'),
+          icon: Icons.manage_accounts_rounded,
+          title: 'Conta e suporte',
+          subtitle: 'Dados pessoais, segurança e ajuda para sua loja.',
+          onTap: () => _openMoreDetail(4),
+        ),
+      ]),
+    ],
+  );
+
   Widget _buildBody(StoreData? store) {
     if (_selectedTab == 4) return _buildProfileTab(store);
+    if (_selectedTab == 5) return _buildMoreTab();
     if (_loadingStores) {
-      return const Center(child: CircularProgressIndicator(color: _ink));
+      return Center(child: CircularProgressIndicator(color: _ink));
     }
     if (_error != null) {
       return _MessageState(
@@ -2267,7 +3588,7 @@ class _ProviderStoreDashboardScreenState
       );
     }
     if (_loadingContent) {
-      return const Center(child: CircularProgressIndicator(color: _ink));
+      return Center(child: CircularProgressIndicator(color: _ink));
     }
     if (_contentError != null) {
       return _MessageState(
@@ -2304,12 +3625,13 @@ class _ProviderStoreDashboardScreenState
               },
             ),
           ),
-        if (_saving) const LinearProgressIndicator(color: _ink),
+        if (_saving) LinearProgressIndicator(color: _ink),
         Expanded(
           child: switch (_selectedTab) {
             0 => _buildHomeTab(store!),
             1 => _buildOrdersTab(store!),
             2 => _buildReportsTab(store!),
+            6 => _buildPromotionAnalyticsTab(store!),
             _ => _buildStoreTab(store!),
           },
         ),
@@ -2326,14 +3648,14 @@ class _ProviderStoreDashboardScreenState
         color: AppAppearance.background,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
-          side: const BorderSide(color: AppAppearance.colorFFE8E1ED),
+          side: BorderSide(color: _border),
         ),
         child: Padding(
           padding: const EdgeInsets.all(AppAppearance.spacing16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(icon, color: AppAppearance.colorFF6B3FA0),
+              Icon(icon, color: _panelAccent),
               const SizedBox(height: AppAppearance.layoutSize12),
               Text(
                 value,
@@ -2345,7 +3667,7 @@ class _ProviderStoreDashboardScreenState
                 ),
               ),
               const SizedBox(height: AppAppearance.layoutSize4),
-              Text(title, style: const TextStyle(color: _muted)),
+              Text(title, style: TextStyle(color: _muted)),
             ],
           ),
         ),
@@ -2401,7 +3723,7 @@ class _ProviderStoreDashboardScreenState
                   width: AppAppearance.layoutSize52,
                   child: Text(
                     item.date.length >= 10 ? item.date.substring(5) : item.date,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: _muted,
                       fontSize: AppAppearance.fontSizeCaption,
                     ),
@@ -2414,8 +3736,8 @@ class _ProviderStoreDashboardScreenState
                     borderRadius: BorderRadius.circular(
                       AppAppearance.radiusTight,
                     ),
-                    color: AppAppearance.colorFF6B3FA0,
-                    backgroundColor: AppAppearance.colorFFF2EAF8,
+                    color: _panelAccent,
+                    backgroundColor: _brandContainer,
                   ),
                 ),
                 const SizedBox(width: AppAppearance.layoutSize8),
@@ -2439,7 +3761,7 @@ class _ProviderStoreDashboardScreenState
   Widget _buildReportsTab(StoreData store) {
     final analytics = _analytics;
     return RefreshIndicator(
-      color: AppAppearance.colorFF6B3FA0,
+      color: _panelAccent,
       onRefresh: () => _loadAnalytics(store),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(
@@ -2457,7 +3779,7 @@ class _ProviderStoreDashboardScreenState
             ),
           ),
           const SizedBox(height: AppAppearance.layoutSize4),
-          const Text(
+          Text(
             'Os indicadores começam a contar a partir da implantação.',
             style: TextStyle(color: _muted),
           ),
@@ -2488,12 +3810,10 @@ class _ProviderStoreDashboardScreenState
               onAction: () => _loadAnalytics(store),
             )
           else if (_loadingAnalytics && analytics == null)
-            const Padding(
-              padding: EdgeInsets.all(AppAppearance.spacing24),
+            Padding(
+              padding: const EdgeInsets.all(AppAppearance.spacing24),
               child: Center(
-                child: CircularProgressIndicator(
-                  color: AppAppearance.colorFF6B3FA0,
-                ),
+                child: CircularProgressIndicator(color: _panelAccent),
               ),
             )
           else if (analytics != null) ...[
@@ -2574,9 +3894,303 @@ class _ProviderStoreDashboardScreenState
     );
   }
 
+  Widget _buildPromotionAnalyticsTab(StoreData store) {
+    final analytics = _promotionAnalytics;
+    final canShowMetrics =
+        analytics != null && _promotionAnalyticsError == null;
+    return RefreshIndicator(
+      color: _panelAccent,
+      onRefresh: () => _loadPromotionAnalytics(store),
+      child: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(
+          AppAppearance.spacing16,
+          AppAppearance.spacing16,
+          AppAppearance.spacing16,
+          AppAppearance.spacing28,
+        ),
+        itemCount: canShowMetrics ? analytics.promotions.length + 1 : 1,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Painel de promoções',
+                        style: const TextStyle(
+                          fontSize: AppAppearance.fontSizeHeading,
+                          fontWeight: AppAppearance.fontWeightExtraBold,
+                        ),
+                      ),
+                    ),
+                    FilledButton.icon(
+                      onPressed: _saving ? null : () => _editPromotion(),
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text('Criar'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppAppearance.layoutSize4),
+                Text(
+                  'Visualizações e cliques são únicos por cliente e dia. '
+                  'Pedidos e vendas consideram apenas pagamentos aprovados. '
+                  'Os dados começam a contar após esta atualização.',
+                  style: TextStyle(color: _muted),
+                ),
+                const SizedBox(height: AppAppearance.layoutSize16),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final period in const ['7d', '30d', '90d'])
+                      ChoiceChip(
+                        label: Text(switch (period) {
+                          '7d' => '7 dias',
+                          '30d' => '30 dias',
+                          _ => '90 dias',
+                        }),
+                        selected: period == _promotionAnalyticsPeriod,
+                        onSelected: (selected) {
+                          if (selected) {
+                            _loadPromotionAnalytics(store, period: period);
+                          }
+                        },
+                      ),
+                  ],
+                ),
+                if (_saving) LinearProgressIndicator(color: _panelAccent),
+                if (_promotionAnalyticsError != null)
+                  _MessageState(
+                    icon: Icons.cloud_off_outlined,
+                    title: 'Métricas indisponíveis',
+                    message: _promotionAnalyticsError!,
+                    actionLabel: 'Tentar novamente',
+                    onAction: () => _loadPromotionAnalytics(store),
+                  )
+                else if (_loadingPromotionAnalytics && analytics == null)
+                  Padding(
+                    padding: const EdgeInsets.all(AppAppearance.spacing24),
+                    child: Center(
+                      child: CircularProgressIndicator(color: _panelAccent),
+                    ),
+                  )
+                else if (analytics != null) ...[
+                  const SizedBox(height: AppAppearance.layoutSize12),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      _metricCard(
+                        'Visualizações únicas',
+                        '${analytics.views}',
+                        Icons.visibility_outlined,
+                      ),
+                      _metricCard(
+                        'Cliques únicos',
+                        '${analytics.clicks}',
+                        Icons.touch_app_outlined,
+                      ),
+                      _metricCard(
+                        'Pedidos com promoção',
+                        '${analytics.orders}',
+                        Icons.receipt_long_outlined,
+                      ),
+                      _metricCard(
+                        'Itens vendidos',
+                        '${analytics.redemptions}',
+                        Icons.sell_outlined,
+                      ),
+                      _metricCard(
+                        'Vendas promocionais',
+                        _money.format(analytics.revenueCents / 100),
+                        Icons.payments_outlined,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppAppearance.layoutSize8),
+                  Text(
+                    'Itens vendidos são unidades pagas com desconto automático; '
+                    'esta loja não usa código de cupom neste fluxo.',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: _muted),
+                  ),
+                  const SizedBox(height: AppAppearance.layoutSize20),
+                  _sectionHeader('Promoções e resultados'),
+                  if (analytics.promotions.isEmpty) ...[
+                    const _EmptyPanel(
+                      title: 'Nenhuma promoção cadastrada',
+                      message:
+                          'Crie uma oferta para começar a acompanhar os resultados.',
+                    ),
+                    const SizedBox(height: AppAppearance.layoutSize12),
+                    FilledButton.icon(
+                      onPressed: _saving ? null : () => _editPromotion(),
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text('Criar promoção'),
+                    ),
+                  ],
+                ],
+              ],
+            );
+          }
+          final item = analytics!.promotions[index - 1];
+          final managedPromotion = _managedPromotion(item.id);
+          final status = item.archived
+              ? 'Arquivada'
+              : !item.active
+              ? 'Pausada'
+              : item.endsAt?.isBefore(DateTime.now()) == true
+              ? 'Encerrada'
+              : item.startsAt?.isAfter(DateTime.now()) == true
+              ? 'Agendada'
+              : 'Ativa';
+          final discount = item.discountType == 'PERCENT'
+              ? '${item.discountValue}% de desconto'
+              : '${_money.format(item.discountValue / 100)} de desconto';
+          return Card(
+            key: ValueKey('merchant-promotion-${item.id}'),
+            margin: const EdgeInsets.only(top: AppAppearance.spacing12),
+            color: AppAppearance.background,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
+              side: BorderSide(color: _border),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(AppAppearance.spacing16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.local_offer_outlined, color: _panelAccent),
+                      const SizedBox(width: AppAppearance.spacing10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.name,
+                              style: const TextStyle(
+                                fontWeight: AppAppearance.fontWeightBold,
+                              ),
+                            ),
+                            Text(
+                              '${item.productName} · $discount',
+                              style: TextStyle(color: _muted),
+                            ),
+                            const SizedBox(height: AppAppearance.layoutSize6),
+                            Text(
+                              status,
+                              style: TextStyle(
+                                color: item.active && !item.archived
+                                    ? AppAppearance.colorFF2E7D32
+                                    : _muted,
+                                fontWeight: AppAppearance.fontWeightSemiBold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (managedPromotion != null)
+                        PopupMenuButton<String>(
+                          tooltip: 'Ações da promoção',
+                          onSelected: (value) {
+                            switch (value) {
+                              case 'edit':
+                                _editPromotion(managedPromotion);
+                                break;
+                              case 'art':
+                                _sharePromotionArtwork(store, managedPromotion);
+                                break;
+                              case 'toggle':
+                                _setPromotionActive(
+                                  managedPromotion,
+                                  !managedPromotion.active,
+                                );
+                                break;
+                              case 'archive':
+                                _removePromotion(managedPromotion);
+                                break;
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            const PopupMenuItem(
+                              value: 'edit',
+                              child: Text('Editar'),
+                            ),
+                            const PopupMenuItem(
+                              value: 'art',
+                              child: Text('Editar arte'),
+                            ),
+                            PopupMenuItem(
+                              value: 'toggle',
+                              child: Text(
+                                managedPromotion.active ? 'Pausar' : 'Ativar',
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'archive',
+                              child: Text('Excluir e arquivar'),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: AppAppearance.layoutSize12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _promotionMetricChip(
+                        Icons.visibility_outlined,
+                        '${item.views} visualizações',
+                      ),
+                      _promotionMetricChip(
+                        Icons.touch_app_outlined,
+                        '${item.clicks} cliques',
+                      ),
+                      _promotionMetricChip(
+                        Icons.receipt_long_outlined,
+                        '${item.orders} pedidos',
+                      ),
+                      _promotionMetricChip(
+                        Icons.sell_outlined,
+                        '${item.redemptions} itens',
+                      ),
+                      _promotionMetricChip(
+                        Icons.payments_outlined,
+                        _money.format(item.revenueCents / 100),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _promotionMetricChip(IconData icon, String label) => Chip(
+    avatar: Icon(icon, size: AppAppearance.layoutSize18),
+    label: Text(label),
+    visualDensity: VisualDensity.compact,
+  );
+
+  StorePromotion? _managedPromotion(String id) {
+    for (final promotion in _promotions) {
+      if (promotion.id == id) return promotion;
+    }
+    return null;
+  }
+
   Widget _buildStoreTab(StoreData store) {
     return RefreshIndicator(
-      color: AppAppearance.colorFF6B3FA0,
+      color: _panelAccent,
       onRefresh: () => _loadStoreContent(store),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(
@@ -2588,24 +4202,65 @@ class _ProviderStoreDashboardScreenState
         children: [
           _StoreHeader(store: store),
           const SizedBox(height: AppAppearance.layoutSize12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: _saving ? null : _editStore,
-                icon: const Icon(Icons.palette_outlined),
-                label: const Text('Editar aparência e dados'),
+          if (_isAndroidDashboard) ...[
+            Text(
+              'O que você quer fazer?',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: BrandColors.ink,
+                fontWeight: AppAppearance.fontWeightBold,
               ),
-              OutlinedButton.icon(
-                onPressed: _saving ? null : _manageCouriers,
-                icon: const Icon(Icons.delivery_dining_outlined),
-                label: const Text('Entregadores'),
+            ),
+            const SizedBox(height: AppAppearance.spacing10),
+            _merchantActionGrid([
+              _merchantActionCard(
+                key: const ValueKey('merchant-store-details'),
+                icon: Icons.storefront_outlined,
+                title: 'Dados e aparência',
+                subtitle: 'Atualize informações e apresentação da loja.',
+                onTap: _saving ? null : _editStore,
               ),
-            ],
-          ),
+              _merchantActionCard(
+                key: const ValueKey('merchant-store-couriers'),
+                icon: Icons.delivery_dining_rounded,
+                title: 'Entregadores',
+                subtitle: 'Convide e organize quem faz as entregas.',
+                onTap: _saving ? null : _manageCouriers,
+              ),
+              _merchantActionCard(
+                key: const ValueKey('merchant-store-add-product'),
+                icon: Icons.add_shopping_cart_rounded,
+                title: 'Adicionar produto',
+                subtitle: 'Cadastre um item para vender na vitrine.',
+                onTap: _saving ? null : () => _editProduct(),
+              ),
+              _merchantActionCard(
+                key: const ValueKey('merchant-store-add-promotion'),
+                icon: Icons.local_offer_rounded,
+                title: 'Criar promoção',
+                subtitle: 'Ofereça descontos por produto e período.',
+                onTap: _saving ? null : () => _editPromotion(),
+              ),
+            ]),
+          ] else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _saving ? null : _editStore,
+                  icon: const Icon(Icons.palette_outlined),
+                  label: const Text('Editar aparência e dados'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _saving ? null : _manageCouriers,
+                  icon: const Icon(Icons.delivery_dining_outlined),
+                  label: const Text('Entregadores'),
+                ),
+              ],
+            ),
           const SizedBox(height: AppAppearance.layoutSize12),
           _mercadoPagoCard(),
+          _mercadoPagoPointCard(),
           const SizedBox(height: AppAppearance.layoutSize12),
           _profileSection(
             'Categorias',
@@ -2629,16 +4284,14 @@ class _ProviderStoreDashboardScreenState
                     child: Container(
                       width: AppAppearance.layoutSize48,
                       height: AppAppearance.layoutSize48,
-                      color: AppAppearance.colorFFF0E3FF,
+                      color: _brandContainer,
                       child: category.imageUrl == null
-                          ? const Icon(Icons.category_outlined, color: _brand)
+                          ? Icon(Icons.category_outlined, color: _brand)
                           : Image.network(
                               category.imageUrl!,
                               fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) => const Icon(
-                                Icons.category_outlined,
-                                color: _brand,
-                              ),
+                              errorBuilder: (_, _, _) =>
+                                  Icon(Icons.category_outlined, color: _brand),
                             ),
                     ),
                   ),
@@ -2688,6 +4341,12 @@ class _ProviderStoreDashboardScreenState
             'Promoções automáticas',
             children: [
               ListTile(
+                leading: const Icon(Icons.insights_outlined),
+                title: const Text('Painel de promoções'),
+                subtitle: const Text('Métricas e gerenciamento das ofertas'),
+                onTap: () => _openMoreDetail(6),
+              ),
+              ListTile(
                 leading: const Icon(Icons.local_offer_outlined),
                 title: const Text('Criar promoção'),
                 subtitle: const Text('Desconto por produto e período'),
@@ -2713,7 +4372,7 @@ class _ProviderStoreDashboardScreenState
                     tooltip: 'Ações da promoção',
                     onSelected: (value) {
                       if (value == 'edit') _editPromotion(promotion);
-                      if (value == 'disable') _removePromotion(promotion);
+                      if (value == 'archive') _removePromotion(promotion);
                       if (value == 'art') {
                         _sharePromotionArtwork(store, promotion);
                       }
@@ -2724,11 +4383,10 @@ class _ProviderStoreDashboardScreenState
                         value: 'art',
                         child: Text('Editar arte'),
                       ),
-                      if (promotion.active)
-                        const PopupMenuItem(
-                          value: 'disable',
-                          child: Text('Encerrar'),
-                        ),
+                      const PopupMenuItem(
+                        value: 'archive',
+                        child: Text('Excluir e arquivar'),
+                      ),
                     ],
                   ),
                 ),
@@ -2852,27 +4510,98 @@ class _ProviderStoreDashboardScreenState
       children: [
         Card(
           elevation: AppAppearance.layoutSize0,
-          color: AppAppearance.colorFFF8F8F8,
+          color: _surface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
-            side: const BorderSide(color: _border),
+            side: BorderSide(color: _border),
           ),
           child: Padding(
             padding: const EdgeInsets.all(AppAppearance.spacing16),
             child: Row(
               children: [
-                CircleAvatar(
-                  radius: 32,
-                  backgroundColor: AppAppearance.colorFFEDEDED,
-                  backgroundImage: avatar,
-                  child: avatar == null
-                      ? const Icon(
-                          Icons.person_outline_rounded,
-                          size: AppAppearance.layoutSize32,
-                          color: _muted,
-                        )
-                      : null,
-                ),
+                if (_isAndroidDashboard)
+                  Material(
+                    color: AppAppearance.colorFFEDEDED,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      key: const ValueKey('merchant-profile-avatar-edit'),
+                      customBorder: const CircleBorder(),
+                      onTap: _savingProfileAvatar ? null : _editProfileAvatar,
+                      child: SizedBox(
+                        width: AppAppearance.layoutSize64,
+                        height: AppAppearance.layoutSize64,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            CircleAvatar(
+                              radius: AppAppearance.layoutSize32,
+                              backgroundColor: AppAppearance.colorFFEDEDED,
+                              backgroundImage: avatar,
+                              child: avatar == null
+                                  ? Icon(
+                                      Icons.person_outline_rounded,
+                                      size: AppAppearance.layoutSize32,
+                                      color: _muted,
+                                    )
+                                  : null,
+                            ),
+                            if (_savingProfileAvatar)
+                              const Positioned.fill(
+                                child: IgnorePointer(
+                                  child: Center(
+                                    child: SizedBox(
+                                      width: AppAppearance.layoutSize24,
+                                      height: AppAppearance.layoutSize24,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            Positioned(
+                              right: AppAppearance.spacing0,
+                              bottom: AppAppearance.spacing0,
+                              child: IgnorePointer(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: AppAppearance.neutralSurface,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: AppAppearance.paletteWhite,
+                                      width: AppAppearance.layoutSize2,
+                                    ),
+                                  ),
+                                  child: SizedBox(
+                                    width: AppAppearance.layoutSize24,
+                                    height: AppAppearance.layoutSize24,
+                                    child: Icon(
+                                      Icons.photo_camera_outlined,
+                                      size: AppAppearance.layoutSize14,
+                                      color: _muted,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  CircleAvatar(
+                    radius: AppAppearance.layoutSize32,
+                    backgroundColor: AppAppearance.colorFFEDEDED,
+                    backgroundImage: avatar,
+                    child: avatar == null
+                        ? Icon(
+                            Icons.person_outline_rounded,
+                            size: AppAppearance.layoutSize32,
+                            color: _muted,
+                          )
+                        : null,
+                  ),
                 const SizedBox(width: AppAppearance.layoutSize14),
                 Expanded(
                   child: Column(
@@ -2892,18 +4621,24 @@ class _ProviderStoreDashboardScreenState
                           user!.email!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: _muted),
+                          style: TextStyle(color: _muted),
                         ),
                       if (user?.phone?.isNotEmpty == true)
                         Text(
                           user!.phone!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: _muted),
+                          style: TextStyle(color: _muted),
                         ),
                     ],
                   ),
                 ),
+                if (_isAndroidDashboard)
+                  IconButton(
+                    tooltip: 'Editar dados pessoais',
+                    onPressed: _editPersonalData,
+                    icon: const Icon(Icons.edit_outlined),
+                  ),
               ],
             ),
           ),
@@ -2946,8 +4681,8 @@ class _ProviderStoreDashboardScreenState
         ),
         const SizedBox(height: AppAppearance.layoutSize14),
         if (_loadingStores)
-          const Padding(
-            padding: EdgeInsets.all(AppAppearance.spacing16),
+          Padding(
+            padding: const EdgeInsets.all(AppAppearance.spacing16),
             child: Center(child: CircularProgressIndicator(color: _ink)),
           )
         else if (_error != null)
@@ -3038,13 +4773,14 @@ class _ProviderStoreDashboardScreenState
             ],
           ),
           _mercadoPagoCard(),
+          _mercadoPagoPointCard(),
         ],
         const SizedBox(height: AppAppearance.layoutSize14),
         _profileSection(
           'Zona de segurança',
-          children: const [
+          children: [
             Padding(
-              padding: EdgeInsets.fromLTRB(
+              padding: const EdgeInsets.fromLTRB(
                 AppAppearance.spacing16,
                 AppAppearance.spacing4,
                 AppAppearance.spacing16,
@@ -3055,7 +4791,7 @@ class _ProviderStoreDashboardScreenState
                 style: TextStyle(color: _muted),
               ),
             ),
-            AccountDeletionButton(),
+            const AccountDeletionButton(),
           ],
         ),
       ],
@@ -3065,10 +4801,10 @@ class _ProviderStoreDashboardScreenState
   Widget _profileSection(String title, {required List<Widget> children}) =>
       Card(
         elevation: AppAppearance.layoutSize0,
-        color: AppAppearance.colorFFF8F8F8,
+        color: _surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
-          side: const BorderSide(color: _border),
+          side: BorderSide(color: _border),
         ),
         clipBehavior: Clip.antiAlias,
         child: Column(
@@ -3105,10 +4841,10 @@ class _ProviderStoreDashboardScreenState
         AppAppearance.spacing4,
       ),
       elevation: AppAppearance.layoutSize0,
-      color: AppAppearance.colorFFF8F8F8,
+      color: _surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
-        side: const BorderSide(color: _border),
+        side: BorderSide(color: _border),
       ),
       child: Padding(
         padding: const EdgeInsets.all(AppAppearance.spacing14),
@@ -3122,8 +4858,8 @@ class _ProviderStoreDashboardScreenState
                 Expanded(
                   child: Text(
                     connected
-                        ? 'Mercado Pago conectado'
-                        : 'Conecte seu Mercado Pago',
+                        ? 'Mercado Pago — Pix online'
+                        : 'Mercado Pago para Pix online',
                     style: const TextStyle(
                       fontWeight: AppAppearance.fontWeightBold,
                     ),
@@ -3140,8 +4876,8 @@ class _ProviderStoreDashboardScreenState
             Text(
               status?.configured == false
                   ? 'A conexão precisa ser configurada pela plataforma.'
-                  : 'No Pix, R\$ 0,50 de comissão da plataforma por pedido.',
-              style: const TextStyle(
+                  : 'Integração Marketplace: gera Pix no checkout. Comissão de R\$ 0,50 por pedido.',
+              style: TextStyle(
                 color: _muted,
                 fontSize: AppAppearance.fontSizeCaption,
               ),
@@ -3158,11 +4894,206 @@ class _ProviderStoreDashboardScreenState
                   child: Text(
                     _connectingMercadoPago
                         ? 'Abrindo Mercado Pago...'
-                        : 'Conectar conta da loja',
+                        : 'Conectar conta do Pix',
                   ),
                 ),
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _mercadoPagoPointCard() {
+    final status = _mercadoPagoPointStatus;
+    final devices = _mercadoPagoPointDevices;
+    final connected = status?.connected ?? false;
+    final selectedDeviceId = devices?.selectedDeviceId ?? status?.pointDeviceId;
+    StoreMercadoPagoPointDevice? selectedDevice;
+    if (devices != null && selectedDeviceId != null) {
+      for (final device in devices.devices) {
+        if (device.id == selectedDeviceId) {
+          selectedDevice = device;
+          break;
+        }
+      }
+    }
+    final selectedDeviceInPdv = selectedDevice?.operatingMode == 'PDV';
+    final visibleSelectedDeviceId =
+        devices != null &&
+            !devices.devices.any((device) => device.id == selectedDeviceId)
+        ? null
+        : selectedDeviceId;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(
+        AppAppearance.spacing16,
+        AppAppearance.spacing4,
+        AppAppearance.spacing16,
+        AppAppearance.spacing8,
+      ),
+      elevation: AppAppearance.layoutSize0,
+      color: _surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
+        side: BorderSide(color: _border),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppAppearance.spacing14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.point_of_sale_outlined),
+                const SizedBox(width: AppAppearance.layoutSize8),
+                const Expanded(
+                  child: Text(
+                    'Mercado Pago Point — maquininha da loja',
+                    style: TextStyle(fontWeight: AppAppearance.fontWeightBold),
+                  ),
+                ),
+                if (connected)
+                  const Icon(
+                    Icons.check_circle,
+                    color: AppAppearance.colorFF17803D,
+                  ),
+              ],
+            ),
+            const SizedBox(height: AppAppearance.layoutSize4),
+            Text(
+              status?.configured == false
+                  ? 'A conexão Point precisa ser configurada pela plataforma.'
+                  : connected
+                  ? status?.pointReady == true
+                        ? devices == null
+                              ? 'Conta conectada. Verificando o modo da maquininha $selectedDeviceId...'
+                              : selectedDevice == null
+                              ? 'A maquininha selecionada não foi encontrada na conta conectada. Atualize a lista de terminais.'
+                              : selectedDeviceInPdv
+                              ? 'Conta conectada. Maquininha $selectedDeviceId pronta em modo PDV. Comissão de R\$ 0,50 nos pedidos de entrega.'
+                              : 'Maquininha $selectedDeviceId em modo ${selectedDevice.operatingMode ?? 'não identificado'}. Ative o modo PDV para receber cobranças do app.'
+                        : 'Conta da loja conectada. Selecione a maquininha para aceitar cartão na entrega. Comissão: R\$ 0,50 por pagamento.'
+                  : 'Integração separada do Pix online: conecta a conta e a maquininha Point pertencentes à loja.',
+              style: TextStyle(
+                color: _muted,
+                fontSize: AppAppearance.fontSizeCaption,
+              ),
+            ),
+            if (!connected) ...[
+              const SizedBox(height: AppAppearance.layoutSize8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed:
+                      status?.configured == true && !_connectingMercadoPagoPoint
+                      ? _connectStoreMercadoPagoPoint
+                      : null,
+                  child: Text(
+                    _connectingMercadoPagoPoint
+                        ? 'Abrindo Mercado Pago...'
+                        : 'Conectar conta Point da loja',
+                  ),
+                ),
+              ),
+            ] else ...[
+              const SizedBox(height: AppAppearance.layoutSize8),
+              Wrap(
+                spacing: AppAppearance.layoutSize8,
+                runSpacing: AppAppearance.layoutSize8,
+                children: [
+                  OutlinedButton(
+                    onPressed: _refreshStoreMercadoPagoPointStatus,
+                    child: const Text('Atualizar status'),
+                  ),
+                  OutlinedButton(
+                    onPressed: _loadingMercadoPagoPointDevices
+                        ? null
+                        : _loadStoreMercadoPagoPointDevices,
+                    child: Text(
+                      _loadingMercadoPagoPointDevices
+                          ? 'Carregando maquininhas...'
+                          : 'Carregar maquininhas',
+                    ),
+                  ),
+                ],
+              ),
+              if (devices != null && devices.devices.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: AppAppearance.spacing8),
+                  child: Text(
+                    'Nenhuma maquininha Point foi encontrada na conta da loja.',
+                    style: TextStyle(color: _muted),
+                  ),
+                ),
+              if (devices != null && devices.devices.isNotEmpty) ...[
+                const SizedBox(height: AppAppearance.layoutSize8),
+                InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Maquininha da loja',
+                    border: OutlineInputBorder(),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      isExpanded: true,
+                      value: visibleSelectedDeviceId,
+                      items: [
+                        for (final device in devices.devices)
+                          DropdownMenuItem(
+                            value: device.id,
+                            child: Text(
+                              device.externalPosId?.isNotEmpty == true
+                                  ? '${device.externalPosId} (${device.id}) · ${device.operatingMode ?? 'modo desconhecido'}'
+                                  : '${device.id} · ${device.operatingMode ?? 'modo desconhecido'}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: _savingMercadoPagoPointDevice
+                          ? null
+                          : _selectStoreMercadoPagoPointDevice,
+                    ),
+                  ),
+                ),
+                if (_savingMercadoPagoPointDevice)
+                  const Padding(
+                    padding: EdgeInsets.only(top: AppAppearance.spacing8),
+                    child: LinearProgressIndicator(),
+                  ),
+              ],
+              if (status?.pointReady == true &&
+                  selectedDevice != null &&
+                  !selectedDeviceInPdv) ...[
+                const SizedBox(height: AppAppearance.layoutSize8),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _activatingStoreMercadoPagoPointDevice
+                        ? null
+                        : _activateStoreMercadoPagoPointDevice,
+                    icon: _activatingStoreMercadoPagoPointDevice
+                        ? const SizedBox(
+                            width: AppAppearance.layoutSize18,
+                            height: AppAppearance.layoutSize18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.settings_input_antenna),
+                    label: Text(
+                      _activatingStoreMercadoPagoPointDevice
+                          ? 'Ativando modo PDV...'
+                          : 'Ativar modo PDV',
+                    ),
+                  ),
+                ),
+              ],
+            ],
+            if (connected && _store != null)
+              _storePointTestChargeSection(
+                _store!.id,
+                canSendTestCharge:
+                    status?.pointReady == true && selectedDeviceInPdv,
+                operatingMode: selectedDevice?.operatingMode,
+              ),
           ],
         ),
       ),
@@ -3211,7 +5142,7 @@ class _ProviderStoreDashboardScreenState
     );
     final appointmentCount = _appointments.isEmpty ? 1 : _appointments.length;
     return RefreshIndicator(
-      color: AppAppearance.colorFF6B3FA0,
+      color: _panelAccent,
       onRefresh: () => _loadStoreContent(store),
       child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(
@@ -3284,12 +5215,12 @@ class _ProviderStoreDashboardScreenState
             const SizedBox(height: AppAppearance.layoutSize4),
             Text(
               '${appointment.customerName ?? 'Cliente'} · $date às ${appointment.startTime}',
-              style: const TextStyle(color: _muted),
+              style: TextStyle(color: _muted),
             ),
             if (appointment.professionalName != null)
               Text(
                 'Profissional: ${appointment.professionalName}',
-                style: const TextStyle(color: _muted),
+                style: TextStyle(color: _muted),
               ),
             if (appointment.customerNote?.isNotEmpty == true)
               Padding(
@@ -3300,8 +5231,8 @@ class _ProviderStoreDashboardScreenState
               const SizedBox(height: AppAppearance.layoutSize8),
               Text(
                 _appointmentStatusLabel(appointment.status),
-                style: const TextStyle(
-                  color: AppAppearance.colorFF6B3FA0,
+                style: TextStyle(
+                  color: _panelAccent,
                   fontWeight: AppAppearance.fontWeightBold,
                 ),
               ),
@@ -3322,7 +5253,7 @@ class _ProviderStoreDashboardScreenState
                   Expanded(
                     child: FilledButton(
                       style: AppAppearance.filledButtonStyle(
-                        backgroundColor: AppAppearance.colorFF6B3FA0,
+                        backgroundColor: _panelAccent,
                       ),
                       onPressed: _saving
                           ? null
@@ -3710,10 +5641,13 @@ class _OrderTile extends StatelessWidget {
                           const SizedBox(height: AppAppearance.layoutSize3),
                           Text(
                             'Segure 3s para ${_statusLabel(nextStatus)}',
-                            style: const TextStyle(
-                              color: AppAppearance.colorFF241533,
-                              fontWeight: AppAppearance.fontWeightBold,
-                            ),
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurface,
+                                  fontWeight: AppAppearance.fontWeightBold,
+                                ),
                           ),
                         ],
                       ),
@@ -4274,7 +6208,7 @@ class _ProductEditorSheetState extends State<_ProductEditorSheet> {
               child: FilledButton(
                 onPressed: _submit,
                 style: AppAppearance.filledButtonStyle(
-                  backgroundColor: AppAppearance.colorFF6B3FA0,
+                  backgroundColor: _merchantDashboardAccent(context),
                   foregroundColor: AppAppearance.paletteWhite,
                   minimumSize: const Size.fromHeight(
                     AppAppearance.layoutSize52,
@@ -4450,6 +6384,14 @@ class _StoreEditorSheet extends StatefulWidget {
 }
 
 class _StoreEditorSheetState extends State<_StoreEditorSheet> {
+  static const _brandColorOptions = <String, String>{
+    '#111111': 'Preto',
+    '#6426d6': 'Roxo',
+    '#1565c0': 'Azul',
+    '#ed2b5a': 'Vermelho',
+    '#2e7d32': 'Verde',
+  };
+
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _name;
   late final TextEditingController _description;
@@ -4480,7 +6422,10 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
     _heroImage = TextEditingController(text: store.heroImage ?? '');
     _deliveryEnabled = store.deliveryEnabled;
     _bookingEnabled = store.bookingEnabled;
-    _brandColor = store.brandColor;
+    final normalizedBrandColor = store.brandColor.toLowerCase();
+    _brandColor = RegExp(r'^#[0-9a-f]{6}$').hasMatch(normalizedBrandColor)
+        ? normalizedBrandColor
+        : '#6426d6';
     _deliveryFeeMode = store.deliveryFeeMode;
   }
 
@@ -4551,12 +6496,17 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
                 labelText: 'Cor principal da vitrine',
                 border: OutlineInputBorder(),
               ),
-              items: const [
-                DropdownMenuItem(value: '#111111', child: Text('Preto')),
-                DropdownMenuItem(value: '#6426D6', child: Text('Roxo')),
-                DropdownMenuItem(value: '#1565c0', child: Text('Azul')),
-                DropdownMenuItem(value: '#c62828', child: Text('Vermelho')),
-                DropdownMenuItem(value: '#2e7d32', child: Text('Verde')),
+              items: [
+                if (!_brandColorOptions.containsKey(_brandColor))
+                  DropdownMenuItem(
+                    value: _brandColor,
+                    child: const Text('Cor atual'),
+                  ),
+                for (final option in _brandColorOptions.entries)
+                  DropdownMenuItem(
+                    value: option.key,
+                    child: Text(option.value),
+                  ),
               ],
               onChanged: (value) {
                 if (value != null) setState(() => _brandColor = value);
@@ -4653,7 +6603,7 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
               child: FilledButton(
                 onPressed: _submit,
                 style: AppAppearance.filledButtonStyle(
-                  backgroundColor: AppAppearance.colorFF6B3FA0,
+                  backgroundColor: _merchantDashboardAccent(context),
                   foregroundColor: AppAppearance.paletteWhite,
                   minimumSize: const Size.fromHeight(
                     AppAppearance.layoutSize52,
@@ -4696,12 +6646,29 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
   );
 }
 
+Color _merchantDashboardAccent(BuildContext context) =>
+    Theme.of(context).platform == TargetPlatform.android
+    ? BrandColors.primary
+    : AppAppearance.primary;
+
+String? _imageContentTypeFor(XFile file) {
+  final mimeType = file.mimeType?.toLowerCase();
+  if (mimeType != null && mimeType.isNotEmpty) return mimeType;
+  final extension = file.path.toLowerCase().split('.').last;
+  return switch (extension) {
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'png' => 'image/png',
+    'webp' => 'image/webp',
+    _ => null,
+  };
+}
+
 Color _storeBrandColor(String value) {
   if (!RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(value)) {
-    return AppAppearance.colorFF6B3FA0;
+    return AppAppearance.primary;
   }
   final rgb = int.tryParse(value.substring(1), radix: 16);
-  return rgb == null ? AppAppearance.colorFF6B3FA0 : Color(0xFF000000 | rgb);
+  return rgb == null ? AppAppearance.primary : Color(0xFF000000 | rgb);
 }
 
 const Map<String, List<String>> _nextStatuses = {
@@ -4718,6 +6685,7 @@ bool _isActiveOrder(StoreOrderSummary order) => const {
   'PREPARING',
   'READY_FOR_PICKUP',
   'OUT_FOR_DELIVERY',
+  'CANCELLATION_PENDING',
 }.contains(order.status);
 
 String? _nextOrderStage(StoreOrderSummary order) {
@@ -4750,6 +6718,7 @@ Color _orderStatusColor(String status) => switch (status) {
   'PREPARING' => AppAppearance.colorFFB45309,
   'READY_FOR_PICKUP' => AppAppearance.colorFF16834F,
   'OUT_FOR_DELIVERY' => AppAppearance.colorFF7E22CE,
+  'CANCELLATION_PENDING' => AppAppearance.colorFFB96800,
   'COMPLETED' => AppAppearance.colorFF6B7280,
   'CANCELLED' => AppAppearance.colorFFDC2626,
   _ => AppAppearance.colorFF71677A,
@@ -4761,6 +6730,7 @@ String _statusLabel(String status) => switch (status) {
   'PREPARING' => 'Em preparo',
   'READY_FOR_PICKUP' => 'Pronto para retirada',
   'OUT_FOR_DELIVERY' => 'Saiu para entrega',
+  'CANCELLATION_PENDING' => 'Cancelamento solicitado',
   'COMPLETED' => 'Concluído',
   'CANCELLED' => 'Cancelado',
   _ => status,
@@ -5002,11 +6972,11 @@ class _StoreOwnerLogoutPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Dialog.fullscreen(
-    backgroundColor: _ProviderStoreDashboardScreenState._canvas,
+    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
     child: Scaffold(
-      backgroundColor: _ProviderStoreDashboardScreenState._canvas,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        backgroundColor: AppAppearance.paletteWhite,
+        backgroundColor: AppAppearance.surface,
         title: const Text('Sair da conta'),
         leading: IconButton(
           tooltip: 'Voltar',
@@ -5034,7 +7004,7 @@ class _StoreOwnerLogoutPage extends StatelessWidget {
                     'Deseja sair da sua conta?',
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: _ProviderStoreDashboardScreenState._ink,
+                      color: Theme.of(context).colorScheme.onSurface,
                       fontWeight: AppAppearance.fontWeightBold,
                     ),
                   ),
@@ -5098,10 +7068,12 @@ class _StoreCategoryEditorPage extends StatefulWidget {
 }
 
 class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
-  static const _brand = AppAppearance.colorFF4A08A8;
-  static const _ink = AppAppearance.colorFF241533;
-  static const _muted = AppAppearance.colorFF71677A;
-  static const _border = AppAppearance.colorFFE9E2F0;
+  static const _legacyBrand = AppAppearance.colorFF4A08A8;
+  static const _legacyInk = AppAppearance.colorFF241533;
+  static const _legacyMuted = AppAppearance.colorFF71677A;
+  static const _legacyBorder = AppAppearance.colorFFE9E2F0;
+  static const _legacyCanvas = AppAppearance.colorFFFAF8FC;
+  static const _legacyBrandContainer = AppAppearance.colorFFF3EDF8;
   static const _foodSearchSuggestions = [
     'Pizza',
     'Hambúrguer',
@@ -5111,6 +7083,19 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
     'Sorvete',
     'Comida',
   ];
+
+  bool get _isAndroidDashboard =>
+      Theme.of(context).platform == TargetPlatform.android;
+  Color get _brand => _isAndroidDashboard ? BrandColors.primary : _legacyBrand;
+  Color get _ink => _isAndroidDashboard ? BrandColors.ink : _legacyInk;
+  Color get _muted => _isAndroidDashboard ? BrandColors.muted : _legacyMuted;
+  Color get _border =>
+      _isAndroidDashboard ? BrandColors.inputBorder : _legacyBorder;
+  Color get _canvas =>
+      _isAndroidDashboard ? BrandColors.background : _legacyCanvas;
+  Color get _brandContainer => _isAndroidDashboard
+      ? BrandColors.primary.withValues(alpha: 0.1)
+      : _legacyBrandContainer;
 
   final _picker = ImagePicker();
   final _imageSearch = TextEditingController();
@@ -5225,15 +7210,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
   }
 
   String? _contentTypeFor(XFile file) {
-    final mimeType = file.mimeType?.toLowerCase();
-    if (mimeType != null && mimeType.isNotEmpty) return mimeType;
-    final extension = file.path.toLowerCase().split('.').last;
-    return switch (extension) {
-      'jpg' || 'jpeg' => 'image/jpeg',
-      'png' => 'image/png',
-      'webp' => 'image/webp',
-      _ => null,
-    };
+    return _imageContentTypeFor(file);
   }
 
   void _searchSuggestedFood(String query) {
@@ -5322,11 +7299,11 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
       return Container(
         height: AppAppearance.layoutSize148,
         decoration: BoxDecoration(
-          color: AppAppearance.colorFFF3EDF8,
+          color: _brandContainer,
           borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
           border: Border.all(color: _border),
         ),
-        child: const Center(
+        child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -5352,8 +7329,8 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
             : Image.network(
                 illustration?.imageUrl ?? existingUrl!,
                 fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => const ColoredBox(
-                  color: AppAppearance.colorFFF3EDF8,
+                errorBuilder: (_, _, _) => ColoredBox(
+                  color: _brandContainer,
                   child: Center(
                     child: Icon(
                       Icons.broken_image_outlined,
@@ -5400,8 +7377,8 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
 
   Widget _imageSearchResults() {
     if (_searching) {
-      return const Padding(
-        padding: EdgeInsets.all(AppAppearance.spacing24),
+      return Padding(
+        padding: const EdgeInsets.all(AppAppearance.spacing24),
         child: Center(child: CircularProgressIndicator(color: _brand)),
       );
     }
@@ -5410,7 +7387,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
         padding: const EdgeInsets.symmetric(vertical: AppAppearance.spacing14),
         child: Text(
           _searchError!,
-          style: const TextStyle(color: _muted),
+          style: TextStyle(color: _muted),
           textAlign: TextAlign.center,
         ),
       );
@@ -5421,7 +7398,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
         padding: const EdgeInsets.symmetric(vertical: AppAppearance.spacing14),
         child: Text(
           _searchError ?? 'Nenhuma imagem encontrada. Tente outra busca.',
-          style: const TextStyle(color: _muted),
+          style: TextStyle(color: _muted),
           textAlign: TextAlign.center,
         ),
       );
@@ -5474,7 +7451,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
                       '${image.title}\n${image.license}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: AppAppearance.fontSizeCaptionSmall,
                         color: _ink,
                       ),
@@ -5491,9 +7468,9 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: AppAppearance.colorFFFAF8FC,
+    backgroundColor: _canvas,
     appBar: AppBar(
-      backgroundColor: AppAppearance.paletteWhite,
+      backgroundColor: AppAppearance.surface,
       foregroundColor: _ink,
       title: Text(
         widget.category == null ? 'Nova categoria' : 'Editar categoria',
@@ -5538,7 +7515,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
             ),
           ),
           const SizedBox(height: AppAppearance.layoutSize22),
-          const Text(
+          Text(
             'Imagem da categoria',
             style: TextStyle(
               color: _ink,
@@ -5553,7 +7530,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
             Text(
               'Crédito: ${_selectedIllustration!.artist} · '
               '${_selectedIllustration!.license}',
-              style: const TextStyle(
+              style: TextStyle(
                 color: _muted,
                 fontSize: AppAppearance.fontSizeCaption,
               ),
@@ -5561,7 +7538,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
           ],
           if (_pickingImage) ...[
             const SizedBox(height: AppAppearance.layoutSize10),
-            const LinearProgressIndicator(color: _brand),
+            LinearProgressIndicator(color: _brand),
           ],
           const SizedBox(height: AppAppearance.layoutSize12),
           _imageSourceButtons(),
@@ -5581,7 +7558,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
           const SizedBox(height: AppAppearance.layoutSize14),
           const Divider(),
           const SizedBox(height: AppAppearance.layoutSize8),
-          const Text(
+          Text(
             'Banco de imagens',
             style: TextStyle(
               color: _ink,
@@ -5590,7 +7567,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
             ),
           ),
           const SizedBox(height: AppAppearance.layoutSize4),
-          const Text(
+          Text(
             'Busque no Wikimedia Commons. Mostramos imagens com licença '
             'reutilizável e os dados de autoria.',
             style: TextStyle(

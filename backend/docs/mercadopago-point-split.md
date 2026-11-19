@@ -18,24 +18,32 @@ starts Stripe onboarding. Drivers connect Mercado Pago from their profile.
 
 ## Required Mercado Pago configuration
 
-Keep the two Mercado Pago applications in separate Cloudflare Worker secrets.
-The online card integration uses the **FlowaiCarteira** application. The
-in-person Point integration uses its own OAuth application. Never put one
-application's credentials in the other application's variables.
+Use two separate Mercado Pago applications and keep their credentials in
+separate Cloudflare Worker secrets. The Marketplace application handles
+store-owner OAuth and online Pix. The Point application handles the separate
+OAuth and terminal orders; for a store, it connects the owner's own physical
+terminal. Never put one application's credentials in the other application's
+variables.
 
 ```dotenv
-# FlowaiCarteira — online card payments
-MERCADOPAGO_ONLINE_ACCESS_TOKEN=
-MERCADOPAGO_ONLINE_PUBLIC_KEY=
+# Marketplace — online Pix and store-owner OAuth
+MERCADOPAGO_CLIENT_ID=
+MERCADOPAGO_CLIENT_SECRET=
+MERCADOPAGO_REDIRECT_URI=https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/mercadopago/store/callback
 MERCADOPAGO_ONLINE_WEBHOOK_SECRET=
+# Base URL; store Pix notifications are routed to /stores.
 MERCADOPAGO_ONLINE_WEBHOOK_URL=https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/webhooks/mercadopago
 
-# Mercado Pago Point — driver OAuth and terminal payments
+# Optional existing online card flow; these are not Point credentials
+MERCADOPAGO_ONLINE_ACCESS_TOKEN=
+MERCADOPAGO_ONLINE_PUBLIC_KEY=
+
+# Mercado Pago Point — separate terminal OAuth (store/driver)
 MERCADOPAGO_POINT_ENVIRONMENT=production
 MERCADOPAGO_POINT_CLIENT_ID=
 MERCADOPAGO_POINT_CLIENT_SECRET=
 MERCADOPAGO_POINT_REDIRECT_URI=https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/mercadopago-point/provider/callback
-MERCADOPAGO_POINT_WEBHOOK_URL=https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/webhooks/mercadopago
+MERCADOPAGO_POINT_WEBHOOK_URL=https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/webhooks/mercadopago/point
 MERCADOPAGO_POINT_WEBHOOK_SECRET=
 
 # Shared — do not change after driver accounts are connected
@@ -43,28 +51,53 @@ MERCADOPAGO_ENCRYPTION_KEY=<64-hex-characters>
 RIDE_POINT_ONLY=true
 ```
 
-`MERCADOPAGO_ONLINE_ACCESS_TOKEN` and `MERCADOPAGO_ONLINE_PUBLIC_KEY` must come
-from **FlowaiCarteira**. The online webhook signing key is stored only as
-`MERCADOPAGO_ONLINE_WEBHOOK_SECRET`.
+The Marketplace `CLIENT_ID`, `CLIENT_SECRET`, and `REDIRECT_URI` must come from
+the Marketplace application. Each store owner authorizes their own Mercado Pago
+account through OAuth. Register
+`https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/webhooks/mercadopago/stores`
+as the Marketplace Pix webhook, and store that application's signing key only
+as `MERCADOPAGO_ONLINE_WEBHOOK_SECRET`.
 
 The Point `CLIENT_ID`, `CLIENT_SECRET`, and `POINT_WEBHOOK_SECRET` must come
 from the separate Point application. Register the exact Point callback URL
-above in that application's OAuth settings. Both applications can send webhooks
-to the shared HTTPS endpoint, but each signing key remains in its own secret;
-the Worker validates against the corresponding online or Point secret.
+above in that application's OAuth settings and register
+`MERCADOPAGO_POINT_WEBHOOK_URL` as its webhook endpoint. Marketplace and Point
+use different webhook URLs and signing keys; the Worker does not accept a Point
+signature on the Marketplace endpoint or vice versa.
 
-`MERCADOPAGO_ENCRYPTION_KEY` is shared by the Worker to encrypt driver OAuth
-tokens. Generate it with `openssl rand -hex 32`, store it only in Cloudflare,
-and keep the same value after drivers connect; changing it makes their saved
-tokens unreadable. The Worker does not use generic OAuth credentials as a
-fallback for Point, so the two integrations cannot accidentally use each
-other's Client ID or Client Secret.
+### Uploading credentials to Cloudflare
 
-The callback and webhook URLs must be public HTTPS endpoints. The Mercado Pago
-application must be approved/configured for Marketplace split payments and
-Point Orders with `marketplace_fee`; otherwise Mercado Pago may reject the
-order. Verify this capability with Mercado Pago before enabling production
-charges. Driver OAuth consent is required. The driver selects a terminal they
+From `backend/`, run:
+
+```sh
+python3 scripts/configure_mercadopago_cloudflare.py
+```
+
+The script requires an authenticated Wrangler session (`npx wrangler login`).
+It prompts for Marketplace and Point values without echoing them, then sends
+the secret bundle through Wrangler's stdin-based bulk command after explicit
+confirmation. It does not save credentials to a file or print their values.
+An existing `MERCADOPAGO_ENCRYPTION_KEY` is preserved; if none exists, the
+script requires an existing key or explicit confirmation before generating one.
+
+The script configures the Cloudflare Worker only. Register the Marketplace
+Pix webhook URL and the Point webhook URL in their respective Mercado Pago
+applications as shown above; the app credentials and webhook signing secrets
+must belong to the matching application.
+
+`MERCADOPAGO_ENCRYPTION_KEY` is shared by the Worker to encrypt store and driver
+OAuth tokens. Generate it with `openssl rand -hex 32`, store it only in
+Cloudflare, and keep the same value after accounts connect; changing it makes
+their saved tokens unreadable. The Worker does not use generic OAuth
+credentials as a fallback for Point, so the two integrations cannot
+accidentally use each other's Client ID or Client Secret.
+
+The callback and webhook URLs must be public HTTPS endpoints. Configure
+Marketplace for store Pix and its split-payment behavior; configure the
+separate Point application for terminal OAuth and Point Orders. If a Point
+order uses `marketplace_fee`, confirm that capability for the Point
+application too; do not substitute the Marketplace credentials. Driver OAuth
+consent is required for driver terminals. The driver selects a terminal they
 own and explicitly authorizes its switch to PDV mode in the app. If there is
 only one terminal, it is selected automatically, but PDV activation still
 requires the driver's confirmation.
@@ -72,6 +105,69 @@ Point order payloads must not include `notification_url`; configure the
 application-level webhook in Mercado Pago instead.
 Marketplace refunds are proportional between the seller and platform; the
 platform may need to return its own share when a split order is refunded.
+
+## Store-owned Point payments
+
+The store's Pix connection and its Point connection are separate. Pix uses the
+Marketplace application and the store's Marketplace OAuth connection. Point
+uses the Point application's OAuth credentials and the store owner's terminal.
+The account tokens and terminal selection are stored separately from each
+other and from driver connections. The store owner connects the Point account
+and selects a terminal from the store dashboard; the courier then presents
+that store-owned terminal to the customer at delivery. The selected terminal
+must be in `PDV` mode before the app can create either a delivery payment or a
+standalone charge. From the dashboard, the owner can explicitly authorize
+activation; Mercado Pago must confirm the mode change, then the owner must
+restart the terminal for it to take effect.
+
+The checkout offers card-on-delivery only when the store has a connected Point
+account and selected terminal. The backend creates an idempotent Point Order
+for the order total with `marketplace_fee: 0.50`. The order remains unpaid
+until the Worker reconciles the Mercado Pago order status; the courier cannot
+complete delivery until payment is confirmed. `1042_store_mercadopago_point.sql`
+creates the separate D1 tables for store connections, OAuth state, and Point
+orders. Back up the production D1 database before applying this migration.
+
+## Standalone store charges from a terminal
+
+The store owner can start a Point charge that is not attached to an order from
+the app: open the store dashboard, go to **Loja**, and use **Testar cobrança
+de R$ 1,00** in the Mercado Pago Point section. The app uses the owner's
+existing authenticated session; no API token needs to be copied or shared.
+The selected terminal must be in `PDV` mode; activate it from the same
+dashboard and restart the terminal when prompted. The confirmation explains
+that the charge is real. After sending it, the customer must pay on the
+selected physical terminal. The app checks the status automatically and lets
+the owner refresh it manually; it restores a pending charge after app restart
+and does not resend it. An approved payment is credited to the store's
+connected Mercado Pago account and is not automatically refunded.
+
+For other amounts or command-line testing, from `backend/` run:
+
+```sh
+npm run point:store-charge
+```
+
+The command asks for the store owner's API token without echoing it, the store
+ID, an amount in reais, and an optional description. It asks for confirmation
+before sending the charge to the selected store-owned terminal. It then checks
+the Cloudflare API until Mercado Pago confirms a final state. The accepted
+amount is R$ 0,01 through R$ 100.000,00; standalone charges have no
+marketplace fee and are credited to the store's connected Mercado Pago
+account. Only one pending standalone Point charge is allowed per store.
+
+The default API is the production Cloudflare Worker. For local testing, set
+`KELPY_API_BASE_URL` to the local API base ending in `/api/v1`. The store ID
+can be supplied with `--store-id ID` or `KELPY_STORE_ID`; an existing charge
+can be checked with `--store-id ID --charge-id ID`. An optional
+`KELPY_ACCESS_TOKEN` can supply the owner token from a secure environment, but
+do not place the token directly in a shell command or commit it.
+
+`1043_store_standalone_point_charges.sql` creates the D1 records for these
+charges. Each charge is tied to its store, uses an idempotency key, and is
+marked paid only after the Worker checks the Mercado Pago order status. The
+signed Point webhook is a notification and is also reconciled against
+Mercado Pago before updating the charge.
 
 ## Standalone driver charges
 

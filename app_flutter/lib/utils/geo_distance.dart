@@ -19,6 +19,40 @@ double distanceBetweenMeters(LatLng first, LatLng second) {
       math.asin(math.sqrt(haversine.clamp(0.0, 1.0)));
 }
 
+double? distanceAlongRouteMeters(List<LatLng> points) {
+  if (points.length < 2) return null;
+  var total = 0.0;
+  for (var index = 1; index < points.length; index++) {
+    total += distanceBetweenMeters(points[index - 1], points[index]);
+  }
+  return total.isFinite && total > 0 ? total : null;
+}
+
+List<LatLng> trimRouteFromPosition(
+  List<LatLng> route,
+  LatLng position, {
+  double snapToleranceMeters = 20,
+}) {
+  if (route.length < 2) return route;
+
+  var nearestIndex = 0;
+  var nearestDistance = double.infinity;
+  for (var index = 0; index < route.length; index++) {
+    final distance = distanceBetweenMeters(route[index], position);
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearestIndex = index;
+    }
+  }
+
+  final remainingRoute = route.sublist(nearestIndex);
+  if (distanceBetweenMeters(remainingRoute.first, position) >
+      snapToleranceMeters) {
+    return [position, ...remainingRoute];
+  }
+  return remainingRoute;
+}
+
 bool isWithinDistanceMeters(LatLng first, LatLng second, double radiusMeters) =>
     distanceBetweenMeters(first, second) <= radiusMeters;
 

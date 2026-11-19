@@ -94,6 +94,7 @@ class PlaceCatalogItem {
   final String image;
   final String price;
   final String? priceOriginal;
+  final String? promotionId;
   final String category;
   final int? priceCents;
   final double? ratingAvg;
@@ -108,6 +109,7 @@ class PlaceCatalogItem {
     required this.price,
     required this.category,
     this.priceOriginal,
+    this.promotionId,
     this.priceCents,
     this.ratingAvg,
     this.ratingCount = 0,

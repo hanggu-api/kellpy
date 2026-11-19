@@ -1,7 +1,6 @@
 -- Server-Driven UI: tabelas do layout das Homes no D1 (SQLite).
 -- Espelha os models HomeLayout/HomeBlock do Prisma (Postgres). O Worker lê
 -- daqui; se estiver vazio, devolve o layout padrão e a Home não quebra.
--- O conteúdo inicial das Homes está em 0004_server_driven_ui_seed.sql.
 CREATE TABLE IF NOT EXISTS "HomeLayout" (
   "id" TEXT NOT NULL PRIMARY KEY,
   "key" TEXT NOT NULL UNIQUE,

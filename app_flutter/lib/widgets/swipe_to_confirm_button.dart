@@ -43,10 +43,16 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
   /// Marca o trecho do degradê já percorrido, para dar um pulso só ao cruzar.
   int _lastStep = 0;
 
-  void _startDrag(DragStartDetails details) {
+  void _startDrag(DragStartDetails details, double travel) {
+    final thumbLeft = _edgePadding + travel * _progress;
+    final thumbTop = (AppAppearance.layoutSize64 - _thumbSize) / 2;
+    final position = details.localPosition;
     if (!widget.enabled ||
         _confirmed ||
-        details.localPosition.dx > _thumbSize + 16) {
+        position.dx < thumbLeft ||
+        position.dx > thumbLeft + _thumbSize ||
+        position.dy < thumbTop ||
+        position.dy > thumbTop + _thumbSize) {
       return;
     }
     setState(() => _dragging = true);
@@ -160,7 +166,7 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
               width: double.infinity,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onHorizontalDragStart: _startDrag,
+                onHorizontalDragStart: (details) => _startDrag(details, travel),
                 onHorizontalDragUpdate: (details) =>
                     _updateDrag(details, travel),
                 onHorizontalDragEnd: (_) => _endDrag(),

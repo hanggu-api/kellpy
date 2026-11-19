@@ -15,6 +15,7 @@ import 'fuel_place_page.dart';
 import 'hotel_place_page.dart';
 import 'pharmacy_place_page.dart';
 import 'group_place_page.dart';
+import 'skeleton.dart';
 
 class PublicPlaceRoute extends StatefulWidget {
   const PublicPlaceRoute({
@@ -231,10 +232,11 @@ class _PublicPlaceRouteState extends State<PublicPlaceRoute> {
         storeService: _stores,
         fallbackToClientHomeOnLoadError: widget.fallbackToClientHome,
         tokenProvider: () => context.read<AuthProvider>().token,
+        loadingWidget: const ClientScreenSkeleton(itemCount: 3),
       );
     }
     if (_loading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const Scaffold(body: ClientScreenSkeleton(itemCount: 3));
     }
     final link = _link;
     if (_error != null || link == null) {

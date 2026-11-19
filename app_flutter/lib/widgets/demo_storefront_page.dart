@@ -155,10 +155,10 @@ class _DemoStorefrontPageState extends State<DemoStorefrontPage> {
           slivers: [
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing16,
-                  AppAppearance.spacing16,
-                  AppAppearance.spacing16,
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing0,
                 ),
                 child: Column(
@@ -290,10 +290,10 @@ class _DemoStorefrontPageState extends State<DemoStorefrontPage> {
                 store.modalities.isNotEmpty))
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppAppearance.spacing16,
+                  padding: EdgeInsets.fromLTRB(
+                    AppAppearance.pageGutter(context),
                     AppAppearance.spacing0,
-                    AppAppearance.spacing16,
+                    AppAppearance.pageGutter(context),
                     AppAppearance.spacing0,
                   ),
                   child: Card(
@@ -422,7 +422,7 @@ class _DemoStorefrontPageState extends State<DemoStorefrontPage> {
                                     child: Text(
                                       slot,
                                       style: const TextStyle(
-                                        color: AppAppearance.colorFF5B3A9A,
+                                        color: AppAppearance.primary,
                                         fontSize: AppAppearance.fontSizeCaption,
                                         fontWeight:
                                             AppAppearance.fontWeightExtraBold,
@@ -441,8 +441,8 @@ class _DemoStorefrontPageState extends State<DemoStorefrontPage> {
             if (products.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppAppearance.spacing16,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: AppAppearance.pageGutter(context),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -497,8 +497,8 @@ class _DemoStorefrontPageState extends State<DemoStorefrontPage> {
               ),
             if (filteredProducts.isNotEmpty)
               SliverPadding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppAppearance.spacing16,
+                padding: EdgeInsets.symmetric(
+                  horizontal: AppAppearance.pageGutter(context),
                 ),
                 sliver: SliverList(
                   delegate: SliverChildBuilderDelegate((context, index) {
@@ -666,10 +666,10 @@ class _DemoStorefrontPageState extends State<DemoStorefrontPage> {
               ),
             if (store.services.isNotEmpty)
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing16,
-                  AppAppearance.spacing16,
-                  AppAppearance.spacing16,
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing20,
                 ),
                 sliver: SliverList(

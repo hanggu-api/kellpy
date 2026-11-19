@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flowai/constants/api_config.dart';
 import 'package:flowai/models/home_layout.dart';
 import 'package:flowai/services/layout_service.dart';
 
@@ -145,6 +146,36 @@ void main() {
       expect(modal.props['mapFlex'], 4);
       expect(modal.props['cardFlex'], 6);
     },
+  );
+
+  test(
+    'disabling SDUI uses native layouts without contacting the server',
+    () async {
+      var requests = 0;
+      final service = LayoutService(
+        MockClient((_) async {
+          requests++;
+          return http.Response('unexpected request', 500);
+        }),
+        requireDatabaseLayouts: true,
+      );
+      addTearDown(service.dispose);
+
+      final passengerHome = await service.loadHome('CLIENT');
+      final providerHome = await service.loadHome('PROVIDER');
+      final profile = await service.loadScreen('client_profile');
+
+      expect(passengerHome.key, 'client_home');
+      expect(passengerHome.source, 'none');
+      expect(passengerHome.blocks, isEmpty);
+      expect(passengerHome.document, isNull);
+      expect(providerHome.key, 'provider_home');
+      expect(providerHome.source, 'none');
+      expect(profile.source, 'none');
+      expect(profile.blocks, isEmpty);
+      expect(requests, 0);
+    },
+    skip: ApiConfig.serverDrivenLayoutsEnabled,
   );
 
   test(

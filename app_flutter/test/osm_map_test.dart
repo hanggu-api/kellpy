@@ -9,6 +9,69 @@ import 'package:flowai/widgets/osm_map.dart';
 import 'package:flowai/widgets/start_trip_pin_entry.dart';
 
 void main() {
+  test('ride endpoint pins use pickup and dropoff marker assets', () {
+    const point = LatLng(-5.5, -47.4);
+
+    final pickup = homeMapPickupPin(point: point, semanticLabel: 'Embarque');
+    final dropoff = homeMapDropoffPin(
+      point: point,
+      semanticLabel: 'Desembarque',
+    );
+
+    final pickupImage = (pickup.child as Semantics).child as Image;
+    final dropoffImage = (dropoff.child as Semantics).child as Image;
+
+    expect((pickupImage.image as AssetImage).assetName, homeMapPickupPinAsset);
+    expect(
+      (dropoffImage.image as AssetImage).assetName,
+      homeMapDropoffPinAsset,
+    );
+  });
+
+  test('arrival guidance is a dotted line that follows passenger GPS', () {
+    const carStop = LatLng(-5.5, -47.4);
+    const passengerPosition = LatLng(-5.51, -47.41);
+    const movedPassengerPosition = LatLng(-5.511, -47.412);
+    final arrivalGuidanceLine = rideArrivalGuidanceLine(
+      status: 'ARRIVED',
+      carStop: carStop,
+      passengerPosition: passengerPosition,
+    );
+    final movedGuidanceLine = rideArrivalGuidanceLine(
+      status: 'ARRIVED',
+      carStop: carStop,
+      passengerPosition: movedPassengerPosition,
+    );
+    final polylines = rideTrackingRoutePolylines(
+      toPassenger: const [LatLng(-5.49, -47.39), carStop],
+      passengerTrip: const [],
+      arrivalGuidanceLine: arrivalGuidanceLine,
+      showToPassenger: false,
+    );
+
+    expect(arrivalGuidanceLine, [carStop, passengerPosition]);
+    expect(movedGuidanceLine.last, movedPassengerPosition);
+    expect(
+      rideArrivalGuidanceLine(
+        status: 'ACCEPTED',
+        carStop: carStop,
+        passengerPosition: passengerPosition,
+      ),
+      isEmpty,
+    );
+    expect(
+      rideArrivalGuidanceLine(
+        status: 'ARRIVED',
+        carStop: carStop,
+        passengerPosition: null,
+      ),
+      isEmpty,
+    );
+    expect(polylines.single.points, [carStop, passengerPosition]);
+    expect(polylines.single.color, AppAppearance.mapArrivalGuidanceColor);
+    expect(polylines.single.pattern.spacingFactor, 2);
+  });
+
   testWidgets('map uses the configured colored tile style and route', (
     tester,
   ) async {
@@ -46,6 +109,45 @@ void main() {
     );
     expect(route.polylines.single.color, AppAppearance.origem);
     expect(route.polylines.single.strokeWidth, 5);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('fit points frames the entire static route', (tester) async {
+    final controller = MapController();
+    const origin = LatLng(-5.5, -47.4);
+    const destination = LatLng(-5.6, -47.5);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 360,
+          height: 360,
+          child: OsmMap(
+            controller: controller,
+            initialCenter: origin,
+            fitPoints: const [origin, destination],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(Duration.zero);
+
+    await tester.pump(const Duration(milliseconds: 400));
+    final intermediateCenter = controller.camera.center;
+    expect(
+      intermediateCenter.latitude,
+      isNot(closeTo(origin.latitude, 0.0001)),
+    );
+    expect(intermediateCenter.latitude, isNot(closeTo(-5.55, 0.001)));
+
+    await tester.pumpAndSettle();
+    expect(controller.camera.center.latitude, closeTo(-5.55, 0.001));
+    expect(controller.camera.center.longitude, closeTo(-47.45, 0.001));
+    expect(controller.camera.zoom, lessThan(homeMapZoom));
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -90,6 +192,35 @@ void main() {
     controller.dispose();
   });
 
+  test('ride routes share the same line shape and separate leg colors', () {
+    const pickup = [LatLng(-5.5, -47.4), LatLng(-5.51, -47.41)];
+    const passengerTrip = [LatLng(-5.51, -47.41), LatLng(-5.52, -47.42)];
+
+    final routes = rideTrackingRoutePolylines(
+      toPassenger: pickup,
+      passengerTrip: passengerTrip,
+    );
+
+    expect(routes, hasLength(2));
+    expect(routes[0].points, pickup);
+    expect(routes[0].color, AppAppearance.mapToPassengerRouteColor);
+    expect(routes[1].points, passengerTrip);
+    expect(routes[1].color, AppAppearance.mapPassengerTripRouteColor);
+    for (final route in routes) {
+      expect(route.strokeWidth, AppAppearance.mapTrackingRouteWidth);
+      expect(route.borderColor, AppAppearance.mapRouteBorderColor);
+      expect(route.borderStrokeWidth, AppAppearance.mapRouteBorderWidth);
+    }
+
+    final tripOnly = rideTrackingRoutePolylines(
+      toPassenger: pickup,
+      passengerTrip: passengerTrip,
+      showToPassenger: false,
+    );
+    expect(tripOnly, hasLength(1));
+    expect(tripOnly.single.color, AppAppearance.mapPassengerTripRouteColor);
+  });
+
   testWidgets('vehicle marker smoothly interpolates position and heading', (
     tester,
   ) async {
@@ -127,6 +258,56 @@ void main() {
       find.byKey(const Key('vehicle-direction-assigned-driver')),
     );
     expect(direction.transform.storage[0], closeTo(0.707, 0.01));
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('pulsing vehicle uses a gray circle and soft black border', (
+    tester,
+  ) async {
+    final controller = MapController();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          height: 360,
+          child: OsmMap(
+            controller: controller,
+            initialCenter: const LatLng(-5.5, -47.4),
+            vehicleMarkers: const [
+              MapboxVehicleMarker(
+                id: 'assigned-driver',
+                position: LatLng(-5.5, -47.4),
+                assetPath: 'assets/map_markers/car.png',
+                pulsing: true,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final pulse = tester.widget<Container>(
+      find.byKey(const Key('vehicle-pulse-circle')),
+    );
+    final decoration = pulse.decoration! as BoxDecoration;
+    final fill = decoration.color!;
+    final border = decoration.border! as Border;
+
+    expect(decoration.shape, BoxShape.circle);
+    expect(
+      fill.toARGB32() & 0x00FFFFFF,
+      AppAppearance.mapPulseColor.toARGB32() & 0x00FFFFFF,
+    );
+    expect(fill.a, AppAppearance.mapPulseFillOpacity);
+    expect(
+      border.top.color.toARGB32() & 0x00FFFFFF,
+      AppAppearance.mapPulseBorderColor.toARGB32() & 0x00FFFFFF,
+    );
+    expect(border.top.color.a, AppAppearance.mapPulseBorderOpacity);
+    expect(border.top.width, AppAppearance.mapPulseBorderWidth);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());

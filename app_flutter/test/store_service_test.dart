@@ -178,13 +178,13 @@ void main() {
       'artworkTextColor': '#164B35',
       'artworkAccentColor': '#00897B',
       'artworkDiscountColor': '#188038',
-      'artworkButtonColor': '#D93025',
+      'artworkButtonColor': '#ED2B5A',
       'artworkOfferColor': '#FFD54F',
     });
 
     expect(promotion.artworkTemplateId, 'product-first');
     expect(promotion.artworkBackgroundColor, '#EAF6EC');
-    expect(promotion.artworkButtonColor, '#D93025');
+    expect(promotion.artworkButtonColor, '#ED2B5A');
     expect(promotion.artworkOfferColor, '#FFD54F');
   });
 
@@ -208,7 +208,7 @@ void main() {
               'artworkTextColor': '#164B35',
               'artworkAccentColor': '#00897B',
               'artworkDiscountColor': '#188038',
-              'artworkButtonColor': '#D93025',
+              'artworkButtonColor': '#ED2B5A',
               'artworkOfferColor': '#FFD54F',
             },
           ]),
@@ -225,6 +225,98 @@ void main() {
     expect(promotions.single.artworkBackgroundColor, '#EAF6EC');
     service.dispose();
   });
+
+  test('loads promotion analytics for the selected period', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'period': '30d',
+            'from': '2026-10-19',
+            'to': '2026-11-17',
+            'summary': {
+              'views': 12,
+              'clicks': 5,
+              'orders': 2,
+              'redemptions': 3,
+              'revenueCents': 5100,
+            },
+            'promotions': [
+              {
+                'id': 'promotion-1',
+                'name': 'Oferta da semana',
+                'productId': 'product-1',
+                'productName': 'Hambúrguer',
+                'discountType': 'PERCENT',
+                'discountValue': 15,
+                'active': false,
+                'archived': true,
+                'views': 8,
+                'clicks': 3,
+                'orders': 1,
+                'redemptions': 2,
+                'revenueCents': 3400,
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+
+    final analytics = await service.getStorePromotionAnalytics(
+      'store-1',
+      period: '30d',
+    );
+
+    expect(captured?.method, 'GET');
+    expect(
+      captured?.url.path,
+      endsWith('/provider/stores/store-1/promotion-analytics'),
+    );
+    expect(captured?.url.queryParameters['period'], '30d');
+    expect(analytics.period, '30d');
+    expect(analytics.views, 12);
+    expect(analytics.clicks, 5);
+    expect(analytics.orders, 2);
+    expect(analytics.redemptions, 3);
+    expect(analytics.revenueCents, 5100);
+    expect(analytics.promotions.single.archived, isTrue);
+    expect(analytics.promotions.single.revenueCents, 3400);
+    service.dispose();
+  });
+
+  test(
+    'records a promotion interaction against the storefront endpoint',
+    () async {
+      http.Request? captured;
+      final service = StoreService(
+        client: MockClient((request) async {
+          captured = request;
+          return http.Response(
+            jsonEncode({'recorded': true, 'deduplicated': false}),
+            201,
+          );
+        }),
+      );
+
+      await service.recordPromotionEvent(
+        slug: 'smille-foods',
+        promotionId: 'promotion-1',
+        eventType: 'VIEW',
+      );
+
+      expect(captured?.method, 'POST');
+      expect(
+        captured?.url.path,
+        endsWith('/stores/smille-foods/promotions/promotion-1/events'),
+      );
+      expect(jsonDecode(captured!.body), {'eventType': 'VIEW'});
+      service.dispose();
+    },
+  );
 
   test('saves a promotion artwork design to its promotion endpoint', () async {
     http.Request? captured;
@@ -255,7 +347,7 @@ void main() {
       'artworkTextColor': '#241B31',
       'artworkAccentColor': '#6426D6',
       'artworkDiscountColor': '#188038',
-      'artworkButtonColor': '#D93025',
+      'artworkButtonColor': '#ED2B5A',
       'artworkOfferColor': '#FFD54F',
     });
     service.dispose();
@@ -308,6 +400,44 @@ void main() {
     expect(service.professional?.role, 'Cabeleireira');
     expect(slot.professional?.name, 'Ana');
     expect(slot.serviceName, 'Corte');
+  });
+
+  test('uploads a managed store logo and parses the updated store', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'id': 'store-1',
+            'slug': 'smille-foods',
+            'name': 'Smille Foods',
+            'type': 'food',
+            'logoImage':
+                'https://api.example/api/v1/store-images/11111111-1111-4111-8111-111111111111',
+            'address': 'Rua de Teste',
+            'city': 'Imperatriz',
+            'state': 'MA',
+          }),
+          201,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+    final png = <int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+    final store = await service.uploadManagedStoreLogo(
+      'store-1',
+      bytes: png,
+      contentType: 'image/png',
+    );
+
+    expect(captured?.method, 'PUT');
+    expect(captured?.url.path, '/api/v1/provider/stores/store-1/logo-image');
+    expect(captured?.headers['content-type'], 'image/png');
+    expect(captured?.contentLength, png.length);
+    expect(captured?.bodyBytes, png);
+    expect(store.logoImage, contains('/store-images/'));
   });
 
   test(
@@ -378,6 +508,7 @@ void main() {
                   'slug': 'place-1',
                   'name': 'Farmácia do Centro',
                   'type': 'pharmacy',
+                  'categoryName': 'Drugstore',
                   'status': 'inactive',
                   'location': {'address': 'Rua Central, 10'},
                 },
@@ -401,6 +532,7 @@ void main() {
       expect(captured?.url.queryParameters['limit'], '50');
       expect(captured?.url.queryParameters['offset'], '0');
       expect(page.stores.single.status, 'inactive');
+      expect(page.stores.single.categoryName, 'Drugstore');
       expect(page.hasMore, isTrue);
       expect(page.nextOffset, 50);
       service.dispose();
@@ -656,11 +788,21 @@ void main() {
     final service = StoreService(
       client: MockClient((request) async {
         captured = request;
-        return http.Response(jsonEncode({'pixAvailable': true}), 200);
+        return http.Response(
+          jsonEncode({
+            'pixAvailable': true,
+            'pointAvailable': true,
+            'paymentMethods': ['CASH_ON_DELIVERY', 'CARD_ON_DELIVERY', 'PIX'],
+          }),
+          200,
+        );
       }),
     );
 
     expect(await service.isStorePixAvailable('smille-foods'), isTrue);
+    final options = await service.getStorePaymentOptions('smille-foods');
+    expect(options.pointAvailable, isTrue);
+    expect(options.paymentMethods, contains('CARD_ON_DELIVERY'));
     expect(captured?.method, 'GET');
     expect(captured?.url.path, '/api/v1/stores/smille-foods/payment-options');
     service.dispose();
@@ -778,6 +920,44 @@ void main() {
     service.dispose();
   });
 
+  test(
+    'requests a GPS delivery estimate without a saved delivery address',
+    () async {
+      http.Request? captured;
+      final service = StoreService(
+        client: MockClient((request) async {
+          captured = request;
+          return http.Response(
+            jsonEncode({
+              'deliveryFeeCents': 650,
+              'deliveryDistanceMeters': 6200,
+              'deliveryDurationSeconds': 901,
+              'estimate': true,
+            }),
+            200,
+          );
+        }),
+      );
+
+      final estimate = await service.estimateDelivery(
+        slug: 'smille-foods',
+        latitude: -5.51,
+        longitude: -47.46,
+      );
+
+      expect(captured?.method, 'POST');
+      expect(captured?.url.path, '/api/v1/stores/smille-foods/delivery-quotes');
+      expect(jsonDecode(captured!.body), {
+        'preview': true,
+        'deliveryLat': -5.51,
+        'deliveryLng': -47.46,
+      });
+      expect(estimate.deliveryFeeCents, 650);
+      expect(estimate.deliveryDurationSeconds, 901);
+      service.dispose();
+    },
+  );
+
   test('loads catalog and availability from their store endpoints', () async {
     final requestedPaths = <String>[];
     final service = StoreService(
@@ -875,6 +1055,7 @@ void main() {
                 'deliveryFeeCents': 700,
                 'paymentMethod': 'CASH_ON_DELIVERY',
                 'paymentStatus': 'UNPAID',
+                'canCancel': true,
                 'createdAt': '2026-11-09T12:00:00.000Z',
                 'notes': 'Sem cebola',
                 'store': {
@@ -936,6 +1117,7 @@ void main() {
       expect(tracking.courier?.lat, -5.525);
       expect(tracking.destination.lng, -47.49);
       expect(tracking.paymentMethod, 'CASH_ON_DELIVERY');
+      expect(tracking.canCancel, isTrue);
       expect(tracking.items.single.productName, 'Hambúrguer');
       expect(tracking.items.single.imageUrl, 'https://example.com/burger.jpg');
       expect(tracking.store.imageUrl, 'https://example.com/store.jpg');
@@ -943,6 +1125,31 @@ void main() {
       service.dispose();
     },
   );
+
+  test('requests cancellation for a customer store order', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response(
+          jsonEncode({'status': 'CANCELLED', 'paymentStatus': 'UNPAID'}),
+          200,
+        );
+      }),
+      tokenProvider: () => 'client-token',
+    );
+
+    final status = await service.cancelCustomerStoreOrder('order-1');
+
+    expect(status, 'CANCELLED');
+    expect(requests.single.method, 'POST');
+    expect(
+      requests.single.url.path,
+      '/api/v1/client/store-orders/order-1/cancel',
+    );
+    expect(requests.single.headers['authorization'], 'Bearer client-token');
+    service.dispose();
+  });
 
   test('reads and starts a managed store Mercado Pago connection', () async {
     final requests = <http.Request>[];
@@ -985,6 +1192,104 @@ void main() {
       requests[1].url.path,
       endsWith('/provider/stores/store-1/mercadopago/connect'),
     );
+    service.dispose();
+  });
+
+  test('manages the store-owned Mercado Pago Point connection', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/mercadopago-point')) {
+          return http.Response(
+            jsonEncode({
+              'configured': true,
+              'connected': true,
+              'connectedAt': null,
+              'pointDeviceId': 'device-1',
+              'pointReady': true,
+              'applicationFeeCents': 50,
+              'environment': 'production',
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/mercadopago-point/connect')) {
+          return http.Response(
+            jsonEncode({
+              'authorizationUrl':
+                  'https://auth.mercadopago.com.br/authorization?state=point',
+            }),
+            200,
+          );
+        }
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/mercadopago-point/devices')) {
+          return http.Response(
+            jsonEncode({
+              'selectedDeviceId': 'device-1',
+              'devices': [
+                {
+                  'id': 'device-1',
+                  'operatingMode': 'PDV',
+                  'storeId': 'store-mp-1',
+                  'externalPosId': 'caixa-principal',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/point-payment')) {
+          return http.Response(
+            jsonEncode({
+              'paymentStatus': 'PENDING',
+              'amountCents': 2750,
+              'applicationFeeCents': 50,
+              'pointOrderId': 'point-order-1',
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+
+    final status = await service.getManagedStoreMercadoPagoPointStatus(
+      'store-1',
+    );
+    final authorizationUrl = await service.connectManagedStoreMercadoPagoPoint(
+      'store-1',
+    );
+    final devices = await service.getManagedStoreMercadoPagoPointDevices(
+      'store-1',
+    );
+    await service.selectManagedStoreMercadoPagoPointDevice(
+      'store-1',
+      'device-1',
+    );
+    final payment = await service.requestDeliveryDriverPointPayment(
+      'assignment-1',
+    );
+
+    expect(status.pointReady, isTrue);
+    expect(status.applicationFeeCents, 50);
+    expect(authorizationUrl.host, 'auth.mercadopago.com.br');
+    expect(devices.selectedDeviceId, 'device-1');
+    expect(devices.devices.single.externalPosId, 'caixa-principal');
+    expect(payment['paymentStatus'], 'PENDING');
+    expect(
+      requests.map((request) => request.url.path),
+      containsAll([
+        '/api/v1/provider/stores/store-1/mercadopago-point',
+        '/api/v1/provider/stores/store-1/mercadopago-point/connect',
+        '/api/v1/provider/stores/store-1/mercadopago-point/devices',
+        '/api/v1/provider/stores/store-1/mercadopago-point/device/selection',
+        '/api/v1/delivery-driver/deliveries/assignment-1/point-payment',
+      ]),
+    );
+    expect(jsonDecode(requests[3].body), {'deviceId': 'device-1'});
     service.dispose();
   });
 

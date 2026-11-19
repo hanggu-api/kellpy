@@ -25,10 +25,65 @@ final fixture = <String, dynamic>{
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('exibe erro de sessão e permite tentar a busca novamente', (
+  testWidgets(
+    'exibe erro de sessão, permite tentar novamente e adicionar local no mapa',
+    (tester) async {
+      var autocompleteRequests = 0;
+      var mapPickerOpened = false;
+
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: AddressAutocompleteField(
+                  label: 'Destino',
+                  tokenProvider: () => 'test-token',
+                  onLocateOnMap: () => mapPickerOpened = true,
+                ),
+              ),
+            ),
+          );
+          await tester.enterText(find.byType(TextField), 'Rua das Flores');
+          await tester.pump(const Duration(milliseconds: 801));
+          await tester.pumpAndSettle();
+
+          expect(
+            find.text(
+              'Sua sessão expirou. Entre novamente para buscar endereços.',
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const Key('address-autocomplete-retry')),
+            findsOneWidget,
+          );
+          expect(find.text('Adicionar local no mapa'), findsOneWidget);
+          await tester.tap(find.text('Adicionar local no mapa'));
+          expect(mapPickerOpened, isTrue);
+
+          await tester.tap(find.byKey(const Key('address-autocomplete-retry')));
+          await tester.pump(const Duration(milliseconds: 801));
+          await tester.pumpAndSettle();
+
+          expect(autocompleteRequests, 2);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+        () => MockClient((request) async {
+          if (request.url.path.endsWith('/autocomplete')) {
+            autocompleteRequests++;
+            return http.Response('{}', 401);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+    },
+  );
+
+  testWidgets('solicita sugestões de endereço no formulário de corrida', (
     tester,
   ) async {
-    var autocompleteRequests = 0;
+    http.Request? autocompleteRequest;
 
     await http.runWithClient(
       () async {
@@ -37,6 +92,7 @@ void main() {
             home: Scaffold(
               body: AddressAutocompleteField(
                 label: 'Destino',
+                addressOnly: true,
                 tokenProvider: () => 'test-token',
               ),
             ),
@@ -46,33 +102,72 @@ void main() {
         await tester.pump(const Duration(milliseconds: 801));
         await tester.pumpAndSettle();
 
-        expect(
-          find.text(
-            'Sua sessão expirou. Entre novamente para buscar endereços.',
-          ),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const Key('address-autocomplete-retry')),
-          findsOneWidget,
-        );
-
-        await tester.tap(find.byKey(const Key('address-autocomplete-retry')));
-        await tester.pump(const Duration(milliseconds: 801));
-        await tester.pumpAndSettle();
-
-        expect(autocompleteRequests, 2);
+        expect(autocompleteRequest, isNotNull);
+        expect(autocompleteRequest!.url.queryParameters['kind'], 'address');
         await tester.pumpWidget(const SizedBox.shrink());
       },
       () => MockClient((request) async {
         if (request.url.path.endsWith('/autocomplete')) {
-          autocompleteRequests++;
-          return http.Response('{}', 401);
+          autocompleteRequest = request;
         }
-        return http.Response('{}', 200);
+        return http.Response(jsonEncode({'predictions': []}), 200);
       }),
     );
   });
+
+  testWidgets(
+    'permite adicionar local no mapa junto aos resultados de locais',
+    (tester) async {
+      var mapPickerOpened = false;
+      final placePrediction = {
+        'place_id': 'catalog:place:store-1',
+        'description': 'Mercado Central, Imperatriz',
+        'structured_formatting': {
+          'main_text': 'Mercado Central',
+          'secondary_text': 'Imperatriz, MA',
+        },
+        'types': ['store'],
+        'meta': {'kind': 'place', 'lat': -5.53, 'lng': -47.47},
+      };
+
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: AddressAutocompleteField(
+                  label: 'Destino',
+                  tokenProvider: () => 'test-token',
+                  onLocateOnMap: () => mapPickerOpened = true,
+                ),
+              ),
+            ),
+          );
+          await tester.enterText(find.byType(TextField), 'Mercado Central');
+          await tester.pump(const Duration(milliseconds: 801));
+          await tester.pumpAndSettle();
+
+          expect(find.text('Mercado Central'), findsNWidgets(2));
+          expect(find.text('Adicionar local no mapa'), findsOneWidget);
+          await tester.tap(find.text('Adicionar local no mapa'));
+          expect(mapPickerOpened, isTrue);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+        () => MockClient((request) async {
+          if (request.url.path.endsWith('/autocomplete')) {
+            return http.Response(
+              jsonEncode({
+                'provider': 'google',
+                'predictions': [placePrediction],
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+    },
+  );
 
   testWidgets('resultado do Smille Foods mostra a foto real do perfil', (
     tester,

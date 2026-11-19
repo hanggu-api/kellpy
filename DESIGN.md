@@ -3,35 +3,36 @@ version: alpha
 name: Kellpy Calm Mobility
 description: Uma experiência de mobilidade simples, premium e orientada à ação.
 colors:
-  primary: "#070707"
+  primary: "#4B67CA"
   primary-deep: "#7a797a"
+  provider-primary: "#4B67CA"
   ink: "#20243A"
   muted: "#7D8499"
-  canvas: "#F7F8FC"
+  canvas: "#FFFFFF"
   surface: "#FFFFFF"
   soft: "#FFFFFF"
-  border: "#E6E8F0"
+  border: "#FFFFFF"
   success: "#20C77A"
-  danger: "#D95368"
+  danger: "#FF3D65"
   storefront-primary: "#111111"
   storefront-canvas: "#FFFFFF"
   storefront-surface: "#FFFFFF"
-  storefront-subtle: "#F4F4F4"
+  storefront-subtle: "#FFFFFF"
   storefront-ink: "#111111"
   storefront-muted: "#666666"
-  storefront-border: "#E5E5E5"
-  discovery-primary: "#6B3FA0"
-  discovery-primary-soft: "#F2EAF8"
-  discovery-canvas: "#FAF8FC"
+  storefront-border: "#FFFFFF"
+  discovery-primary: "#4B67CA"
+  discovery-primary-soft: "#FFFFFF"
+  discovery-canvas: "#FFFFFF"
   discovery-ink: "#201A25"
   discovery-muted: "#6D6574"
-  discovery-border: "#E8E1ED"
-  merchant-primary: "#6B3FA0"
-  merchant-primary-soft: "#F2EAF8"
-  merchant-canvas: "#FAF8FC"
-  merchant-ink: "#201A25"
-  merchant-muted: "#6D6574"
-  merchant-border: "#E8E1ED"
+  discovery-border: "#FFFFFF"
+  merchant-primary: "#4B67CA"
+  merchant-primary-soft: "#FFFFFF"
+  merchant-canvas: "#FFFFFF"
+  merchant-ink: "#111111"
+  merchant-muted: "#6B6B6B"
+  merchant-border: "#FFFFFF"
   merchant-success: "#24845C"
 typography:
   display: {fontFamily: Roboto, fontSize: 30px, fontWeight: 800, lineHeight: 1.12}
@@ -58,13 +59,20 @@ components:
 
 # Kellpy
 
+Page-body content uses a 2-physical-pixel outer gutter on each side. Full-bleed
+surfaces, fixed navigation, system safe areas, and internal component padding
+remain unchanged.
+
 ## Overview
 
 A experiência de mobilidade deve parecer calma, clara e confiável. No app, o mapa é o contexto; na página pública, a proposta e os próximos passos aparecem com hierarquia forte e poucos elementos concorrentes.
 
+Motorista e passageiro compartilham a mesma paleta, tipografia, geometria e cartões
+de progresso da corrida; cada perfil mantém suas ações e informações próprias.
+
 ## Colors
 
-Superfícies e estados selecionados usam branco. Textos, ícones e contornos usam tons escuros para manter contraste. O canvas frio separa conteúdo sem transformar cada bloco em uma caixa pesada.
+O azul (#4B67CA) identifica ações e marcas antes roxas; o vermelho (#FF3D65) marca ações de origem e estados de erro. Fundos, superfícies auxiliares e contornos usam branco puro (#FFFFFF). Placeholders de carregamento podem usar um leve tom azul para continuar visíveis sobre o branco. Textos e ícones continuam escuros, e áreas originalmente pretas permanecem pretas.
 
 ## Typography
 
@@ -72,7 +80,7 @@ Títulos curtos e fortes; textos auxiliares discretos. Uma tela deve ter uma ún
 
 ## Layout
 
-No app, usar margens de 16px, áreas de toque mínimas de 48dp e espaçamento previsível em múltiplos de 4. Mapas ocupam a tela; cartões flutuam apenas quando carregam uma decisão ou resumo. Na página pública, limitar o conteúdo a 1200px, usar hero dividido no desktop e coluna única abaixo de 760px.
+No app, usar gutter externo físico de 2px, áreas de toque mínimas de 48dp e espaçamento interno previsível em múltiplos de 4. Mapas ocupam a tela; cartões flutuam apenas quando carregam uma decisão ou resumo. Na página pública, limitar o conteúdo a 1200px, usar hero dividido no desktop e coluna única abaixo de 760px.
 
 ## Elevation & Depth
 
@@ -88,15 +96,15 @@ Botões primários são sólidos e reservados para a próxima ação. Inputs sã
 
 ## Storefront
 
-A vitrine usa uma camada visual monocromática própria: fundo e superfícies brancos, texto quase preto, cinzas legíveis para conteúdo secundário e contornos discretos. Ações primárias são pretas com texto branco. Essa paleta vale para loja, produto, sacola e gerenciamento do lojista; não altera o tema global do app. Cores semânticas continuam reservadas para estados reais de erro e sucesso.
+A vitrine usa uma camada visual monocromática própria: fundo e superfícies brancos, texto quase preto e tons legíveis para conteúdo secundário. Ações primárias são pretas com texto branco. Essa paleta vale para loja, produto, sacola e gerenciamento do lojista. Cores semânticas continuam reservadas para estados reais de erro e sucesso.
 
 ## Client Discovery
 
-A descoberta da Home e da aba Explorar usa roxo como acento de marca, com superfícies claras, texto escuro e categorias acessíveis. Essa identidade fica restrita à descoberta; mapas, corridas, pedidos ativos e vitrines mantêm seus fluxos e temas existentes.
+A descoberta da Home e da aba Explorar usa azul como acento de marca, com fundo e superfícies brancos, texto escuro e categorias acessíveis.
 
 ## Merchant Dashboard
 
-O painel do comerciante usa a mesma identidade roxa e branca da descoberta, mas prioriza leitura rápida de vendas e pedidos. Indicadores usam dados reais da loja; relatórios identificam o período selecionado e promoções mostram preço original, preço final e validade. Navegação inferior contém Início, Pedidos, Relatórios, Loja e Suporte. Botões e linhas interativas mantêm área de toque mínima de 48dp.
+O painel do comerciante usa o azul de marca em fundo e superfícies brancos, com texto escuro. Áreas originalmente pretas permanecem pretas. A Home prioriza cartões retangulares com ícone, título e instrução curta para Pedidos, Loja, Entregadores e Relatórios. A navegação principal contém Início, Pedidos, Loja e Mais; relatórios e conta/suporte ficam em Mais. O conteúdo de pedidos, catálogo, pagamentos e gestão da loja permanece acessível. Botões e linhas interativas mantêm área de toque mínima de 48dp.
 
 ## Do's and Don'ts
 

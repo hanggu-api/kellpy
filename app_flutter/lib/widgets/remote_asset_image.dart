@@ -28,14 +28,18 @@ String remoteAppAssetUrl(String assetPath) {
   final extensionIndex = filename.lastIndexOf('.');
   if (extensionIndex >= 0) {
     final extension = filename.substring(extensionIndex).toLowerCase();
-    if (!const {'.png', '.jpg', '.jpeg'}.contains(extension)) {
+    if (!const {'.png', '.jpg', '.jpeg', '.webp'}.contains(extension)) {
       throw ArgumentError.value(
         assetPath,
         'assetPath',
         'Only raster image paths can be served remotely',
       );
     }
-    segments.add('${filename.substring(0, extensionIndex)}.webp');
+    segments.add(
+      extension == '.webp'
+          ? filename
+          : '${filename.substring(0, extensionIndex)}.webp',
+    );
   } else {
     if (!_extensionlessAssetPaths.contains(assetPath)) {
       throw ArgumentError.value(
@@ -71,6 +75,7 @@ class RemoteAssetImage extends StatelessWidget {
     this.excludeFromSemantics = false,
     this.semanticLabel,
     this.errorBuilder,
+    this.fallbackToLocal = true,
   });
 
   final String assetPath;
@@ -83,6 +88,7 @@ class RemoteAssetImage extends StatelessWidget {
   final bool excludeFromSemantics;
   final String? semanticLabel;
   final ImageErrorWidgetBuilder? errorBuilder;
+  final bool fallbackToLocal;
 
   @override
   Widget build(BuildContext context) {
@@ -104,6 +110,10 @@ class RemoteAssetImage extends StatelessWidget {
           error: error,
           stack: stackTrace,
         );
+        if (!fallbackToLocal) {
+          return errorBuilder?.call(context, error, stackTrace) ??
+              const Icon(Icons.broken_image_outlined);
+        }
         return Image.asset(
           _localWebpAssetPath(assetPath),
           width: width,

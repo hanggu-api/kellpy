@@ -115,4 +115,55 @@ void main() {
     expect(request.assignedDriver?.vehiclePlate, 'ABC1D23');
     expect(request.assignedDriver?.heading, 135);
   });
+
+  test('uses the arrived driver GPS position for the pickup photo', () {
+    final request = ServiceRequest.fromJson({
+      'id': 'ride-1',
+      'clientId': 'client-1',
+      'title': 'Viagem',
+      'category': 'carro',
+      'originLat': -7.1,
+      'originLng': -48.2,
+      'originAddress': 'Origem',
+      'status': 'ARRIVED',
+      'createdAt': epoch.toIso8601String(),
+      'updatedAt': epoch.toIso8601String(),
+      'assignedDriver': {
+        'id': 'driver-1',
+        'name': 'Maria',
+        'vehicleType': 'carro',
+        'lat': -7.2,
+        'lng': -48.3,
+      },
+    });
+
+    expect(request.pickupPhotoLocation.lat, -7.2);
+    expect(request.pickupPhotoLocation.lng, -48.3);
+  });
+
+  test(
+    'falls back to the pickup coordinates when driver GPS is unavailable',
+    () {
+      final request = ServiceRequest.fromJson({
+        'id': 'ride-1',
+        'clientId': 'client-1',
+        'title': 'Viagem',
+        'category': 'carro',
+        'originLat': -7.1,
+        'originLng': -48.2,
+        'originAddress': 'Origem',
+        'status': 'ARRIVED',
+        'createdAt': epoch.toIso8601String(),
+        'updatedAt': epoch.toIso8601String(),
+        'assignedDriver': {
+          'id': 'driver-1',
+          'name': 'Maria',
+          'vehicleType': 'carro',
+        },
+      });
+
+      expect(request.pickupPhotoLocation.lat, -7.1);
+      expect(request.pickupPhotoLocation.lng, -48.2);
+    },
+  );
 }

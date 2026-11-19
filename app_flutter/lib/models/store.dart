@@ -14,6 +14,30 @@ bool _storeBool(dynamic value, {bool fallback = false}) {
   return fallback;
 }
 
+bool? _storeNullableBool(dynamic value) {
+  if (value == null) return null;
+  if (value is bool) return value;
+  if (value is num) return value == 1;
+  if (value is String) {
+    if (value == '1' || value.toLowerCase() == 'true') return true;
+    if (value == '0' || value.toLowerCase() == 'false') return false;
+  }
+  return null;
+}
+
+List<String> _storeOpeningHours(dynamic value) {
+  final values = value is List
+      ? value.whereType<String>()
+      : value is String
+      ? [value]
+      : const <String>[];
+  return values
+      .expand((hours) => hours.split(';'))
+      .map((hours) => hours.trim())
+      .where((hours) => hours.isNotEmpty)
+      .toList(growable: false);
+}
+
 class StoreLocation {
   const StoreLocation({
     required this.lat,
@@ -108,6 +132,7 @@ class StoreProduct {
     required this.priceCents,
     this.description = '',
     this.imageUrl,
+    this.promotionId,
     this.promotionName,
     this.promotionEndsAt,
     this.featured = false,
@@ -127,6 +152,7 @@ class StoreProduct {
   final String description;
   final int priceCents;
   final String? imageUrl;
+  final String? promotionId;
   final String? promotionName;
   final DateTime? promotionEndsAt;
   final bool featured;
@@ -148,6 +174,7 @@ class StoreProduct {
       description: json['description'] as String? ?? '',
       priceCents: (json['priceCents'] as num?)?.toInt() ?? 0,
       imageUrl: _storeOptionalString(json['imageUrl']),
+      promotionId: _storeOptionalString(json['promotionId']),
       promotionName: _storeOptionalString(json['promotionName']),
       promotionEndsAt: DateTime.tryParse(
         json['promotionEndsAt'] as String? ?? '',
@@ -393,11 +420,11 @@ class StorePromotion {
     required this.endsAt,
     required this.active,
     this.artworkTemplateId = 'split-editorial',
-    this.artworkBackgroundColor = '#FFFFFF',
-    this.artworkTextColor = '#241B31',
-    this.artworkAccentColor = '#6426D6',
+    this.artworkBackgroundColor = '#F8F4F0',
+    this.artworkTextColor = '#111111',
+    this.artworkAccentColor = '#4B67CA',
     this.artworkDiscountColor = '#188038',
-    this.artworkButtonColor = '#D93025',
+    this.artworkButtonColor = '#FF3D65',
     this.artworkOfferColor = '#FFD54F',
   });
 
@@ -431,15 +458,15 @@ class StorePromotion {
     artworkTemplateId:
         _storeOptionalString(json['artworkTemplateId']) ?? 'split-editorial',
     artworkBackgroundColor:
-        _storeOptionalString(json['artworkBackgroundColor']) ?? '#FFFFFF',
+        _storeOptionalString(json['artworkBackgroundColor']) ?? '#F8F4F0',
     artworkTextColor:
-        _storeOptionalString(json['artworkTextColor']) ?? '#241B31',
+        _storeOptionalString(json['artworkTextColor']) ?? '#111111',
     artworkAccentColor:
-        _storeOptionalString(json['artworkAccentColor']) ?? '#6426D6',
+        _storeOptionalString(json['artworkAccentColor']) ?? '#4B67CA',
     artworkDiscountColor:
         _storeOptionalString(json['artworkDiscountColor']) ?? '#188038',
     artworkButtonColor:
-        _storeOptionalString(json['artworkButtonColor']) ?? '#D93025',
+        _storeOptionalString(json['artworkButtonColor']) ?? '#FF3D65',
     artworkOfferColor:
         _storeOptionalString(json['artworkOfferColor']) ?? '#FFD54F',
   );
@@ -577,16 +604,118 @@ class StoreMerchantAnalytics {
   }
 }
 
+class StorePromotionAnalyticsItem {
+  const StorePromotionAnalyticsItem({
+    required this.id,
+    required this.name,
+    required this.productId,
+    required this.productName,
+    required this.discountType,
+    required this.discountValue,
+    required this.startsAt,
+    required this.endsAt,
+    required this.active,
+    required this.archived,
+    required this.views,
+    required this.clicks,
+    required this.orders,
+    required this.redemptions,
+    required this.revenueCents,
+  });
+
+  final String id;
+  final String name;
+  final String productId;
+  final String productName;
+  final String discountType;
+  final int discountValue;
+  final DateTime? startsAt;
+  final DateTime? endsAt;
+  final bool active;
+  final bool archived;
+  final int views;
+  final int clicks;
+  final int orders;
+  final int redemptions;
+  final int revenueCents;
+
+  factory StorePromotionAnalyticsItem.fromJson(Map<String, dynamic> json) =>
+      StorePromotionAnalyticsItem(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? 'Promoção',
+        productId: json['productId'] as String? ?? '',
+        productName: json['productName'] as String? ?? 'Produto',
+        discountType: json['discountType'] as String? ?? 'PERCENT',
+        discountValue: (json['discountValue'] as num?)?.toInt() ?? 0,
+        startsAt: DateTime.tryParse(json['startsAt'] as String? ?? ''),
+        endsAt: DateTime.tryParse(json['endsAt'] as String? ?? ''),
+        active: _storeBool(json['active']),
+        archived: _storeBool(json['archived']),
+        views: (json['views'] as num?)?.toInt() ?? 0,
+        clicks: (json['clicks'] as num?)?.toInt() ?? 0,
+        orders: (json['orders'] as num?)?.toInt() ?? 0,
+        redemptions: (json['redemptions'] as num?)?.toInt() ?? 0,
+        revenueCents: (json['revenueCents'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class StorePromotionAnalytics {
+  const StorePromotionAnalytics({
+    required this.period,
+    required this.from,
+    required this.through,
+    required this.views,
+    required this.clicks,
+    required this.orders,
+    required this.redemptions,
+    required this.revenueCents,
+    required this.promotions,
+  });
+
+  final String period;
+  final DateTime? from;
+  final DateTime? through;
+  final int views;
+  final int clicks;
+  final int orders;
+  final int redemptions;
+  final int revenueCents;
+  final List<StorePromotionAnalyticsItem> promotions;
+
+  factory StorePromotionAnalytics.fromJson(Map<String, dynamic> json) {
+    final summary = _storeJsonMap(json['summary']);
+    return StorePromotionAnalytics(
+      period: json['period'] as String? ?? '7d',
+      from: DateTime.tryParse(json['from'] as String? ?? ''),
+      through: DateTime.tryParse(json['through'] as String? ?? ''),
+      views: (summary['views'] as num?)?.toInt() ?? 0,
+      clicks: (summary['clicks'] as num?)?.toInt() ?? 0,
+      orders: (summary['orders'] as num?)?.toInt() ?? 0,
+      redemptions: (summary['redemptions'] as num?)?.toInt() ?? 0,
+      revenueCents: (summary['revenueCents'] as num?)?.toInt() ?? 0,
+      promotions: (json['promotions'] as List? ?? const [])
+          .whereType<Map>()
+          .map(
+            (item) => StorePromotionAnalyticsItem.fromJson(
+              Map<String, dynamic>.from(item),
+            ),
+          )
+          .toList(growable: false),
+    );
+  }
+}
+
 class StoreData {
   const StoreData({
     required this.id,
     required this.slug,
     required this.name,
     required this.type,
+    this.categoryName,
     required this.location,
     this.status = 'active',
     this.description,
-    this.brandColor = '#6426D6',
+    this.brandColor = '#4B67CA',
     this.logoImage,
     this.heroImage,
     this.coverImage,
@@ -597,6 +726,8 @@ class StoreData {
     this.deliveryFeeCents = 0,
     this.deliveryFeeMode = 'FIXED',
     this.deliveryFreeDistanceMeters = 0,
+    this.openingHours = const [],
+    this.openNow,
     this.bookingEnabled = false,
     this.whatsapp,
     this.website,
@@ -613,6 +744,7 @@ class StoreData {
   final String slug;
   final String name;
   final String type;
+  final String? categoryName;
   final String status;
   final String? description;
   final String brandColor;
@@ -626,6 +758,8 @@ class StoreData {
   final int deliveryFeeCents;
   final String deliveryFeeMode;
   final int deliveryFreeDistanceMeters;
+  final List<String> openingHours;
+  final bool? openNow;
   final bool bookingEnabled;
   final String? whatsapp;
   final String? website;
@@ -643,9 +777,10 @@ class StoreData {
     slug: json['slug'] as String? ?? '',
     name: json['name'] as String? ?? '',
     type: json['type'] as String? ?? 'generic',
+    categoryName: _storeOptionalString(json['categoryName']),
     status: json['status'] as String? ?? 'active',
     description: _storeOptionalString(json['description']),
-    brandColor: json['brandColor'] as String? ?? '#6426D6',
+    brandColor: json['brandColor'] as String? ?? '#4B67CA',
     logoImage: _storeOptionalString(json['logoImage']),
     heroImage: _storeOptionalString(json['heroImage']),
     coverImage: _storeOptionalString(json['coverImage']),
@@ -657,6 +792,8 @@ class StoreData {
     deliveryFeeMode: json['deliveryFeeMode'] as String? ?? 'FIXED',
     deliveryFreeDistanceMeters:
         (json['deliveryFreeDistanceMeters'] as num?)?.toInt() ?? 0,
+    openingHours: _storeOpeningHours(json['openingHours']),
+    openNow: _storeNullableBool(json['openNow']),
     bookingEnabled: _storeBool(json['bookingEnabled']),
     whatsapp: _storeOptionalString(json['whatsapp']),
     website: _storeOptionalString(json['website']),
@@ -723,7 +860,9 @@ class StoreData {
       meta: {
         'kind': 'place',
         'group': group.name,
-        'category': categories.isNotEmpty ? categories.first.name : type,
+        'category':
+            categoryName ??
+            (categories.isNotEmpty ? categories.first.name : type),
         'storeId': id,
         'storeSlug': slug,
         'storeType': type,
@@ -961,6 +1100,26 @@ class StoreDeliveryQuote {
   );
 }
 
+class StoreDeliveryEstimate {
+  const StoreDeliveryEstimate({
+    required this.deliveryFeeCents,
+    this.deliveryDistanceMeters,
+    this.deliveryDurationSeconds,
+  });
+
+  final int deliveryFeeCents;
+  final int? deliveryDistanceMeters;
+  final int? deliveryDurationSeconds;
+
+  factory StoreDeliveryEstimate.fromJson(
+    Map<String, dynamic> json,
+  ) => StoreDeliveryEstimate(
+    deliveryFeeCents: (json['deliveryFeeCents'] as num?)?.toInt() ?? 0,
+    deliveryDistanceMeters: (json['deliveryDistanceMeters'] as num?)?.toInt(),
+    deliveryDurationSeconds: (json['deliveryDurationSeconds'] as num?)?.toInt(),
+  );
+}
+
 class StoreOrderItemSummary {
   const StoreOrderItemSummary({
     required this.productName,
@@ -1096,6 +1255,20 @@ class CustomerStoreOrder {
 
   bool get isActive => !const {'COMPLETED', 'CANCELLED'}.contains(status);
 
+  CustomerStoreOrder copyWith({String? status}) => CustomerStoreOrder(
+    id: id,
+    status: status ?? this.status,
+    storeName: storeName,
+    totalCents: totalCents,
+    createdAt: createdAt,
+    deliveryMethod: deliveryMethod,
+    deliveryFeeCents: deliveryFeeCents,
+    paymentMethod: paymentMethod,
+    paymentStatus: paymentStatus,
+    reviewRating: reviewRating,
+    reviewComment: reviewComment,
+  );
+
   factory CustomerStoreOrder.fromJson(Map<String, dynamic> json) =>
       CustomerStoreOrder(
         id: json['id'] as String? ?? '',
@@ -1115,6 +1288,7 @@ class CustomerStoreOrder {
 class StoreTrackingLocation {
   const StoreTrackingLocation({
     this.name,
+    this.slug,
     this.lat,
     this.lng,
     this.address,
@@ -1123,6 +1297,7 @@ class StoreTrackingLocation {
   });
 
   final String? name;
+  final String? slug;
   final double? lat;
   final double? lng;
   final String? address;
@@ -1137,6 +1312,7 @@ class StoreTrackingLocation {
   factory StoreTrackingLocation.fromJson(Map<String, dynamic> json) =>
       StoreTrackingLocation(
         name: _storeOptionalString(json['name']),
+        slug: _storeOptionalString(json['slug']),
         lat: (json['lat'] as num?)?.toDouble(),
         lng: (json['lng'] as num?)?.toDouble(),
         address: _storeOptionalString(json['address']),
@@ -1163,6 +1339,7 @@ class StoreOrderTracking {
     this.courier,
     this.notes,
     this.items = const [],
+    this.canCancel = false,
   });
 
   final String id;
@@ -1179,8 +1356,27 @@ class StoreOrderTracking {
   final StoreTrackingLocation? courier;
   final String? notes;
   final List<StoreOrderItemSummary> items;
+  final bool canCancel;
 
   bool get isActive => !const {'COMPLETED', 'CANCELLED'}.contains(status);
+
+  StoreOrderTracking copyWith({String? status}) => StoreOrderTracking(
+    id: id,
+    status: status ?? this.status,
+    deliveryMethod: deliveryMethod,
+    deliveryAddress: deliveryAddress,
+    totalCents: totalCents,
+    deliveryFeeCents: deliveryFeeCents,
+    paymentMethod: paymentMethod,
+    paymentStatus: paymentStatus,
+    createdAt: createdAt,
+    store: store,
+    destination: destination,
+    courier: courier,
+    notes: notes,
+    items: items,
+    canCancel: status == null ? canCancel : false,
+  );
 
   factory StoreOrderTracking.fromJson(
     Map<String, dynamic> json,
@@ -1202,6 +1398,7 @@ class StoreOrderTracking {
         ? StoreTrackingLocation.fromJson(_storeJsonMap(json['courier']))
         : null,
     notes: _storeOptionalString(json['notes']),
+    canCancel: json['canCancel'] == true,
     items: (json['items'] as List? ?? const [])
         .whereType<Map>()
         .map(
@@ -1228,5 +1425,104 @@ class StoreMercadoPagoStatus {
         configured: _storeBool(json['configured']),
         connected: _storeBool(json['connected']),
         connectedAt: DateTime.tryParse(json['connectedAt'] as String? ?? ''),
+      );
+}
+
+class StoreMercadoPagoPointStatus {
+  const StoreMercadoPagoPointStatus({
+    required this.configured,
+    required this.connected,
+    required this.pointReady,
+    required this.applicationFeeCents,
+    this.connectedAt,
+    this.pointDeviceId,
+    this.environment,
+  });
+
+  final bool configured;
+  final bool connected;
+  final bool pointReady;
+  final int applicationFeeCents;
+  final DateTime? connectedAt;
+  final String? pointDeviceId;
+  final String? environment;
+
+  factory StoreMercadoPagoPointStatus.fromJson(Map<String, dynamic> json) =>
+      StoreMercadoPagoPointStatus(
+        configured: _storeBool(json['configured']),
+        connected: _storeBool(json['connected']),
+        pointReady: _storeBool(json['pointReady']),
+        applicationFeeCents:
+            (json['applicationFeeCents'] as num?)?.toInt() ?? 0,
+        connectedAt: DateTime.tryParse(json['connectedAt'] as String? ?? ''),
+        pointDeviceId: _storeOptionalString(json['pointDeviceId']),
+        environment: _storeOptionalString(json['environment']),
+      );
+}
+
+class StoreMercadoPagoPointDevice {
+  const StoreMercadoPagoPointDevice({
+    required this.id,
+    this.operatingMode,
+    this.storeId,
+    this.externalPosId,
+  });
+
+  final String id;
+  final String? operatingMode;
+  final String? storeId;
+  final String? externalPosId;
+
+  factory StoreMercadoPagoPointDevice.fromJson(Map<String, dynamic> json) =>
+      StoreMercadoPagoPointDevice(
+        id: json['id'] as String? ?? '',
+        operatingMode: _storeOptionalString(json['operatingMode']),
+        storeId: _storeOptionalString(json['storeId']),
+        externalPosId: _storeOptionalString(json['externalPosId']),
+      );
+}
+
+class StoreMercadoPagoPointDevices {
+  const StoreMercadoPagoPointDevices({
+    required this.devices,
+    this.selectedDeviceId,
+  });
+
+  final List<StoreMercadoPagoPointDevice> devices;
+  final String? selectedDeviceId;
+
+  factory StoreMercadoPagoPointDevices.fromJson(Map<String, dynamic> json) =>
+      StoreMercadoPagoPointDevices(
+        devices: (json['devices'] as List? ?? const [])
+            .whereType<Map>()
+            .map(
+              (device) => StoreMercadoPagoPointDevice.fromJson(
+                Map<String, dynamic>.from(device),
+              ),
+            )
+            .where((device) => device.id.isNotEmpty)
+            .toList(growable: false),
+        selectedDeviceId: _storeOptionalString(json['selectedDeviceId']),
+      );
+}
+
+class StorePaymentOptions {
+  const StorePaymentOptions({
+    required this.pixAvailable,
+    required this.pointAvailable,
+    required this.paymentMethods,
+  });
+
+  final bool pixAvailable;
+  final bool pointAvailable;
+  final List<String> paymentMethods;
+
+  factory StorePaymentOptions.fromJson(Map<String, dynamic> json) =>
+      StorePaymentOptions(
+        pixAvailable: _storeBool(json['pixAvailable']),
+        pointAvailable: _storeBool(json['pointAvailable']),
+        paymentMethods: (json['paymentMethods'] as List? ?? const [])
+            .whereType<String>()
+            .toList(growable: false),
       );
 }

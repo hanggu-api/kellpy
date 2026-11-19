@@ -14,80 +14,74 @@ Future<bool> showStripeIntentElementDialog(
   return await showDialog<bool>(
         context: context,
         builder: (dialogContext) => Dialog(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: 480,
-              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.92,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppAppearance.spacing24,
+                  AppAppearance.spacing20,
+                  AppAppearance.spacing24,
+                  AppAppearance.spacing8,
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    setupIntent
+                        ? 'Adicionar cartão de teste'
+                        : 'Confirmar cartão',
+                    style: Theme.of(dialogContext).textTheme.headlineSmall,
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppAppearance.spacing16,
+                  AppAppearance.spacing0,
+                  AppAppearance.spacing16,
+                  AppAppearance.spacing8,
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(false),
+                      child: const CancelActionLabel('Cancelar'),
+                    ),
+                    const SizedBox(width: AppAppearance.layoutSize8),
+                    FilledButton(
+                      style: AppAppearance.filledButtonStyle(
+                        minimumSize: const Size(
+                          AppAppearance.layoutSize132,
+                          AppAppearance.layoutSize48,
+                        ),
+                      ),
+                      onPressed: () => formKey.currentState?.confirm(),
+                      child: Text(
+                        setupIntent ? 'Salvar cartão' : 'Confirmar cartão',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(
+                    AppAppearance.spacing24,
+                    AppAppearance.spacing0,
                     AppAppearance.spacing24,
                     AppAppearance.spacing20,
-                    AppAppearance.spacing24,
-                    AppAppearance.spacing8,
                   ),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      setupIntent
-                          ? 'Adicionar cartão de teste'
-                          : 'Confirmar cartão',
-                      style: Theme.of(dialogContext).textTheme.headlineSmall,
-                    ),
+                  child: _StripeIntentElement(
+                    key: formKey,
+                    publishableKey: publishableKey,
+                    clientSecret: clientSecret,
+                    setupIntent: setupIntent,
+                    onSuccess: () => Navigator.of(dialogContext).pop(true),
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppAppearance.spacing16,
-                    AppAppearance.spacing0,
-                    AppAppearance.spacing16,
-                    AppAppearance.spacing8,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(
-                        onPressed: () => Navigator.of(dialogContext).pop(false),
-                        child: const CancelActionLabel('Cancelar'),
-                      ),
-                      const SizedBox(width: AppAppearance.layoutSize8),
-                      FilledButton(
-                        style: AppAppearance.filledButtonStyle(
-                          minimumSize: const Size(
-                            AppAppearance.layoutSize132,
-                            AppAppearance.layoutSize48,
-                          ),
-                        ),
-                        onPressed: () => formKey.currentState?.confirm(),
-                        child: Text(
-                          setupIntent ? 'Salvar cartão' : 'Confirmar cartão',
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Flexible(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(
-                      AppAppearance.spacing24,
-                      AppAppearance.spacing0,
-                      AppAppearance.spacing24,
-                      AppAppearance.spacing20,
-                    ),
-                    child: _StripeIntentElement(
-                      key: formKey,
-                      publishableKey: publishableKey,
-                      clientSecret: clientSecret,
-                      setupIntent: setupIntent,
-                      onSuccess: () => Navigator.of(dialogContext).pop(true),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ) ??

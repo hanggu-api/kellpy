@@ -79,6 +79,20 @@ class AppAppearanceConfig {
     );
   }
 
+  AppAppearanceConfig withPrimary(Color value) => AppAppearanceConfig(
+    audience: audience,
+    primary: value,
+    background: background,
+    surface: surface,
+    text: text,
+    muted: muted,
+    border: border,
+    buttonRadius: buttonRadius,
+    cardRadius: cardRadius,
+    inputRadius: inputRadius,
+    buttonHeight: buttonHeight,
+  );
+
   Map<String, Object> toJson() => {
     'audience': audience,
     'primary': _hex(primary),
@@ -114,36 +128,42 @@ class AppAppearanceConfig {
 /// below holds the driver-network screen tokens. Platform-specific splash
 /// screens and launcher icons remain in their native asset/configuration files.
 abstract final class AppAppearance {
-  static const neutralGray = Color(0xFFD9D9D9);
-  static const neutralSurface = Color(0xFFF2F2F2);
-  static const neutralCanvas = Color(0xFFF8F8F8);
+  static const pageGutterPhysicalPixels = 2.0;
+
+  static double pageGutter(BuildContext context) =>
+      pageGutterPhysicalPixels / MediaQuery.devicePixelRatioOf(context);
+
+  static const neutralGray = Color(0xFFFFFFFF);
+  static const neutralSurface = Color(0xFFFFFFFF);
+  static const neutralCanvas = Color(0xFFFFFFFF);
   static const background = Color(0xFFFFFFFF);
   static const surfaceLow = background;
-  static const surface = background;
-  static const surfaceHigh = background;
-  static const inputBackground = background;
+  static const surface = neutralSurface;
+  static const surfaceHigh = neutralSurface;
+  static const inputBackground = neutralSurface;
   static const inputBorder = neutralGray;
   static const ink = Color(0xFF111111);
   static const inkDim = Color(0xFF5F6368);
   static const muted = Color(0xFF6B6B6B);
   static const primary = destino;
-  static const foodPrimary = Color(0xFF0E4CBE);
+  static const foodPrimary = Color(0xFF4B67CA);
   static const foodPrimarySurface = Color(0xFFF0F5FF);
-  static const providerPrimary = Color(0xFF000000);
-  static const primaryDim = Color(0xFFF7F4F4);
+  static const providerPrimary = primary;
+  static const primaryDim = neutralSurface;
   static const secondary = Color(0xFF6B6B6B);
   static const accent = Color(0xFF1A1A1A);
   static const socialGoogle = Color(0xFF4285F4);
   static const socialApple = Color(0xFF1D1B2A);
-  static const error = Color(0xFFB3261E);
+  static const appRed = Color(0xFFFF3D65);
+  static const error = appRed;
   static const errorSurface = Color(0xFFFDECEC);
   static const positive = Color(0xFF1C7C54);
   static const positiveSurface = Color(0xFFEAF7F1);
   static const warning = Color(0xFFB86D00);
   static const warningSurface = Color(0xFFFFF4E5);
-  static const deslizar = Color(0xFF1F67E0);
-  static const origem = Color(0xFFED2B5A);
-  static const destino = Color(0xFF6C06A3);
+  static const deslizar = Color(0xFF4B67CA);
+  static const origem = appRed;
+  static const destino = Color(0xFF4B67CA);
   static const paletteAmber = Colors.amber;
   static const paletteBlack = Colors.black;
   static const paletteBlack12 = Colors.black12;
@@ -152,14 +172,14 @@ abstract final class AppAppearance {
   static const paletteBlack45 = Colors.black45;
   static const paletteBlack54 = Colors.black54;
   static const paletteBlack87 = Colors.black87;
-  static const paletteBlue = Colors.blue;
+  static const paletteBlue = destino;
   static const paletteDeepOrange = Colors.deepOrange;
   static const paletteGreen = Colors.green;
   static const paletteGrey = Colors.grey;
   static const paletteOrange = Colors.orange;
   static const palettePink = Colors.pink;
-  static const paletteRed = Colors.red;
-  static const paletteRedAccent = Colors.redAccent;
+  static const paletteRed = appRed;
+  static const paletteRedAccent = appRed;
   static const paletteTransparent = Colors.transparent;
   static const paletteWhite = Colors.white;
   static const paletteWhite38 = Colors.white38;
@@ -169,20 +189,20 @@ abstract final class AppAppearance {
   static const colorFF9AA3B2 = Color(0XFF9AA3B2);
   static const color140B1C30 = Color(0X140B1C30);
   static const colorFF19A66A = Color(0XFF19A66A);
-  static const colorFFF3EDF8 = Color(0XFFF3EDF8);
-  static const colorFF7E22CE = Color(0XFF7E22CE);
+  static const colorFFF3EDF8 = neutralSurface;
+  static const colorFF7E22CE = destino;
   static const colorFF71677A = Color(0XFF71677A);
-  static const colorFFE8DAFF = Color(0XFFE8DAFF);
+  static const colorFFE8DAFF = neutralSurface;
   static const colorFFE8F1FF = Color(0XFFE8F1FF);
   static const colorFF9A929F = Color(0XFF9A929F);
-  static const colorFFE9E2F0 = Color(0XFFE9E2F0);
-  static const colorFF2456C5 = Color(0XFF2456C5);
-  static const colorFFF0E3FF = Color(0XFFF0E3FF);
-  static const colorFFEBDDFF = Color(0XFFEBDDFF);
+  static const colorFFE9E2F0 = neutralSurface;
+  static const colorFF2456C5 = destino;
+  static const colorFFF0E3FF = neutralSurface;
+  static const colorFFEBDDFF = neutralSurface;
   static const colorFF17803D = Color(0XFF17803D);
   static const colorFFEA9B20 = Color(0XFFEA9B20);
   static const colorFFE1E9FF = Color(0XFFE1E9FF);
-  static const colorFFDC2626 = Color(0XFFDC2626);
+  static const colorFFDC2626 = appRed;
   static const colorFF241533 = Color(0XFF241533);
   static const colorFFB96800 = Color(0XFFB96800);
   static const colorFFEDEDED = Color(0XFFEDEDED);
@@ -190,32 +210,32 @@ abstract final class AppAppearance {
   static const colorFFFFEBD8 = Color(0XFFFFEBD8);
   static const colorFF16834F = Color(0XFF16834F);
   static const colorFFB45309 = Color(0XFFB45309);
-  static const colorFFF8F8F8 = Color(0XFFF8F8F8);
+  static const colorFFF8F8F8 = neutralCanvas;
   static const colorFF6B7280 = Color(0XFF6B7280);
   static const colorFF188453 = Color(0XFF188453);
-  static const colorFF4A08A8 = Color(0XFF4A08A8);
+  static const colorFF4A08A8 = destino;
   static const colorFFE1F4E7 = Color(0XFFE1F4E7);
-  static const colorFFEFE1FF = Color(0XFFEFE1FF);
-  static const colorFF300078 = Color(0XFF300078);
-  static const colorFFFAFAFA = Color(0XFFFAFAFA);
-  static const colorFFEE3038 = Color(0XFFEE3038);
-  static const colorFFF0E8FF = Color(0XFFF0E8FF);
+  static const colorFFEFE1FF = neutralSurface;
+  static const colorFF300078 = destino;
+  static const colorFFFAFAFA = background;
+  static const colorFFEE3038 = appRed;
+  static const colorFFF0E8FF = neutralSurface;
   static const color10000000 = Color(0X10000000);
   static const colorFF201A25 = Color(0XFF201A25);
-  static const colorFFFAF8FC = Color(0XFFFAF8FC);
-  static const colorFFE8E1ED = Color(0XFFE8E1ED);
+  static const colorFFFAF8FC = background;
+  static const colorFFE8E1ED = neutralGray;
   static const colorFF1DB56A = Color(0XFF1DB56A);
   static const colorFFE4F8E9 = Color(0XFFE4F8E9);
   static const colorFF11663B = Color(0XFF11663B);
   static const colorDFFFFFFF = Color(0XDFFFFFFF);
-  static const colorFFEDE4FF = Color(0XFFEDE4FF);
+  static const colorFFEDE4FF = neutralSurface;
   static const colorFF2585F5 = Color(0XFF2585F5);
-  static const colorFFF0EDF4 = Color(0XFFF0EDF4);
+  static const colorFFF0EDF4 = neutralSurface;
   static const colorFF3B3442 = Color(0XFF3B3442);
-  static const colorFFEAE6EF = Color(0XFFEAE6EF);
+  static const colorFFEAE6EF = neutralSurface;
   static const colorFF6D6574 = Color(0XFF6D6574);
   static const colorFF9EA3A8 = Color(0XFF9EA3A8);
-  static const colorFFEDE0FF = Color(0XFFEDE0FF);
+  static const colorFFEDE0FF = neutralSurface;
   static const colorFF73777C = Color(0XFF73777C);
   static const colorFF252525 = Color(0XFF252525);
   static const colorFFE87722 = Color(0XFFE87722);
@@ -229,29 +249,29 @@ abstract final class AppAppearance {
   static const colorFFD66A91 = Color(0XFFD66A91);
   static const colorFF30283A = Color(0XFF30283A);
   static const colorFF1E5AA8 = Color(0XFF1E5AA8);
-  static const colorFFF2F2F2 = Color(0XFFF2F2F2);
+  static const colorFFF2F2F2 = neutralSurface;
   static const colorFF8D6E55 = Color(0XFF8D6E55);
   static const colorFFB7DCCF = Color(0XFFB7DCCF);
-  static const colorFFF8F7FC = Color(0XFFF8F7FC);
+  static const colorFFF8F7FC = neutralCanvas;
   static const colorFF23834A = Color(0XFF23834A);
-  static const colorFFE9E5EF = Color(0XFFE9E5EF);
+  static const colorFFE9E5EF = neutralSurface;
   static const colorFFF2F6F0 = Color(0XFFF2F6F0);
   static const colorFFE9E8E9 = Color(0XFFE9E8E9);
-  static const colorFF5B21B6 = Color(0XFF5B21B6);
-  static const colorFFECE4FF = Color(0XFFECE4FF);
+  static const colorFF5B21B6 = destino;
+  static const colorFFECE4FF = neutralSurface;
   static const colorFFD1D5DB = Color(0XFFD1D5DB);
-  static const colorFF7446A8 = Color(0XFF7446A8);
+  static const colorFF7446A8 = destino;
   static const colorFFE6E8F0 = Color(0XFFE6E8F0);
   static const colorFF1D1D1D = Color(0XFF1D1D1D);
   static const colorFFB8B8B8 = Color(0XFFB8B8B8);
   static const colorFF3A3A3A = Color(0XFF3A3A3A);
   static const colorFFF5F5F5 = Color(0XFFF5F5F5);
-  static const colorFFFAF5FF = Color(0XFFFAF5FF);
+  static const colorFFFAF5FF = neutralSurface;
   static const colorFF333333 = Color(0XFF333333);
   static const colorFF444444 = Color(0XFF444444);
   static const colorFF555555 = Color(0XFF555555);
   static const color100B1C30 = Color(0X100B1C30);
-  static const colorFFC9A3D9 = Color(0XFFC9A3D9);
+  static const colorFFC9A3D9 = neutralGray;
   static const colorFF262626 = Color(0XFF262626);
   static const colorFFEFEFEF = Color(0XFFEFEFEF);
   static const colorFFF0F0F0 = Color(0XFFF0F0F0);
@@ -277,38 +297,38 @@ abstract final class AppAppearance {
   static const colorFF493800 = Color(0XFF493800);
   static const colorFF4A4A4A = Color(0XFF4A4A4A);
   static const colorFF4A5568 = Color(0XFF4A5568);
-  static const colorFF6956A5 = Color(0XFF6956A5);
+  static const colorFF6956A5 = destino;
   static const colorFF168A65 = Color(0XFF168A65);
-  static const colorFFE15B45 = Color(0XFFE15B45);
+  static const colorFFE15B45 = appRed;
   static const colorFFE07824 = Color(0XFFE07824);
   static const colorFFAE6486 = Color(0XFFAE6486);
   static const color00000000 = Color(0X00000000);
-  static const colorFF321071 = Color(0XFF321071);
+  static const colorFF321071 = destino;
   static const colorFFE9EAEC = Color(0XFFE9EAEC);
   static const colorFFC13584 = Color(0XFFC13584);
   static const colorFF1877F2 = Color(0XFF1877F2);
   static const colorFFE4E7EC = Color(0XFFE4E7EC);
-  static const colorFFEA1D2C = Color(0XFFEA1D2C);
+  static const colorFFEA1D2C = appRed;
   static const colorFFE0A100 = Color(0XFFE0A100);
   static const colorFFBDBDBD = Color(0XFFBDBDBD);
-  static const color246426D6 = Color(0X246426D6);
+  static const color246426D6 = Color(0X244B67CA);
   static const color00F97316 = Color(0X00F97316);
   static const colorFFFFFDFC = Color(0XFFFFFDFC);
   static const color30F97316 = Color(0X30F97316);
   static const colorFFFFF3E9 = Color(0XFFFFF3E9);
-  static const colorFFF2ECFF = Color(0XFFF2ECFF);
-  static const color006426D6 = Color(0X006426D6);
+  static const colorFFF2ECFF = neutralSurface;
+  static const color006426D6 = Color(0X004B67CA);
   static const colorFFE8E8E8 = Color(0XFFE8E8E8);
   static const color18000000 = Color(0X18000000);
-  static const colorFFF2EAF8 = Color(0XFFF2EAF8);
-  static const colorFF6B3FA0 = Color(0XFF6B3FA0);
+  static const colorFFF2EAF8 = neutralSurface;
+  static const colorFF6B3FA0 = destino;
   static const colorFFFFB400 = Color(0XFFFFB400);
   static const colorFFF6F7F9 = Color(0XFFF6F7F9);
-  static const colorFF7200A8 = Color(0XFF7200A8);
+  static const colorFF7200A8 = destino;
   static const colorFF211A2B = Color(0XFF211A2B);
   static const colorFFE7E3EB = Color(0XFFE7E3EB);
   static const colorFF777180 = Color(0XFF777180);
-  static const colorFFF3EFF7 = Color(0XFFF3EFF7);
+  static const colorFFF3EFF7 = neutralSurface;
   static const colorFF25D366 = Color(0XFF25D366);
   static const colorFFF5F6F8 = Color(0XFFF5F6F8);
   static const colorFFE3E5E8 = Color(0XFFE3E5E8);
@@ -332,7 +352,7 @@ abstract final class AppAppearance {
   static const colorFFE65100 = Color(0XFFE65100);
   static const colorFF2E7D32 = Color(0XFF2E7D32);
   static const colorFFE97917 = Color(0XFFE97917);
-  static const colorFFC62828 = Color(0XFFC62828);
+  static const colorFFC62828 = appRed;
   static const colorFFFFEBEE = Color(0XFFFFEBEE);
   static const colorFFF0F1F2 = Color(0XFFF0F1F2);
   static const colorFFE7E7E7 = Color(0XFFE7E7E7);
@@ -345,11 +365,11 @@ abstract final class AppAppearance {
   static const colorFF52627B = Color(0XFF52627B);
   static const colorFFEFF2F8 = Color(0XFFEFF2F8);
   static const colorFF1D2735 = Color(0XFF1D2735);
-  static const colorFFEDE7F6 = Color(0XFFEDE7F6);
+  static const colorFFEDE7F6 = neutralSurface;
   static const colorFF0E7A4D = Color(0XFF0E7A4D);
   static const colorFF3F4A5B = Color(0XFF3F4A5B);
   static const colorFF1E2A39 = Color(0XFF1E2A39);
-  static const colorFF5B3A9A = Color(0XFF5B3A9A);
+  static const colorFF5B3A9A = destino;
   static const colorFFEAF7EF = Color(0XFFEAF7EF);
   static const colorFFF1F4F9 = Color(0XFFF1F4F9);
   static const colorFF273142 = Color(0XFF273142);
@@ -506,6 +526,7 @@ abstract final class AppAppearance {
   static const layoutSize440 = 440.0;
   static const layoutSize500 = 500.0;
 
+  static const fontFamily = 'Roboto';
   static const fontSizeMicro = 10.0;
   static const fontSizeCaptionSmall = 11.0;
   static const fontSizeCaption = 12.0;
@@ -753,8 +774,8 @@ button:disabled { opacity: .55; }
 
   static const storefrontInk = Color(0xFF111111);
   static const storefrontMuted = Color(0xFF666666);
-  static const storefrontCanvas = Color(0xFFFFFFFF);
-  static const storefrontSurface = Color(0xFFFFFFFF);
+  static const storefrontCanvas = background;
+  static const storefrontSurface = neutralSurface;
   static const storefrontSubtle = neutralSurface;
   static const storefrontBorder = neutralGray;
   static const storefrontButtonRadius = 16.0;
@@ -770,20 +791,20 @@ button:disabled { opacity: .55; }
   static const storefrontFocusBorderWidth = 2.0;
   static const storefrontCheckboxRadius = 4.0;
 
-  static const freshBuyerBrand = Color(0xFF6426D6);
-  static const freshBuyerProfileTabSelected = Color(0xFFE84E3D);
+  static const freshBuyerBrand = destino;
+  static const freshBuyerProfileTabSelected = appRed;
   static const freshBuyerInk = ink;
   static const freshBuyerMuted = muted;
-  static const freshBuyerSurface = neutralCanvas;
-  static const freshBuyerCard = Colors.white;
-  static const freshBuyerCanvas = neutralSurface;
+  static const freshBuyerSurface = neutralSurface;
+  static const freshBuyerCard = neutralSurface;
+  static const freshBuyerCanvas = background;
   static const freshBuyerBorder = neutralGray;
   static const freshBuyerPositive = Color(0xFF1C7C54);
   static const freshBuyerPositiveSurface = Color(0xFFEAF7F1);
-  static const freshBuyerPharmacy = Color(0xFFEF4444);
+  static const freshBuyerPharmacy = appRed;
   static const freshBuyerMarket = Color(0xFF2563EB);
   static const freshBuyerFood = freshBuyerProfileTabSelected;
-  static const freshBuyerPet = Color(0xFF7C3AED);
+  static const freshBuyerPet = destino;
   static const freshBuyerDefaultStore = Color(0xFF059669);
   static const freshBuyerFontFamily = 'Urbanist';
   static const freshBuyerInputRadius = 16.0;
@@ -807,7 +828,7 @@ button:disabled { opacity: .55; }
   static const ridePaymentDivider = Color(0x42000000);
   static const ridePaymentText = Colors.black;
   static const ridePaymentIconRadius = 2.0;
-  static const rideSummaryProviderSurface = Color(0xFFF1F2F4);
+  static const rideSummaryProviderSurface = neutralSurface;
   static const rideFareLineVerticalPadding = 5.0;
   static const rideWarningBorder = Color(0xFFFFD591);
   static const rideWarningText = Color(0xFF7A4B00);
@@ -815,8 +836,8 @@ button:disabled { opacity: .55; }
   static const ridePaymentFailedBorder = Color(0xFFEBC3C3);
   static const ridePaymentFailedText = Color(0xFF7A1F1F);
   static const rideWaitingSurface = Color(0xFFEAF7F0);
-  static const ridePickupPhotoFallback = Color(0xFFE8EDF5);
-  static const rideSummarySurface = Color(0xFFF0F4FA);
+  static const ridePickupPhotoFallback = neutralSurface;
+  static const rideSummarySurface = neutralSurface;
   static const rideRatingStar = Color(0xFFF2A900);
   static const ridePinSurface = Color(0xFFFFF4D6);
   static const ridePinBorder = Color(0xFFF1C75B);
@@ -850,8 +871,8 @@ button:disabled { opacity: .55; }
   static const driverNavigationStatusProgressStroke = 2.0;
   static const driverNavigationStatusRight = -3.0;
   static const driverNavigationStatusBottom = -1.0;
-  static const deliveryDecline = Color(0xFFD32F2F);
-  static const deliveryDeclineBorder = Color(0xFFEF9A9A);
+  static const deliveryDecline = appRed;
+  static const deliveryDeclineBorder = appRed;
   static const deliveryAccept = Color(0xFF388E3C);
   static const deliveryDeclineOfferWidth = 110.0;
   static const deliveryDeclineOfferHeight = 64.0;
@@ -889,7 +910,7 @@ button:disabled { opacity: .55; }
   static const deliverySheetDragHandleWidth = 40.0;
   static const deliverySheetDragHandleHeight = 4.0;
   static const deliverySheetBottomSpacer = 100.0;
-  static const clientRideSearchDisabled = Color(0xFFD8E2F4);
+  static const clientRideSearchDisabled = neutralGray;
   static const clientRideSearchButtonHeight = 56.0;
   static const clientRideSelectionCancelButtonHeight = 40.0;
   static const clientFoodOrderButtonTarget = 48.0;
@@ -901,13 +922,13 @@ button:disabled { opacity: .55; }
   static const providerPassedPickupButtonHeight = 42.0;
   static const providerMissedPickupButtonHeight = 46.0;
   static const providerRideChatButtonHeight = 48.0;
-  static const providerDeclineColor = Color(0xFFD32F2F);
-  static const providerDeclineBorder = Color(0xFFEF9A9A);
-  static const providerMissedPickupColor = Colors.red;
-  static const providerMissedPickupBorder = Colors.redAccent;
-  static const providerCancelRideColor = Color(0xFFD32F2F);
-  static const providerCancelRideBorder = Color(0xFFE57373);
-  static const providerCancelDialogColor = Color(0xFFF44336);
+  static const providerDeclineColor = appRed;
+  static const providerDeclineBorder = appRed;
+  static const providerMissedPickupColor = appRed;
+  static const providerMissedPickupBorder = appRed;
+  static const providerCancelRideColor = appRed;
+  static const providerCancelRideBorder = appRed;
+  static const providerCancelDialogColor = appRed;
   static const rideRatingStarSelected = Color(0xFFFFE600);
   static const rideRatingStarUnselected = Color(0xFF9AA0A6);
   static const rideStatusWhite = Colors.white;
@@ -1415,28 +1436,32 @@ button:disabled { opacity: .55; }
       : rideCategoryPrimaryText;
 
   static const cardSurfaceSubtle = background;
-  static const cardBorderSubtle = Color(0xFFDCE5F4);
-  static const borderSoft = Color(0xFFE8ECF4);
+  static const cardBorderSubtle = neutralGray;
+  static const borderSoft = neutralGray;
   static const placeInk = Color(0xFF3F3F41);
   static const placeStrongInk = Color(0xFF20232B);
   static const placeMuted = Color(0xFF7A7676);
-  static const placeSurface = Color(0xFFEDEEF0);
-  static const placeImageFallback = Color(0xFFEDEEF0);
+  static const placeSurface = neutralSurface;
+  static const placeImageFallback = neutralSurface;
   static const placeAccent = Color(0xFF000000);
-  static const rideStatusError = Color(0xFFB42318);
+  static const rideStatusError = appRed;
 
   static const mapRouteColor = origem;
   static const mapActiveRouteColor = origem;
   static const mapRouteEndColor = destino;
   static const mapPickupRouteColor = mapRouteColor;
   static const mapDestinationColor = mapRouteEndColor;
-  static const mapMarkerBackgroundColor = Colors.white;
+  static const mapToPassengerRouteColor = positive;
+  static const mapPassengerTripRouteColor = Color(0xFF9EA3A8);
+  static const mapArrivalGuidanceColor = Color(0xFF2F6FE4);
+  static const mapTrackingRouteWidth = mapActiveRouteWidth;
+  static const mapMarkerBackgroundColor = neutralGray;
   static const mapMarkerBorderColor = Color(0xFF202124);
   static const mapMarkerIconColor = Color(0xFF202124);
   static const mapVehicleFallbackColor = Color(0xFF252936);
   static const mapRouteBorderColor = Color(0xE6FFFFFF);
   static const mapExtraRouteBorderColor = Color(0x66FFFFFF);
-  static const mapRouteWidth = 5.0;
+  static const mapRouteWidth = 10.0;
   static const mapActiveRouteWidth = 7.0;
   static const mapProviderRouteWidth = 5.5;
   static const mapOfferToPassengerRouteWidth = 8.0;
@@ -1460,6 +1485,11 @@ button:disabled { opacity: .55; }
   static const mapLocationPinHeight = 52.0;
   static const mapLocationPinIconSize = 28.0;
   static const mapPulseSize = 48.0;
+  static const mapPulseColor = neutralGray;
+  static const mapPulseFillOpacity = 0.32;
+  static const mapPulseBorderColor = Colors.black;
+  static const mapPulseBorderOpacity = 0.36;
+  static const mapPulseBorderWidth = 1.5;
   static const mapPulseMinScale = 0.78;
   static const mapPulseScaleRange = 0.34;
   static const mapRouteAddressWidth = 220.0;
@@ -1494,7 +1524,7 @@ button:disabled { opacity: .55; }
 
   static const systemUiOverlayStyle = SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
-    systemNavigationBarColor: Colors.white,
+    systemNavigationBarColor: background,
     statusBarIconBrightness: Brightness.dark,
     statusBarBrightness: Brightness.light,
     systemNavigationBarIconBrightness: Brightness.dark,
@@ -1541,7 +1571,7 @@ button:disabled { opacity: .55; }
 
     return ThemeData(
       useMaterial3: true,
-      fontFamily: 'Roboto',
+      fontFamily: fontFamily,
       textTheme: Typography.material2021().black.apply(
         bodyColor: config.text,
         displayColor: config.text,
@@ -1551,19 +1581,15 @@ button:disabled { opacity: .55; }
       dialogTheme: DialogThemeData(
         backgroundColor: config.surface,
         surfaceTintColor: config.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(radiusDialog),
-        ),
+        alignment: Alignment.center,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
       ),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: config.surface,
         modalBackgroundColor: config.surface,
         surfaceTintColor: config.surface,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(
-            top: Radius.circular(radiusDialog),
-          ),
-        ),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
         clipBehavior: Clip.antiAlias,
       ),
       cardTheme: CardThemeData(
@@ -1692,7 +1718,7 @@ button:disabled { opacity: .55; }
   static ThemeData applyDriverTheme(ThemeData base) {
     final configured = base.extension<AppAppearanceTokens>()?.appearance;
     final driverAppearance = configured?.audience == 'PROVIDER'
-        ? configured!
+        ? configured!.withPrimary(AppAppearance.primary)
         : AppAppearanceConfig.defaults('PROVIDER');
     final inheritedExtensions = base.extensions.values
         .where(
@@ -1807,8 +1833,8 @@ abstract final class DriverColors {
   static const iconLarge = AppAppearance.iconLarge;
   static const ink = AppAppearance.ink;
   static const muted = AppAppearance.muted;
-  static const primary = Color(0xFF000000);
-  static const primaryContainer = Color(0xFFF1F1F1);
+  static const primary = AppAppearance.primary;
+  static const primaryContainer = AppAppearance.foodPrimarySurface;
   static const secondary = AppAppearance.secondary;
   static const socialGoogle = AppAppearance.socialGoogle;
   static const socialApple = AppAppearance.socialApple;
@@ -1895,7 +1921,7 @@ class BrandMark extends StatelessWidget {
   Widget build(BuildContext context) {
     final size = compact ? 56.0 : 340.0;
     return RemoteAssetImage(
-      assetPath: 'assets/branding/killpy_full_logo.png',
+      assetPath: 'assets/branding/killpy_full_logo.webp',
       width: size,
       height: compact ? size : 320,
       fit: BoxFit.contain,
@@ -1908,7 +1934,7 @@ class SoftCard extends StatelessWidget {
   const SoftCard({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(20),
+    this.padding = const EdgeInsets.all(AppAppearance.spacing16),
   });
 
   final Widget child;
@@ -1917,24 +1943,16 @@ class SoftCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final providerTokens = Theme.of(context).extension<ProviderThemeTokens>();
-    final radius = providerTokens?.cardRadius ?? 28.0;
+    final radius = providerTokens?.cardRadius ?? AppAppearance.radiusCard;
     return Material(
       color: Colors.transparent,
       child: Container(
         padding: padding,
         decoration: BoxDecoration(
-          color: (providerTokens?.surface ?? BrandColors.surface).withValues(
-            alpha: 0.92,
-          ),
+          color: providerTokens?.surface ?? BrandColors.surface,
           borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.9)),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x140B1C30),
-              blurRadius: 26,
-              offset: Offset(0, 12),
-            ),
-          ],
+          border: Border.all(color: AppAppearance.inputBorder),
+          boxShadow: const [AppAppearance.componentShadow13],
         ),
         child: child,
       ),
@@ -2011,16 +2029,16 @@ abstract final class DriverSocialAppearance {
   static const chatImageMaxWidthFactor = 0.78;
   static const profileAvatarRadius = 48.0;
 
-  static const background = AppAppearance.neutralSurface;
-  static const surface = AppAppearance.freshBuyerCard;
-  static const primary = AppAppearance.freshBuyerProfileTabSelected;
-  static const secondary = AppAppearance.deslizar;
-  static const primarySoft = AppAppearance.neutralSurface;
+  static const background = AppAppearance.background;
+  static const surface = AppAppearance.surface;
+  static const primary = AppAppearance.primary;
+  static const secondary = AppAppearance.secondary;
+  static const primarySoft = AppAppearance.foodPrimarySurface;
   static const ink = AppAppearance.ink;
   static const muted = AppAppearance.muted;
   static const border = AppAppearance.neutralGray;
   static const danger = AppAppearance.error;
-  static const shadow = Color(0x1F000000);
+  static const shadow = AppAppearance.color140B1C30;
   static const divider = Colors.transparent;
   static const radius = AppAppearance.radiusCard;
   static const profileHeaderRadius = AppAppearance.radiusInput;
@@ -2032,16 +2050,16 @@ abstract final class DriverSocialAppearance {
   static const avatarPlainInset = 1.0;
   static const socialLabelFontSize = AppAppearance.fontSizeCaptionSmall;
   static const bodyFontSize = AppAppearance.fontSizeBodyCompact;
-  static const strongWeight = FontWeight.w700;
-  static const mediumWeight = FontWeight.w500;
-  static const normalWeight = FontWeight.normal;
+  static const strongWeight = AppAppearance.fontWeightBold;
+  static const mediumWeight = AppAppearance.fontWeightMedium;
+  static const normalWeight = AppAppearance.fontWeightRegular;
   static const bubbleBorderWidth = 1.2;
   static const iconSmall = AppAppearance.iconSmall;
   static const statIconSize = 20.0;
   static const quickLinkIconSize = 23.0;
   static const connectionActionIconSize = 16.0;
   static const actionIconSize = 18.0;
-  static const defaultInputRadius = AppAppearance.radiusDialog;
+  static const defaultInputRadius = AppAppearance.radiusInput;
   static const conversationAvatarRadius = avatarSmallRadius;
   static const messageCornerRadius = AppAppearance.radiusInput + 4;
   static const messageTailRadius = space5;
@@ -2105,11 +2123,7 @@ abstract final class DriverSocialAppearance {
     minWidth: touchTargetSize,
     minHeight: touchTargetSize,
   );
-  static const cardShadow = BoxShadow(
-    color: shadow,
-    blurRadius: 18,
-    offset: Offset(0, 5),
-  );
+  static const cardShadow = AppAppearance.componentShadow13;
   static const avatarShadow = BoxShadow(
     color: shadow,
     blurRadius: 7,
@@ -2144,17 +2158,17 @@ abstract final class DriverSocialAppearance {
       surface: surface,
     );
     final buttonShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(AppAppearance.freshBuyerButtonRadius),
+      borderRadius: BorderRadius.circular(AppAppearance.radiusButton),
     );
     final buttonTextStyle = const TextStyle(
-      fontFamily: AppAppearance.freshBuyerFontFamily,
-      fontWeight: AppAppearance.freshBuyerButtonFontWeight,
-      fontSize: AppAppearance.freshBuyerButtonFontSize,
+      fontFamily: AppAppearance.fontFamily,
+      fontWeight: AppAppearance.fontWeightBold,
+      fontSize: AppAppearance.fontSizeBodyLarge,
     );
     final buttonStyle = FilledButton.styleFrom(
       backgroundColor: primary,
       foregroundColor: AppAppearance.freshBuyerOnBrand,
-      minimumSize: const Size(48, AppAppearance.freshBuyerButtonHeight),
+      minimumSize: const Size(48, AppAppearance.buttonHeight),
       shape: buttonShape,
       elevation: 0,
       shadowColor: Colors.transparent,
@@ -2162,7 +2176,7 @@ abstract final class DriverSocialAppearance {
       textStyle: buttonTextStyle,
     );
     final roundedBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(AppAppearance.freshBuyerInputRadius),
+      borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
       borderSide: const BorderSide(color: border),
     );
     return theme.copyWith(
@@ -2171,7 +2185,7 @@ abstract final class DriverSocialAppearance {
       canvasColor: background,
       dividerColor: border,
       textTheme: theme.textTheme.apply(
-        fontFamily: AppAppearance.freshBuyerFontFamily,
+        fontFamily: AppAppearance.fontFamily,
         bodyColor: ink,
         displayColor: ink,
       ),
@@ -2186,15 +2200,7 @@ abstract final class DriverSocialAppearance {
         elevation: 0,
         shadowColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(
-            AppAppearance.freshBuyerCardRadius,
-          ),
-          side: const BorderSide(
-            color: border,
-            width: AppAppearance.freshBuyerCardBorderWidth,
-          ),
-        ),
+        shape: theme.cardTheme.shape,
       ),
       inputDecorationTheme: theme.inputDecorationTheme.copyWith(
         filled: true,
@@ -2215,7 +2221,7 @@ abstract final class DriverSocialAppearance {
           foregroundColor: AppAppearance.freshBuyerOnBrand,
           disabledBackgroundColor: AppAppearance.neutralGray,
           disabledForegroundColor: muted,
-          minimumSize: const Size(48, AppAppearance.freshBuyerButtonHeight),
+          minimumSize: const Size(48, AppAppearance.buttonHeight),
           shape: buttonShape,
           elevation: 0,
           shadowColor: Colors.transparent,
@@ -2226,7 +2232,7 @@ abstract final class DriverSocialAppearance {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: primary,
-          minimumSize: const Size(48, AppAppearance.freshBuyerButtonHeight),
+          minimumSize: const Size(48, AppAppearance.buttonHeight),
           shape: buttonShape,
           side: const BorderSide(color: border),
         ),
@@ -2251,7 +2257,7 @@ abstract final class DriverSocialAppearance {
           ),
           side: const WidgetStatePropertyAll(BorderSide(color: border)),
           minimumSize: const WidgetStatePropertyAll(
-            Size(48, AppAppearance.freshBuyerButtonHeight),
+            Size(48, AppAppearance.buttonHeight),
           ),
           shape: WidgetStatePropertyAll(buttonShape),
         ),
@@ -2348,11 +2354,7 @@ abstract final class StorefrontTheme {
       dialogTheme: base.dialogTheme.copyWith(
         backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(
-            AppAppearance.storefrontDialogRadius,
-          ),
-        ),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
       ),
       inputDecorationTheme: base.inputDecorationTheme.copyWith(
         filled: true,

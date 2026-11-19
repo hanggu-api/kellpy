@@ -50,6 +50,10 @@ import {
   handleStoreMercadoPagoCallback,
   handleStoreOrderPaymentWebhook,
 } from './storeMercadoPagoWorker';
+import {
+  handleStoreMercadoPagoPointCallback,
+  handleStorePointPaymentWebhook,
+} from './storeMercadoPagoPointWorker';
 import { handleRecentHistoryRequest } from './recentHistoryWorker';
 
 export interface Env {
@@ -58,6 +62,7 @@ export interface Env {
   AI: Ai;
   RIDE_ROOMS: DurableObjectNamespace;
   JWT_SECRET: string;
+  GOOGLE_MAPS_API_KEY?: string;
   GOOGLE_PLACES_API_KEY?: string;
   MAPBOX_ACCESS_TOKEN?: string;
   MERCADOPAGO_ONLINE_ACCESS_TOKEN?: string;
@@ -76,6 +81,7 @@ export interface Env {
   MERCADOPAGO_POINT_REDIRECT_URI?: string;
   MERCADOPAGO_POINT_WEBHOOK_URL?: string;
   MERCADOPAGO_POINT_WEBHOOK_SECRET?: string;
+  MERCADOPAGO_POINT_VERBOSE_LOGS?: string;
   MERCADOPAGO_ENCRYPTION_KEY?: string;
   MERCADOPAGO_POINT_ENVIRONMENT?: string;
   PUBLIC_RIDE_TRACKING_BASE_URL?: string;
@@ -316,6 +322,49 @@ const jsonHeaders = (request: Request, env: Env) => ({
   Vary: 'Origin',
 });
 
+function googleMapsApiKey(env: Env): string | undefined {
+  return env.GOOGLE_MAPS_API_KEY?.trim() || env.GOOGLE_PLACES_API_KEY?.trim() || undefined;
+}
+
+async function nominatimAddressPredictions(input: string) {
+  const nominatimUrl = new URL('https://nominatim.openstreetmap.org/search');
+  nominatimUrl.searchParams.set('format', 'jsonv2');
+  nominatimUrl.searchParams.set('addressdetails', '1');
+  nominatimUrl.searchParams.set('limit', '10');
+  nominatimUrl.searchParams.set('q', `${input}, Imperatriz, Maranhão, Brasil`);
+  const response = await fetch(nominatimUrl, {
+    headers: { 'User-Agent': 'Kelpy/1.0 (contato@velodireto.app)' },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) {
+    throw new Error(`Nominatim address autocomplete failed (HTTP ${response.status})`);
+  }
+  const places = (await response.json()) as Array<{
+    place_id?: number;
+    display_name?: string;
+    lat?: string;
+    lon?: string;
+    type?: string;
+  }>;
+  return places.flatMap((place) => {
+    const lat = Number(place.lat);
+    const lng = Number(place.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
+    const description = place.display_name ? normalizeAddressText(place.display_name) : input;
+    return [{
+      place_id: `nominatim:${place.place_id ?? `${lat}:${lng}`}`,
+      description,
+      structured_formatting: {
+        main_text: description.split(',')[0],
+        secondary_text: description.split(',').slice(1).join(',').trim(),
+      },
+      types: [place.type ?? 'address'],
+      source: 'nominatim',
+      meta: { lat, lng, kind: 'address' },
+    }];
+  });
+}
+
 function json(request: Request, env: Env, body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -338,12 +387,12 @@ type AppAppearanceConfig = {
 
 const APP_APPEARANCE_DEFAULTS: Record<'CLIENT' | 'PROVIDER', AppAppearanceConfig> = {
   CLIENT: {
-    primary: '#6C06A3',
+    primary: '#4B67CA',
     background: '#FFFFFF',
     surface: '#FFFFFF',
     text: '#111111',
     muted: '#6B6B6B',
-    border: '#E2E2E2',
+    border: '#FFFFFF',
     buttonRadius: 14,
     cardRadius: 22,
     inputRadius: 14,
@@ -355,7 +404,7 @@ const APP_APPEARANCE_DEFAULTS: Record<'CLIENT' | 'PROVIDER', AppAppearanceConfig
     surface: '#FFFFFF',
     text: '#111111',
     muted: '#6B6B6B',
-    border: '#E2E2E2',
+    border: '#FFFFFF',
     buttonRadius: 14,
     cardRadius: 22,
     inputRadius: 14,
@@ -393,6 +442,39 @@ function parseAppAppearanceConfig(input: Record<string, unknown>): AppAppearance
     cardRadius: input.cardRadius as number,
     inputRadius: input.inputRadius as number,
     buttonHeight: input.buttonHeight as number,
+  };
+}
+
+function normalizeAppAppearancePalette(config: AppAppearanceConfig): AppAppearanceConfig {
+  const legacyBrandColors = new Set([
+    '#6C06A3',
+    '#6B3FA0',
+    '#6426D6',
+    '#7200A8',
+    '#5B21B6',
+    '#4A08A8',
+    '#0E4CBE',
+  ]);
+  const legacySurfaceColors = new Set([
+    '#FFFFFF',
+    '#F8F8F8',
+    '#F2F2F2',
+    '#FAF8FC',
+    '#F7F8FC',
+    '#F8F4F0',
+    '#DEDBD7',
+  ]);
+  const legacyBorderColors = new Set(['#E2E2E2', '#D9D9D9', '#E6E8F0', '#DEDBD7']);
+  const primary = config.primary.toUpperCase();
+  const background = config.background.toUpperCase();
+  const surface = config.surface.toUpperCase();
+  const border = config.border.toUpperCase();
+  return {
+    ...config,
+    primary: legacyBrandColors.has(primary) ? '#4B67CA' : config.primary,
+    background: legacySurfaceColors.has(background) ? '#FFFFFF' : config.background,
+    surface: legacySurfaceColors.has(surface) ? '#FFFFFF' : config.surface,
+    border: legacyBorderColors.has(border) ? '#FFFFFF' : config.border,
   };
 }
 
@@ -748,6 +830,20 @@ function estimateFareKm(distanceKm: number, category?: string): number {
   const multiplier = cat === 'moto' ? 0.85 : cat === 'confort' ? 1.25 : cat === 'bag' ? 1.4 : 1;
   const raw = (5.5 + Math.max(0, distanceKm) * 1.65) * multiplier;
   return Math.round(Math.max(8, raw) * 100) / 100;
+}
+
+async function customerHasActiveStoreOrder(
+  env: Env,
+  userId: string,
+): Promise<boolean> {
+  const order = await env.DB.prepare(
+    `SELECT "id" FROM "StoreOrder"
+     WHERE "userId"=? AND "status" NOT IN ('COMPLETED','CANCELLED')
+     LIMIT 1`,
+  )
+    .bind(userId)
+    .first<{ id: string }>();
+  return order !== null;
 }
 
 async function quoteRoute(
@@ -1986,7 +2082,7 @@ function defaultClientLayout() {
             key: 'carro',
             label: 'Carro',
             icon: 'directions_car',
-            color: '#1565C0',
+            color: '#4B67CA',
             enabled: true,
           },
           {
@@ -2556,7 +2652,7 @@ async function route(request: Request, env: Env): Promise<Response> {
             ? parseAppAppearanceConfig(parsed as Record<string, unknown>)
             : null;
         if (!normalized) throw new Error('Configuração persistida inválida');
-        config = normalized;
+        config = normalizeAppAppearancePalette(normalized);
       } catch (error) {
         console.error('Configuração de aparência inválida no banco', {
           audience,
@@ -2575,6 +2671,15 @@ async function route(request: Request, env: Env): Promise<Response> {
     return response;
   }
 
+  const storePointPaymentWebhook = await handleStorePointPaymentWebhook(
+    request,
+    env,
+    path,
+    (responseBody, status = 200) =>
+      json(request, env, responseBody, status),
+  );
+  if (storePointPaymentWebhook) return storePointPaymentWebhook;
+
   if (path === '/payments/webhooks/mercadopago' && request.method === 'POST') {
     const signature = request.headers.get('x-signature') ?? '';
     const requestId = request.headers.get('x-request-id') ?? '';
@@ -2583,35 +2688,16 @@ async function route(request: Request, env: Env): Promise<Response> {
     const match = Object.fromEntries(signature.split(',').map((part) => part.trim().split('=', 2))) as Record<string, string>;
     const manifest = mercadoPagoSignatureManifest(dataId, requestId, match.ts);
     let valid = false;
-    const webhookSecrets = [
-      env.MERCADOPAGO_ONLINE_WEBHOOK_SECRET,
-      env.MERCADOPAGO_POINT_WEBHOOK_SECRET,
-    ].filter((secret): secret is string => Boolean(secret));
-    if (webhookSecrets.length > 0 && match.ts && match.v1 && Math.abs(Date.now() - Number(match.ts) * 1000) <= 5 * 60_000) {
+    const webhookSecret = env.MERCADOPAGO_ONLINE_WEBHOOK_SECRET;
+    if (webhookSecret && match.ts && match.v1 && Math.abs(Date.now() - Number(match.ts) * 1000) <= 5 * 60_000) {
       const key = await crypto.subtle.importKey(
         'raw',
-        new TextEncoder().encode(webhookSecrets[0]),
+        new TextEncoder().encode(webhookSecret),
         { name: 'HMAC', hash: 'SHA-256' },
         false,
         ['verify'],
       );
       valid = await crypto.subtle.verify({ name: 'HMAC', hash: 'SHA-256' }, key, decodeHex(match.v1), new TextEncoder().encode(manifest));
-      for (const secret of webhookSecrets.slice(1)) {
-        const candidateKey = await crypto.subtle.importKey(
-          'raw',
-          new TextEncoder().encode(secret),
-          { name: 'HMAC', hash: 'SHA-256' },
-          false,
-          ['verify'],
-        );
-        valid =
-          (await crypto.subtle.verify(
-            { name: 'HMAC', hash: 'SHA-256' },
-            candidateKey,
-            decodeHex(match.v1),
-            new TextEncoder().encode(manifest),
-          )) || valid;
-      }
     }
     if (!valid) return json(request, env, { error: 'Assinatura inválida' }, 401);
     if (!env.MERCADOPAGO_ONLINE_ACCESS_TOKEN || !dataId)
@@ -2669,6 +2755,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     path,
   );
   if (storeOAuthCallback) return storeOAuthCallback;
+  const storePointOAuthCallback =
+    await handleStoreMercadoPagoPointCallback(request, env, path);
+  if (storePointOAuthCallback) return storePointOAuthCallback;
   const storePaymentWebhook = await handleStoreOrderPaymentWebhook(
     request,
     env,
@@ -3610,7 +3699,8 @@ async function route(request: Request, env: Env): Promise<Response> {
     (/^\/stores\/[^/]+(?:\/catalog)?$/.test(path) ||
       path === '/dish-illustrations' ||
       path === '/places/explore' ||
-      path === '/stores/pharmacy-products/search')
+    path === '/stores/pharmacy-products/search' ||
+    path === '/stores/food-products/search')
   ) {
     const publicStorefrontResponse = await handleStorefrontRequest(
       request,
@@ -3636,6 +3726,33 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (!category) {
       return json(request, env, { error: 'Imagem não encontrada.' }, 404);
     }
+    const object = await env.ASSETS_BUCKET.get(key);
+    if (!object) {
+      return json(request, env, { error: 'Imagem não encontrada.' }, 404);
+    }
+    const origin = request.headers.get('Origin');
+    return new Response(object.body, {
+      headers: {
+        'Content-Type': object.httpMetadata?.contentType ?? 'application/octet-stream',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+        'Access-Control-Allow-Origin': origin ?? '*',
+        Vary: 'Origin',
+      },
+    });
+  }
+  const storeImageMatch = path.match(/^\/store-images\/([0-9a-f-]{36})$/i);
+  if (storeImageMatch && request.method === 'GET') {
+    const imageUrl = `${new URL(request.url).origin}/api/v1/store-images/${storeImageMatch[1]}`;
+    const store = await env.DB.prepare(
+      `SELECT 1 FROM "Store" WHERE "logoImage"=? LIMIT 1`,
+    )
+      .bind(imageUrl)
+      .first();
+    if (!store) {
+      return json(request, env, { error: 'Imagem não encontrada.' }, 404);
+    }
+    const key = `store-images/${storeImageMatch[1]}`;
     const object = await env.ASSETS_BUCKET.get(key);
     if (!object) {
       return json(request, env, { error: 'Imagem não encontrada.' }, 404);
@@ -3897,6 +4014,18 @@ async function route(request: Request, env: Env): Promise<Response> {
     ) {
       return json(request, env, { error: 'Dados da cotação inválidos' }, 400);
       }
+    if (await customerHasActiveStoreOrder(env, user.id)) {
+      return json(
+        request,
+        env,
+        {
+          code: 'ACTIVE_STORE_ORDER',
+          error:
+            'Aguarde a conclusão ou o cancelamento do pedido antes de solicitar uma viagem.',
+        },
+        409,
+      );
+    }
     if (paymentMethod === 'MERCADOPAGO_POINT' && !mercadoPagoPointPaymentsEnabled(env)) {
       return json(
         request,
@@ -7041,6 +7170,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     const originLng = Number(params.get('originLng'));
     const destLat = Number(params.get('destLat'));
     const destLng = Number(params.get('destLng'));
+    const profile = params.get('profile');
     if (
       ![originLat, originLng, destLat, destLng].every(Number.isFinite) ||
       Math.abs(originLat) > 90 ||
@@ -7050,8 +7180,11 @@ async function route(request: Request, env: Env): Promise<Response> {
     ) {
       return json(request, env, { error: 'Coordenadas inválidas' }, 400);
     }
+    if (profile !== null && profile !== 'driving') {
+      return json(request, env, { error: 'Perfil de rota inválido' }, 400);
+    }
     const directDistanceM = distanceMeters(originLat, originLng, destLat, destLng);
-    const maxRouteDistanceM = Math.max(directDistanceM * 6, directDistanceM + 5000);
+    const maxRouteDistanceM = Math.max(directDistanceM * 8, directDistanceM + 5000);
     const origin = `${originLng},${originLat}`;
     const destination = `${destLng},${destLat}`;
     const response = await fetch(
@@ -7084,7 +7217,8 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
       return json(request, env, { error: 'Coordenadas inválidas' }, 400);
     }
-    if (!env.GOOGLE_PLACES_API_KEY) {
+    const apiKey = googleMapsApiKey(env);
+    if (!apiKey) {
       return json(
         request,
         env,
@@ -7098,7 +7232,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     const metaUrl = new URL('https://maps.googleapis.com/maps/api/streetview/metadata');
     metaUrl.searchParams.set('location', `${lat},${lng}`);
     metaUrl.searchParams.set('source', 'outdoor');
-    metaUrl.searchParams.set('key', env.GOOGLE_PLACES_API_KEY);
+    metaUrl.searchParams.set('key', apiKey);
     try {
       const metaResponse = await fetch(metaUrl, {
         headers: { Accept: 'application/json' },
@@ -7128,7 +7262,8 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
       return json(request, env, { error: 'Coordenadas inválidas' }, 400);
     }
-    if (!env.GOOGLE_PLACES_API_KEY) {
+    const apiKey = googleMapsApiKey(env);
+    if (!apiKey) {
       return json(request, env, { error: 'Google Street View não configurado no servidor' }, 503);
     }
     const clampInt = (value: number, fallback: number, min: number, max: number) =>
@@ -7139,7 +7274,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     photoUrl.searchParams.set('size', `${width}x${height}`);
     photoUrl.searchParams.set('location', `${lat},${lng}`);
     photoUrl.searchParams.set('source', 'outdoor');
-    photoUrl.searchParams.set('key', env.GOOGLE_PLACES_API_KEY);
+    photoUrl.searchParams.set('key', apiKey);
     try {
       const photoResponse = await fetch(photoUrl);
       if (!photoResponse.ok) {
@@ -7166,6 +7301,102 @@ async function route(request: Request, env: Env): Promise<Response> {
     const queryLat = Number(params.get('lat') ?? '-5.5266');
     const queryLng = Number(params.get('lng') ?? '-47.4777');
     const radius = Math.min(Math.max(Number(params.get('radius') ?? '50000') || 50000, 1000), 50000);
+    if (params.get('kind') === 'address') {
+      const apiKey = googleMapsApiKey(env);
+      const sessionToken = params.get('sessionToken')?.trim();
+      if (apiKey) {
+        try {
+          const googleResponse = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Goog-Api-Key': apiKey,
+              'X-Goog-FieldMask': [
+                'suggestions.placePrediction.placeId',
+                'suggestions.placePrediction.text',
+                'suggestions.placePrediction.structuredFormat',
+                'suggestions.placePrediction.types',
+              ].join(','),
+            },
+            body: JSON.stringify({
+              input: `${input}, Imperatriz - MA`,
+              languageCode: 'pt-BR',
+              includedRegionCodes: ['br'],
+              locationBias: {
+                circle: {
+                  center: { latitude: queryLat, longitude: queryLng },
+                  radius,
+                },
+              },
+              ...(sessionToken ? { sessionToken } : {}),
+            }),
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!googleResponse.ok) {
+            console.warn('Google address autocomplete failed; trying OpenStreetMap', {
+              status: googleResponse.status,
+            });
+          } else {
+            const payload = (await googleResponse.json()) as {
+              suggestions?: Array<{
+                placePrediction?: {
+                  placeId?: string;
+                  text?: { text?: string };
+                  structuredFormat?: {
+                    mainText?: { text?: string };
+                    secondaryText?: { text?: string };
+                  };
+                  types?: string[];
+                };
+              }>;
+            };
+            const predictions = (payload.suggestions ?? []).flatMap(({ placePrediction: place }) => {
+              if (!place?.placeId) return [];
+              return [{
+                place_id: place.placeId,
+                description: place.text?.text ?? '',
+                structured_formatting: {
+                  main_text: place.structuredFormat?.mainText?.text ?? place.text?.text ?? '',
+                  secondary_text: place.structuredFormat?.secondaryText?.text ?? '',
+                },
+                types: place.types ?? [],
+                source: 'google',
+                meta: {
+                  kind: 'address',
+                  ...(sessionToken ? { sessionToken } : {}),
+                },
+              }];
+            });
+            if (predictions.length) {
+              return json(request, env, {
+                predictions,
+                provider: 'google',
+                nlp: { kind: 'address', category: null, confidence: 1, source: 'google' },
+                notice: null,
+              });
+            }
+          }
+        } catch (error) {
+          console.warn('Google address autocomplete failed; trying OpenStreetMap', {
+            error: error instanceof Error ? error.message : 'unknown',
+          });
+        }
+      }
+      try {
+        const predictions = await nominatimAddressPredictions(input);
+        return json(request, env, {
+          predictions,
+          provider: 'nominatim',
+          nlp: { kind: 'address', category: null, confidence: 0.7, source: 'nominatim' },
+          notice: null,
+        });
+      } catch (error) {
+        console.error('Address autocomplete unavailable from Google and OpenStreetMap', {
+          error: error instanceof Error ? error.message : 'unknown',
+        });
+        return json(request, env, { error: 'Busca de endereços indisponível' }, 502);
+      }
+    }
     // Busca sem acento: o D1 usa LIKE binário (case-sensitive); sem
     // normalizar, "farmácia" (app) não casa com "Farmacia" (catálogo).
     const normalizedInput = input.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -7257,7 +7488,8 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
     // Fallback sem chave: o autocomplete continua funcional usando Nominatim
     // quando o catálogo local não possui o lugar e o Google não está configurado.
-    if (!env.GOOGLE_PLACES_API_KEY) {
+    const apiKey = googleMapsApiKey(env);
+    if (!apiKey) {
       const nominatimUrl = new URL('https://nominatim.openstreetmap.org/search');
       nominatimUrl.searchParams.set('format', 'jsonv2');
       nominatimUrl.searchParams.set('addressdetails', '1');
@@ -7322,11 +7554,12 @@ async function route(request: Request, env: Env): Promise<Response> {
       });
     }
     const localQuery = `${input}, Imperatriz - MA`;
+    const sessionToken = params.get('sessionToken')?.trim();
     const googleResponse = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Goog-Api-Key': env.GOOGLE_PLACES_API_KEY,
+        'X-Goog-Api-Key': apiKey,
         'X-Goog-FieldMask': 'suggestions.placePrediction',
       },
       body: JSON.stringify({
@@ -7339,7 +7572,9 @@ async function route(request: Request, env: Env): Promise<Response> {
             radius,
           },
         },
+        ...(sessionToken ? { sessionToken } : {}),
       }),
+      signal: AbortSignal.timeout(8000),
     });
     if (!googleResponse.ok) return json(request, env, { error: 'Google Places indisponível' }, 502);
     const payload = (await googleResponse.json()) as {
@@ -7368,7 +7603,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         },
         types: place.types ?? [],
         source: 'google',
-        meta: { kind: 'address' },
+        meta: { kind: 'address', ...(sessionToken ? { sessionToken } : {}) },
         },
       ];
     });
@@ -7423,12 +7658,17 @@ async function route(request: Request, env: Env): Promise<Response> {
         address: normalizeAddressText(row.address ? `${row.name}, ${row.address}` : row.name),
       });
     }
-    if (!env.GOOGLE_PLACES_API_KEY) return json(request, env, { error: 'Google Places indisponível' }, 400);
-    const detailsResponse = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`, {
+    const apiKey = googleMapsApiKey(env);
+    if (!apiKey) return json(request, env, { error: 'Google Places indisponível' }, 400);
+    const detailsUrl = new URL(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`);
+    const sessionToken = new URL(request.url).searchParams.get('sessionToken')?.trim();
+    if (sessionToken) detailsUrl.searchParams.set('sessionToken', sessionToken);
+    const detailsResponse = await fetch(detailsUrl, {
       headers: {
-        'X-Goog-Api-Key': env.GOOGLE_PLACES_API_KEY,
+        'X-Goog-Api-Key': apiKey,
         'X-Goog-FieldMask': 'id,displayName,formattedAddress,location',
       },
+      signal: AbortSignal.timeout(8000),
     });
     if (!detailsResponse.ok) return json(request, env, { error: 'Detalhes do lugar não encontrados' }, 404);
     const place = (await detailsResponse.json()) as {
@@ -9427,6 +9667,18 @@ async function route(request: Request, env: Env): Promise<Response> {
           notifiedDrivers: await notifiedDriversFor(env, String(existing.id)),
         });
       }
+    }
+    if (await customerHasActiveStoreOrder(env, user.id)) {
+      return json(
+        request,
+        env,
+        {
+          code: 'ACTIVE_STORE_ORDER',
+          error:
+            'Aguarde a conclusão ou o cancelamento do pedido antes de solicitar uma viagem.',
+        },
+        409,
+      );
     }
     if (paymentMethod === 'CARD' && !client?.email) {
       return json(

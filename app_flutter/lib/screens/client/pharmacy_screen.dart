@@ -7,21 +7,32 @@ import 'package:provider/provider.dart';
 import '../../models/store.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/location_provider.dart';
+import '../../services/dish_illustration_service.dart';
 import '../../services/maps_service.dart' show TokenProvider;
 import '../../services/store_cart.dart';
 import '../../services/store_service.dart';
 import '../../theme/app_appearance.dart';
 import '../../utils/app_logger.dart';
+import '../../utils/store_navigation.dart';
 import '../../widgets/client_section_navigation_bar.dart';
 import '../../widgets/backend_storefront_page.dart';
 import '../../widgets/place_group_config.dart';
+import '../../widgets/skeleton.dart';
+import '../../widgets/store_directory_card.dart';
+import '../../widgets/store_product_search_card.dart';
 import '../../widgets/storefront_pages.dart' show StoreCartBar, StoreCartPage;
 
 class PharmacyScreen extends StatefulWidget {
-  const PharmacyScreen({super.key, this.storeService, this.locationProvider});
+  const PharmacyScreen({
+    super.key,
+    this.storeService,
+    this.locationProvider,
+    this.illustrationService,
+  });
 
   final StoreService? storeService;
   final LocationProvider? locationProvider;
+  final DishIllustrationService? illustrationService;
 
   @override
   State<PharmacyScreen> createState() => _PharmacyScreenState();
@@ -49,7 +60,7 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
   String? _cartStoreSlug;
   bool? _cartDeliveryEnabled;
   bool _loading = false;
-  bool _loadingNearby = false;
+  bool _loadingNearby = true;
   bool _loadingMore = false;
   bool _hasMore = false;
   bool _usingFallbackLocation = true;
@@ -218,7 +229,14 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
       return;
     }
     _nearbyRequest++;
+    _request++;
     setState(() {
+      _products.clear();
+      _loading = true;
+      _loadingMore = false;
+      _hasMore = false;
+      _nextOffset = 0;
+      _error = null;
       _nearbyPharmacies = const [];
       _nearbyError = null;
       _loadingNearby = false;
@@ -444,7 +462,12 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
+              12,
+              AppAppearance.pageGutter(context),
+              8,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -504,7 +527,9 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
       );
     }
     if (_loading && _products.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      return const CustomScrollView(
+        slivers: [SliverProductCardSkeletonGrid(itemCount: 4)],
+      );
     }
     if (_error != null && _products.isEmpty) {
       return Center(
@@ -537,38 +562,63 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
     }
     return RefreshIndicator(
       onRefresh: _loadProducts,
-      child: ListView.separated(
+      child: CustomScrollView(
         controller: _scrollController,
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-        itemCount:
-            _products.length +
-            (_loadingMore || (_error != null && _hasMore) ? 1 : 0),
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
-        itemBuilder: (context, index) {
-          if (index >= _products.length) {
-            if (_error != null) {
-              return TextButton.icon(
-                onPressed: () => unawaited(_loadProducts(append: true)),
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text(
-                  'Não foi possível carregar mais. Tentar novamente',
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
+              8,
+              AppAppearance.pageGutter(context),
+              20,
+            ),
+            sliver: SliverLayoutBuilder(
+              builder: (context, constraints) {
+                const crossAxisSpacing = 16.0;
+                final cardWidth =
+                    (constraints.crossAxisExtent - crossAxisSpacing) / 2;
+                return SliverGrid(
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) => _productCard(_products[index]),
+                    childCount: _products.length,
+                  ),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    crossAxisSpacing: crossAxisSpacing,
+                    mainAxisSpacing: 20,
+                    mainAxisExtent: (cardWidth / 1.4 + 210)
+                        .clamp(320, 600)
+                        .toDouble(),
+                  ),
+                );
+              },
+            ),
+          ),
+          if (_loadingMore)
+            const SliverProductCardSkeletonGrid(itemCount: 2)
+          else if (_error != null && _hasMore)
+            SliverToBoxAdapter(
+              child: Center(
+                child: TextButton.icon(
+                  onPressed: () => unawaited(_loadProducts(append: true)),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text(
+                    'Não foi possível carregar mais. Tentar novamente',
+                  ),
                 ),
-              );
-            }
-            return const Padding(
-              padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator()),
-            );
-          }
-          return _productCard(_products[index]);
-        },
+              ),
+            ),
+        ],
       ),
     );
   }
 
   Widget _buildNearbyPharmacies() {
     if (_loadingNearby && _nearbyPharmacies.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(
+        child: StoreListingCardSkeletonList(itemCount: 2, shrinkWrap: true),
+      );
     }
     if (_nearbyError != null && _nearbyPharmacies.isEmpty) {
       return Center(
@@ -603,7 +653,12 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
       onRefresh: _loadNearbyPharmacies,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+        padding: EdgeInsets.fromLTRB(
+          AppAppearance.pageGutter(context),
+          8,
+          AppAppearance.pageGutter(context),
+          20,
+        ),
         itemCount: _nearbyPharmacies.length + 1,
         separatorBuilder: (_, _) => const SizedBox(height: 10),
         itemBuilder: (context, index) {
@@ -623,159 +678,54 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
   }
 
   Widget _nearbyPharmacyCard(StoreData store) {
-    final neighborhood = store.location.neighborhood?.trim();
-    final city = store.location.city?.trim();
-    final location = [neighborhood, city]
-        .whereType<String>()
-        .where((value) => value.isNotEmpty)
-        .toSet()
-        .join(' • ');
-    final distance = store.distanceKm;
-    final details = [
-      if (distance != null)
-        '${distance.toStringAsFixed(1).replaceAll('.', ',')} km',
-      if (location.isNotEmpty) location,
-    ].join(' • ');
-
-    return Card(
-      child: ListTile(
-        leading: const CircleAvatar(child: Icon(Icons.local_pharmacy_outlined)),
-        title: Text(store.name),
-        subtitle: details.isEmpty ? null : Text(details),
-        trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: store.slug.isEmpty
-            ? null
-            : () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => BackendStorefrontPage(
-                    slug: store.slug,
-                    tokenProvider: _tokenProvider,
-                    initialStore: store,
-                  ),
+    return StoreDirectoryCard(
+      key: ValueKey('store-directory-card-${store.id}'),
+      store: store,
+      storeService: _storeService,
+      originLat: _usingFallbackLocation ? null : _latitude,
+      originLng: _usingFallbackLocation ? null : _longitude,
+      onDetails: store.slug.isEmpty
+          ? null
+          : () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => BackendStorefrontPage(
+                  slug: store.slug,
+                  tokenProvider: _tokenProvider,
+                  initialStore: store,
+                  loadingWidget: const ClientScreenSkeleton(itemCount: 3),
                 ),
               ),
-      ),
+            ),
+      onRequestCar: () =>
+          navigateToStoreDestination(context, store, rideCategory: 'carro'),
+      onRequestMoto: () =>
+          navigateToStoreDestination(context, store, rideCategory: 'moto'),
     );
   }
 
   Widget _productCard(PharmacyProductSearchResult result) {
-    final product = result.product;
-    final address = [
-      result.store.location.address,
-      result.store.location.neighborhood,
-      result.store.location.city,
-    ].whereType<String>().where((part) => part.trim().isNotEmpty).join(', ');
-    final isAdding = _addingProductId == product.id;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _productImage(product.imageUrl),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        product.name,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        result.store.name,
-                        style: const TextStyle(
-                          color: FreshBuyerStorefrontTheme.muted,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      if (address.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          address,
-                          style: const TextStyle(
-                            color: FreshBuyerStorefrontTheme.muted,
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 4),
-                      Text('${result.distanceKm.toStringAsFixed(1)} km'),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            if (product.description.trim().isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(product.description),
-            ],
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        formatStorePrice(product.priceCents),
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      if (product.compareAtPriceCents != null)
-                        Text(
-                          formatStorePrice(product.compareAtPriceCents!),
-                          style: const TextStyle(
-                            decoration: TextDecoration.lineThrough,
-                            color: FreshBuyerStorefrontTheme.muted,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                FilledButton.icon(
-                  onPressed: isAdding ? null : () => _addProduct(result),
-                  icon: isAdding
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.add_shopping_cart_rounded),
-                  label: const Text('Adicionar'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
+    return StoreProductSearchCard(
+      product: result.product,
+      store: result.store,
+      distanceKm: result.distanceKm,
+      actionLabel: 'Adicionar',
+      isLoading: _addingProductId == result.product.id,
+      imageCategory: 'Farmácia',
+      illustrationService: widget.illustrationService,
+      onTap: () => _openProductDetails(result),
+      onAction: () => _addProduct(result),
     );
   }
 
-  Widget _productImage(String? imageUrl) {
-    if (imageUrl == null || imageUrl.trim().isEmpty) {
-      return const SizedBox(
-        width: 56,
-        height: 56,
-        child: Icon(Icons.medication_outlined, size: 32),
-      );
-    }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
-      child: Image.network(
-        imageUrl,
-        width: 56,
-        height: 56,
-        fit: BoxFit.cover,
-        errorBuilder: (_, _, _) => const SizedBox(
-          width: 56,
-          height: 56,
-          child: Icon(Icons.medication_outlined, size: 32),
+  void _openProductDetails(PharmacyProductSearchResult result) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => BackendStorefrontPage(
+          slug: result.store.slug,
+          initialStore: result.store,
+          initialProductId: result.product.id,
+          tokenProvider: _tokenProvider,
+          loadingWidget: const ClientScreenSkeleton(itemCount: 3),
         ),
       ),
     );
@@ -812,8 +762,14 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
       );
     } else if (hasCartItems) {
       cartFooter = const Padding(
-        padding: EdgeInsets.all(8),
-        child: Center(child: CircularProgressIndicator()),
+        padding: EdgeInsets.all(AppAppearance.spacing8),
+        child: Skeleton(
+          width: double.infinity,
+          height: AppAppearance.layoutSize52,
+          borderRadius: BorderRadius.all(
+            Radius.circular(AppAppearance.radiusPill),
+          ),
+        ),
       );
     }
 

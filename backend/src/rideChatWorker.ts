@@ -1,7 +1,7 @@
-import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
+import type { Ai, D1Database, R2Bucket } from '@cloudflare/workers-types';
 import { containsProhibitedChatContent } from './lib/chatModeration';
 
-type RideChatEnv = { DB: D1Database; ASSETS_BUCKET: R2Bucket };
+type RideChatEnv = { DB: D1Database; ASSETS_BUCKET: R2Bucket; AI: Ai };
 type RideChatUser = { id: string; role: string };
 type JsonResponder = (body: unknown, status?: number) => Response;
 type RidePublisher = (
@@ -166,6 +166,36 @@ async function authorizedWrite(
     user.role,
     user.id,
   ).run();
+}
+
+async function transcribeDriverAudio(
+  env: RideChatEnv,
+  serviceId: string,
+  media: { id: string; objectKey: string; contentType: string },
+): Promise<string | null> {
+  try {
+    const object = await env.ASSETS_BUCKET.get(media.objectKey);
+    if (!object) throw new Error('Arquivo de áudio ausente no armazenamento.');
+    const result = await env.AI.run('@cf/openai/whisper-large-v3-turbo', {
+      audio: {
+        body: new Uint8Array(await object.arrayBuffer()),
+        contentType: media.contentType,
+      },
+      task: 'transcribe',
+      language: 'portuguese',
+      vad_filter: true,
+      condition_on_previous_text: false,
+    });
+    const transcription = result.text.trim();
+    return transcription ? transcription.slice(0, 2000) : null;
+  } catch (error) {
+    console.warn('Transcrição do áudio do chat da corrida indisponível.', {
+      serviceId,
+      mediaId: media.id,
+      error,
+    });
+    return null;
+  }
 }
 
 export async function handleRideChatRequest(
@@ -376,28 +406,47 @@ export async function handleRideChatRequest(
       return json({ error: 'Arquivo de mídia inválido.' }, 400);
     }
 
-    let media: { id: string } | null = null;
+    let media: { id: string; objectKey: string; contentType: string } | null =
+      null;
     if (kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO') {
       media = await env.DB.prepare(`
-        SELECT media."id" FROM "RideChatMedia" media
+        SELECT media."id",media."objectKey",media."contentType"
+        FROM "RideChatMedia" media
         WHERE media."id"=? AND media."serviceId"=? AND media."uploaderUserId"=?
           AND media."mediaType"=? AND media."status"='READY'
           AND NOT EXISTS (
             SELECT 1 FROM "RideChatMessage" message WHERE message."mediaId"=media."id"
           )
       `).bind(input?.mediaId, serviceId, user.id, kind)
-        .first<{ id: string }>();
+        .first<{ id: string; objectKey: string; contentType: string }>();
       if (!media) return json({ error: 'O arquivo de mídia não está disponível.' }, 400);
     }
 
     const id = crypto.randomUUID();
     const createdAt = new Date().toISOString();
-    const storedBody =
+    let storedBody =
       kind === 'TEXT'
         ? message
         : kind === 'LOCATION'
           ? 'Localização atual compartilhada'
           : `Arquivo de ${kind.toLowerCase()}`;
+    if (kind === 'AUDIO' && user.role === 'PROVIDER' && media) {
+      const transcription = await transcribeDriverAudio(env, serviceId, media);
+      if (transcription) {
+        if (await containsProhibitedChatContent(env.DB, transcription)) {
+          return json(
+            {
+              code: 'CHAT_CONTENT_BLOCKED',
+              error: 'O áudio contém linguagem inadequada. Revise a mensagem para continuar.',
+            },
+            422,
+          );
+        }
+        storedBody = transcription;
+      } else {
+        storedBody = 'Não foi possível transcrever este áudio.';
+      }
+    }
     const result = await authorizedWrite(
       env,
       serviceId,

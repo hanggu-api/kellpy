@@ -26,7 +26,8 @@ function brazilDate(date: Date): string {
     month: '2-digit',
     day: '2-digit',
   }).formatToParts(date);
-  const part = (type: string) => parts.find((item) => item.type === type)?.value;
+  const part = (type: string) =>
+    parts.find((item) => item.type === type)?.value;
   const year = part('year');
   const month = part('month');
   const day = part('day');
@@ -64,7 +65,11 @@ async function recordStoreView(
   json: JsonResponse,
 ): Promise<Response> {
   if (user.role !== 'CLIENT') {
-    return response(json, { error: 'Somente clientes podem registrar visualizações.' }, 403);
+    return response(
+      json,
+      { error: 'Somente clientes podem registrar visualizações.' },
+      403,
+    );
   }
   const store = await env.DB.prepare(
     `SELECT s."id",s."placeId" FROM "Store" s
@@ -84,6 +89,89 @@ async function recordStoreView(
   return response(json, { recorded: true }, 201);
 }
 
+async function recordPromotionEvent(
+  request: Request,
+  env: StoreInsightsEnvironment,
+  slug: string,
+  promotionId: string,
+  user: StoreInsightsUser,
+  json: JsonResponse,
+): Promise<Response> {
+  if (user.role !== 'CLIENT') {
+    return response(
+      json,
+      { error: 'Somente clientes podem registrar interações.' },
+      403,
+    );
+  }
+  let input: Record<string, unknown> | null;
+  try {
+    const body: unknown = await request.json();
+    input =
+      body !== null && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : null;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return response(json, { error: 'Interação de promoção inválida.' }, 400);
+    }
+    throw error;
+  }
+  const eventType = input?.eventType;
+  if (eventType !== 'VIEW' && eventType !== 'CLICK') {
+    return response(json, { error: 'Use VIEW ou CLICK.' }, 400);
+  }
+  const store = await env.DB.prepare(
+    `SELECT p."id" FROM "StorePromotion" p
+     JOIN "Store" s ON s."id"=p."storeId"
+     JOIN "ImportedPlace" place ON place."id"=s."placeId"
+     WHERE p."id"=? AND (s."slug"=? OR s."id"=? OR s."placeId"=?)
+       AND p."active"=1 AND p."deletedAt" IS NULL
+       AND p."startsAt"<=? AND p."endsAt">?
+       AND s."status"='active' AND place."active"=1
+     LIMIT 1`,
+  )
+    .bind(
+      promotionId,
+      slug,
+      slug,
+      slug,
+      new Date().toISOString(),
+      new Date().toISOString(),
+    )
+    .first<{ id: string }>();
+  if (!store) return response(json, { error: 'Promoção não encontrada.' }, 404);
+  const now = new Date().toISOString();
+  const result = await env.DB.prepare(
+    `INSERT INTO "StorePromotionAnalyticsEvent"
+       ("id","promotionId","userId","eventType","createdAt")
+     SELECT ?,?,?,?,?
+     WHERE NOT EXISTS (
+       SELECT 1 FROM "StorePromotionAnalyticsEvent"
+       WHERE "promotionId"=? AND "userId"=? AND "eventType"=?
+         AND date("createdAt",'-3 hours')=date(?,'-3 hours')
+     )`,
+  )
+    .bind(
+      crypto.randomUUID(),
+      promotionId,
+      user.id,
+      eventType,
+      now,
+      promotionId,
+      user.id,
+      eventType,
+      now,
+    )
+    .run();
+  const recorded = Number(result.meta.changes ?? 0) > 0;
+  return response(
+    json,
+    { recorded, deduplicated: !recorded },
+    recorded ? 201 : 200,
+  );
+}
+
 async function storeAnalytics(
   request: Request,
   env: StoreInsightsEnvironment,
@@ -93,70 +181,84 @@ async function storeAnalytics(
   const params = new URL(request.url).searchParams;
   const values = params.getAll('period');
   const period = values[0] ?? '7d';
-  const days = period === '7d' ? 7 : period === '30d' ? 30 : period === '90d' ? 90 : null;
+  const days =
+    period === '7d' ? 7 : period === '30d' ? 30 : period === '90d' ? 90 : null;
   if (values.length > 1 || days === null) {
-    return response(json, { error: 'Período inválido. Use 7d, 30d ou 90d.' }, 400);
+    return response(
+      json,
+      { error: 'Período inválido. Use 7d, 30d ou 90d.' },
+      400,
+    );
   }
 
   const today = brazilDate(new Date());
   const from = dateOffset(today, -(days - 1));
-  const [todaySummary, summary, todayViews, views, ratings, salesByDay, topProducts, peakHours, appointments] =
-    await Promise.all([
-      env.DB.prepare(
-        `SELECT COUNT(*) AS "orders",
+  const [
+    todaySummary,
+    summary,
+    todayViews,
+    views,
+    ratings,
+    salesByDay,
+    topProducts,
+    peakHours,
+    appointments,
+  ] = await Promise.all([
+    env.DB.prepare(
+      `SELECT COUNT(*) AS "orders",
                 COALESCE(SUM(CASE WHEN "paymentStatus"='PAID'
                                   THEN "totalCents" ELSE 0 END),0) AS "revenueCents",
                 COUNT(CASE WHEN "paymentStatus"='PAID' THEN 1 END) AS "paidOrders"
          FROM "StoreOrder"
          WHERE "storeId"=? AND "status"<>'CANCELLED'
            AND date("createdAt",'-3 hours')=?`,
-      )
-        .bind(store.id, today)
-        .first<{ orders: number; revenueCents: number; paidOrders: number }>(),
-      env.DB.prepare(
-        `SELECT COUNT(*) AS "orders",
+    )
+      .bind(store.id, today)
+      .first<{ orders: number; revenueCents: number; paidOrders: number }>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS "orders",
                 COALESCE(SUM(CASE WHEN "paymentStatus"='PAID'
                                   THEN "totalCents" ELSE 0 END),0) AS "revenueCents",
                 COUNT(CASE WHEN "paymentStatus"='PAID' THEN 1 END) AS "paidOrders"
          FROM "StoreOrder"
          WHERE "storeId"=? AND "status"<>'CANCELLED'
            AND date("createdAt",'-3 hours') BETWEEN ? AND ?`,
-      )
-        .bind(store.id, from, today)
-        .first<{ orders: number; revenueCents: number; paidOrders: number }>(),
-      env.DB.prepare(
-        `SELECT COUNT(*) AS "views" FROM "StoreAnalyticsEvent"
+    )
+      .bind(store.id, from, today)
+      .first<{ orders: number; revenueCents: number; paidOrders: number }>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS "views" FROM "StoreAnalyticsEvent"
          WHERE "storeId"=? AND "eventType"='STORE_VIEW'
            AND date("createdAt",'-3 hours')=?`,
-      )
-        .bind(store.placeId, today)
-        .first<{ views: number }>(),
-      env.DB.prepare(
-        `SELECT COUNT(*) AS "views" FROM "StoreAnalyticsEvent"
+    )
+      .bind(store.placeId, today)
+      .first<{ views: number }>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS "views" FROM "StoreAnalyticsEvent"
          WHERE "storeId"=? AND "eventType"='STORE_VIEW'
            AND date("createdAt",'-3 hours') BETWEEN ? AND ?`,
-      )
-        .bind(store.placeId, from, today)
-        .first<{ views: number }>(),
-      env.DB.prepare(
-        `SELECT ROUND(AVG("rating"),1) AS "ratingAvg",COUNT(*) AS "ratingCount"
+    )
+      .bind(store.placeId, from, today)
+      .first<{ views: number }>(),
+    env.DB.prepare(
+      `SELECT ROUND(AVG("rating"),1) AS "ratingAvg",COUNT(*) AS "ratingCount"
          FROM "StoreReview" WHERE "storeId"=?`,
-      )
-        .bind(store.id)
-        .first<{ ratingAvg: number | null; ratingCount: number }>(),
-      env.DB.prepare(
-        `SELECT date("createdAt",'-3 hours') AS "date",COUNT(*) AS "orders",
+    )
+      .bind(store.id)
+      .first<{ ratingAvg: number | null; ratingCount: number }>(),
+    env.DB.prepare(
+      `SELECT date("createdAt",'-3 hours') AS "date",COUNT(*) AS "orders",
                 COALESCE(SUM(CASE WHEN "paymentStatus"='PAID'
                                   THEN "totalCents" ELSE 0 END),0) AS "revenueCents"
          FROM "StoreOrder"
          WHERE "storeId"=? AND "status"<>'CANCELLED'
            AND date("createdAt",'-3 hours') BETWEEN ? AND ?
          GROUP BY date("createdAt",'-3 hours') ORDER BY "date" ASC`,
-      )
-        .bind(store.id, from, today)
-        .all(),
-      env.DB.prepare(
-        `SELECT i."productId",COALESCE(p."name",i."productName") AS "name",
+    )
+      .bind(store.id, from, today)
+      .all(),
+    env.DB.prepare(
+      `SELECT i."productId",COALESCE(p."name",i."productName") AS "name",
                 SUM(i."quantity") AS "quantity",
                 SUM(i."unitPriceCents"*i."quantity") AS "revenueCents"
          FROM "StoreOrderItem" i
@@ -167,28 +269,28 @@ async function storeAnalytics(
            AND date(o."createdAt",'-3 hours') BETWEEN ? AND ?
          GROUP BY i."productId",COALESCE(p."name",i."productName")
          ORDER BY "quantity" DESC,"revenueCents" DESC LIMIT 10`,
-      )
-        .bind(store.id, from, today)
-        .all(),
-      env.DB.prepare(
-        `SELECT strftime('%H',datetime("createdAt",'-3 hours')) AS "hour",
+    )
+      .bind(store.id, from, today)
+      .all(),
+    env.DB.prepare(
+      `SELECT strftime('%H',datetime("createdAt",'-3 hours')) AS "hour",
                 COUNT(*) AS "orders"
          FROM "StoreOrder"
          WHERE "storeId"=? AND "status"<>'CANCELLED'
            AND date("createdAt",'-3 hours') BETWEEN ? AND ?
          GROUP BY strftime('%H',datetime("createdAt",'-3 hours'))
          ORDER BY "orders" DESC,"hour" ASC LIMIT 5`,
-      )
-        .bind(store.id, from, today)
-        .all(),
-      env.DB.prepare(
-        `SELECT "status",COUNT(*) AS "count" FROM "StoreAppointment"
+    )
+      .bind(store.id, from, today)
+      .all(),
+    env.DB.prepare(
+      `SELECT "status",COUNT(*) AS "count" FROM "StoreAppointment"
          WHERE "storeId"=? AND date("date") BETWEEN ? AND ?
          GROUP BY "status"`,
-      )
-        .bind(store.id, from, today)
-        .all(),
-    ]);
+    )
+      .bind(store.id, from, today)
+      .all(),
+  ]);
 
   const revenueCents = Number(summary?.revenueCents ?? 0);
   const paidOrders = Number(summary?.paidOrders ?? 0);
@@ -207,7 +309,8 @@ async function storeAnalytics(
       orders: Number(summary?.orders ?? 0),
       paidOrders,
       revenueCents,
-      averageTicketCents: paidOrders > 0 ? Math.round(revenueCents / paidOrders) : 0,
+      averageTicketCents:
+        paidOrders > 0 ? Math.round(revenueCents / paidOrders) : 0,
       views: Number(views?.views ?? 0),
     },
     salesByDay: salesByDay.results ?? [],
@@ -219,6 +322,116 @@ async function storeAnalytics(
         Number(item.count),
       ]),
     ),
+  });
+}
+
+async function storePromotionAnalytics(
+  request: Request,
+  env: StoreInsightsEnvironment,
+  store: ManagedStore,
+  json: JsonResponse,
+): Promise<Response> {
+  const params = new URL(request.url).searchParams;
+  const values = params.getAll('period');
+  const period = values[0] ?? '7d';
+  const days =
+    period === '7d' ? 7 : period === '30d' ? 30 : period === '90d' ? 90 : null;
+  if (values.length > 1 || days === null) {
+    return response(
+      json,
+      { error: 'Período inválido. Use 7d, 30d ou 90d.' },
+      400,
+    );
+  }
+  const today = brazilDate(new Date());
+  const from = dateOffset(today, -(days - 1));
+  const [promotions, summary] = await Promise.all([
+    env.DB.prepare(
+      `WITH event_metrics AS (
+         SELECT e."promotionId",
+                SUM(CASE WHEN e."eventType"='VIEW' THEN 1 ELSE 0 END) AS "views",
+                SUM(CASE WHEN e."eventType"='CLICK' THEN 1 ELSE 0 END) AS "clicks"
+         FROM "StorePromotionAnalyticsEvent" e
+         JOIN "StorePromotion" p ON p."id"=e."promotionId"
+         WHERE p."storeId"=? AND date(e."createdAt",'-3 hours') BETWEEN ? AND ?
+         GROUP BY e."promotionId"
+       ),
+       sales_metrics AS (
+         SELECT i."promotionId",COUNT(DISTINCT o."id") AS "orders",
+                SUM(i."quantity") AS "redemptions",
+                SUM(i."unitPriceCents"*i."quantity") AS "revenueCents"
+         FROM "StoreOrderItem" i
+         JOIN "StoreOrder" o ON o."id"=i."orderId"
+         WHERE o."storeId"=? AND i."promotionId" IS NOT NULL
+           AND o."status"<>'CANCELLED' AND o."paymentStatus"='PAID'
+           AND date(o."createdAt",'-3 hours') BETWEEN ? AND ?
+         GROUP BY i."promotionId"
+       )
+       SELECT p."id",p."name",p."productId",product."name" AS "productName",
+              p."discountType",p."discountValue",p."startsAt",p."endsAt",
+              p."active",p."deletedAt",
+              COALESCE(e."views",0) AS "views",
+              COALESCE(e."clicks",0) AS "clicks",
+              COALESCE(s."orders",0) AS "orders",
+              COALESCE(s."redemptions",0) AS "redemptions",
+              COALESCE(s."revenueCents",0) AS "revenueCents"
+       FROM "StorePromotion" p
+       JOIN "StoreProduct" product ON product."id"=p."productId"
+       LEFT JOIN event_metrics e ON e."promotionId"=p."id"
+       LEFT JOIN sales_metrics s ON s."promotionId"=p."id"
+       WHERE p."storeId"=?
+       ORDER BY p."createdAt" DESC LIMIT 100`,
+    )
+      .bind(store.id, from, today, store.id, from, today, store.id)
+      .all(),
+    env.DB.prepare(
+      `WITH event_summary AS (
+         SELECT SUM(CASE WHEN e."eventType"='VIEW' THEN 1 ELSE 0 END) AS "views",
+                SUM(CASE WHEN e."eventType"='CLICK' THEN 1 ELSE 0 END) AS "clicks"
+         FROM "StorePromotionAnalyticsEvent" e
+         JOIN "StorePromotion" p ON p."id"=e."promotionId"
+         WHERE p."storeId"=? AND date(e."createdAt",'-3 hours') BETWEEN ? AND ?
+       ),
+       sales_summary AS (
+         SELECT COUNT(DISTINCT o."id") AS "orders",
+                COALESCE(SUM(i."quantity"),0) AS "redemptions",
+                COALESCE(SUM(i."unitPriceCents"*i."quantity"),0) AS "revenueCents"
+         FROM "StoreOrderItem" i
+         JOIN "StoreOrder" o ON o."id"=i."orderId"
+         WHERE o."storeId"=? AND i."promotionId" IS NOT NULL
+           AND o."status"<>'CANCELLED' AND o."paymentStatus"='PAID'
+           AND date(o."createdAt",'-3 hours') BETWEEN ? AND ?
+       )
+       SELECT COALESCE(event_summary."views",0) AS "views",
+              COALESCE(event_summary."clicks",0) AS "clicks",
+              sales_summary."orders",sales_summary."redemptions",
+              sales_summary."revenueCents"
+       FROM event_summary CROSS JOIN sales_summary`,
+    )
+      .bind(store.id, from, today, store.id, from, today)
+      .first(),
+  ]);
+  const valuesAsNumbers = (row: Record<string, unknown>) => ({
+    views: Number(row.views ?? 0),
+    clicks: Number(row.clicks ?? 0),
+    orders: Number(row.orders ?? 0),
+    redemptions: Number(row.redemptions ?? 0),
+    revenueCents: Number(row.revenueCents ?? 0),
+  });
+  return response(json, {
+    period,
+    from,
+    through: today,
+    summary: valuesAsNumbers(summary ?? {}),
+    promotions: (promotions.results ?? []).map((row) => {
+      const item = row as Record<string, unknown>;
+      return {
+        ...item,
+        ...valuesAsNumbers(item),
+        active: Number(item.active) === 1,
+        archived: item.deletedAt != null,
+      };
+    }),
   });
 }
 
@@ -311,14 +524,16 @@ async function readPromotionInput(
   let input: Record<string, unknown> | null;
   try {
     const body: unknown = await request.json();
-    input = body !== null && typeof body === 'object' && !Array.isArray(body)
-      ? body as Record<string, unknown>
-      : null;
+    input =
+      body !== null && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : null;
   } catch (error) {
     if (error instanceof SyntaxError) return null;
     throw error;
   }
-  const productId = typeof input?.productId === 'string' ? input.productId.trim() : '';
+  const productId =
+    typeof input?.productId === 'string' ? input.productId.trim() : '';
   const name = typeof input?.name === 'string' ? input.name.trim() : '';
   const discountType = input?.discountType;
   const discountValue = input?.discountValue;
@@ -328,14 +543,19 @@ async function readPromotionInput(
   const startTimestamp = Date.parse(startsAt);
   const endTimestamp = Date.parse(endsAt);
   if (
-    !productId || productId.length > 200 ||
-    !name || name.length > 120 ||
+    !productId ||
+    productId.length > 200 ||
+    !name ||
+    name.length > 120 ||
     (discountType !== 'PERCENT' && discountType !== 'FIXED') ||
-    typeof discountValue !== 'number' || !Number.isSafeInteger(discountValue) ||
+    typeof discountValue !== 'number' ||
+    !Number.isSafeInteger(discountValue) ||
     (discountType === 'PERCENT' && (discountValue < 1 || discountValue > 90)) ||
     (discountType === 'FIXED' && discountValue < 1) ||
-    !Number.isFinite(startTimestamp) || !Number.isFinite(endTimestamp) ||
-    endTimestamp <= startTimestamp || typeof active !== 'boolean'
+    !Number.isFinite(startTimestamp) ||
+    !Number.isFinite(endTimestamp) ||
+    endTimestamp <= startTimestamp ||
+    typeof active !== 'boolean'
   ) {
     return null;
   }
@@ -353,7 +573,7 @@ async function readPromotionInput(
   }
   const overlap = await env.DB.prepare(
     `SELECT 1 AS "found" FROM "StorePromotion"
-     WHERE "productId"=? AND "active"=1
+     WHERE "productId"=? AND "active"=1 AND "deletedAt" IS NULL
        AND "startsAt"<? AND "endsAt">? AND (? IS NULL OR "id"<>?)
      LIMIT 1`,
   )
@@ -385,14 +605,18 @@ async function listPromotions(
             m."artworkButtonColor",m."artworkOfferColor"
      FROM "StorePromotion" m
      JOIN "StoreProduct" p ON p."id"=m."productId"
-     WHERE m."storeId"=? ORDER BY m."createdAt" DESC LIMIT 100`,
+     WHERE m."storeId"=? AND m."deletedAt" IS NULL
+     ORDER BY m."createdAt" DESC LIMIT 100`,
   )
     .bind(storeId)
     .all();
-  return response(json, (result.results ?? []).map((item) => ({
-    ...item,
-    active: Number(item.active) === 1,
-  })));
+  return response(
+    json,
+    (result.results ?? []).map((item) => ({
+      ...item,
+      active: Number(item.active) === 1,
+    })),
+  );
 }
 
 async function savePromotionArtworkDesign(
@@ -405,9 +629,10 @@ async function savePromotionArtworkDesign(
   let input: Record<string, unknown> | null;
   try {
     const body: unknown = await request.json();
-    input = body !== null && typeof body === 'object' && !Array.isArray(body)
-      ? body as Record<string, unknown>
-      : null;
+    input =
+      body !== null && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : null;
   } catch (error) {
     if (error instanceof SyntaxError) {
       return response(json, { error: 'Personalização da arte inválida.' }, 400);
@@ -416,7 +641,11 @@ async function savePromotionArtworkDesign(
   }
   const design = readPromotionArtworkDesign(input);
   if (!design) {
-    return response(json, { error: 'Confira o modelo e as cores da arte.' }, 400);
+    return response(
+      json,
+      { error: 'Confira o modelo e as cores da arte.' },
+      400,
+    );
   }
   const existing = await env.DB.prepare(
     `SELECT "id" FROM "StorePromotion" WHERE "id"=? AND "storeId"=? LIMIT 1`,
@@ -456,11 +685,19 @@ async function savePromotion(
   promotionId: string | null,
   json: JsonResponse,
 ): Promise<Response> {
-  const promotion = await readPromotionInput(request, env, store.id, promotionId);
+  const promotion = await readPromotionInput(
+    request,
+    env,
+    store.id,
+    promotionId,
+  );
   if (!promotion) {
     return response(
       json,
-      { error: 'Confira o produto, o desconto, a validade e se já existe outra promoção neste período.' },
+      {
+        error:
+          'Confira o produto, o desconto, a validade e se já existe outra promoção neste período.',
+      },
       400,
     );
   }
@@ -492,7 +729,7 @@ async function savePromotion(
   const updated = await env.DB.prepare(
     `UPDATE "StorePromotion" SET "productId"=?,"name"=?,"discountType"=?,
        "discountValue"=?,"startsAt"=?,"endsAt"=?,"active"=?,"updatedAt"=?
-     WHERE "id"=? AND "storeId"=?`,
+     WHERE "id"=? AND "storeId"=? AND "deletedAt" IS NULL`,
   )
     .bind(
       promotion.productId,
@@ -507,24 +744,34 @@ async function savePromotion(
       store.id,
     )
     .run();
-  if (!updated.meta.changes) return response(json, { error: 'Promoção não encontrada.' }, 404);
+  if (!updated.meta.changes)
+    return response(json, { error: 'Promoção não encontrada.' }, 404);
   return response(json, { id: promotionId, ...promotion, updatedAt: now });
 }
 
-async function deactivatePromotion(
+async function archivePromotion(
   env: StoreInsightsEnvironment,
   storeId: string,
   promotionId: string,
   json: JsonResponse,
 ): Promise<Response> {
   const result = await env.DB.prepare(
-    `UPDATE "StorePromotion" SET "active"=0,"updatedAt"=?
-     WHERE "id"=? AND "storeId"=? AND "active"=1`,
+    `UPDATE "StorePromotion" SET "active"=0,"deletedAt"=?,"updatedAt"=?
+     WHERE "id"=? AND "storeId"=? AND "deletedAt" IS NULL`,
   )
-    .bind(new Date().toISOString(), promotionId, storeId)
+    .bind(
+      new Date().toISOString(),
+      new Date().toISOString(),
+      promotionId,
+      storeId,
+    )
     .run();
   if (!result.meta.changes) {
-    return response(json, { error: 'Promoção não encontrada ou já encerrada.' }, 404);
+    return response(
+      json,
+      { error: 'Promoção não encontrada ou já arquivada.' },
+      404,
+    );
   }
   return response(json, { id: promotionId, active: false });
 }
@@ -536,28 +783,49 @@ export async function handleStoreMerchantInsightsRequest(
   user: StoreInsightsUser,
   json: JsonResponse,
 ): Promise<Response | null> {
+  const promotionEventMatch = path.match(
+    /^\/stores\/([^/]+)\/promotions\/([^/]+)\/events$/,
+  );
+  if (promotionEventMatch && request.method === 'POST') {
+    const slug = decodedPathPart(promotionEventMatch[1]!);
+    const promotionId = decodedPathPart(promotionEventMatch[2]!);
+    if (!slug || !promotionId) {
+      return response(
+        json,
+        { error: 'Identificador de promoção inválido.' },
+        400,
+      );
+    }
+    return recordPromotionEvent(request, env, slug, promotionId, user, json);
+  }
+
   const viewMatch = path.match(/^\/stores\/([^/]+)\/views$/);
   if (viewMatch && request.method === 'POST') {
     const slug = decodedPathPart(viewMatch[1]!);
-    if (!slug) return response(json, { error: 'Identificador de loja inválido.' }, 400);
+    if (!slug)
+      return response(json, { error: 'Identificador de loja inválido.' }, 400);
     return recordStoreView(env, slug, user, json);
   }
 
   const providerMatch = path.match(
-    /^\/provider\/stores\/([^/]+)\/(analytics|promotions(?:\/[^/]+(?:\/artwork)?)?)$/,
+    /^\/provider\/stores\/([^/]+)\/(analytics|promotion-analytics|promotions(?:\/[^/]+(?:\/artwork)?)?)$/,
   );
   if (!providerMatch) return null;
   if (user.role !== 'PROVIDER' && user.role !== 'STORE_OWNER') {
     return response(json, { error: 'Acesso negado.' }, 403);
   }
   const storeId = decodedPathPart(providerMatch[1]!);
-  if (!storeId) return response(json, { error: 'Identificador de loja inválido.' }, 400);
+  if (!storeId)
+    return response(json, { error: 'Identificador de loja inválido.' }, 400);
   const store = await managedStore(env, storeId, user);
   if (!store) return response(json, { error: 'Loja não encontrada.' }, 404);
   const resource = providerMatch[2]!;
 
   if (resource === 'analytics' && request.method === 'GET') {
     return storeAnalytics(request, env, store, json);
+  }
+  if (resource === 'promotion-analytics' && request.method === 'GET') {
+    return storePromotionAnalytics(request, env, store, json);
   }
   if (resource === 'promotions' && request.method === 'GET') {
     return listPromotions(env, store.id, json);
@@ -584,12 +852,13 @@ export async function handleStoreMerchantInsightsRequest(
   }
   if (promotionMatch) {
     const promotionId = decodedPathPart(promotionMatch[1]!);
-    if (!promotionId) return response(json, { error: 'Identificador inválido.' }, 400);
+    if (!promotionId)
+      return response(json, { error: 'Identificador inválido.' }, 400);
     if (request.method === 'PATCH') {
       return savePromotion(request, env, store, promotionId, json);
     }
     if (request.method === 'DELETE') {
-      return deactivatePromotion(env, store.id, promotionId, json);
+      return archivePromotion(env, store.id, promotionId, json);
     }
   }
   return response(json, { error: 'Rota da loja não encontrada.' }, 404);

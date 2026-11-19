@@ -94,10 +94,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
             ),
             body: SafeArea(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(
-                  AppAppearance.spacing12,
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing8,
-                  AppAppearance.spacing12,
+                  AppAppearance.pageGutter(context),
                   AppAppearance.spacing28,
                 ),
                 child: ConstrainedBox(
@@ -272,10 +272,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
     body: SafeArea(
       child: LayoutBuilder(
         builder: (context, constraints) => SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(
-            AppAppearance.spacing24,
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing12,
-            AppAppearance.spacing24,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing24,
           ),
           child: ConstrainedBox(
@@ -423,10 +423,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
     ),
     body: SafeArea(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(
+        padding: EdgeInsets.fromLTRB(
+          AppAppearance.pageGutter(context),
           AppAppearance.spacing12,
-          AppAppearance.spacing12,
-          AppAppearance.spacing12,
+          AppAppearance.pageGutter(context),
           AppAppearance.spacing32,
         ),
         child: Column(

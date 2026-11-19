@@ -14,6 +14,7 @@ import '../../theme/provider_theme.dart';
 import '../../models/home_layout.dart';
 import '../../widgets/block_renderer.dart';
 import '../../widgets/account_deletion_button.dart';
+import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/payment_method_info.dart';
 import '../../widgets/vehicle_form_fields.dart';
@@ -233,29 +234,25 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   Future<void> _showReadinessChecklist() async {
     await _loadReadiness();
     if (!mounted) return;
-    await showModalBottomSheet<void>(
+    await showAppFullScreenBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
-        child: FractionallySizedBox(
-          heightFactor: 0.85,
-          child: StatefulBuilder(
-            builder: (context, setSheetState) {
-              Future<void> refresh() async {
-                final request = _loadReadiness();
-                setSheetState(() {});
-                await request;
-                setSheetState(() {});
-              }
+        child: StatefulBuilder(
+          builder: (context, setSheetState) {
+            Future<void> refresh() async {
+              final request = _loadReadiness();
+              setSheetState(() {});
+              await request;
+              setSheetState(() {});
+            }
 
-              return SingleChildScrollView(
-                padding: EdgeInsets.only(
-                  bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
-                ),
-                child: _readinessCard(onRefresh: () => unawaited(refresh())),
-              );
-            },
-          ),
+            return SingleChildScrollView(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
+              ),
+              child: _readinessCard(onRefresh: () => unawaited(refresh())),
+            );
+          },
         ),
       ),
     );
@@ -498,10 +495,10 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
       child: SizedBox(
         width: double.infinity,
         child: Card(
-          margin: const EdgeInsets.fromLTRB(
-            AppAppearance.spacing20,
+          margin: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing4,
-            AppAppearance.spacing20,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing8,
           ),
           child: Padding(
@@ -752,10 +749,10 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                 ),
         ),
         Card(
-          margin: const EdgeInsets.fromLTRB(
-            AppAppearance.spacing20,
+          margin: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing0,
-            AppAppearance.spacing20,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing10,
           ),
           child: OutlinedButton.icon(
@@ -1118,7 +1115,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   Future<void> _changeAvatar() async {
     final auth = context.read<AuthProvider>();
     final hasPhoto = avatarImageProvider(auth.user?.avatarUrl) != null;
-    final action = await showModalBottomSheet<String>(
+    final action = await showAppFullScreenBottomSheet<String>(
       context: context,
       builder: (sheetContext) => SafeArea(
         child: Column(
@@ -1305,7 +1302,10 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                           child: Form(
                             key: _form,
                             child: Padding(
-                              padding: const EdgeInsets.all(
+                              padding: EdgeInsets.fromLTRB(
+                                AppAppearance.pageGutter(context),
+                                AppAppearance.spacing20,
+                                AppAppearance.pageGutter(context),
                                 AppAppearance.spacing20,
                               ),
                               child: Column(

@@ -8,6 +8,7 @@ import '../../providers/service_provider.dart';
 import '../../theme/brand_theme.dart';
 import '../../theme/app_appearance.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/skeleton.dart';
 import '../../widgets/stripe_intent_element.dart';
 
 class WalletScreen extends StatefulWidget {
@@ -162,6 +163,7 @@ class _WalletScreenState extends State<WalletScreen> {
       body: ScreenLayoutBody(
         screenKey: 'client_wallet',
         tokenProvider: () => context.read<AuthProvider>().token,
+        loadingWidget: const ClientScreenSkeleton(itemCount: 2),
         bindings: {
           'wallet.cards.count': _cards.length,
           'wallet.cards.hasSavedCard': _cards.isNotEmpty,
@@ -178,10 +180,10 @@ class _WalletScreenState extends State<WalletScreen> {
           'navigation.client.home': (_) async => context.go('/client/home'),
         },
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(
-            AppAppearance.spacing20,
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing16,
-            AppAppearance.spacing20,
+            AppAppearance.pageGutter(context),
             AppAppearance.spacing32,
           ),
           children: [
@@ -223,7 +225,7 @@ class _WalletScreenState extends State<WalletScreen> {
             ),
             const SizedBox(height: AppAppearance.layoutSize16),
             if (_loading)
-              const Center(child: CircularProgressIndicator())
+              const ClientListCardSkeletonList(itemCount: 2)
             else if (_cards.isEmpty)
               const _PaymentMethodCard(
                 icon: Icons.credit_card_rounded,
@@ -316,7 +318,7 @@ class _PaymentMethodCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(AppAppearance.spacing16),
       decoration: BoxDecoration(
-        color: AppAppearance.paletteWhite,
+        color: AppAppearance.surface,
         borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
         border: Border.all(color: AppAppearance.borderSoft),
       ),

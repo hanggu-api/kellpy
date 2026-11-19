@@ -1,12 +1,54 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../services/store_cart.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/remote_asset_image.dart';
 
-class PublicHomeScreen extends StatelessWidget {
+class PublicHomeScreen extends StatefulWidget {
   const PublicHomeScreen({super.key});
+
+  @override
+  State<PublicHomeScreen> createState() => _PublicHomeScreenState();
+}
+
+class _PublicHomeScreenState extends State<PublicHomeScreen> {
+  StoreCart? _cart;
+  bool _routePending = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final cart = Provider.of<StoreCart?>(context);
+    if (!identical(_cart, cart)) {
+      _cart?.removeListener(_restoreCartStore);
+      _cart = cart;
+      _cart?.addListener(_restoreCartStore);
+    }
+    _restoreCartStore();
+  }
+
+  void _restoreCartStore() {
+    final route = _cart?.activeRoute;
+    if (route == null || _routePending) return;
+    _routePending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _routePending = false;
+      if (!mounted || _cart?.activeRoute != route) return;
+      final router = GoRouter.maybeOf(context);
+      if (router != null && router.state.uri.toString() != route) {
+        router.go(route);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _cart?.removeListener(_restoreCartStore);
+    super.dispose();
+  }
 
   Future<void> _openContactLink(BuildContext context, Uri uri) async {
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication) &&
@@ -23,10 +65,10 @@ class PublicHomeScreen extends StatelessWidget {
     final background = isDark
         ? const Color(0xFF111111)
         : BrandColors.background;
-    final surface = isDark ? const Color(0xFF1D1D1D) : Colors.white;
+    final surface = isDark ? const Color(0xFF1D1D1D) : BrandColors.surface;
     final ink = isDark ? const Color(0xFFF5F5F5) : BrandColors.ink;
     final muted = isDark ? const Color(0xFFB8B8B8) : BrandColors.muted;
-    final divider = isDark ? const Color(0xFF3A3A3A) : const Color(0xFFE6E8F0);
+    final divider = isDark ? const Color(0xFF3A3A3A) : BrandColors.inputBorder;
 
     return Scaffold(
       backgroundColor: background,
@@ -34,7 +76,7 @@ class PublicHomeScreen extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final compact = constraints.maxWidth < 760;
-            final horizontalPadding = compact ? 20.0 : 48.0;
+            final horizontalPadding = AppAppearance.pageGutter(context);
             return SingleChildScrollView(
               child: Center(
                 child: ConstrainedBox(
@@ -276,6 +318,7 @@ class _Hero extends StatelessWidget {
             fit: BoxFit.contain,
             height: compact ? 250 : 360,
             width: double.infinity,
+            fallbackToLocal: false,
           ),
         ),
       ),

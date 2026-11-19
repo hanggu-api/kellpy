@@ -6,8 +6,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
-
 import 'package:flowai/theme/app_appearance.dart';
+import 'app_ui/app_dialog.dart';
 import '../constants/api_config.dart';
 import '../models/promotion_artwork_design.dart';
 import '../models/store.dart';
@@ -85,135 +85,131 @@ class _PromotionArtworkPageState extends State<PromotionArtworkPage> {
   }
 
   Future<void> _chooseTemplate() async {
-    final selected = await showModalBottomSheet<PromotionArtworkTemplate>(
+    final selected = await showAppFullScreenBottomSheet<PromotionArtworkTemplate>(
       context: context,
-      isScrollControlled: true,
       builder: (context) => SafeArea(
-        child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.78,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppAppearance.spacing20,
-                  AppAppearance.spacing20,
-                  AppAppearance.spacing20,
-                  AppAppearance.spacing12,
-                ),
-                child: Text(
-                  'Escolha um modelo',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppAppearance.spacing20,
+                AppAppearance.spacing20,
+                AppAppearance.spacing20,
+                AppAppearance.spacing12,
               ),
-              Expanded(
-                child: GridView.builder(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppAppearance.spacing16,
-                    AppAppearance.spacing0,
-                    AppAppearance.spacing16,
-                    AppAppearance.spacing16,
-                  ),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    mainAxisSpacing: 12,
-                    crossAxisSpacing: 12,
-                    childAspectRatio: 1.18,
-                  ),
-                  itemCount: promotionArtworkTemplates.length,
-                  itemBuilder: (context, index) {
-                    final template = promotionArtworkTemplates[index];
-                    final selectedTemplate = template.id == _design.templateId;
-                    return Semantics(
-                      button: true,
-                      selected: selectedTemplate,
-                      label: '${template.name}. ${template.description}',
-                      child: InkWell(
-                        key: ValueKey('promotion-template-${template.id}'),
-                        borderRadius: BorderRadius.circular(
-                          AppAppearance.radiusCardSmall,
-                        ),
-                        onTap: () => Navigator.pop(context, template),
-                        child: Ink(
-                          decoration: BoxDecoration(
-                            color: _design.colorFor(
-                              PromotionArtworkColorRole.background,
-                            ),
-                            borderRadius: BorderRadius.circular(
-                              AppAppearance.radiusCardSmall,
-                            ),
-                            border: Border.all(
-                              color: selectedTemplate
-                                  ? Theme.of(context).colorScheme.primary
-                                  : AppAppearance.colorFFE5E1EA,
-                              width: selectedTemplate ? 2 : 1,
-                            ),
+              child: Text(
+                'Escolha um modelo',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+            Expanded(
+              child: GridView.builder(
+                padding: const EdgeInsets.fromLTRB(
+                  AppAppearance.spacing16,
+                  AppAppearance.spacing0,
+                  AppAppearance.spacing16,
+                  AppAppearance.spacing16,
+                ),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  mainAxisSpacing: 12,
+                  crossAxisSpacing: 12,
+                  childAspectRatio: 1.18,
+                ),
+                itemCount: promotionArtworkTemplates.length,
+                itemBuilder: (context, index) {
+                  final template = promotionArtworkTemplates[index];
+                  final selectedTemplate = template.id == _design.templateId;
+                  return Semantics(
+                    button: true,
+                    selected: selectedTemplate,
+                    label: '${template.name}. ${template.description}',
+                    child: InkWell(
+                      key: ValueKey('promotion-template-${template.id}'),
+                      borderRadius: BorderRadius.circular(
+                        AppAppearance.radiusCardSmall,
+                      ),
+                      onTap: () => Navigator.pop(context, template),
+                      child: Ink(
+                        decoration: BoxDecoration(
+                          color: _design.colorFor(
+                            PromotionArtworkColorRole.background,
                           ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(
-                              AppAppearance.spacing12,
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          '${template.layout + 1}'.padLeft(
-                                            2,
-                                            '0',
+                          borderRadius: BorderRadius.circular(
+                            AppAppearance.radiusCardSmall,
+                          ),
+                          border: Border.all(
+                            color: selectedTemplate
+                                ? Theme.of(context).colorScheme.primary
+                                : AppAppearance.colorFFE5E1EA,
+                            width: selectedTemplate ? 2 : 1,
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(
+                            AppAppearance.spacing12,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '${template.layout + 1}'.padLeft(
+                                          2,
+                                          '0',
+                                        ),
+                                        style: TextStyle(
+                                          color: _design.colorFor(
+                                            PromotionArtworkColorRole.accent,
                                           ),
-                                          style: TextStyle(
-                                            color: _design.colorFor(
-                                              PromotionArtworkColorRole.accent,
-                                            ),
-                                            fontSize:
-                                                AppAppearance.fontSizeDisplay,
-                                            fontWeight:
-                                                AppAppearance.fontWeightBlack,
-                                          ),
+                                          fontSize:
+                                              AppAppearance.fontSizeDisplay,
+                                          fontWeight:
+                                              AppAppearance.fontWeightBlack,
                                         ),
                                       ),
-                                      SvgPicture.asset(
-                                        _illustrationAsset(widget.product),
-                                        width: AppAppearance.layoutSize52,
-                                        height: AppAppearance.layoutSize52,
-                                        fit: BoxFit.contain,
-                                        semanticsLabel:
-                                            'Ilustração de ${widget.product.name}',
-                                      ),
-                                    ],
-                                  ),
+                                    ),
+                                    SvgPicture.asset(
+                                      _illustrationAsset(widget.product),
+                                      width: AppAppearance.layoutSize52,
+                                      height: AppAppearance.layoutSize52,
+                                      fit: BoxFit.contain,
+                                      semanticsLabel:
+                                          'Ilustração de ${widget.product.name}',
+                                    ),
+                                  ],
                                 ),
-                                Text(
-                                  template.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.titleSmall
-                                      ?.copyWith(
-                                        fontWeight:
-                                            AppAppearance.fontWeightExtraBold,
-                                      ),
-                                ),
-                                Text(
-                                  template.description,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ],
-                            ),
+                              ),
+                              Text(
+                                template.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleSmall
+                                    ?.copyWith(
+                                      fontWeight:
+                                          AppAppearance.fontWeightExtraBold,
+                                    ),
+                              ),
+                              Text(
+                                template.description,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
                           ),
                         ),
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  );
+                },
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -223,82 +219,86 @@ class _PromotionArtworkPageState extends State<PromotionArtworkPage> {
   }
 
   Future<void> _chooseColors() async {
-    final updatedDesign = await showModalBottomSheet<PromotionArtworkDesign>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) {
-        var draft = _design;
-        return StatefulBuilder(
-          builder: (context, setSheetState) => SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(AppAppearance.spacing20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Personalizar cores',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: AppAppearance.layoutSize12),
-                  for (final role in PromotionArtworkColorRole.values) ...[
-                    Text(
-                      role.label,
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: AppAppearance.layoutSize4),
-                    Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      children: [
-                        for (final swatch in role.swatches)
-                          Semantics(
-                            button: true,
-                            selected: draft.colorValueFor(role) == swatch,
-                            label: '${role.label}: $swatch',
-                            child: InkWell(
-                              key: ValueKey(
-                                'promotion-color-${role.name}-$swatch',
-                              ),
-                              customBorder: const CircleBorder(),
-                              onTap: () => setSheetState(
-                                () => draft = draft.withColor(role, swatch),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.all(
-                                  AppAppearance.spacing6,
-                                ),
-                                child: CircleAvatar(
-                                  radius: 17,
-                                  backgroundColor: Color(
-                                    int.parse(swatch.substring(1), radix: 16) |
-                                        0xFF000000,
+    final updatedDesign =
+        await showAppFullScreenBottomSheet<PromotionArtworkDesign>(
+          context: context,
+          builder: (context) {
+            var draft = _design;
+            return StatefulBuilder(
+              builder: (context, setSheetState) => SafeArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(AppAppearance.spacing20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Personalizar cores',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: AppAppearance.layoutSize12),
+                      for (final role in PromotionArtworkColorRole.values) ...[
+                        Text(
+                          role.label,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: AppAppearance.layoutSize4),
+                        Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          children: [
+                            for (final swatch in role.swatches)
+                              Semantics(
+                                button: true,
+                                selected: draft.colorValueFor(role) == swatch,
+                                label: '${role.label}: $swatch',
+                                child: InkWell(
+                                  key: ValueKey(
+                                    'promotion-color-${role.name}-$swatch',
                                   ),
-                                  child: draft.colorValueFor(role) == swatch
-                                      ? const Icon(
-                                          Icons.check_rounded,
-                                          size: AppAppearance.layoutSize18,
-                                          color: AppAppearance.paletteBlack87,
-                                        )
-                                      : null,
+                                  customBorder: const CircleBorder(),
+                                  onTap: () => setSheetState(
+                                    () => draft = draft.withColor(role, swatch),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(
+                                      AppAppearance.spacing6,
+                                    ),
+                                    child: CircleAvatar(
+                                      radius: 17,
+                                      backgroundColor: Color(
+                                        int.parse(
+                                              swatch.substring(1),
+                                              radix: 16,
+                                            ) |
+                                            0xFF000000,
+                                      ),
+                                      child: draft.colorValueFor(role) == swatch
+                                          ? const Icon(
+                                              Icons.check_rounded,
+                                              size: AppAppearance.layoutSize18,
+                                              color:
+                                                  AppAppearance.paletteBlack87,
+                                            )
+                                          : null,
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
-                          ),
+                          ],
+                        ),
+                        const SizedBox(height: AppAppearance.layoutSize12),
                       ],
-                    ),
-                    const SizedBox(height: AppAppearance.layoutSize12),
-                  ],
-                  FilledButton(
-                    onPressed: () => Navigator.pop(context, draft),
-                    child: const Text('Aplicar cores'),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(context, draft),
+                        child: const Text('Aplicar cores'),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
+            );
+          },
         );
-      },
-    );
     if (updatedDesign != null && mounted) {
       setState(() => _design = updatedDesign);
     }

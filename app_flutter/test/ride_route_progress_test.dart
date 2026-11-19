@@ -144,8 +144,8 @@ void main() {
   });
 
   test('route progress endpoint colors follow the map palette', () {
-    expect(AppAppearance.origem, const Color(0xFFED2B5A));
-    expect(AppAppearance.destino, const Color(0xFF6C06A3));
+    expect(AppAppearance.origem, const Color(0xFFFF3D65));
+    expect(AppAppearance.destino, const Color(0xFF4B67CA));
     expect(AppAppearance.mapRouteColor, AppAppearance.origem);
     expect(AppAppearance.mapRouteEndColor, AppAppearance.destino);
     expect(AppAppearance.mapPickupRouteColor, AppAppearance.origem);

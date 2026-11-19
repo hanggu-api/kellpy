@@ -10,12 +10,17 @@ import '../../services/maps_service.dart';
 import '../../services/store_service.dart';
 import '../../theme/app_appearance.dart';
 import '../../utils/app_logger.dart';
+import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/client_section_navigation_bar.dart';
+import '../../widgets/skeleton.dart';
+import '../../widgets/customer_store_order_summary_card.dart';
 import '../../widgets/osm_map.dart';
 import '../../widgets/store_order_progress_timeline.dart';
 
 class StoreOrdersScreen extends StatefulWidget {
-  const StoreOrdersScreen({super.key});
+  const StoreOrdersScreen({super.key, this.storeService});
+
+  final StoreService? storeService;
 
   @override
   State<StoreOrdersScreen> createState() => _StoreOrdersScreenState();
@@ -23,9 +28,12 @@ class StoreOrdersScreen extends StatefulWidget {
 
 class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
   late final StoreService _storeService;
+  late final bool _ownsStoreService;
   late final MapsService _maps;
   final MapController _mapController = MapController();
   Timer? _refreshTimer;
+  Timer? _storeReturnTimer;
+  final ValueNotifier<int?> _storeReturnCountdown = ValueNotifier(null);
   Duration? _trackingPollingInterval;
   List<CustomerStoreOrder> _orders = const [];
   List<LatLng> _trackingRoutePoints = const [];
@@ -37,6 +45,9 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
   String? _error;
   bool _loading = true;
   bool _refreshingTracking = false;
+  String? _cancellingOrderId;
+  String? _returnStoreSlug;
+  bool _returningToStore = false;
   final Set<String> _submittingReviewIds = {};
   final Set<String> _submittingProductReviewIds = {};
 
@@ -44,7 +55,9 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
   void initState() {
     super.initState();
     final auth = context.read<AuthProvider>();
-    _storeService = StoreService(tokenProvider: () => auth.token);
+    _ownsStoreService = widget.storeService == null;
+    _storeService =
+        widget.storeService ?? StoreService(tokenProvider: () => auth.token);
     _maps = MapsService(tokenProvider: () => auth.token);
     unawaited(_loadOrders());
     _syncTrackingPolling();
@@ -53,7 +66,9 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
   @override
   void dispose() {
     _refreshTimer?.cancel();
-    _storeService.dispose();
+    _storeReturnTimer?.cancel();
+    _storeReturnCountdown.dispose();
+    if (_ownsStoreService) _storeService.dispose();
     _maps.dispose();
     _mapController.dispose();
     super.dispose();
@@ -65,15 +80,138 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
     if (selectedId != null) await _loadTracking(selectedId, quiet: true);
   }
 
+  void _startStoreReturnCountdown(String? storeSlug) {
+    final slug = storeSlug?.trim();
+    if (slug == null || slug.isEmpty) {
+      AppLogger.warn(
+        'StoreOrders',
+        'O pedido cancelado não informou o slug da loja.',
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Não foi possível abrir a loja deste pedido.'),
+        ),
+      );
+      return;
+    }
+
+    _storeReturnTimer?.cancel();
+    _returnStoreSlug = slug;
+    _returningToStore = false;
+    _storeReturnCountdown.value = 5;
+    _storeReturnTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final remaining = _storeReturnCountdown.value;
+      if (remaining == null || remaining <= 1) {
+        _storeReturnCountdown.value = 0;
+        timer.cancel();
+        _returnToStore();
+      } else {
+        _storeReturnCountdown.value = remaining - 1;
+      }
+    });
+  }
+
+  void _returnToStore() {
+    if (_returningToStore) return;
+    final slug = _returnStoreSlug;
+    if (slug == null || slug.isEmpty) return;
+    _returningToStore = true;
+    _storeReturnTimer?.cancel();
+    _storeReturnCountdown.value = null;
+    context.go('/loja/${Uri.encodeComponent(slug)}');
+  }
+
+  Future<void> _cancelOrder(StoreOrderTracking tracking) async {
+    if (_cancellingOrderId != null || !_canShowCancellationAction(tracking)) {
+      return;
+    }
+    final paidPix =
+        tracking.paymentMethod == 'PIX' && tracking.paymentStatus == 'PAID';
+    final pendingPix =
+        tracking.paymentMethod == 'PIX' && tracking.paymentStatus == 'PENDING';
+    final shouldCancel = await showAppDialog<bool>(
+      context: context,
+      title: const Text('Cancelar pedido?'),
+      content: Text(
+        paidPix
+            ? 'O pedido será cancelado e o estorno integral do Pix será solicitado.'
+            : pendingPix
+            ? 'O pedido será cancelado e o Pix pendente será invalidado.'
+            : 'A loja ainda não retirou o pedido. Deseja mesmo cancelar?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Voltar'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          style: TextButton.styleFrom(foregroundColor: AppAppearance.appRed),
+          child: const Text('Cancelar pedido'),
+        ),
+      ],
+    );
+    if (shouldCancel != true || !mounted) return;
+
+    setState(() => _cancellingOrderId = tracking.id);
+    try {
+      final status = await _storeService.cancelCustomerStoreOrder(tracking.id);
+      if (status == 'CANCELLED' && mounted) {
+        setState(() {
+          _tracking = tracking.copyWith(status: status);
+          _orders = [
+            for (final order in _orders)
+              if (order.id == tracking.id)
+                order.copyWith(status: status)
+              else
+                order,
+          ];
+        });
+        _startStoreReturnCountdown(tracking.store.slug);
+      }
+      await _refresh();
+      if (!mounted) return;
+      if (status == 'CANCELLATION_PENDING') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Cancelamento solicitado. Aguardando confirmação do pagamento.',
+            ),
+          ),
+        );
+      }
+    } catch (error, stack) {
+      AppLogger.warn(
+        'StoreOrders',
+        'Não foi possível cancelar o pedido.',
+        error: error,
+        stack: stack,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Não foi possível cancelar o pedido: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _cancellingOrderId = null);
+    }
+  }
+
   Future<void> _loadOrders({bool quiet = false}) async {
     if (_loading && quiet) return;
     try {
       final orders = await _storeService.getCustomerStoreOrders();
       if (!mounted) return;
-      final nextSelection =
-          _selectedOrderId ??
-          orders.where((order) => !_isFinished(order.status)).firstOrNull?.id ??
-          orders.firstOrNull?.id;
+      final nextSelection = orders.any((order) => order.id == _selectedOrderId)
+          ? _selectedOrderId
+          : orders
+                    .where((order) => !_isFinished(order.status))
+                    .firstOrNull
+                    ?.id ??
+                orders.firstOrNull?.id;
       setState(() {
         _orders = orders;
         _selectedOrderId = nextSelection;
@@ -102,6 +240,13 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
       if (!mounted || orderId != _selectedOrderId) return;
       setState(() {
         _tracking = tracking;
+        _orders = [
+          for (final order in _orders)
+            if (order.id == tracking.id)
+              order.copyWith(status: tracking.status)
+            else
+              order,
+        ];
         _error = null;
       });
       _syncTrackingPolling();
@@ -194,27 +339,12 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
     }
   }
 
-  void _selectOrder(CustomerStoreOrder order) {
-    setState(() {
-      _selectedOrderId = order.id;
-      _tracking = null;
-      _trackingRouteGeneration++;
-      _trackingRouteKey = null;
-      _trackingRoutePoints = const [];
-      _deliveryPin = null;
-    });
-    _syncTrackingPolling();
-    unawaited(_loadTracking(order.id));
-  }
-
   Future<void> _reviewOrder(CustomerStoreOrder order) async {
     final commentController = TextEditingController();
     var rating = 5;
-    final review = await showModalBottomSheet<Map<String, Object?>>(
+    final review = await showAppFullScreenBottomSheet<Map<String, Object?>>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: AppAppearance.paletteWhite,
+      backgroundColor: AppAppearance.surface,
       builder: (sheetContext) => StatefulBuilder(
         builder: (context, setSheetState) => Padding(
           padding: EdgeInsets.fromLTRB(
@@ -320,11 +450,9 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
     final reviewKey = '${order.id}:$productId';
     final commentController = TextEditingController();
     var rating = 5;
-    final review = await showModalBottomSheet<Map<String, Object?>>(
+    final review = await showAppFullScreenBottomSheet<Map<String, Object?>>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: AppAppearance.paletteWhite,
+      backgroundColor: AppAppearance.surface,
       builder: (sheetContext) => StatefulBuilder(
         builder: (context, setSheetState) => Padding(
           padding: EdgeInsets.fromLTRB(
@@ -429,7 +557,15 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
   static bool _isFinished(String status) =>
       const {'COMPLETED', 'CANCELLED'}.contains(status);
 
+  static bool _canShowCancellationAction(StoreOrderTracking tracking) {
+    if (tracking.canCancel) return true;
+    if (tracking.status != 'PENDING') return false;
+    final storeName = tracking.store.name?.toLowerCase() ?? '';
+    return storeName.contains('farm') || storeName.contains('drogaria');
+  }
+
   static String _statusLabel(String status) => switch (status) {
+    'CANCELLATION_PENDING' => 'Cancelamento em andamento',
     'ACCEPTED' => 'Aceito pela loja',
     'PREPARING' => 'Em preparo',
     'READY_FOR_PICKUP' => 'Aguardando entregador',
@@ -466,48 +602,13 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
     final destination = _point(tracking.destination);
     final courier = _point(tracking.courier);
     if (store != null) {
-      markers.add(
-        Marker(
-          point: store,
-          width: AppAppearance.layoutSize44,
-          height: AppAppearance.layoutSize48,
-          child: const Icon(
-            Icons.storefront_rounded,
-            color: AppAppearance.origem,
-            size: AppAppearance.layoutSize38,
-          ),
-        ),
-      );
+      markers.add(homeMapPin(point: store, semanticLabel: 'Estabelecimento'));
     }
     if (destination != null) {
-      markers.add(
-        Marker(
-          point: destination,
-          width: AppAppearance.layoutSize44,
-          height: AppAppearance.layoutSize48,
-          child: const Icon(
-            Icons.location_on_rounded,
-            color: AppAppearance.destino,
-            size: AppAppearance.layoutSize40,
-          ),
-        ),
-      );
+      markers.add(homeMapPin(point: destination, semanticLabel: 'Destino'));
     }
     if (courier != null) {
-      markers.add(
-        Marker(
-          point: courier,
-          width: AppAppearance.layoutSize48,
-          height: AppAppearance.layoutSize48,
-          child: const CircleAvatar(
-            backgroundColor: AppAppearance.ink,
-            child: Icon(
-              Icons.delivery_dining,
-              color: AppAppearance.paletteWhite,
-            ),
-          ),
-        ),
-      );
+      markers.add(homeMapPin(point: courier, semanticLabel: 'Entregador'));
     }
     return markers;
   }
@@ -515,8 +616,9 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
   Widget _trackingMap(StoreOrderTracking tracking) {
     final outForDelivery = tracking.status == 'OUT_FOR_DELIVERY';
     final courier = _point(tracking.courier);
-    final center =
-        courier ?? _point(tracking.store) ?? _point(tracking.destination);
+    final store = _point(tracking.store);
+    final destination = _point(tracking.destination);
+    final center = courier ?? store ?? destination;
     if (center == null) {
       return const Padding(
         padding: EdgeInsets.all(AppAppearance.spacing16),
@@ -531,11 +633,203 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
           key: ValueKey(tracking.id),
           controller: _mapController,
           initialCenter: center,
-          initialZoom: 14,
+          initialZoom: homeMapZoom,
+          fitPoints: outForDelivery && store != null && destination != null
+              ? [store, destination]
+              : const [],
           markers: _markers(tracking),
           routePoints: outForDelivery ? _trackingRoutePoints : const [],
           cameraFollowPosition: courier,
-          cameraFollowZoom: 15,
+          cameraFollowZoom: homeMapFollowZoom,
+        ),
+      ),
+    );
+  }
+
+  Widget _storeProfileCard(StoreOrderTracking tracking) {
+    final imageUrl = tracking.store.imageUrl?.trim();
+    final address = tracking.store.address?.trim();
+    final storeName = tracking.store.name?.trim();
+    return Card(
+      margin: const EdgeInsets.only(top: AppAppearance.spacing12),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 180,
+            child: imageUrl == null || imageUrl.isEmpty
+                ? _storeProfileImageFallback()
+                : Image.network(
+                    imageUrl,
+                    fit: BoxFit.cover,
+                    cacheWidth: 1200,
+                    errorBuilder: (_, _, _) => _storeProfileImageFallback(),
+                  ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(AppAppearance.spacing16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  storeName == null || storeName.isEmpty
+                      ? 'Loja do pedido'
+                      : storeName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: AppAppearance.fontSizeHeadingSmall,
+                    fontWeight: AppAppearance.fontWeightExtraBold,
+                  ),
+                ),
+                if (address != null && address.isNotEmpty) ...[
+                  const SizedBox(height: AppAppearance.layoutSize8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        Icons.location_on_outlined,
+                        size: AppAppearance.layoutSize18,
+                        color: AppAppearance.paletteBlack54,
+                      ),
+                      const SizedBox(width: AppAppearance.layoutSize4),
+                      Expanded(
+                        child: Text(
+                          address,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppAppearance.paletteBlack54,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _storeProfileImageFallback() => const DecoratedBox(
+    decoration: BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [AppAppearance.freshBuyerBrand, AppAppearance.colorFF321071],
+      ),
+    ),
+    child: Center(
+      child: Icon(
+        Icons.storefront_rounded,
+        size: AppAppearance.layoutSize72,
+        color: AppAppearance.paletteWhite,
+      ),
+    ),
+  );
+
+  Widget _trackingStatusCard(StoreOrderTracking tracking) {
+    if (tracking.status == 'CANCELLED') {
+      return Card(
+        margin: const EdgeInsets.only(top: AppAppearance.spacing12),
+        child: Padding(
+          padding: const EdgeInsets.all(AppAppearance.spacing20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Icon(
+                Icons.check_circle_rounded,
+                size: AppAppearance.layoutSize64,
+                color: AppAppearance.paletteGreen,
+              ),
+              const SizedBox(height: AppAppearance.spacing8),
+              const Text(
+                'CANCELADO',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: AppAppearance.paletteGreen,
+                  fontSize: 32,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: AppAppearance.spacing8),
+              const Text(
+                'Este pedido foi cancelado.',
+                textAlign: TextAlign.center,
+              ),
+              ValueListenableBuilder<int?>(
+                valueListenable: _storeReturnCountdown,
+                builder: (context, seconds, _) {
+                  if (seconds == null) return const SizedBox.shrink();
+                  return Column(
+                    children: [
+                      const SizedBox(height: AppAppearance.spacing12),
+                      Text('Voltando para a loja em $seconds s'),
+                      const SizedBox(height: AppAppearance.spacing8),
+                      OutlinedButton.icon(
+                        onPressed: _returningToStore ? null : _returnToStore,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppAppearance.appRed,
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        icon: const Icon(Icons.storefront_outlined),
+                        label: const Text('Voltar para loja agora'),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Card(
+      margin: const EdgeInsets.only(top: AppAppearance.spacing12),
+      child: Padding(
+        padding: const EdgeInsets.all(AppAppearance.spacing16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(_statusLabel(tracking.status)),
+            StoreOrderProgressTimeline(
+              status: tracking.status,
+              deliveryMethod: tracking.deliveryMethod,
+              showCurrentAndNextOnly: true,
+            ),
+            if (_canShowCancellationAction(tracking)) ...[
+              const SizedBox(height: AppAppearance.layoutSize12),
+              TextButton.icon(
+                onPressed: _cancellingOrderId == tracking.id
+                    ? null
+                    : () => unawaited(_cancelOrder(tracking)),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppAppearance.appRed,
+                  minimumSize: const Size.fromHeight(48),
+                ),
+                icon: _cancellingOrderId == tracking.id
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          color: AppAppearance.appRed,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : const Icon(Icons.cancel_outlined),
+                label: Text(
+                  tracking.status == 'CANCELLATION_PENDING'
+                      ? 'Tentar cancelamento novamente'
+                      : 'Cancelar pedido',
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );
@@ -553,19 +847,6 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              tracking.store.name ?? 'Pedido da loja',
-              style: const TextStyle(
-                fontSize: AppAppearance.fontSizeTitle,
-                fontWeight: AppAppearance.fontWeightExtraBold,
-              ),
-            ),
-            const SizedBox(height: AppAppearance.layoutSize6),
-            Text(_statusLabel(tracking.status)),
-            StoreOrderProgressTimeline(
-              status: tracking.status,
-              deliveryMethod: tracking.deliveryMethod,
-            ),
             if (tracking.deliveryAddress?.isNotEmpty == true)
               Text(
                 tracking.deliveryAddress!,
@@ -663,6 +944,10 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
   @override
   Widget build(BuildContext context) {
     final selected = _tracking;
+    final selectedOrder = _orders
+        .where((order) => order.id == _selectedOrderId)
+        .firstOrNull;
+    final activeOrder = _orders.where((order) => order.isActive).firstOrNull;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Meus pedidos'),
@@ -675,7 +960,7 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: ClientListCardSkeletonList(itemCount: 3))
           : _orders.isEmpty
           ? Center(
               child: Column(
@@ -695,7 +980,12 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
               ),
             )
           : ListView(
-              padding: const EdgeInsets.all(AppAppearance.spacing16),
+              padding: EdgeInsets.fromLTRB(
+                AppAppearance.pageGutter(context),
+                AppAppearance.spacing16,
+                AppAppearance.pageGutter(context),
+                AppAppearance.spacing16,
+              ),
               children: [
                 if (_error != null)
                   Padding(
@@ -707,78 +997,76 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen> {
                       style: const TextStyle(color: AppAppearance.paletteRed),
                     ),
                   ),
-                for (final order in _orders)
-                  Card(
-                    child: Column(
-                      children: [
-                        ListTile(
-                          selected: order.id == _selectedOrderId,
-                          leading: const Icon(Icons.receipt_long_outlined),
-                          title: Text(order.storeName),
-                          subtitle: Text(
-                            '${_statusLabel(order.status)} • '
-                            '${_formatMoney(order.totalCents)}',
-                          ),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => _selectOrder(order),
-                        ),
-                        if (order.status == 'COMPLETED')
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: Padding(
-                              padding: const EdgeInsets.only(
-                                right: AppAppearance.spacing12,
-                                bottom: AppAppearance.spacing8,
-                              ),
-                              child: order.reviewRating == null
-                                  ? TextButton.icon(
-                                      onPressed:
-                                          _submittingReviewIds.contains(
-                                            order.id,
-                                          )
-                                          ? null
-                                          : () =>
-                                                unawaited(_reviewOrder(order)),
-                                      icon: const Icon(
-                                        Icons.star_outline_rounded,
-                                      ),
-                                      label: const Text('Avaliar loja'),
-                                    )
-                                  : Semantics(
-                                      label:
-                                          'Avaliação enviada: '
-                                          '${order.reviewRating} de 5 estrelas',
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Icon(
-                                            Icons.star_rounded,
-                                            color: AppAppearance.colorFFE0A100,
-                                          ),
-                                          const SizedBox(
-                                            width: AppAppearance.layoutSize4,
-                                          ),
-                                          Text(
-                                            '${order.reviewRating}/5',
-                                            style: const TextStyle(
-                                              fontWeight:
-                                                  AppAppearance.fontWeightBold,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                            ),
-                          ),
-                      ],
+                if (selected != null) ...[
+                  _storeProfileCard(selected),
+                  _trackingStatusCard(selected),
+                  Padding(
+                    padding: const EdgeInsets.only(
+                      top: AppAppearance.spacing12,
+                    ),
+                    child: CustomerStoreOrderSummaryCard(
+                      order: selected,
+                      storeName: selected.store.name ?? 'Loja do pedido',
+                      statusLabel: _statusLabel(selected.status),
+                      deliveryAddress: selected.deliveryAddress,
+                      initiallyExpanded: false,
                     ),
                   ),
-                if (selected != null) _trackingDetails(selected),
+                  if (selectedOrder?.status == 'COMPLETED')
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Padding(
+                        padding: const EdgeInsets.only(
+                          top: AppAppearance.spacing4,
+                          right: AppAppearance.spacing8,
+                        ),
+                        child: selectedOrder!.reviewRating == null
+                            ? TextButton.icon(
+                                onPressed:
+                                    _submittingReviewIds.contains(
+                                      selectedOrder.id,
+                                    )
+                                    ? null
+                                    : () => unawaited(
+                                        _reviewOrder(selectedOrder),
+                                      ),
+                                icon: const Icon(Icons.star_outline_rounded),
+                                label: const Text('Avaliar loja'),
+                              )
+                            : Semantics(
+                                label:
+                                    'Avaliação enviada: '
+                                    '${selectedOrder.reviewRating} de 5 estrelas',
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.star_rounded,
+                                      color: AppAppearance.colorFFE0A100,
+                                    ),
+                                    const SizedBox(
+                                      width: AppAppearance.layoutSize4,
+                                    ),
+                                    Text(
+                                      '${selectedOrder.reviewRating}/5',
+                                      style: const TextStyle(
+                                        fontWeight:
+                                            AppAppearance.fontWeightBold,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                      ),
+                    ),
+                  _trackingDetails(selected),
+                ],
               ],
             ),
       bottomNavigationBar: ClientSectionNavigationBar(
         currentLocation: '/client/store-orders',
-        hasActiveStoreOrder: _orders.any((order) => order.isActive),
+        hasActiveStoreOrder: activeOrder != null,
+        activeStoreOrderStatus: activeOrder?.status,
       ),
     );
   }

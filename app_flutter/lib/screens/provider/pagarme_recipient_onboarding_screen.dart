@@ -283,10 +283,10 @@ class _PagarmeRecipientOnboardingScreenState
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
-              padding: const EdgeInsets.fromLTRB(
-                AppAppearance.spacing20,
+              padding: EdgeInsets.fromLTRB(
+                AppAppearance.pageGutter(context),
                 AppAppearance.spacing16,
-                AppAppearance.spacing20,
+                AppAppearance.pageGutter(context),
                 AppAppearance.spacing32,
               ),
               children: [

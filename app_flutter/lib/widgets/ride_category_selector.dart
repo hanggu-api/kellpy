@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_appearance.dart';
+
 class RideCategory {
   final String id;
   final String name;
@@ -117,7 +119,7 @@ class RideCategorySelector extends StatelessWidget {
                     width: 48,
                     height: 48,
                     decoration: BoxDecoration(
-                      color: Colors.white,
+                      color: AppAppearance.neutralSurface,
                       border: Border.all(
                         color: isSelected ? Colors.black : Colors.transparent,
                       ),

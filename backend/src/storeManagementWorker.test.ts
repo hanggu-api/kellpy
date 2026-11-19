@@ -30,7 +30,7 @@ function createEarningsEnvironment() {
   };
 }
 
-function createCategoryImageEnvironment() {
+function createCategoryImageEnvironment(logoImage: string | null = null) {
   const queries: string[] = [];
   const objects = new Map<string, { bytes: Uint8Array; contentType: string }>();
   const db = {
@@ -53,7 +53,7 @@ function createCategoryImageEnvironment() {
               whatsapp: null,
               bookingEnabled: 0,
               brandColor: '#4A08A8',
-              logoImage: null,
+              logoImage,
               heroImage: null,
               coverImage: null,
               deliveryEnabled: 1,
@@ -112,6 +112,57 @@ function createCategoryImageEnvironment() {
     },
     queries,
     objects,
+  };
+}
+
+function createUnpaidPointDeliveryEnvironment() {
+  const statements: Array<{ sql: string; values: unknown[] }> = [];
+  const database = {
+    prepare(sql: string) {
+      const statement = {
+        sql,
+        values: [] as unknown[],
+        bind(...values: unknown[]) {
+          statement.values = values;
+          return statement;
+        },
+        async first() {
+          if (sql.includes('FROM "StoreDeliveryAssignment" a JOIN "StoreOrder"')) {
+            return {
+              id: 'assignment-1',
+              orderId: 'order-1',
+              storeId: 'store-1',
+              status: 'PICKED_UP',
+              userId: 'client-1',
+              pickupPinHash: 'pickup-hash',
+              deliveryPinHash: 'delivery-hash',
+              orderStatus: 'OUT_FOR_DELIVERY',
+              paymentMethod: 'CARD_ON_DELIVERY',
+              paymentStatus: 'UNPAID',
+            };
+          }
+          return null;
+        },
+        async run() {
+          statements.push({ sql, values: statement.values });
+          return { meta: { changes: 1 } };
+        },
+      };
+      return statement;
+    },
+    async batch(batchStatements: Array<{ sql: string; values: unknown[] }>) {
+      statements.push(
+        ...batchStatements.map((statement) => ({
+          sql: statement.sql,
+          values: statement.values,
+        })),
+      );
+      return batchStatements.map(() => ({ meta: { changes: 1 } }));
+    },
+  };
+  return {
+    env: { DB: database as unknown as D1Database, JWT_SECRET: 'test-secret' },
+    statements,
   };
 }
 
@@ -181,6 +232,49 @@ describe('Cloudflare store management routes', () => {
     ).toBe(true);
   });
 
+  it('stores a store logo image and replaces the previous uploaded logo', async () => {
+    const previousKey = 'store-images/11111111-1111-4111-8111-111111111111';
+    const previousUrl = `https://api.example/api/v1/${previousKey}`;
+    const environment = createCategoryImageEnvironment(previousUrl);
+    environment.objects.set(previousKey, {
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      contentType: 'image/png',
+    });
+    const png = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    const response = await handleStoreManagementRequest(
+      new Request(
+        'https://api.example/api/v1/provider/stores/store-1/logo-image',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'image/png',
+            'Content-Length': `${png.length}`,
+          },
+          body: png,
+        },
+      ),
+      environment.env,
+      '/provider/stores/store-1/logo-image',
+      { id: 'owner-1', role: 'PROVIDER' },
+      (body, status = 200) => Response.json(body, { status }),
+    );
+
+    expect(response?.status).toBe(201);
+    const body = await response!.json() as { logoImage: string };
+    expect(body.logoImage).toMatch(
+      /^https:\/\/api\.example\/api\/v1\/store-images\/[0-9a-f-]{36}$/i,
+    );
+    expect(environment.objects.size).toBe(1);
+    expect(environment.objects.has(previousKey)).toBe(false);
+    expect(
+      environment.queries.some((sql) =>
+        sql.includes('UPDATE "Store" SET "logoImage"=?')
+      ),
+    ).toBe(true);
+  });
+
   it('rejects category uploads whose bytes do not match the declared format', async () => {
     const environment = createCategoryImageEnvironment();
     const fakePng = new Uint8Array([0x00, 0x01, 0x02]);
@@ -207,5 +301,28 @@ describe('Cloudflare store management routes', () => {
       error: 'O conteúdo não corresponde ao formato da imagem.',
     });
     expect(environment.objects).toHaveProperty('size', 0);
+  });
+
+  it('requires Mercado Pago confirmation before the courier completes a Point order', async () => {
+    const environment = createUnpaidPointDeliveryEnvironment();
+    const response = await handleStoreManagementRequest(
+      new Request(
+        'https://api.example/api/v1/delivery-driver/deliveries/assignment-1/complete',
+        {
+          method: 'POST',
+          body: JSON.stringify({ pin: '123456' }),
+        },
+      ),
+      environment.env,
+      '/delivery-driver/deliveries/assignment-1/complete',
+      { id: 'courier-1', role: 'DELIVERY_DRIVER' },
+      (body, status = 200) => Response.json(body, { status }),
+    );
+
+    expect(response?.status).toBe(409);
+    expect(await response!.json()).toMatchObject({
+      code: 'POINT_PAYMENT_NOT_CONFIRMED',
+    });
+    expect(environment.statements).toHaveLength(0);
   });
 });

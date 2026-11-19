@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -5,11 +6,86 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flowai/constants/api_config.dart';
 import 'package:flowai/models/home_layout.dart';
 import 'package:flowai/widgets/screen_layout_body.dart';
+import 'package:flowai/widgets/skeleton.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'uses the native screen without fetching a layout when SDUI is disabled',
+    (tester) async {
+      var requests = 0;
+      final client = MockClient((_) async {
+        requests++;
+        return http.Response('unexpected request', 500);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ScreenLayoutBody(
+              screenKey: 'client_profile',
+              tokenProvider: () => 'test-token',
+              client: client,
+              child: const Text('Native Flutter screen'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Native Flutter screen'), findsOneWidget);
+      expect(requests, 0);
+      expect(tester.takeException(), isNull);
+    },
+    skip: ApiConfig.serverDrivenLayoutsEnabled,
+  );
+
+  testWidgets('shows the provided skeleton while the screen layout loads', (
+    tester,
+  ) async {
+    final response = Completer<http.Response>();
+    final client = MockClient((_) => response.future);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ScreenLayoutBody(
+            screenKey: 'client_home',
+            tokenProvider: () => 'test-token',
+            client: client,
+            loadingWidget: const ClientScreenSkeleton(itemCount: 1),
+            useChildWhenUnconfigured: true,
+            child: const Text('Loaded content'),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(ClientScreenSkeleton), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+
+    response.complete(
+      http.Response(
+        jsonEncode({
+          'key': 'client_home',
+          'title': 'Início',
+          'version': 1,
+          'source': 'none',
+          'blocks': [],
+        }),
+        200,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Loaded content'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'renders configured fields and passes values to the allowed action',

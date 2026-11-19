@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import 'package:flowai/theme/app_appearance.dart';
 import 'osm_map.dart';
-import 'remote_asset_image.dart';
 
 class DeliveryLocationSelection {
   const DeliveryLocationSelection({
@@ -19,11 +18,15 @@ class DeliveryLocationSelection {
 class DeliveryLocationPickerDialog extends StatefulWidget {
   const DeliveryLocationPickerDialog({
     super.key,
+    this.title = 'Local de entrega',
+    this.instruction = 'Mova o mapa para escolher o local de entrega.',
     this.initialPosition,
     this.initialAddress,
     required this.reverseGeocode,
   });
 
+  final String title;
+  final String instruction;
   final LatLng? initialPosition;
   final String? initialAddress;
   final Future<String?> Function(LatLng position) reverseGeocode;
@@ -129,146 +132,138 @@ class _DeliveryLocationPickerDialogState
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final dialogWidth = (size.width - 32).clamp(240.0, 560.0);
     final mapHeight = (size.height - 240).clamp(180.0, 480.0);
     final mapCenter = widget.initialPosition ?? _defaultCenter;
     final selectedPosition = _selectedPosition;
     return Dialog(
-      insetPadding: const EdgeInsets.all(AppAppearance.spacing16),
-      constraints: BoxConstraints(minWidth: dialogWidth, maxWidth: dialogWidth),
-      child: SizedBox(
-        width: dialogWidth,
-        child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.all(AppAppearance.spacing16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Local de entrega',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: AppAppearance.layoutSize4),
-                const Text('Mova o mapa para escolher o local de entrega.'),
-                const SizedBox(height: AppAppearance.layoutSize12),
-                SizedBox(
-                  height: mapHeight,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(
-                      AppAppearance.radiusCardSmall,
-                    ),
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        OsmMap(
-                          key: const ValueKey('delivery-location-picker-map'),
-                          controller: _mapController,
-                          initialCenter: mapCenter,
-                          initialZoom: 16,
-                          onTap: (point) {
-                            _mapController.move(
-                              point,
-                              _mapController.camera.zoom,
-                            );
-                            _onMapCenterChanged(point);
-                          },
-                          onCenterChanged: _onMapCenterChanged,
-                        ),
-                        IgnorePointer(
-                          child: Transform.translate(
-                            offset: AppAppearance.layoutOffset0Minus18,
-                            child: RemoteAssetImage(
-                              assetPath: 'assets/icon/012-pointer-1.png',
-                              key: const ValueKey('delivery-map-fixed-marker'),
-                              width: AppAppearance.layoutSize40,
-                              height: AppAppearance.layoutSize40,
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(AppAppearance.spacing16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(widget.title, style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: AppAppearance.layoutSize4),
+              Text(widget.instruction),
+              const SizedBox(height: AppAppearance.layoutSize12),
+              SizedBox(
+                height: mapHeight,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(
+                    AppAppearance.radiusCardSmall,
+                  ),
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      OsmMap(
+                        key: const ValueKey('delivery-location-picker-map'),
+                        controller: _mapController,
+                        initialCenter: mapCenter,
+                        initialZoom: homeMapZoom,
+                        onTap: (point) {
+                          _mapController.move(
+                            point,
+                            _mapController.camera.zoom,
+                          );
+                          _onMapCenterChanged(point);
+                        },
+                        onCenterChanged: _onMapCenterChanged,
+                      ),
+                      IgnorePointer(
+                        child: Transform.translate(
+                          offset: const Offset(0, -29),
+                          child: KeyedSubtree(
+                            key: const ValueKey('delivery-map-fixed-marker'),
+                            child: homeMapPinImage(
+                              width: 52,
+                              height: 58,
                               excludeFromSemantics: true,
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: AppAppearance.layoutSize8),
-                Container(
-                  key: const ValueKey('delivery-map-selected-address'),
-                  constraints: const BoxConstraints(minHeight: 48),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppAppearance.spacing12,
-                    vertical: AppAppearance.spacing8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(
-                      AppAppearance.radiusMedium,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      if (_resolvingAddress)
-                        const SizedBox(
-                          width: AppAppearance.layoutSize18,
-                          height: AppAppearance.layoutSize18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: AppAppearance.layoutSize2,
-                          ),
-                        )
-                      else
-                        Icon(
-                          _addressError == null
-                              ? Icons.location_on_outlined
-                              : Icons.location_off_outlined,
-                          color: Theme.of(context).colorScheme.primary,
-                          size: AppAppearance.layoutSize20,
-                        ),
-                      const SizedBox(width: AppAppearance.layoutSize8),
-                      Expanded(
-                        child: Text(
-                          _selectedAddress ??
-                              _addressError ??
-                              'Localizando endereço...',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
                       ),
-                      if (_addressError != null)
-                        IconButton(
-                          tooltip: 'Tentar localizar endereço novamente',
-                          onPressed: _retryAddressLookup,
-                          icon: const Icon(Icons.refresh),
-                        ),
                     ],
                   ),
                 ),
-                const SizedBox(height: AppAppearance.layoutSize8),
-                Wrap(
-                  alignment: WrapAlignment.end,
+              ),
+              const SizedBox(height: AppAppearance.layoutSize8),
+              Container(
+                key: const ValueKey('delivery-map-selected-address'),
+                constraints: const BoxConstraints(minHeight: 48),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppAppearance.spacing12,
+                  vertical: AppAppearance.spacing8,
+                ),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(
+                    AppAppearance.radiusMedium,
+                  ),
+                ),
+                child: Row(
                   children: [
-                    TextButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('Cancelar'),
+                    if (_resolvingAddress)
+                      const SizedBox(
+                        width: AppAppearance.layoutSize18,
+                        height: AppAppearance.layoutSize18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: AppAppearance.layoutSize2,
+                        ),
+                      )
+                    else
+                      Icon(
+                        _addressError == null
+                            ? Icons.location_on_outlined
+                            : Icons.location_off_outlined,
+                        color: Theme.of(context).colorScheme.primary,
+                        size: AppAppearance.layoutSize20,
+                      ),
+                    const SizedBox(width: AppAppearance.layoutSize8),
+                    Expanded(
+                      child: Text(
+                        _selectedAddress ??
+                            _addressError ??
+                            'Localizando endereço...',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    FilledButton.icon(
-                      onPressed:
-                          selectedPosition == null ||
-                              _selectedAddress == null ||
-                              _resolvingAddress
-                          ? null
-                          : () => Navigator.of(context).pop(
-                              DeliveryLocationSelection(
-                                position: selectedPosition,
-                                address: _selectedAddress!,
-                              ),
-                            ),
-                      icon: const Icon(Icons.check),
-                      label: const Text('Usar este local'),
-                    ),
+                    if (_addressError != null)
+                      IconButton(
+                        tooltip: 'Tentar localizar endereço novamente',
+                        onPressed: _retryAddressLookup,
+                        icon: const Icon(Icons.refresh),
+                      ),
                   ],
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(height: AppAppearance.layoutSize8),
+              Wrap(
+                alignment: WrapAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Cancelar'),
+                  ),
+                  FilledButton.icon(
+                    onPressed:
+                        selectedPosition == null ||
+                            _selectedAddress == null ||
+                            _resolvingAddress
+                        ? null
+                        : () => Navigator.of(context).pop(
+                            DeliveryLocationSelection(
+                              position: selectedPosition,
+                              address: _selectedAddress!,
+                            ),
+                          ),
+                    icon: const Icon(Icons.check),
+                    label: const Text('Usar este local'),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),

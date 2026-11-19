@@ -8,6 +8,7 @@ import 'place_detail_scaffold.dart';
 import 'place_group_config.dart';
 import 'storefront_pages.dart';
 import 'fresh_buyer_storefront_widgets.dart';
+import 'skeleton.dart';
 import 'app_ui/app_button.dart';
 
 abstract final class _PharmacyColors {
@@ -110,7 +111,10 @@ class _PharmacyPlacePageState extends State<PharmacyPlacePage> {
     bool catalogLoadFailed,
   ) {
     if (loading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: AppAppearance.spacing12),
+        child: ClientListCardSkeletonList(itemCount: 3),
+      );
     }
     if (catalogLoadFailed) {
       return const PlaceCatalogEmptyState(

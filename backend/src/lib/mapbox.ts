@@ -17,7 +17,7 @@ import { normalizeAddressText } from './addressFormat';
 
 const MAPBOX_BASE = 'https://api.mapbox.com/geocoding/v5/mapbox.places';
 const TIMEOUT_MS = 8000;
-const DIRECTIONS_BASE = 'https://api.mapbox.com/directions/v5/mapbox/driving';
+const DIRECTIONS_BASE = 'https://api.mapbox.com/directions/v5/mapbox';
 
 export interface MapboxFeature {
   id: string;
@@ -126,7 +126,7 @@ export async function mapboxRoute(
   const token = process.env.MAPBOX_ACCESS_TOKEN?.trim();
   if (!token || !token.startsWith('pk.')) return null;
   const coordinates = `${originLng},${originLat};${destLng},${destLat}`;
-  const url = new URL(`${DIRECTIONS_BASE}/${coordinates}`);
+  const url = new URL(`${DIRECTIONS_BASE}/driving/${coordinates}`);
   url.searchParams.set('access_token', token);
   url.searchParams.set('geometries', 'polyline');
   url.searchParams.set('overview', 'full');
