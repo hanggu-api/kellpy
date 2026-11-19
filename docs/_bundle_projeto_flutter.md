@@ -183,7 +183,7 @@ class ApiConfig {
     'MAPBOX_PUBLIC_TOKEN',
   );
   static const String _defaultMapboxToken =
-      '[REDACTED_MAPBOX_TOKEN]';
+      '';
 
   static const String _envMapboxStyle = String.fromEnvironment(
     'MAPBOX_STYLE',

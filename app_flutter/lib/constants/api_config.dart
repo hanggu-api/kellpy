@@ -47,8 +47,7 @@ class ApiConfig {
   static const String _envMapboxToken = String.fromEnvironment(
     'MAPBOX_PUBLIC_TOKEN',
   );
-  static const String _defaultMapboxToken =
-      '[REDACTED_MAPBOX_TOKEN]';
+  static const String _defaultMapboxToken = '';
 
   static String get mapboxPublicToken => _envMapboxToken.isNotEmpty
       ? _envMapboxToken
