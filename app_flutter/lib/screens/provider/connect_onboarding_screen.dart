@@ -53,6 +53,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
   final _demoPayoutAmount = TextEditingController(text: '50,00');
   late final ProviderApi _api;
   late final LocationProvider _location;
+  late final bool _ownsLocation;
   late final MapsService _maps;
 
   DateTime? _dateOfBirth;
@@ -91,7 +92,10 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
     final auth = context.read<AuthProvider>();
     _api = widget.api ?? ProviderApi(token: () => auth.token);
     _contactPhone.text = auth.user?.phone ?? '';
-    _location = LocationProvider();
+    final sharedLocation = context.read<LocationProvider?>();
+    _location =
+        sharedLocation ?? LocationProvider(tokenProvider: () => auth.token);
+    _ownsLocation = sharedLocation == null;
     _maps = MapsService(tokenProvider: () => auth.token);
     _loadStripeStatus();
   }
@@ -99,7 +103,7 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
   @override
   void dispose() {
     _api.dispose();
-    _location.dispose();
+    if (_ownsLocation) _location.dispose();
     _maps.dispose();
     _givenName.dispose();
     _surname.dispose();
@@ -341,11 +345,10 @@ class _ConnectOnboardingScreenState extends State<ConnectOnboardingScreen> {
       _error = null;
     });
     try {
-      final position = await _location.getCurrentPosition();
-      final address = await _maps.reverseGeocodeDetails(
-        position.latitude,
-        position.longitude,
+      final location = await _location.getCurrentLocation(
+        reverseGeocode: _maps.reverseGeocodeDetails,
       );
+      final address = location.reverseGeocodedAddress;
       if (address == null) {
         throw Exception(
           'Não foi possível localizar o endereço. Você pode preencher os campos manualmente.',

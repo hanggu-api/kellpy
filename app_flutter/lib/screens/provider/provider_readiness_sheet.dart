@@ -18,10 +18,11 @@ class ProviderReadinessSheet extends StatelessWidget {
   final Map<String, dynamic>? verification;
 
   static const _assetLabels = <String, String>{
-    'ID_FRONT': 'Documento — frente',
-    'ID_BACK': 'Documento — verso',
-    'VEHICLE_PHOTO': 'Foto do veículo',
-    'VEHICLE_VIDEO': 'Vídeo do veículo',
+    'ID_FRONT': 'CNH — frente',
+    'ID_BACK': 'CNH — verso',
+    'VEHICLE_DOCUMENT': 'CRLV do veículo',
+    'VEHICLE_PHOTO': 'Fotos do veículo',
+    'VEHICLE_VIDEO': 'Vídeo do veículo (exterior e interior)',
   };
 
   Map<String, dynamic>? _check(String key) {

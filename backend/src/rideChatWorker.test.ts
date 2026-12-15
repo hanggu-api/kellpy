@@ -389,6 +389,35 @@ describe('ride chat Worker routes', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it('accepts a prepared document attachment without weakening media ownership checks', async () => {
+    const mediaId = '44444444-4444-4444-8444-444444444444';
+    const env = createEnv({
+      media: {
+        id: mediaId,
+        objectKey: `ride-chat/${serviceId}/${clientId}/${mediaId}`,
+        contentType: 'application/pdf',
+        status: 'READY',
+      },
+    });
+    const response = await handleRideChatRequest(
+      `/services/${serviceId}/chat/messages`,
+      request(`/services/${serviceId}/chat/messages`, 'POST', {
+        kind: 'DOCUMENT',
+        mediaId,
+      }),
+      env,
+      { id: clientId, role: 'CLIENT' },
+      respondJson,
+    );
+
+    expect(response?.status).toBe(201);
+    expect(env.statements.some(({ sql, values }) =>
+      sql.includes('INSERT INTO "RideChatMessage"')
+      && values.includes('DOCUMENT')
+      && values.includes(mediaId),
+    )).toBe(true);
+  });
+
   it('rejects reads and writes after the ride ends while retaining stored rows', async () => {
     const env = createEnv({ status: 'COMPLETED' });
     const response = await handleRideChatRequest(

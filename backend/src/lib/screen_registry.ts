@@ -1,18 +1,38 @@
-export type ScreenAudience = "PUBLIC" | "CLIENT" | "PROVIDER";
+export type ScreenAudience =
+  | "PUBLIC"
+  | "CLIENT"
+  | "PROVIDER"
+  | "STORE_OWNER"
+  | "DELIVERY_DRIVER";
+export type ScreenRole = Exclude<ScreenAudience, "PUBLIC">;
 
 export type ScreenDefinition = {
   key: string;
   title: string;
   audience: ScreenAudience;
+  allowedRoles?: readonly ScreenRole[];
   publicRead: boolean;
   actions: readonly string[];
   bindings?: readonly string[];
   nativeContentRequired?: boolean;
   layoutSlots?: readonly string[];
   requiredLayoutSlots?: readonly string[];
+  fallbackPolicy?: "local_safe" | "unavailable";
 };
 
-export const LAYOUT_SCHEMA_VERSION = 2;
+export type ScreenManifest = {
+  schemaVersion: number;
+  key: string;
+  title: string;
+  audience: ScreenAudience;
+  actions: readonly string[];
+  bindings: readonly string[];
+  nativeSlots: readonly string[];
+  requiredNativeSlots: readonly string[];
+  fallbackPolicy: "local_safe" | "unavailable";
+};
+
+export const LAYOUT_SCHEMA_VERSION = 3;
 export const LAYOUT_MIN_APP_VERSION = "1.1.0";
 
 export const HOME_LAYOUT_NODE_TYPES = [
@@ -80,6 +100,126 @@ export const SCREEN_REGISTRY = [
     audience: "PUBLIC",
     publicRead: true,
     actions: ["auth.register", "navigation.login"],
+    nativeContentRequired: true,
+  },
+  {
+    key: "public_home",
+    title: "Início",
+    audience: "PUBLIC",
+    publicRead: true,
+    actions: ["navigation.login", "navigation.register"],
+  },
+  {
+    key: "public_ride_tracking",
+    title: "Acompanhar viagem compartilhada",
+    audience: "PUBLIC",
+    publicRead: true,
+    actions: [],
+    nativeContentRequired: true,
+  },
+  {
+    key: "store_cart",
+    title: "Sacola",
+    audience: "PUBLIC",
+    publicRead: true,
+    actions: ["navigation.client.home"],
+    nativeContentRequired: true,
+  },
+  {
+    key: "store_public_home",
+    title: "Lojas",
+    audience: "PUBLIC",
+    publicRead: true,
+    actions: [],
+    bindings: ["store.name", "store.description", "store.products"],
+  },
+  {
+    key: "client_home",
+    title: "Início do passageiro",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: [],
+    layoutSlots: [...REQUIRED_CLIENT_HOME_SLOTS],
+    requiredLayoutSlots: [...REQUIRED_CLIENT_HOME_SLOTS],
+  },
+  {
+    key: "provider_home",
+    title: "Início do motorista",
+    audience: "PROVIDER",
+    publicRead: false,
+    actions: [],
+  },
+  {
+    key: "client_explore",
+    title: "Explorar",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: ["navigation.client.home"],
+  },
+  {
+    key: "client_favorites",
+    title: "Favoritos",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: ["navigation.client.home", "navigation.client.profile"],
+  },
+  {
+    key: "client_favorite_drivers",
+    title: "Motoristas favoritos",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: ["navigation.client.home"],
+  },
+  {
+    key: "client_trusted_contacts",
+    title: "Contatos de confiança",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: ["navigation.client.profile"],
+  },
+  {
+    key: "client_store_orders",
+    title: "Pedidos",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: ["navigation.client.home"],
+    layoutSlots: [
+      "store_order_status",
+      "store_order_summary",
+      "store_profile",
+      "store_order_conversations",
+      "store_order_details",
+    ],
+    requiredLayoutSlots: [
+      "store_order_status",
+      "store_order_summary",
+      "store_profile",
+      "store_order_conversations",
+      "store_order_details",
+    ],
+  },
+  {
+    key: "client_card_payment",
+    title: "Pagamento da viagem",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: ["navigation.client.home"],
+    nativeContentRequired: true,
+  },
+  {
+    key: "client_payment_methods",
+    title: "Cartões de pagamento",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: ["navigation.client.home"],
+    nativeContentRequired: true,
+  },
+  {
+    key: "client_ride_details",
+    title: "Detalhes da viagem",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: ["ride.cancel", "ride.review", "navigation.client.home"],
     nativeContentRequired: true,
   },
   {
@@ -189,6 +329,41 @@ export const SCREEN_REGISTRY = [
     ],
   },
   {
+    key: "client_beauty",
+    title: "Beleza e estética",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: [
+      "beauty.search",
+      "beauty.filter",
+      "beauty.open_place",
+      "navigation.client.home",
+    ],
+  },
+  {
+    key: "client_beauty_store",
+    title: "Estabelecimento de beleza",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: [
+      "beauty.open_service",
+      "beauty.start_booking",
+      "navigation.client.beauty",
+    ],
+    bindings: ["store.name", "store.description", "store.services"],
+  },
+  {
+    key: "client_beauty_booking",
+    title: "Agendar serviço",
+    audience: "CLIENT",
+    publicRead: false,
+    actions: [
+      "beauty.booking.submit",
+      "navigation.client.beauty",
+    ],
+    nativeContentRequired: true,
+  },
+  {
     key: "client_rating",
     title: "Avaliar corrida",
     audience: "CLIENT",
@@ -235,6 +410,77 @@ export const SCREEN_REGISTRY = [
     bindings: ["provider.name", "provider.available", "provider.activeTab"],
   },
   {
+    key: "provider_network",
+    title: "Rede de motoristas",
+    audience: "PROVIDER",
+    publicRead: false,
+    actions: ["navigation.provider.home"],
+    layoutSlots: [
+      "provider_network_header",
+      "provider_network_navigation",
+      "native_content",
+    ],
+    requiredLayoutSlots: [
+      "provider_network_header",
+      "provider_network_navigation",
+      "native_content",
+    ],
+  },
+  {
+    key: "provider_notifications",
+    title: "Notificações do motorista",
+    audience: "PROVIDER",
+    publicRead: false,
+    actions: [
+      "notifications.read_all",
+      "notifications.filter",
+      "navigation.provider.home",
+    ],
+  },
+  {
+    key: "provider_ride_chat",
+    title: "Chat da corrida",
+    audience: "PROVIDER",
+    publicRead: false,
+    actions: [],
+    layoutSlots: [
+      "ride_chat_header",
+      "ride_chat_messages",
+      "ride_chat_composer",
+    ],
+    requiredLayoutSlots: [
+      "ride_chat_header",
+      "ride_chat_messages",
+      "ride_chat_composer",
+    ],
+  },
+  {
+    key: "provider_rating",
+    title: "Avaliar passageiro",
+    audience: "PROVIDER",
+    publicRead: false,
+    actions: ["navigation.provider.home"],
+    nativeContentRequired: true,
+  },
+  {
+    key: "provider_storefront",
+    title: "Painel do estabelecimento",
+    audience: "PROVIDER",
+    allowedRoles: ["STORE_OWNER"],
+    publicRead: false,
+    actions: [],
+    nativeContentRequired: true,
+  },
+  {
+    key: "provider_point_charge",
+    title: "Cobrança Point",
+    audience: "PROVIDER",
+    allowedRoles: ["STORE_OWNER"],
+    publicRead: false,
+    actions: [],
+    nativeContentRequired: true,
+  },
+  {
     key: "provider_activity",
     title: "Atividade do motorista",
     audience: "PROVIDER",
@@ -266,6 +512,7 @@ export const SCREEN_REGISTRY = [
     title: "Verificação do motorista",
     audience: "PROVIDER",
     publicRead: false,
+    nativeContentRequired: true,
     actions: [
       "verification.provider.upload",
       "verification.provider.submit",
@@ -285,6 +532,38 @@ export const SCREEN_REGISTRY = [
       "navigation.provider.settings",
     ],
   },
+  {
+    key: "provider_point",
+    title: "Configuração do Mercado Pago Point",
+    audience: "PROVIDER",
+    publicRead: false,
+    actions: [],
+    nativeContentRequired: true,
+  },
+  {
+    key: "store_owner_home",
+    title: "Início do estabelecimento",
+    audience: "STORE_OWNER",
+    publicRead: false,
+    actions: [],
+    nativeContentRequired: true,
+  },
+  {
+    key: "delivery_driver_home",
+    title: "Início do entregador",
+    audience: "DELIVERY_DRIVER",
+    publicRead: false,
+    actions: [],
+    nativeContentRequired: true,
+  },
+  {
+    key: "delivery_driver_profile",
+    title: "Perfil do entregador",
+    audience: "DELIVERY_DRIVER",
+    publicRead: false,
+    actions: ["auth.logout"],
+    nativeContentRequired: true,
+  },
 ] as const satisfies readonly ScreenDefinition[];
 
 const screensByKey = new Map<string, ScreenDefinition>(
@@ -295,9 +574,87 @@ export function screenDefinition(key: string): ScreenDefinition | undefined {
   return screensByKey.get(key);
 }
 
+export function screenManifest(screen: ScreenDefinition): ScreenManifest {
+  const nativeSlots = screen.layoutSlots ??
+    (screen.nativeContentRequired ? ["native_content"] : []);
+  return {
+    schemaVersion: LAYOUT_SCHEMA_VERSION,
+    key: screen.key,
+    title: screen.title,
+    audience: screen.audience,
+    actions: screen.actions,
+    bindings: screen.bindings ?? [],
+    nativeSlots,
+    requiredNativeSlots: screen.requiredLayoutSlots ?? nativeSlots,
+    fallbackPolicy: screen.fallbackPolicy ?? "local_safe",
+  };
+}
+
 export function defaultScreenLayout(key: string) {
   const screen = screenDefinition(key);
   if (!screen) return null;
+  if (key === "provider_network") {
+    return {
+      key: screen.key,
+      title: screen.title,
+      version: 0,
+      schemaVersion: LAYOUT_SCHEMA_VERSION,
+      minAppVersion: LAYOUT_MIN_APP_VERSION,
+      source: "default" as const,
+      updatedAt: null,
+      blocks: [],
+      document: {
+        type: "safe_area",
+        props: { bottom: false },
+        children: [
+          {
+            type: "column",
+            props: { crossAxisAlignment: "stretch" },
+            children: [
+              {
+                type: "native_slot",
+                props: { name: "provider_network_header" },
+              },
+              {
+                type: "native_slot",
+                props: { name: "native_content" },
+              },
+              {
+                type: "native_slot",
+                props: { name: "provider_network_navigation" },
+              },
+            ],
+          },
+        ],
+      },
+    };
+  }
+  if (key === "client_store_orders") {
+    return {
+      key: screen.key,
+      title: screen.title,
+      version: 0,
+      schemaVersion: LAYOUT_SCHEMA_VERSION,
+      minAppVersion: LAYOUT_MIN_APP_VERSION,
+      source: "default" as const,
+      updatedAt: null,
+      blocks: [],
+      document: {
+        type: "column",
+        props: { crossAxisAlignment: "stretch" },
+        children: [
+          "store_order_status",
+          "store_order_summary",
+          "store_profile",
+          "store_order_conversations",
+          "store_order_details",
+        ].map((name) => ({
+          type: "native_slot",
+          props: { name },
+        })),
+      },
+    };
+  }
   return {
     key: screen.key,
     title: screen.title,
@@ -334,5 +691,18 @@ export function isAllowedScreenAction(
   const screen = screenDefinition(key);
   return (
     typeof action === "string" && screen?.actions.includes(action) === true
+  );
+}
+
+export function canAccessScreen(
+  screen: ScreenDefinition,
+  role: string | undefined,
+): boolean {
+  if (role === "ADMIN") return true;
+  if (screen.audience === "PUBLIC") return true;
+  return (
+    role === screen.audience ||
+    (role !== undefined &&
+      screen.allowedRoles?.includes(role as ScreenRole) === true)
   );
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 
 /// Tipos compartilhados entre o MapboxMapWidget nativo e o stub Web,
 /// sem importar o SDK (que não compila para Web).
@@ -35,6 +36,8 @@ class MapboxVehicleMarker extends MapboxMarker {
   final double? heading;
   final bool pulsing;
   final bool keepUpright;
+  final DateTime? positionUpdatedAt;
+  final List<LatLng>? routePointsForSnapping;
 
   const MapboxVehicleMarker({
     required super.position,
@@ -42,6 +45,8 @@ class MapboxVehicleMarker extends MapboxMarker {
     this.heading,
     this.pulsing = false,
     this.keepUpright = false,
+    this.positionUpdatedAt,
+    this.routePointsForSnapping,
     super.id,
     super.title,
   });

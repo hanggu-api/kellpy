@@ -364,6 +364,41 @@ void main() {
     },
   );
 
+  test('register forwards a referral code to the client endpoint', () async {
+    SharedPreferences.setMockInitialValues({});
+    final preferences = await SharedPreferences.getInstance();
+    const clientUser = {
+      'id': 'client-1',
+      'name': 'Ana Silva',
+      'email': 'ana@example.test',
+      'phone': '+5598912345678',
+      'role': 'CLIENT',
+      'active': true,
+      'createdAt': '2026-10-16T12:00:00.000Z',
+    };
+    final client = MockClient((request) async {
+      expect(request.url.path, '/api/v1/auth/register');
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      expect(body['referralCode'], 'MOTORISTA10');
+      return http.Response(
+        jsonEncode({'token': 'client-token', 'user': clientUser}),
+        201,
+      );
+    });
+    final authService = _createAuthService(preferences, client: client);
+
+    final user = await authService.register(
+      name: 'Ana Silva',
+      phone: '+5598912345678',
+      email: 'ana@example.test',
+      password: 'a-secure-password',
+      referralCode: 'MOTORISTA10',
+    );
+
+    expect(user.role, 'CLIENT');
+    client.close();
+  });
+
   test('registerProvider does not save a client-shaped response', () async {
     SharedPreferences.setMockInitialValues({});
     final preferences = await SharedPreferences.getInstance();

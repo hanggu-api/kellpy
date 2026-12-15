@@ -9,6 +9,7 @@ class DriverProfileHeader extends StatelessWidget {
     required this.subtitle,
     required this.avatar,
     required this.onChangePhoto,
+    this.avatarRadius = AppAppearance.layoutSize38,
     this.uploading = false,
     this.subtitleIcon,
     this.subtitleColor,
@@ -18,6 +19,7 @@ class DriverProfileHeader extends StatelessWidget {
   final String subtitle;
   final ImageProvider<Object>? avatar;
   final VoidCallback onChangePhoto;
+  final double avatarRadius;
   final bool uploading;
   final IconData? subtitleIcon;
   final Color? subtitleColor;
@@ -30,13 +32,13 @@ class DriverProfileHeader extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           CircleAvatar(
-            radius: 38,
+            radius: avatarRadius,
             backgroundColor: DriverColors.surfaceHigh,
             backgroundImage: avatar,
             child: avatar == null
-                ? const Icon(
+                ? Icon(
                     Icons.person_rounded,
-                    size: AppAppearance.layoutSize38,
+                    size: avatarRadius,
                     color: DriverColors.muted,
                   )
                 : null,
@@ -44,7 +46,7 @@ class DriverProfileHeader extends StatelessWidget {
           if (uploading)
             Positioned.fill(
               child: CircleAvatar(
-                radius: 38,
+                radius: avatarRadius,
                 backgroundColor: AppAppearance.paletteBlack.withValues(
                   alpha: 0.35,
                 ),
@@ -66,7 +68,8 @@ class DriverProfileHeader extends StatelessWidget {
               onPressed: uploading ? null : onChangePhoto,
               icon: const Icon(
                 Icons.photo_camera_outlined,
-                size: AppAppearance.layoutSize18,
+                size: AppAppearance.layoutSize20,
+                color: AppAppearance.paletteWhite,
               ),
             ),
           ),

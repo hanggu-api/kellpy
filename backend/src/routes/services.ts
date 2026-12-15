@@ -55,11 +55,12 @@ import logger from '../lib/logger';
 const router = Router();
 router.use(requireAuth, userRateLimit);
 const OFFER_TTL_MS = 45_000;
-const FAVORITE_OFFER_TTL_MS = 10_000;
+const PRIORITY_DISPATCH_WINDOW_MS = 10_000;
 const REQUEST_TTL_MS = 5 * 60_000;
 const DISPATCH_MAX_PROVIDERS = Math.max(1, Number(process.env.DISPATCH_MAX_PROVIDERS ?? 50));
+const MAX_NEARBY_DISPATCH_PROVIDERS = 200;
 const NOTIFIED_DRIVER_LOCATION_MAX_AGE_MS = 2 * 60_000;
-const ARRIVAL_RADIUS_KM = 0.3;
+const ARRIVAL_RADIUS_KM = 0.08;
 const LOCATION_FRESHNESS_MS = 90_000;
 const ROUTE_DEVIATION_THRESHOLD_M = 150;
 const ROUTE_DEVIATION_DURATION_MS = 2 * 60_000;
@@ -829,6 +830,7 @@ async function dispatch(
   options: {
     allowedProviderUserIds?: ReadonlySet<string>;
     skipPreferredProvider?: boolean;
+    broadcastNearby?: boolean;
   } = {},
 ): Promise<string[]> {
   const authorizedCard = req.paymentMethod === 'CARD' && req.paymentStatus === 'AUTHORIZED';
@@ -870,6 +872,7 @@ async function dispatch(
       id: true,
       providerId: true,
       status: true,
+      createdAt: true,
       expiresAt: true,
       isFavoriteDriver: true,
     },
@@ -886,26 +889,55 @@ async function dispatch(
       offer.isFavoriteDriver &&
       offer.status === 'PENDING',
     );
-    if (favoriteUserId && pendingFavoriteOffer?.expiresAt && pendingFavoriteOffer.expiresAt > new Date()) {
+    if (favoriteUserId && pendingFavoriteOffer) {
+      const requestExpiry = req.expiresAt?.getTime?.() ?? Number.POSITIVE_INFINITY;
+      const fallbackAt = new Date(Math.min(
+        pendingFavoriteOffer.createdAt.getTime() + PRIORITY_DISPATCH_WINDOW_MS,
+        requestExpiry,
+      ));
       await ensureFavoriteFallbackEvent(
         req,
         req.preferredProviderId,
         favoriteUserId,
-        pendingFavoriteOffer.expiresAt,
+        fallbackAt,
       );
-      scheduleFavoriteFallbackProcessing(req.id, pendingFavoriteOffer.expiresAt);
+      scheduleFavoriteFallbackProcessing(req.id, fallbackAt);
       return [pendingFavoriteOffer.id];
     }
 
     if (favoriteUserId) {
+      const pendingFallbackOffer = previousOffers.find((offer) =>
+        offer.status === 'PENDING' && offer.providerId !== favoriteUserId,
+      );
+      if (pendingFallbackOffer) {
+        const requestExpiry = req.expiresAt?.getTime?.() ?? Number.POSITIVE_INFINITY;
+        const fallbackAt = new Date(Math.min(
+          pendingFallbackOffer.createdAt.getTime() + PRIORITY_DISPATCH_WINDOW_MS,
+          requestExpiry,
+        ));
+        await ensureFavoriteFallbackEvent(
+          req,
+          req.preferredProviderId,
+          favoriteUserId,
+          fallbackAt,
+        );
+        scheduleFavoriteFallbackProcessing(req.id, fallbackAt);
+        return [pendingFallbackOffer.id];
+      }
+
       const favoriteEligible = nearby.find((provider) => provider.userId === favoriteUserId);
       if (
         favoriteEligible &&
         !alreadyContacted.has(favoriteUserId) &&
         !excludedProviderUserIds.has(favoriteUserId)
       ) {
-        const fallbackAt = new Date(Date.now() + FAVORITE_OFFER_TTL_MS);
-        const offer = await createDispatchOffer(req, favoriteEligible, true, fallbackAt);
+        const requestCreatedAt = req.createdAt?.getTime?.() ?? Date.now();
+        const requestExpiry = req.expiresAt?.getTime?.() ?? Number.POSITIVE_INFINITY;
+        const fallbackAt = new Date(Math.min(
+          requestCreatedAt + PRIORITY_DISPATCH_WINDOW_MS,
+          requestExpiry,
+        ));
+        const offer = await createDispatchOffer(req, favoriteEligible, true, req.expiresAt);
         await ensureFavoriteFallbackEvent(req, req.preferredProviderId, favoriteUserId, fallbackAt);
         scheduleFavoriteFallbackProcessing(req.id, fallbackAt);
         await prisma.serviceRequest.updateMany({
@@ -936,30 +968,42 @@ async function dispatch(
       const connectedUserIds = new Set(await connectedDriverUserIds(req.preferredProviderId));
       connectedUserIds.delete(favoriteUserId);
       const excluded = new Set([...excludedProviderUserIds, favoriteUserId]);
-      const pendingNetworkOffers = previousOffers.filter((offer) =>
-        offer.status === 'PENDING' && connectedUserIds.has(offer.providerId),
+      const firstEligible = nearby.find((provider) =>
+        connectedUserIds.has(provider.userId) &&
+        !alreadyContacted.has(provider.userId) &&
+        !excluded.has(provider.userId),
       );
-      if (pendingNetworkOffers.length > 0) {
-        return pendingNetworkOffers.map((offer) => offer.id);
-      }
-      const networkOffers = await dispatch(
-        req,
-        excluded,
-        { allowedProviderUserIds: connectedUserIds, skipPreferredProvider: true },
-      );
-      if (networkOffers.length > 0) return networkOffers;
-      return dispatch(req, excluded, { skipPreferredProvider: true });
+      const requestCreatedAt = req.createdAt?.getTime?.() ?? Date.now();
+      const requestExpiry = req.expiresAt?.getTime?.() ?? Number.POSITIVE_INFINITY;
+      const fallbackAt = new Date(Math.min(
+        requestCreatedAt + PRIORITY_DISPATCH_WINDOW_MS,
+        requestExpiry,
+      ));
+      const offer = firstEligible
+        ? await createDispatchOffer(req, firstEligible, false, req.expiresAt)
+        : null;
+      await ensureFavoriteFallbackEvent(req, req.preferredProviderId, favoriteUserId, fallbackAt);
+      scheduleFavoriteFallbackProcessing(req.id, fallbackAt);
+      if (!offer) return [];
+      await prisma.serviceRequest.updateMany({
+        where: { id: req.id, status: 'PENDING' },
+        data: { status: 'OFFERED' },
+      });
+      return [offer.id];
     }
   }
 
   const created: string[] = [];
+  const maxProviders = options.broadcastNearby
+    ? MAX_NEARBY_DISPATCH_PROVIDERS
+    : DISPATCH_MAX_PROVIDERS;
   for (const p of nearby
     .filter((provider) =>
       !alreadyContacted.has(provider.userId) &&
       !excludedProviderUserIds.has(provider.userId) &&
       (!options.allowedProviderUserIds || options.allowedProviderUserIds.has(provider.userId)),
     )
-    .slice(0, DISPATCH_MAX_PROVIDERS)) {
+    .slice(0, maxProviders)) {
     let offer: { id: string };
     try {
       offer = await createDispatchOffer(req, p, false);
@@ -1397,43 +1441,20 @@ export async function processDispatchOutbox(serviceRequestId?: string): Promise<
               offer.providerId === favoriteUser.userId &&
               offer.status === 'PENDING',
             );
-            if (favoriteOffer?.expiresAt && favoriteOffer.expiresAt > now) {
-              await prisma.serviceOutboxEvent.update({
-                where: { id: event.id },
-                data: { lockedUntil: null, availableAt: favoriteOffer.expiresAt },
-              });
-              continue;
-            }
-            if (favoriteOffer) {
+            if (favoriteOffer?.expiresAt && favoriteOffer.expiresAt <= now) {
               await prisma.serviceOffer.updateMany({
                 where: {
                   id: favoriteOffer.id,
                   status: 'PENDING',
                   expiresAt: { lte: now },
                 },
-                data: { status: 'DECLINED', respondedAt: now },
+                data: { expiresAt: request.expiresAt, respondedAt: null },
               });
             }
-            const connectedUserIds = new Set(
-              await connectedDriverUserIds(request.preferredProviderId),
-            );
-            connectedUserIds.delete(favoriteUser.userId);
-            const excluded = new Set([favoriteUser.userId]);
-            const pendingNetworkOffer = (request.offers as Array<{
-              providerId: string;
-              status: string;
-            }>).some((offer) =>
-              offer.status === 'PENDING' && connectedUserIds.has(offer.providerId),
-            );
-            const networkOffers = !pendingNetworkOffer && connectedUserIds.size > 0
-              ? await dispatch(request, excluded, {
-                  allowedProviderUserIds: connectedUserIds,
-                  skipPreferredProvider: true,
-                })
-              : [];
-            if (!pendingNetworkOffer && networkOffers.length === 0) {
-              await dispatch(request, excluded, { skipPreferredProvider: true });
-            }
+            await dispatch(request, new Set(), {
+              skipPreferredProvider: true,
+              broadcastNearby: true,
+            });
           }
         }
         await prisma.serviceOutboxEvent.update({
@@ -2495,6 +2516,19 @@ router.post('/:id/payment-method', requireRole('CLIENT'), asyncHandler(async (re
     res.json(serializeRequest(service, true));
     return;
   }
+  const legacyDeclinedCardAtPickup =
+    service.providerId != null &&
+    service.status === 'ARRIVED' &&
+    service.paymentMethod === 'CARD' &&
+    service.paymentStatus === 'FAILED' &&
+    selectedMethod === 'CASH';
+  if (service.providerId != null && !legacyDeclinedCardAtPickup) {
+    res.status(409).json({
+      code: 'PAYMENT_METHOD_CHANGE_UNAVAILABLE',
+      error: 'Após a atribuição da corrida, a forma de pagamento só pode ser alterada mediante solicitação do motorista e aprovação do passageiro.',
+    });
+    return;
+  }
   const requeueBeforeAssignment =
     service.providerId == null &&
     ['PAYMENT_AUTHORIZING', 'PENDING', 'OFFERED'].includes(service.status);
@@ -3058,7 +3092,8 @@ router.post('/:id/share-link', requireRole('CLIENT'), asyncHandler(async (req, r
     return;
   }
   const url = await createRideShareAccess(service.id);
-  res.status(201).json({ url, expiresInSeconds: 24 * 60 * 60 });
+  res.set('Cache-Control', 'no-store, private');
+  res.status(201).json({ url });
 }));
 
 router.delete('/:id/share-link', requireRole('CLIENT'), asyncHandler(async (req, res) => {
@@ -3074,6 +3109,7 @@ router.delete('/:id/share-link', requireRole('CLIENT'), asyncHandler(async (req,
     where: { serviceRequestId: service.id, revokedAt: null },
     data: { revokedAt: new Date() },
   });
+  res.set('Cache-Control', 'no-store, private');
   res.status(204).end();
 }));
 
@@ -3579,8 +3615,26 @@ router.post('/:id/status', asyncHandler(async (req, res) => {
       res.status(409).json({ error: 'Atualize sua localização antes de confirmar a chegada' });
       return;
     }
-    if (Date.now() - providerLocation.updatedAt.getTime() > LOCATION_FRESHNESS_MS) {
+    const locationAgeMs = Date.now() - providerLocation.updatedAt.getTime();
+    if (!Number.isFinite(locationAgeMs) || locationAgeMs < 0 || locationAgeMs > LOCATION_FRESHNESS_MS) {
       res.status(409).json({ error: 'A localização do motorista está desatualizada' });
+      return;
+    }
+    if (
+      !Number.isFinite(providerLocation.lat) ||
+      !Number.isFinite(providerLocation.lng) ||
+      !Number.isFinite(svc.originLat) ||
+      !Number.isFinite(svc.originLng) ||
+      providerLocation.lat < -90 ||
+      providerLocation.lat > 90 ||
+      providerLocation.lng < -180 ||
+      providerLocation.lng > 180 ||
+      svc.originLat < -90 ||
+      svc.originLat > 90 ||
+      svc.originLng < -180 ||
+      svc.originLng > 180
+    ) {
+      res.status(409).json({ error: 'Atualize sua localização antes de confirmar a chegada' });
       return;
     }
     const distanceToOriginKm = haversineKm(

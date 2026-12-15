@@ -1,5 +1,5 @@
 // Cardápios da "place page" (marketplace) — idempotente.
-// Lê prisma/data/menus/*.json e faz upsert por placeKey; reexecuções apenas
+// Lê ../data/menus/*.json e faz upsert por placeKey; reexecuções apenas
 // atualizam payload/coordenadas sem duplicar registros.
 import { PrismaClient } from '@prisma/client';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -18,7 +18,7 @@ interface MenuDoc {
 }
 
 async function main() {
-  const dir = join(__dirname, 'data/menus');
+  const dir = join(__dirname, '../data/menus');
   const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
   if (files.length === 0) throw new Error(`Nenhum cardápio em ${dir}`);
 

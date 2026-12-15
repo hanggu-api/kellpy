@@ -11,7 +11,112 @@ import 'package:flowai/screens/provider/provider_profile.dart';
 import 'package:flowai/services/provider_api.dart';
 
 void main() {
-  testWidgets('shows Mercado Pago setup without Stripe receiving controls', (
+  testWidgets('vehicle replacement starts with all vehicle fields blank', (
+    tester,
+  ) async {
+    final apiClient = MockClient((request) async {
+      if (request.url.path.endsWith('/providers/me')) {
+        return http.Response(
+          jsonEncode({
+            'vehicleType': 'carro',
+            'vehicleBrand': 'Toyota',
+            'vehicleModel': 'Corolla',
+            'vehicleColor': 'Preto',
+            'vehicleYear': '2024',
+            'vehiclePlate': 'ABC1234',
+          }),
+          200,
+        );
+      }
+      return http.Response(jsonEncode({}), 200);
+    });
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => AuthProvider(),
+        child: MaterialApp(
+          home: ProviderProfileScreen(
+            vehicleReplacementOnly: true,
+            api: ProviderApi(token: () => null, client: apiClient),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final vehicleDropdowns = tester
+        .widgetList<DropdownButtonFormField<String>>(
+          find.byType(DropdownButtonFormField<String>),
+        )
+        .toList();
+    expect(vehicleDropdowns, hasLength(5));
+    expect(
+      vehicleDropdowns.every((field) => field.initialValue == null),
+      isTrue,
+    );
+    final plateField = tester.widget<TextFormField>(find.byType(TextFormField));
+    expect(plateField.controller?.text, isEmpty);
+    expect(find.text('Adicionar veículo'), findsOneWidget);
+    expect(find.text('Trocar veículo'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('driver photo choices open in a compact bottom sheet', (
+    tester,
+  ) async {
+    final apiClient = MockClient((request) async {
+      if (request.url.path.endsWith('/providers/me')) {
+        return http.Response(jsonEncode({}), 200);
+      }
+      if (request.url.path.endsWith('/provider/status')) {
+        return http.Response(
+          jsonEncode({
+            'configured': false,
+            'connected': false,
+            'pointReady': false,
+            'pointDeviceId': null,
+          }),
+          200,
+        );
+      }
+      return http.Response(jsonEncode({}), 200);
+    });
+    final layoutClient = MockClient((_) async {
+      return http.Response(
+        jsonEncode({
+          'key': 'provider_profile',
+          'title': 'Perfil do motorista',
+          'version': 0,
+          'source': 'none',
+          'blocks': [],
+        }),
+        200,
+      );
+    });
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => AuthProvider(),
+        child: MaterialApp(
+          home: ProviderProfileScreen(
+            openAvatarEditor: true,
+            api: ProviderApi(token: () => null, client: apiClient),
+            layoutClient: layoutClient,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Foto do perfil'), findsOneWidget);
+    expect(find.text('Tirar foto'), findsOneWidget);
+    expect(find.text('Escolher da galeria'), findsOneWidget);
+    expect(tester.getSize(find.byType(BottomSheet).last).height, lessThan(350));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('keeps the profile screen focused on profile editing', (
     tester,
   ) async {
     final apiClient = MockClient((request) async {
@@ -63,10 +168,16 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
 
-    expect(find.text('1. Integrar conta'), findsOneWidget);
-    expect(find.text('2. Selecionar maquininha'), findsOneWidget);
-    expect(find.text('3. Habilitar modo PDV'), findsOneWidget);
+    expect(find.text('1. Integrar conta'), findsNothing);
+    expect(find.text('2. Selecionar maquininha'), findsNothing);
+    expect(find.text('3. Habilitar modo PDV'), findsNothing);
+    expect(find.text('Integrar conta Mercado Pago'), findsNothing);
     expect(find.text('Configurar recebimentos Stripe'), findsNothing);
+    expect(find.text('Raio de atendimento (km)'), findsNothing);
+    expect(find.text('Início'), findsOneWidget);
+    expect(find.text('Rede'), findsOneWidget);
+    expect(find.text('Cobrar'), findsOneWidget);
+    expect(find.text('Perfil'), findsOneWidget);
   });
 
   testWidgets('Point page shows only the Point setup menu', (tester) async {
@@ -116,6 +227,10 @@ void main() {
     expect(find.text('Perfil e veículo'), findsNothing);
     expect(find.text('Raio de atendimento (km)'), findsNothing);
     expect(find.text('Salvar perfil e veículo'), findsNothing);
+    expect(find.text('Início'), findsOneWidget);
+    expect(find.text('Rede'), findsOneWidget);
+    expect(find.text('Cobrar'), findsOneWidget);
+    expect(find.text('Perfil'), findsOneWidget);
   });
 
   testWidgets('shows readiness checks and highlights pending requirements', (
@@ -180,7 +295,7 @@ void main() {
     final layoutClient = MockClient((_) async {
       return http.Response(
         jsonEncode({
-          'key': 'provider_profile',
+          'key': 'provider_point',
           'title': 'Perfil do motorista',
           'version': 0,
           'source': 'none',
@@ -190,11 +305,12 @@ void main() {
       );
     });
     final router = GoRouter(
-      initialLocation: '/provider/settings',
+      initialLocation: '/provider/point',
       routes: [
         GoRoute(
-          path: '/provider/settings',
+          path: '/provider/point',
           builder: (_, _) => ProviderProfileScreen(
+            pointOnly: true,
             api: ProviderApi(token: () => null, client: apiClient),
             layoutClient: layoutClient,
           ),
@@ -231,6 +347,12 @@ void main() {
       find.text('Ative o terminal em modo PDV no perfil.'),
       findsOneWidget,
     );
+    await tester.tap(find.byKey(const ValueKey('provider-readiness-back')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('provider-readiness-back')), findsNothing);
+    expect(find.text('Ver checklist para receber chamadas'), findsOneWidget);
   });
 
   testWidgets('does not mark a terminal ready unless its live mode is PDV', (
@@ -253,7 +375,7 @@ void main() {
           200,
         );
       }
-      if (request.url.path.endsWith('/provider/devices')) {
+      if (request.url.path.endsWith('/payment-accounts/me/terminals')) {
         return http.Response(
           jsonEncode({
             'devices': [
@@ -269,7 +391,7 @@ void main() {
     final layoutClient = MockClient((_) async {
       return http.Response(
         jsonEncode({
-          'key': 'provider_profile',
+          'key': 'provider_point',
           'title': 'Perfil do motorista',
           'version': 0,
           'source': 'none',
@@ -279,11 +401,12 @@ void main() {
       );
     });
     final router = GoRouter(
-      initialLocation: '/provider/settings',
+      initialLocation: '/provider/point',
       routes: [
         GoRoute(
-          path: '/provider/settings',
+          path: '/provider/point',
           builder: (_, _) => ProviderProfileScreen(
+            pointOnly: true,
             api: ProviderApi(token: () => null, client: apiClient),
             layoutClient: layoutClient,
           ),
@@ -341,7 +464,7 @@ void main() {
             200,
           );
         }
-        if (request.url.path.endsWith('/provider/devices')) {
+        if (request.url.path.endsWith('/payment-accounts/me/terminals')) {
           return http.Response(
             jsonEncode({
               'devices': [
@@ -352,12 +475,16 @@ void main() {
             200,
           );
         }
-        if (request.url.path.endsWith('/provider/device/selection')) {
+        if (request.url.path.endsWith(
+          '/payment-accounts/me/terminals/select',
+        )) {
           selectionRequests++;
           expect(jsonDecode(request.body), {'deviceId': 'point-only'});
           return http.Response(jsonEncode({'deviceId': 'point-only'}), 200);
         }
-        if (request.url.path.endsWith('/provider/device')) {
+        if (request.url.path.endsWith(
+          '/payment-accounts/me/terminals/activate',
+        )) {
           activationRequests++;
         }
         return http.Response('Not found', 404);
@@ -365,7 +492,7 @@ void main() {
       final layoutClient = MockClient((_) async {
         return http.Response(
           jsonEncode({
-            'key': 'provider_profile',
+            'key': 'provider_point',
             'title': 'Perfil do motorista',
             'version': 0,
             'source': 'none',
@@ -375,11 +502,12 @@ void main() {
         );
       });
       final router = GoRouter(
-        initialLocation: '/provider/settings',
+        initialLocation: '/provider/point',
         routes: [
           GoRoute(
-            path: '/provider/settings',
+            path: '/provider/point',
             builder: (_, _) => ProviderProfileScreen(
+              pointOnly: true,
               api: ProviderApi(token: () => null, client: apiClient),
               layoutClient: layoutClient,
             ),
@@ -428,7 +556,7 @@ void main() {
           200,
         );
       }
-      if (request.url.path.endsWith('/provider/devices')) {
+      if (request.url.path.endsWith('/payment-accounts/me/terminals')) {
         return http.Response(
           jsonEncode({
             'devices': [
@@ -439,7 +567,9 @@ void main() {
           200,
         );
       }
-      if (request.url.path.endsWith('/provider/device/deactivate')) {
+      if (request.url.path.endsWith(
+        '/payment-accounts/me/terminals/deactivate',
+      )) {
         deactivationRequests++;
         operatingMode = 'STANDALONE';
         return http.Response(
@@ -456,7 +586,7 @@ void main() {
     final layoutClient = MockClient((_) async {
       return http.Response(
         jsonEncode({
-          'key': 'provider_profile',
+          'key': 'provider_point',
           'title': 'Perfil do motorista',
           'version': 0,
           'source': 'none',
@@ -466,11 +596,12 @@ void main() {
       );
     });
     final router = GoRouter(
-      initialLocation: '/provider/settings',
+      initialLocation: '/provider/point',
       routes: [
         GoRoute(
-          path: '/provider/settings',
+          path: '/provider/point',
           builder: (_, _) => ProviderProfileScreen(
+            pointOnly: true,
             api: ProviderApi(token: () => null, client: apiClient),
             layoutClient: layoutClient,
           ),
@@ -537,7 +668,7 @@ void main() {
           200,
         );
       }
-      if (request.url.path.endsWith('/provider/devices')) {
+      if (request.url.path.endsWith('/payment-accounts/me/terminals')) {
         return http.Response(
           jsonEncode({
             'error':
@@ -553,7 +684,7 @@ void main() {
     final layoutClient = MockClient((_) async {
       return http.Response(
         jsonEncode({
-          'key': 'provider_profile',
+          'key': 'provider_point',
           'title': 'Perfil do motorista',
           'version': 0,
           'source': 'none',
@@ -563,11 +694,12 @@ void main() {
       );
     });
     final router = GoRouter(
-      initialLocation: '/provider/settings',
+      initialLocation: '/provider/point',
       routes: [
         GoRoute(
-          path: '/provider/settings',
+          path: '/provider/point',
           builder: (_, _) => ProviderProfileScreen(
+            pointOnly: true,
             api: ProviderApi(token: () => null, client: apiClient),
             layoutClient: layoutClient,
           ),
@@ -623,13 +755,13 @@ void main() {
           200,
         );
       }
-      if (request.url.path.endsWith('/provider/devices')) {
+      if (request.url.path.endsWith('/payment-accounts/me/terminals')) {
         return http.Response(
           jsonEncode({'devices': [], 'selectedDeviceId': null}),
           200,
         );
       }
-      if (request.url.path.endsWith('/provider/disconnect')) {
+      if (request.url.path.endsWith('/payment-accounts/me/disconnect')) {
         disconnectRequests++;
         connected = false;
         return http.Response(
@@ -637,7 +769,7 @@ void main() {
           200,
         );
       }
-      if (request.url.path.endsWith('/provider/connect')) {
+      if (request.url.path.endsWith('/payment-accounts/me/connect')) {
         connectRequests++;
         return http.Response(
           jsonEncode({'authorizationUrl': 'https://mercadopago.test/oauth'}),
@@ -649,7 +781,7 @@ void main() {
     final layoutClient = MockClient((_) async {
       return http.Response(
         jsonEncode({
-          'key': 'provider_profile',
+          'key': 'provider_point',
           'title': 'Perfil do motorista',
           'version': 0,
           'source': 'none',
@@ -659,11 +791,12 @@ void main() {
       );
     });
     final router = GoRouter(
-      initialLocation: '/provider/settings',
+      initialLocation: '/provider/point',
       routes: [
         GoRoute(
-          path: '/provider/settings',
+          path: '/provider/point',
           builder: (_, _) => ProviderProfileScreen(
+            pointOnly: true,
             api: ProviderApi(token: () => null, client: apiClient),
             layoutClient: layoutClient,
           ),

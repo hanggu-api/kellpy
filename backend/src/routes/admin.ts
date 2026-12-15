@@ -5,8 +5,13 @@ import { userRateLimit } from '../lib/rateLimit';
 import { asyncHandler } from '../lib/asyncHandler';
 import { writeAuditLog } from '../lib/audit';
 import { createVerificationAssetDownloadUrl, verifyVerificationAsset } from '../lib/verificationStorage';
-import { Prisma, Role, VerificationStatus, ServiceStatus, PaymentStatus } from '@prisma/client';
-import { VerificationAssetType } from '@prisma/client';
+import { Prisma, PaymentStatus } from '@prisma/client';
+import {
+  Role,
+  ServiceStatus,
+  VerificationAssetType,
+  VerificationStatus,
+} from '../lib/legacyEnums';
 import { decodePolylineCoordinates, distanceBetweenCoordinatesMeters, secondsBetween } from '../lib/rideTelemetry';
 import { z } from 'zod';
 import { getStripeConnectAccountStatus } from '../lib/stripeConnectAccount';

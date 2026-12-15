@@ -31,6 +31,7 @@ export type HomeLayoutPayload = {
   source: 'db' | 'default' | 'none';
   updatedAt: string | null;
   blocks: LayoutBlock[];
+  document?: Record<string, unknown> | null;
 };
 
 /** Tipos conhecidos. O app ignora silenciosamente tipos não implementados. */
@@ -266,7 +267,7 @@ export async function getScreenLayout(
       },
     });
 
-    if (!layout || (layout.blocks.length === 0 && !includeDisabled)) {
+    if (!layout || (layout.blocks.length === 0 && layout.document == null && !includeDisabled)) {
       return {
         key,
         title: key,
@@ -283,6 +284,9 @@ export async function getScreenLayout(
       version: layout.version,
       source: 'db',
       updatedAt: layout.updatedAt.toISOString(),
+      document: layout.document == null
+        ? null
+        : asRecord(layout.document),
       blocks: layout.blocks.map((block) => ({
         id: block.id,
         type: block.type,
@@ -339,6 +343,9 @@ export async function getHomeLayout(
       version: layout.version,
       source: 'db',
       updatedAt: layout.updatedAt.toISOString(),
+      document: layout.document == null
+        ? null
+        : asRecord(layout.document),
       blocks: layout.blocks.map((block) => ({
         id: block.id,
         type: block.type,

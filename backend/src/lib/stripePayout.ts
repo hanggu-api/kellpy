@@ -1,5 +1,5 @@
 import Stripe from 'stripe';
-import { DriverPayoutStatus } from '@prisma/client';
+import { DriverPayoutStatus } from './legacyEnums';
 import { prisma } from './prisma';
 import { config } from './config';
 import { getStripe } from './stripe';

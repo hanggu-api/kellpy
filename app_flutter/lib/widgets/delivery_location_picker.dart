@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'package:flowai/theme/app_appearance.dart';
+import '../utils/app_logger.dart';
 import 'osm_map.dart';
 
 class DeliveryLocationSelection {
@@ -22,6 +23,7 @@ class DeliveryLocationPickerDialog extends StatefulWidget {
     this.instruction = 'Mova o mapa para escolher o local de entrega.',
     this.initialPosition,
     this.initialAddress,
+    this.showMapTiles = true,
     required this.reverseGeocode,
   });
 
@@ -29,6 +31,7 @@ class DeliveryLocationPickerDialog extends StatefulWidget {
   final String instruction;
   final LatLng? initialPosition;
   final String? initialAddress;
+  final bool showMapTiles;
   final Future<String?> Function(LatLng position) reverseGeocode;
 
   @override
@@ -97,7 +100,7 @@ class _DeliveryLocationPickerDialogState
     try {
       final address = await widget.reverseGeocode(position);
       if (address == null || address.trim().isEmpty) {
-        throw StateError('Não foi possível identificar este endereço.');
+        throw const FormatException('Endereço não identificado.');
       }
       if (!mounted || sequence != _reverseGeocodeSequence) return;
       setState(() {
@@ -106,8 +109,14 @@ class _DeliveryLocationPickerDialogState
         _addressError = null;
         _resolvingAddress = false;
       });
-    } catch (_) {
+    } on Exception catch (error, stackTrace) {
       if (!mounted || sequence != _reverseGeocodeSequence) return;
+      AppLogger.warn(
+        'DeliveryLocationPicker',
+        'Não foi possível resolver o endereço selecionado.',
+        error: error,
+        stack: stackTrace,
+      );
       setState(() {
         _selectedPosition = null;
         _selectedAddress = null;
@@ -161,6 +170,7 @@ class _DeliveryLocationPickerDialogState
                         controller: _mapController,
                         initialCenter: mapCenter,
                         initialZoom: homeMapZoom,
+                        showTiles: widget.showMapTiles,
                         onTap: (point) {
                           _mapController.move(
                             point,

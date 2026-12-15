@@ -73,7 +73,13 @@ async function autocomplete(
     return;
   }
   try {
-    const result = await smartSearch(input, { lat, lng, radius }, req.auth!.userId, session || undefined);
+    const result = await smartSearch(
+      input,
+      { lat, lng, radius },
+      req.auth!.userId,
+      session || undefined,
+      req.query.kind === 'address',
+    );
     if (!paginatePlaces) {
       res.json(result);
       return;
@@ -125,9 +131,11 @@ router.get('/providers/nearby', requireAuth, asyncHandler(async (req, res) => {
       },
       locations: { h3Cell: { in: cells }, updatedAt: { gte: freshSince } },
     },
-    include: {
+    select: {
+      id: true,
+      displayName: true,
       user: { select: { name: true } },
-      locations: true,
+      locations: { select: { lat: true, lng: true } },
       services: { where: { active: true }, select: { category: true } },
     },
   });
@@ -137,7 +145,14 @@ router.get('/providers/nearby', requireAuth, asyncHandler(async (req, res) => {
     const distanceKm = haversineKm({ lat, lng }, location);
     if (distanceKm > radiusKm) return [];
     const vehicle = provider.services.some((service: { category: string }) => service.category === 'moto') ? 'moto' : 'carro';
-    return [{ id: provider.id, name: provider.user.name, vehicle, lat: location.lat, lng: location.lng, distanceKm }];
+    return [{
+      id: provider.id,
+      name: provider.displayName?.trim() || provider.user.name,
+      vehicle,
+      lat: location.lat,
+      lng: location.lng,
+      distanceKm,
+    }];
   });
   res.json(result.sort((a, b) => a.distanceKm - b.distanceKm));
 }));
@@ -240,7 +255,8 @@ router.get('/directions', requireAuth, asyncHandler(async (req, res) => {
     res.status(400).json({ error: 'Coordenadas inválidas' });
     return;
   }
-  if (req.query.profile !== undefined && req.query.profile !== 'driving') {
+  const profile = req.query.profile === undefined ? 'driving' : req.query.profile;
+  if (profile !== 'driving' && profile !== 'walking') {
     res.status(400).json({ error: 'Perfil de rota inválido' });
     return;
   }
@@ -249,7 +265,7 @@ router.get('/directions', requireAuth, asyncHandler(async (req, res) => {
     res.status(503).json({ error: 'Mapbox não configurado no servidor' });
     return;
   }
-  const route = await mapboxRoute(originLat, originLng, destLat, destLng);
+  const route = await mapboxRoute(originLat, originLng, destLat, destLng, profile);
   if (!route) {
     res.status(404).json({ error: 'Rota não encontrada' });
     return;
@@ -622,7 +638,7 @@ router.get('/places/menu', requireAuth, asyncHandler(async (req, res) => {
   });
 }));
 
-// ── Fotos do cardápio (arquivos estáticos em prisma/data/menu_images) ──
+// ── Fotos do cardápio (arquivos estáticos em backend/data/menu_images) ──
 // Público e cacheável: o <Image> do Flutter não envia token; não há dado
 // sensível aqui (só fotos de cardápio).
 router.get('/places/menu/photo/:file', asyncHandler(async (req, res) => {

@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import '../models/store.dart';
 import '../theme/app_appearance.dart';
 import 'fresh_buyer_storefront_widgets.dart';
+import 'optimized_network_image.dart';
 
 class CustomerStoreOrderSummaryCard extends StatelessWidget {
   const CustomerStoreOrderSummaryCard({
@@ -13,6 +14,7 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
     required this.statusLabel,
     this.deliveryAddress,
     this.initiallyExpanded = false,
+    this.flat = false,
   });
 
   final StoreOrderTracking order;
@@ -20,6 +22,7 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
   final String statusLabel;
   final String? deliveryAddress;
   final bool initiallyExpanded;
+  final bool flat;
 
   StoreOrderItemSummary? get _firstItem =>
       order.items.isEmpty ? null : order.items.first;
@@ -59,6 +62,100 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
       (subtotal, item) => subtotal + item.quantity * item.unitPriceCents,
     );
 
+    final tile = ExpansionTile(
+      key: PageStorageKey<String>('store-order-details-${order.id}'),
+      initiallyExpanded: initiallyExpanded,
+      tilePadding: const EdgeInsets.symmetric(
+        horizontal: AppAppearance.spacing14,
+        vertical: AppAppearance.spacing6,
+      ),
+      childrenPadding: const EdgeInsets.fromLTRB(
+        AppAppearance.spacing14,
+        AppAppearance.spacing0,
+        AppAppearance.spacing14,
+        AppAppearance.spacing14,
+      ),
+      leading: _orderImage(
+        imageUrl,
+        size: AppAppearance.layoutSize64,
+        productName: firstItem?.productName ?? '',
+      ),
+      title: Text(
+        firstItem == null
+            ? 'Seu pedido'
+            : '${firstItem.quantity}x ${firstItem.productName}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          color: AppAppearance.ink,
+          fontWeight: AppAppearance.fontWeightExtraBold,
+        ),
+      ),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: AppAppearance.spacing4),
+        child: Text(
+          subtitle,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(height: AppAppearance.layoutSize1_3),
+        ),
+      ),
+      children: [
+        const Divider(height: AppAppearance.layoutSize12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            'Itens do pedido',
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              fontWeight: AppAppearance.fontWeightExtraBold,
+            ),
+          ),
+        ),
+        const SizedBox(height: AppAppearance.layoutSize8),
+        if (order.items.isEmpty)
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: Text('Os itens deste pedido não estão disponíveis.'),
+          )
+        else
+          for (final item in order.items) _itemDetails(item),
+        const Divider(height: AppAppearance.layoutSize20),
+        _detailRow('Loja', storeName),
+        if (deliveryAddress?.isNotEmpty == true)
+          _detailRow(
+            order.deliveryMethod == 'PICKUP'
+                ? 'Endereço para retirada'
+                : 'Endereço de entrega',
+            deliveryAddress!,
+          ),
+        _detailRow('Pagamento', _paymentMethodLabel(order.paymentMethod)),
+        _detailRow(
+          'Situação do pagamento',
+          _paymentStatusLabel(order.paymentStatus),
+        ),
+        if (order.deliveryMethod != 'PICKUP')
+          _detailRow(
+            'Taxa de entrega',
+            order.deliveryFeeCents == 0
+                ? 'Grátis'
+                : _currency(order.deliveryFeeCents),
+          ),
+        _detailRow('Subtotal dos itens', _currency(itemsSubtotalCents)),
+        if (order.notes?.isNotEmpty == true)
+          _detailRow('Observação do pedido', order.notes!),
+        if (order.createdAt != null)
+          _detailRow(
+            'Feito em',
+            DateFormat(
+              'dd/MM/yyyy \'às\' HH:mm',
+            ).format(order.createdAt!.toLocal()),
+          ),
+        _detailRow('Código para consulta', order.id),
+        const Divider(height: AppAppearance.layoutSize20),
+        _detailRow('Total', _currency(order.totalCents), emphasize: true),
+      ],
+    );
+    if (flat) return tile;
     return Card(
       margin: EdgeInsets.zero,
       color: AppAppearance.surface,
@@ -68,99 +165,7 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
         side: const BorderSide(color: AppAppearance.colorFFE7E7E7),
       ),
       clipBehavior: Clip.antiAlias,
-      child: ExpansionTile(
-        key: PageStorageKey<String>('store-order-details-${order.id}'),
-        initiallyExpanded: initiallyExpanded,
-        tilePadding: const EdgeInsets.symmetric(
-          horizontal: AppAppearance.spacing14,
-          vertical: AppAppearance.spacing6,
-        ),
-        childrenPadding: const EdgeInsets.fromLTRB(
-          AppAppearance.spacing14,
-          AppAppearance.spacing0,
-          AppAppearance.spacing14,
-          AppAppearance.spacing14,
-        ),
-        leading: _orderImage(
-          imageUrl,
-          size: AppAppearance.layoutSize64,
-          productName: firstItem?.productName ?? '',
-        ),
-        title: Text(
-          firstItem == null
-              ? 'Seu pedido'
-              : '${firstItem.quantity}x ${firstItem.productName}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: AppAppearance.ink,
-            fontWeight: AppAppearance.fontWeightExtraBold,
-          ),
-        ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: AppAppearance.spacing4),
-          child: Text(
-            subtitle,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(height: AppAppearance.layoutSize1_3),
-          ),
-        ),
-        children: [
-          const Divider(height: AppAppearance.layoutSize12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              'Itens do pedido',
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                fontWeight: AppAppearance.fontWeightExtraBold,
-              ),
-            ),
-          ),
-          const SizedBox(height: AppAppearance.layoutSize8),
-          if (order.items.isEmpty)
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text('Os itens deste pedido não estão disponíveis.'),
-            )
-          else
-            for (final item in order.items) _itemDetails(item),
-          const Divider(height: AppAppearance.layoutSize20),
-          _detailRow('Loja', storeName),
-          if (deliveryAddress?.isNotEmpty == true)
-            _detailRow(
-              order.deliveryMethod == 'PICKUP'
-                  ? 'Endereço para retirada'
-                  : 'Endereço de entrega',
-              deliveryAddress!,
-            ),
-          _detailRow('Pagamento', _paymentMethodLabel(order.paymentMethod)),
-          _detailRow(
-            'Situação do pagamento',
-            _paymentStatusLabel(order.paymentStatus),
-          ),
-          if (order.deliveryMethod != 'PICKUP')
-            _detailRow(
-              'Taxa de entrega',
-              order.deliveryFeeCents == 0
-                  ? 'Grátis'
-                  : _currency(order.deliveryFeeCents),
-            ),
-          _detailRow('Subtotal dos itens', _currency(itemsSubtotalCents)),
-          if (order.notes?.isNotEmpty == true)
-            _detailRow('Observação do pedido', order.notes!),
-          if (order.createdAt != null)
-            _detailRow(
-              'Feito em',
-              DateFormat(
-                'dd/MM/yyyy \'às\' HH:mm',
-              ).format(order.createdAt!.toLocal()),
-            ),
-          _detailRow('Código para consulta', order.id),
-          const Divider(height: AppAppearance.layoutSize20),
-          _detailRow('Total', _currency(order.totalCents), emphasize: true),
-        ],
-      ),
+      child: tile,
     );
   }
 
@@ -267,7 +272,7 @@ class CustomerStoreOrderSummaryCard extends StatelessWidget {
         child: productName.isEmpty
             ? imageUrl == null
                   ? _imagePlaceholder()
-                  : Image.network(
+                  : OptimizedNetworkImage.network(
                       imageUrl,
                       fit: BoxFit.cover,
                       errorBuilder: (_, _, _) => _imagePlaceholder(),

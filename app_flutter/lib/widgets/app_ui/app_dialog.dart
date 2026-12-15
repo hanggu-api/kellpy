@@ -18,8 +18,10 @@ class AppDialog extends StatelessWidget {
   final bool scrollable;
 
   @override
-  Widget build(BuildContext context) => Dialog(
-    child: SafeArea(
+  Widget build(BuildContext context) => Scaffold(
+    key: const ValueKey('app-dialog-surface'),
+    backgroundColor: AppAppearance.background,
+    body: SafeArea(
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth > 640
@@ -75,17 +77,65 @@ class AppDialog extends StatelessWidget {
               ],
             ),
           );
-          if (!scrollable) return dialogContent;
+          if (!scrollable) return Center(child: dialogContent);
 
-          return ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: constraints.maxHeight),
-            child: SingleChildScrollView(child: dialogContent),
+          return SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+              child: Center(child: dialogContent),
+            ),
           );
         },
       ),
     ),
   );
 }
+
+class AppFullscreenModalSurface extends StatelessWidget {
+  const AppFullscreenModalSurface({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    key: const ValueKey('app-fullscreen-modal-surface'),
+    backgroundColor: AppAppearance.background,
+    body: SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth > 640
+              ? 640.0
+              : constraints.maxWidth;
+          return Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: width,
+                maxHeight: constraints.maxHeight,
+              ),
+              child: child,
+            ),
+          );
+        },
+      ),
+    ),
+  );
+}
+
+Future<T?> showAppFullscreenModal<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+  bool useRootNavigator = true,
+  RouteSettings? routeSettings,
+}) => showDialog<T>(
+  context: context,
+  barrierDismissible: barrierDismissible,
+  barrierColor: AppAppearance.paletteTransparent,
+  useRootNavigator: useRootNavigator,
+  useSafeArea: false,
+  routeSettings: routeSettings,
+  builder: (context) => AppFullscreenModalSurface(child: builder(context)),
+);
 
 Future<T?> showAppDialog<T>({
   required BuildContext context,
@@ -97,6 +147,8 @@ Future<T?> showAppDialog<T>({
 }) => showDialog<T>(
   context: context,
   barrierDismissible: barrierDismissible,
+  barrierColor: AppAppearance.paletteTransparent,
+  useSafeArea: false,
   builder: (_) => AppDialog(
     title: title,
     content: content,
@@ -202,8 +254,20 @@ Future<T?> showAppFullScreenBottomSheet<T>({
   RouteSettings? routeSettings,
 }) => showModalBottomSheet<T>(
   context: context,
-  builder: (context) => SizedBox.expand(child: builder(context)),
-  backgroundColor: backgroundColor,
+  builder: (context) => SizedBox.expand(
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth > 640 ? 640.0 : constraints.maxWidth;
+        return Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: width),
+            child: builder(context),
+          ),
+        );
+      },
+    ),
+  ),
+  backgroundColor: backgroundColor ?? AppAppearance.background,
   barrierColor: barrierColor,
   shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
   clipBehavior: Clip.hardEdge,

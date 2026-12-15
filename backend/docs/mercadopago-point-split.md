@@ -3,8 +3,8 @@
 Kelpy can dispatch a ride to a driver whose Mercado Pago account and Point
 terminal are connected, then create a Point order after the driver validates the
 boarding PIN.
-The order requests a fixed `marketplace_fee` of **R$ 0,50**. That amount is
-deducted from the ride payment; it is not added to the passenger's fare.
+Ride Point orders have no `marketplace_fee`; the driver receives the full
+ride amount. Delivery Point orders retain the R$ 0,50 platform fee.
 `RIDE_POINT_ONLY=true` keeps in-app card payments disabled for new rides. Cash
 is enabled by default with `RIDE_CASH_ENABLED=true`; drivers can receive cash
 rides without configuring a Point terminal. Point rides are still offered only
@@ -193,7 +193,7 @@ it reuses the previous key because the order result may be uncertain.
    ride screen if the initial request fails. If the first result is uncertain,
    the backend retries with the same Mercado Pago idempotency key.
 4. The backend creates a Point order using the driver's OAuth access token,
-   terminal ID, ride amount, and `marketplace_fee: 0.50`.
+   terminal ID, and the full ride amount, without a platform fee.
 5. The backend reconciles the final order state from Mercado Pago and uses the
    signed webhook as a notification. A webhook payload alone is not treated as
    proof that the payment succeeded.
@@ -218,7 +218,8 @@ it reuses the previous key because the order result may be uncertain.
    cash. If cancellation or status verification is uncertain, the app refuses
    the cash fallback.
 
-Charges of R$ 0,50 or less are rejected because they cannot cover the fixed
-platform fee. Tests verify order creation during an active ride, the order
-payload, and the cash-fallback safety checks using mocked Mercado Pago
-responses; they do not create real charges.
+Delivery charges of R$ 0,50 or less are rejected because they cannot cover the
+fixed platform fee. Ride Point orders accept any positive amount. Tests verify
+order creation during an active ride, the order payload, and the cash-fallback
+safety checks using mocked Mercado Pago responses; they do not create real
+charges.

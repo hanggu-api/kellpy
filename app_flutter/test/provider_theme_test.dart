@@ -85,8 +85,8 @@ void main() {
       theme.floatingActionButtonTheme.backgroundColor,
       BrandColors.primary,
     );
-    expect(DriverColors.primary, AppAppearance.primary);
-    expect(DriverColors.accent, AppAppearance.deslizar);
+    expect(DriverColors.primary, AppAppearance.providerPrimary);
+    expect(DriverColors.accent, AppAppearance.providerPrimary);
   });
 
   test('shared theme centers dialogs and keeps sheets square-cornered', () {
@@ -128,7 +128,7 @@ void main() {
     expect(AppAppearance.mapRouteColor, AppAppearance.origem);
     expect(AppAppearance.mapActiveRouteColor, AppAppearance.origem);
     expect(AppAppearance.mapRouteEndColor, AppAppearance.destino);
-    expect(AppAppearance.mapRouteWidth, 5);
+    expect(AppAppearance.mapRouteWidth, 10);
     expect(AppAppearance.mapActiveRouteWidth, 7);
     expect(AppAppearance.mapMarkerBackgroundColor, AppAppearance.neutralGray);
     expect(AppAppearance.mapMarkerBorderColor, const Color(0xFF202124));
@@ -279,14 +279,14 @@ void main() {
       AppAppearance.buildTheme(appearance: remoteAppearance),
     );
 
-    expect(theme.colorScheme.primary, AppAppearance.primary);
+    expect(theme.colorScheme.primary, AppAppearance.providerPrimary);
     expect(
       theme.extension<AppAppearanceTokens>()?.appearance.primary,
-      AppAppearance.primary,
+      AppAppearance.providerPrimary,
     );
     expect(
       theme.extension<ProviderThemeTokens>()?.primary,
-      AppAppearance.primary,
+      AppAppearance.providerPrimary,
     );
   });
 
@@ -339,8 +339,11 @@ void main() {
       ),
     );
 
-    expect(driverTheme.colorScheme.primary, AppAppearance.primary);
-    expect(driverTheme.scaffoldBackgroundColor, AppAppearance.background);
+    expect(driverTheme.colorScheme.primary, AppAppearance.providerPrimary);
+    expect(
+      driverTheme.scaffoldBackgroundColor,
+      AppAppearance.providerBackground,
+    );
     expect(driverTheme.textTheme.bodyMedium?.fontFamily, 'Roboto');
     expect(driverTheme.iconTheme.color, AppAppearance.ink);
     expect(
@@ -350,24 +353,26 @@ void main() {
     for (final style in [filledButtonStyle, elevatedButtonStyle]) {
       expect(
         style.foregroundColor?.resolve(const {}),
-        AppAppearance.background,
+        AppAppearance.paletteWhite,
       );
-      expect(style.backgroundColor?.resolve(const {}), AppAppearance.primary);
+      expect(
+        style.backgroundColor?.resolve(const {}),
+        AppAppearance.providerPrimary,
+      );
     }
   });
 
-  test('uses shared brand accents in the driver social network', () {
+  test('uses shared brand accents in conversations', () {
     final passengerTheme = AppAppearance.buildTheme();
-    final socialTheme = DriverSocialAppearance.apply(passengerTheme);
+    final conversationTheme = ConversationAppearance.apply(passengerTheme);
 
-    expect(socialTheme.colorScheme.primary, AppAppearance.primary);
+    expect(conversationTheme.colorScheme.primary, AppAppearance.primary);
     expect(passengerTheme.colorScheme.primary, AppAppearance.primary);
-    expect(socialTheme.textTheme.bodyMedium?.fontFamily, 'Roboto');
-    expect(socialTheme.cardTheme.shape, passengerTheme.cardTheme.shape);
-    expect(DriverSocialAppearance.primary, AppAppearance.primary);
-    expect(DriverSocialAppearance.secondary, AppAppearance.secondary);
+    expect(conversationTheme.textTheme.bodyMedium?.fontFamily, 'Roboto');
+    expect(conversationTheme.cardTheme.shape, passengerTheme.cardTheme.shape);
+    expect(ConversationAppearance.primary, AppAppearance.primary);
     expect(
-      socialTheme.filledButtonTheme.style?.minimumSize?.resolve(const {}),
+      conversationTheme.filledButtonTheme.style?.minimumSize?.resolve(const {}),
       const Size(48, AppAppearance.buttonHeight),
     );
   });

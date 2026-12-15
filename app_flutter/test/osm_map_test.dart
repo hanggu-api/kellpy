@@ -4,11 +4,18 @@ import 'package:flutter_map/flutter_map.dart'
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flowai/constants/api_config.dart';
+import 'package:flowai/screens/provider/provider_home.dart';
 import 'package:flowai/theme/app_appearance.dart';
 import 'package:flowai/widgets/osm_map.dart';
 import 'package:flowai/widgets/start_trip_pin_entry.dart';
 
 void main() {
+  test('camera rotation is the inverse of travel bearing', () {
+    expect(mapRotationForHeading(234), closeTo(126, 0.001));
+    expect(mapRotationForHeading(90), closeTo(-90, 0.001));
+    expect(shortestAngleDeltaDegrees(179, -179), closeTo(2, 0.001));
+  });
+
   test('ride endpoint pins use pickup and dropoff marker assets', () {
     const point = LatLng(-5.5, -47.4);
 
@@ -28,54 +35,143 @@ void main() {
     );
   });
 
-  test('arrival guidance is a dotted line that follows passenger GPS', () {
-    const carStop = LatLng(-5.5, -47.4);
-    const passengerPosition = LatLng(-5.51, -47.41);
-    const movedPassengerPosition = LatLng(-5.511, -47.412);
-    final arrivalGuidanceLine = rideArrivalGuidanceLine(
-      status: 'ARRIVED',
-      carStop: carStop,
-      passengerPosition: passengerPosition,
+  test('driver offer endpoints use green pickup and red dropoff dots', () {
+    const point = LatLng(-5.5, -47.4);
+    final pickup = homeMapPickupDot(
+      point: point,
+      semanticLabel: 'Embarque do passageiro',
     );
-    final movedGuidanceLine = rideArrivalGuidanceLine(
-      status: 'ARRIVED',
-      carStop: carStop,
-      passengerPosition: movedPassengerPosition,
-    );
-    final polylines = rideTrackingRoutePolylines(
-      toPassenger: const [LatLng(-5.49, -47.39), carStop],
-      passengerTrip: const [],
-      arrivalGuidanceLine: arrivalGuidanceLine,
-      showToPassenger: false,
+    final dropoff = homeMapDropoffDot(
+      point: point,
+      semanticLabel: 'Desembarque do passageiro',
     );
 
-    expect(arrivalGuidanceLine, [carStop, passengerPosition]);
-    expect(movedGuidanceLine.last, movedPassengerPosition);
-    expect(
-      rideArrivalGuidanceLine(
-        status: 'ACCEPTED',
-        carStop: carStop,
-        passengerPosition: passengerPosition,
-      ),
-      isEmpty,
-    );
-    expect(
-      rideArrivalGuidanceLine(
-        status: 'ARRIVED',
-        carStop: carStop,
-        passengerPosition: null,
-      ),
-      isEmpty,
-    );
-    expect(polylines.single.points, [carStop, passengerPosition]);
-    expect(polylines.single.color, AppAppearance.mapArrivalGuidanceColor);
-    expect(polylines.single.pattern.spacingFactor, 2);
+    expect(pickup.width, 20);
+    expect(pickup.height, 20);
+    expect(dropoff.width, 20);
+    expect(dropoff.height, 20);
+
+    final pickupSemantics = pickup.child as Semantics;
+    final dropoffSemantics = dropoff.child as Semantics;
+    expect(pickupSemantics.properties.label, 'Embarque do passageiro');
+    expect(dropoffSemantics.properties.label, 'Desembarque do passageiro');
+
+    final pickupDecoration =
+        (pickupSemantics.child as Container).decoration! as BoxDecoration;
+    final dropoffDecoration =
+        (dropoffSemantics.child as Container).decoration! as BoxDecoration;
+    expect(pickupDecoration.color, AppAppearance.paletteGreen);
+    expect(pickupDecoration.shape, BoxShape.circle);
+    expect(dropoffDecoration.color, AppAppearance.appRed);
+    expect(dropoffDecoration.shape, BoxShape.circle);
   });
+
+  test('driver vehicle pin stays upright during heading-up follow', () {
+    final marker = homeMapVehiclePin(
+      point: const LatLng(-5.5, -47.4),
+      headingDegrees: 90,
+      keepUpright: true,
+    );
+
+    expect(marker.rotate, isTrue);
+    final transform = marker.child as Transform;
+    expect(transform.transform.storage[0], closeTo(1, 0.01));
+    expect(transform.transform.storage[1], closeTo(0, 0.01));
+  });
+
+  test('car vehicle markers use the isolated car icon', () {
+    expect(homeMapVehicleAssetPath('car'), 'assets/icon/ride_radar_car.png');
+    expect(
+      homeMapVehicleAssetPath('moto'),
+      'assets/icon/icone2/motorcycle.webp',
+    );
+  });
+
+  test(
+    'arrival guidance draws the pedestrian route without a straight-line fallback',
+    () {
+      const carStop = LatLng(-5.5, -47.4);
+      const passengerPosition = LatLng(-5.51, -47.41);
+      const walkingRoute = [
+        passengerPosition,
+        LatLng(-5.505, -47.406),
+        carStop,
+      ];
+      final arrivalGuidanceRoute = rideArrivalGuidanceRoute(
+        status: 'ARRIVED',
+        walkingRoute: walkingRoute,
+      );
+      final polylines = rideTrackingRoutePolylines(
+        toPassenger: const [LatLng(-5.49, -47.39), carStop],
+        passengerTrip: const [],
+        arrivalGuidanceLine: arrivalGuidanceRoute,
+        showToPassenger: false,
+      );
+
+      expect(arrivalGuidanceRoute, walkingRoute);
+      expect(
+        rideArrivalGuidanceRoute(
+          status: 'ACCEPTED',
+          walkingRoute: walkingRoute,
+        ),
+        isEmpty,
+      );
+      expect(
+        rideArrivalGuidanceRoute(status: 'ARRIVED', walkingRoute: const []),
+        isEmpty,
+      );
+      expect(polylines.single.points, walkingRoute);
+      expect(polylines.single.color, AppAppearance.mapArrivalGuidanceColor);
+      expect(polylines.single.pattern.spacingFactor, 2);
+    },
+  );
+
+  test(
+    'arrival camera centers pickup at max zoom and respects manual move',
+    () {
+      const driverPosition = LatLng(-5.49, -47.39);
+      const pickupPosition = LatLng(-5.5, -47.4);
+
+      expect(
+        rideTrackingCameraFollowPosition(
+          status: 'ARRIVED',
+          driverPosition: driverPosition,
+          pickupPosition: pickupPosition,
+          manuallyMoved: false,
+        ),
+        pickupPosition,
+      );
+      expect(rideTrackingCameraFollowZoom(status: 'ARRIVED'), homeMapMaxZoom);
+      expect(
+        rideTrackingCameraFollowPosition(
+          status: 'ACCEPTED',
+          driverPosition: driverPosition,
+          pickupPosition: pickupPosition,
+          manuallyMoved: false,
+        ),
+        driverPosition,
+      );
+      expect(
+        rideTrackingCameraFollowZoom(status: 'ACCEPTED'),
+        rideMapFollowZoom,
+      );
+      expect(
+        rideTrackingCameraFollowPosition(
+          status: 'ARRIVED',
+          driverPosition: driverPosition,
+          pickupPosition: pickupPosition,
+          manuallyMoved: true,
+        ),
+        isNull,
+      );
+    },
+  );
 
   testWidgets('map uses the configured colored tile style and route', (
     tester,
   ) async {
     final controller = MapController();
+    var interactions = 0;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -87,6 +183,7 @@ void main() {
             routePoints: const [LatLng(-5.5, -47.4), LatLng(-5.51, -47.41)],
             routeColor: AppAppearance.origem,
             routeStrokeWidth: 5,
+            onUserInteraction: () => interactions++,
             markers: [
               Marker(
                 point: const LatLng(-5.5, -47.4),
@@ -109,6 +206,89 @@ void main() {
     );
     expect(route.polylines.single.color, AppAppearance.origem);
     expect(route.polylines.single.strokeWidth, 5);
+    final initialZoom = controller.camera.zoom;
+    expect(find.byTooltip('Aumentar zoom'), findsOneWidget);
+    expect(find.byTooltip('Diminuir zoom'), findsOneWidget);
+    await tester.tap(find.byTooltip('Aumentar zoom'));
+    await tester.pump();
+    expect(controller.camera.zoom, closeTo(initialZoom + 1, 0.01));
+    expect(interactions, 1);
+    await tester.tap(find.byTooltip('Diminuir zoom'));
+    await tester.pump();
+    expect(controller.camera.zoom, closeTo(initialZoom, 0.01));
+    expect(interactions, 2);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('compact maps keep both zoom controls within the map', (
+    tester,
+  ) async {
+    final controller = MapController();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 400,
+              height: 108,
+              child: OsmMap(
+                controller: controller,
+                initialCenter: const LatLng(-5.5, -47.4),
+                pitch: 0,
+                showTiles: false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final mapRect = tester.getRect(find.byType(OsmMap));
+    expect(mapRect.height, 108);
+    for (final key in const [
+      ValueKey('osm-map-zoom-in'),
+      ValueKey('osm-map-zoom-out'),
+    ]) {
+      final rect = tester.getRect(find.byKey(key));
+      expect(rect.left, greaterThanOrEqualTo(mapRect.left));
+      expect(rect.top, greaterThanOrEqualTo(mapRect.top));
+      expect(rect.right, lessThanOrEqualTo(mapRect.right));
+      expect(rect.bottom, lessThanOrEqualTo(mapRect.bottom));
+      expect(rect.size, const Size(48, 48));
+    }
+
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('maps can hide manual zoom controls when framing is automatic', (
+    tester,
+  ) async {
+    final controller = MapController();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 360,
+          height: 480,
+          child: OsmMap(
+            controller: controller,
+            initialCenter: const LatLng(-27.5, -48.5),
+            pitch: 0,
+            showTiles: false,
+            showZoomControls: false,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byTooltip('Aumentar zoom'), findsNothing);
+    expect(find.byTooltip('Diminuir zoom'), findsNothing);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -149,6 +329,41 @@ void main() {
     expect(controller.camera.center.longitude, closeTo(-47.45, 0.001));
     expect(controller.camera.zoom, lessThan(homeMapZoom));
     expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('single fit point is centered in the padded map viewport', (
+    tester,
+  ) async {
+    final controller = MapController();
+    const point = LatLng(-5.5, -47.4);
+    const padding = EdgeInsets.fromLTRB(48, 120, 48, 240);
+    const mapHeight = 600.0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 360,
+          height: mapHeight,
+          child: OsmMap(
+            controller: controller,
+            initialCenter: point,
+            fitPoints: const [point],
+            fitPadding: padding,
+            pitch: 0,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      controller.camera.latLngToScreenOffset(point).dy,
+      closeTo((mapHeight + padding.top - padding.bottom) / 2, 1),
+    );
+    expect(controller.camera.zoom, closeTo(homeMapZoom, 0.01));
 
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
@@ -203,11 +418,12 @@ void main() {
 
     expect(routes, hasLength(2));
     expect(routes[0].points, pickup);
-    expect(routes[0].color, AppAppearance.mapToPassengerRouteColor);
+    expect(routes[0].color, AppAppearance.mapTrackingRouteColor);
     expect(routes[1].points, passengerTrip);
-    expect(routes[1].color, AppAppearance.mapPassengerTripRouteColor);
+    expect(routes[1].color, AppAppearance.mapTrackingRouteColor);
     for (final route in routes) {
-      expect(route.strokeWidth, AppAppearance.mapTrackingRouteWidth);
+      expect(route.color, const Color(0xFF2F6FE4));
+      expect(route.strokeWidth, 10);
       expect(route.borderColor, AppAppearance.mapRouteBorderColor);
       expect(route.borderStrokeWidth, AppAppearance.mapRouteBorderWidth);
     }
@@ -218,7 +434,7 @@ void main() {
       showToPassenger: false,
     );
     expect(tripOnly, hasLength(1));
-    expect(tripOnly.single.color, AppAppearance.mapPassengerTripRouteColor);
+    expect(tripOnly.single.color, AppAppearance.mapTrackingRouteColor);
   });
 
   testWidgets('vehicle marker smoothly interpolates position and heading', (
@@ -259,6 +475,45 @@ void main() {
     );
     expect(direction.transform.storage[0], closeTo(0.707, 0.01));
     expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('vehicle marker stays on the route while interpolating', (
+    tester,
+  ) async {
+    final controller = MapController();
+    const route = [LatLng(0, 0), LatLng(0, 0.01)];
+
+    Widget buildMap(LatLng position) => MaterialApp(
+      home: SizedBox(
+        height: 360,
+        child: OsmMap(
+          controller: controller,
+          initialCenter: const LatLng(0, 0.005),
+          showTiles: false,
+          vehicleMarkers: [
+            MapboxVehicleMarker(
+              id: 'assigned-driver',
+              position: position,
+              assetPath: 'assets/map_markers/car.png',
+              routePointsForSnapping: route,
+            ),
+          ],
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(buildMap(const LatLng(0.0001, 0.002)));
+    await tester.pumpWidget(buildMap(const LatLng(0.0001, 0.008)));
+    await tester.pump(const Duration(milliseconds: 550));
+
+    final layer = tester.widget<MarkerLayer>(
+      find.byKey(const Key('vehicle-marker-layer')),
+    );
+    expect(layer.markers.single.point.latitude, closeTo(0, 0.000001));
+    expect(layer.markers.single.point.longitude, closeTo(0.005, 0.0001));
 
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
@@ -369,6 +624,173 @@ void main() {
     controller.dispose();
   });
 
+  testWidgets(
+    'vehicle and camera reach a 1 Hz GPS fix at its sample interval',
+    (tester) async {
+      final controller = MapController();
+      const start = LatLng(-5.5, -47.4);
+      const target = LatLng(-5.5001, -47.4001);
+      final startAt = DateTime.utc(2026, 12, 13, 12);
+      final targetAt = startAt.add(const Duration(milliseconds: 1025));
+
+      Widget buildMap(LatLng position, DateTime updatedAt) => MaterialApp(
+        home: SizedBox(
+          height: 360,
+          child: OsmMap(
+            controller: controller,
+            initialCenter: start,
+            initialZoom: 15,
+            cameraFollowPosition: position,
+            cameraFollowUpdatedAt: updatedAt,
+            cameraFollowZoom: 15,
+            pitch: 0,
+            showTiles: false,
+            vehicleMarkers: [
+              MapboxVehicleMarker(
+                id: 'assigned-driver',
+                position: position,
+                positionUpdatedAt: updatedAt,
+                assetPath: 'assets/map_markers/car.png',
+              ),
+            ],
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildMap(start, startAt));
+      await tester.pumpWidget(buildMap(target, targetAt));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1025));
+
+      final layer = tester.widget<MarkerLayer>(
+        find.byKey(const Key('vehicle-marker-layer')),
+      );
+      expect(layer.markers.single.point, target);
+      expect(controller.camera.center, target);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+    },
+  );
+
+  testWidgets('camera retargets from its current point without jumping', (
+    tester,
+  ) async {
+    final controller = MapController();
+    const start = LatLng(-5.5, -47.4);
+    const firstTarget = LatLng(-5.501, -47.401);
+    const nextTarget = LatLng(-5.502, -47.402);
+    final startAt = DateTime.utc(2026, 12, 13, 12);
+
+    Widget buildMap(LatLng position, DateTime updatedAt) => MaterialApp(
+      home: SizedBox(
+        height: 360,
+        child: OsmMap(
+          controller: controller,
+          initialCenter: start,
+          initialZoom: 15,
+          cameraFollowPosition: position,
+          cameraFollowUpdatedAt: updatedAt,
+          cameraFollowZoom: 15,
+          pitch: 0,
+          showTiles: false,
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(buildMap(start, startAt));
+    await tester.pumpWidget(
+      buildMap(firstTarget, startAt.add(const Duration(seconds: 2))),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final beforeRetarget = controller.camera.center;
+
+    await tester.pumpWidget(
+      buildMap(nextTarget, startAt.add(const Duration(seconds: 4))),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+    final afterRetarget = controller.camera.center;
+
+    expect(
+      (afterRetarget.latitude - beforeRetarget.latitude).abs(),
+      lessThan(0.00015),
+    );
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('vehicle and camera animate across sparse GPS updates', (
+    tester,
+  ) async {
+    final controller = MapController();
+    const start = LatLng(-5.5, -47.4);
+    const firstTarget = LatLng(-5.501, -47.401);
+    const secondTarget = LatLng(-5.502, -47.402);
+    final startTime = DateTime.utc(2026, 12, 8, 12);
+    final firstUpdateAt = startTime.add(const Duration(seconds: 5));
+    final secondUpdateAt = startTime.add(const Duration(seconds: 8));
+
+    Widget buildMap(LatLng position, DateTime updatedAt) => MaterialApp(
+      home: SizedBox(
+        height: 360,
+        child: OsmMap(
+          controller: controller,
+          initialCenter: start,
+          initialZoom: 15,
+          cameraFollowPosition: position,
+          cameraFollowUpdatedAt: updatedAt,
+          cameraFollowZoom: 15,
+          pitch: 0,
+          showTiles: false,
+          vehicleMarkers: [
+            MapboxVehicleMarker(
+              id: 'assigned-driver',
+              position: position,
+              assetPath: 'assets/map_markers/car.png',
+              positionUpdatedAt: updatedAt,
+            ),
+          ],
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(buildMap(start, startTime));
+    await tester.pumpWidget(buildMap(firstTarget, firstUpdateAt));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2500));
+
+    var layer = tester.widget<MarkerLayer>(
+      find.byKey(const Key('vehicle-marker-layer')),
+    );
+    expect(layer.markers.single.point.latitude, lessThan(start.latitude));
+    expect(
+      layer.markers.single.point.latitude,
+      greaterThan(firstTarget.latitude),
+    );
+    expect(controller.camera.center.latitude, lessThan(start.latitude));
+    expect(
+      controller.camera.center.latitude,
+      greaterThan(firstTarget.latitude),
+    );
+
+    await tester.pumpWidget(buildMap(secondTarget, secondUpdateAt));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    layer = tester.widget<MarkerLayer>(
+      find.byKey(const Key('vehicle-marker-layer')),
+    );
+    expect(layer.markers.single.point, secondTarget);
+    expect(controller.camera.center, secondTarget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
   testWidgets('camera follows smoothly and rotates by the shortest arc', (
     tester,
   ) async {
@@ -433,6 +855,286 @@ void main() {
     await tester.pump(const Duration(milliseconds: 550));
     expect(controller.camera.rotation, closeTo(-1, 0.1));
     expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('camera holds orientation when follow heading is unavailable', (
+    tester,
+  ) async {
+    final controller = MapController();
+    const start = LatLng(-5.5, -47.4);
+    const destination = LatLng(-5.51, -47.41);
+
+    Widget buildMap(LatLng? followPosition) => MaterialApp(
+      home: SizedBox(
+        height: 360,
+        child: OsmMap(
+          controller: controller,
+          initialCenter: start,
+          initialZoom: 15,
+          cameraFollowPosition: followPosition,
+          cameraFollowHeading: null,
+          inferCameraFollowHeadingFromMovement: false,
+          cameraFollowZoom: 15.5,
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(buildMap(start));
+    await tester.pump();
+    await tester.pumpWidget(buildMap(destination));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+
+    expect(controller.camera.rotation, closeTo(0, 0.001));
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets(
+    'camera follow retargets rapid GPS updates from its current point',
+    (tester) async {
+      final controller = MapController();
+      const start = LatLng(-5.5, -47.4);
+      const firstTarget = LatLng(-5.501, -47.401);
+      const latestTarget = LatLng(-5.502, -47.402);
+      const followDuration = Duration(milliseconds: 300);
+
+      Widget buildMap({LatLng? followPosition}) => MaterialApp(
+        home: SizedBox(
+          height: 360,
+          child: OsmMap(
+            controller: controller,
+            initialCenter: start,
+            initialZoom: 15,
+            cameraFollowPosition: followPosition,
+            cameraFollowZoom: 15,
+            cameraFollowDuration: followDuration,
+            pitch: 0,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildMap());
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(buildMap(followPosition: firstTarget));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(buildMap(followPosition: latestTarget));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(
+        controller.camera.center.latitude,
+        closeTo(latestTarget.latitude, 1e-5),
+      );
+      expect(
+        controller.camera.center.longitude,
+        closeTo(latestTarget.longitude, 1e-5),
+      );
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'continuous GPS interpolation lets camera rotation reach its target',
+    (tester) async {
+      final controller = MapController();
+      const start = LatLng(-5.5, -47.4);
+      const firstFix = LatLng(-5.501, -47.401);
+      LatLng? followPosition;
+      double? followHeading;
+
+      Widget buildMap() => MaterialApp(
+        home: SizedBox(
+          height: 360,
+          child: OsmMap(
+            controller: controller,
+            initialCenter: start,
+            initialZoom: 15,
+            cameraFollowPosition: followPosition,
+            cameraFollowHeading: followHeading,
+            cameraFollowZoom: 15,
+            cameraFollowDuration: const Duration(milliseconds: 250),
+            showTiles: false,
+            pitch: 0,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildMap());
+      await tester.pumpAndSettle();
+      followPosition = firstFix;
+      followHeading = 211;
+      await tester.pumpWidget(buildMap());
+      await tester.pump();
+      for (var index = 1; index <= 60; index++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (index == 1) {
+          expect(controller.camera.rotation, isNot(closeTo(0, 0.1)));
+        }
+        followPosition = LatLng(
+          firstFix.latitude + index * 0.000001,
+          firstFix.longitude,
+        );
+        await tester.pumpWidget(buildMap());
+      }
+
+      expect(
+        controller.camera.rotation,
+        closeTo(mapRotationForHeading(211), 0.1),
+      );
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+    },
+  );
+
+  testWidgets('camera follow keeps its marker centered above the overlay', (
+    tester,
+  ) async {
+    final controller = MapController();
+    const point = LatLng(-5.5, -47.4);
+    const padding = EdgeInsets.fromLTRB(48, 120, 48, 240);
+    const mapHeight = 600.0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 360,
+          height: mapHeight,
+          child: OsmMap(
+            controller: controller,
+            initialCenter: point,
+            cameraFollowPosition: point,
+            cameraFollowPadding: padding,
+            cameraFollowZoom: homeMapFollowZoom,
+            pitch: 0,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      controller.camera.latLngToScreenOffset(point).dy,
+      closeTo((mapHeight + padding.top - padding.bottom) / 2, 1),
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('map follow places the vehicle 20% above the ride panel', (
+    tester,
+  ) async {
+    final controller = MapController();
+    const point = LatLng(-5.5, -47.4);
+    const mapSize = Size(360, 600);
+    const panelHeight = 84.0;
+    const panelBottom = 16.0;
+    final panelTop = mapSize.height - panelHeight - panelBottom;
+    final targetY = panelTop * 0.8;
+    final padding = mapCameraFollowPaddingForPanel(
+      mapSize: mapSize,
+      panelHeight: panelHeight,
+      panelBottom: panelBottom,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: mapSize.width,
+          height: mapSize.height,
+          child: OsmMap(
+            controller: controller,
+            initialCenter: point,
+            cameraFollowPosition: point,
+            cameraFollowHeading: 42,
+            cameraFollowPadding: padding,
+            cameraFollowZoom: rideMapFollowZoom,
+            cameraFollowDuration: Duration.zero,
+            pitch: rideMapFollowPitch,
+            showTiles: false,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final cameraSize = controller.camera.nonRotatedSize;
+    final markerPosition = controller.camera.latLngToScreenOffset(point);
+    final matrix = mapPitchMatrix(
+      pitch: rideMapFollowPitch,
+      height: cameraSize.height,
+    );
+    final centeredY = markerPosition.dy - cameraSize.height / 2;
+    final perspectiveW = centeredY * matrix.entry(3, 1) + matrix.entry(3, 3);
+    final displayedY =
+        (centeredY * matrix.entry(1, 1) + matrix.entry(1, 3)) / perspectiveW +
+        cameraSize.height / 2;
+
+    expect(markerPosition.dx, closeTo(cameraSize.width / 2, 1));
+    expect(displayedY, closeTo(targetY, 1));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('passenger follow places the vehicle 20% above the map bottom', (
+    tester,
+  ) async {
+    final controller = MapController();
+    const point = LatLng(-5.5, -47.4);
+    const mapSize = Size(360, 600);
+    final padding = mapCameraFollowPaddingForPanel(
+      mapSize: mapSize,
+      panelHeight: 0,
+      panelBottom: 0,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: mapSize.width,
+          height: mapSize.height,
+          child: OsmMap(
+            controller: controller,
+            initialCenter: point,
+            cameraFollowPosition: point,
+            cameraFollowHeading: 42,
+            cameraFollowPadding: padding,
+            cameraFollowZoom: rideMapFollowZoom,
+            cameraFollowDuration: Duration.zero,
+            pitch: rideMapFollowPitch,
+            showTiles: false,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final cameraSize = controller.camera.nonRotatedSize;
+    final markerPosition = controller.camera.latLngToScreenOffset(point);
+    final matrix = mapPitchMatrix(
+      pitch: rideMapFollowPitch,
+      height: cameraSize.height,
+    );
+    final centeredY = markerPosition.dy - cameraSize.height / 2;
+    final perspectiveW = centeredY * matrix.entry(3, 1) + matrix.entry(3, 3);
+    final displayedY =
+        (centeredY * matrix.entry(1, 1) + matrix.entry(1, 3)) / perspectiveW +
+        cameraSize.height / 2;
+
+    expect(displayedY, closeTo(mapSize.height * 0.8, 1));
 
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();

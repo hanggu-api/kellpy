@@ -2,6 +2,10 @@ import 'dart:math' as math;
 
 import 'package:latlong2/latlong.dart';
 
+const _maximumHeadingAccuracyMeters = 35.0;
+const _minimumHeadingSpeedMetersPerSecond = 0.8;
+const _headingSmoothingFactor = 0.25;
+
 double distanceBetweenMeters(LatLng first, LatLng second) {
   const earthRadiusMeters = 6371000.0;
   final firstLatitude = first.latitude * math.pi / 180;
@@ -19,6 +23,35 @@ double distanceBetweenMeters(LatLng first, LatLng second) {
       math.asin(math.sqrt(haversine.clamp(0.0, 1.0)));
 }
 
+double? smoothReliableHeading({
+  required double? currentHeading,
+  required double? reportedHeading,
+  required double? accuracyMeters,
+  double? speedMetersPerSecond,
+}) {
+  if (reportedHeading == null ||
+      !reportedHeading.isFinite ||
+      reportedHeading < 0 ||
+      reportedHeading >= 360 ||
+      accuracyMeters == null ||
+      !accuracyMeters.isFinite ||
+      accuracyMeters < 0 ||
+      accuracyMeters > _maximumHeadingAccuracyMeters ||
+      (speedMetersPerSecond != null &&
+          (!speedMetersPerSecond.isFinite ||
+              speedMetersPerSecond < _minimumHeadingSpeedMetersPerSecond))) {
+    return currentHeading;
+  }
+
+  if (currentHeading == null || !currentHeading.isFinite) {
+    return reportedHeading;
+  }
+
+  final normalizedCurrent = (currentHeading % 360 + 360) % 360;
+  final difference = ((reportedHeading - normalizedCurrent + 540) % 360) - 180;
+  return (normalizedCurrent + difference * _headingSmoothingFactor + 360) % 360;
+}
+
 double? distanceAlongRouteMeters(List<LatLng> points) {
   if (points.length < 2) return null;
   var total = 0.0;
@@ -26,6 +59,89 @@ double? distanceAlongRouteMeters(List<LatLng> points) {
     total += distanceBetweenMeters(points[index - 1], points[index]);
   }
   return total.isFinite && total > 0 ? total : null;
+}
+
+({LatLng point, double heading})? matchLocationToRoute(
+  LatLng position,
+  List<LatLng> route, {
+  double maxDistanceMeters = 40,
+}) {
+  if (route.length < 2 ||
+      !position.latitude.isFinite ||
+      !position.longitude.isFinite ||
+      !maxDistanceMeters.isFinite ||
+      maxDistanceMeters < 0) {
+    return null;
+  }
+
+  const metersPerDegree = 111320.0;
+  final latitudeRadians = position.latitude * math.pi / 180;
+  final longitudeScale = math.cos(latitudeRadians);
+  if (longitudeScale.abs() < 0.000001) return null;
+
+  var nearestDistance = double.infinity;
+  LatLng? nearestPoint;
+  double? nearestHeading;
+
+  for (var index = 1; index < route.length; index++) {
+    final start = route[index - 1];
+    final end = route[index];
+    if (!start.latitude.isFinite ||
+        !start.longitude.isFinite ||
+        !end.latitude.isFinite ||
+        !end.longitude.isFinite) {
+      continue;
+    }
+
+    final startX =
+        (start.longitude - position.longitude) *
+        longitudeScale *
+        metersPerDegree;
+    final startY = (start.latitude - position.latitude) * metersPerDegree;
+    final endX =
+        (end.longitude - position.longitude) * longitudeScale * metersPerDegree;
+    final endY = (end.latitude - position.latitude) * metersPerDegree;
+    final segmentX = endX - startX;
+    final segmentY = endY - startY;
+    final segmentLengthSquared = segmentX * segmentX + segmentY * segmentY;
+    if (segmentLengthSquared < 0.01) continue;
+
+    final progress =
+        (-(startX * segmentX + startY * segmentY) / segmentLengthSquared).clamp(
+          0.0,
+          1.0,
+        );
+    final point = LatLng(
+      position.latitude + (startY + progress * segmentY) / metersPerDegree,
+      position.longitude +
+          (startX + progress * segmentX) / (metersPerDegree * longitudeScale),
+    );
+    final distance = distanceBetweenMeters(position, point);
+    if (!distance.isFinite || distance >= nearestDistance) continue;
+
+    final startLatitude = start.latitude * math.pi / 180;
+    final endLatitude = end.latitude * math.pi / 180;
+    final longitudeDelta = (end.longitude - start.longitude) * math.pi / 180;
+    final y = math.sin(longitudeDelta) * math.cos(endLatitude);
+    final x =
+        math.cos(startLatitude) * math.sin(endLatitude) -
+        math.sin(startLatitude) *
+            math.cos(endLatitude) *
+            math.cos(longitudeDelta);
+    final heading = (math.atan2(y, x) * 180 / math.pi + 360) % 360;
+    if (!heading.isFinite) continue;
+
+    nearestDistance = distance;
+    nearestPoint = point;
+    nearestHeading = heading;
+  }
+
+  if (nearestPoint == null ||
+      nearestHeading == null ||
+      nearestDistance > maxDistanceMeters) {
+    return null;
+  }
+  return (point: nearestPoint, heading: nearestHeading);
 }
 
 List<LatLng> trimRouteFromPosition(

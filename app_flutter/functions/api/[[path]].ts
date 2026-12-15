@@ -1,8 +1,16 @@
-const API_ORIGIN = 'https://api-flowai.101service.com.br';
+export const API_ORIGIN =
+  'https://uber-backend.carrobomebarato.workers.dev';
 
-export const onRequest: PagesFunction = async ({ request }) => {
+interface Env {
+  API_ORIGIN?: string;
+}
+
+export const onRequest: PagesFunction<Env> = async ({ request, env }) => {
   const incoming = new URL(request.url);
-  const target = new URL(incoming.pathname + incoming.search, API_ORIGIN);
+  const target = new URL(
+    incoming.pathname + incoming.search,
+    env.API_ORIGIN ?? API_ORIGIN,
+  );
   const headers = new Headers(request.headers);
   headers.delete('host');
   headers.delete('content-length');

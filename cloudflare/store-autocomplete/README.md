@@ -1,11 +1,10 @@
 # Store and place-content Worker
 
 These Workers handle place autocomplete and read-only store/place content.
-Autocomplete, place details, and profiles use the primary Cloudflare Worker
-through its Service Binding; place menus are read directly from D1, and menu
-photos are served from the Worker's R2 bucket. Legacy food/pharmacy directory
-routes still use `VPS_API_BASE_URL` and are separate from the current store
-checkout flow.
+Autocomplete, place details, profiles, and read-only food/pharmacy directory
+routes use the primary Cloudflare Worker through its Service Binding. Place
+menus are read directly from D1, and menu photos are served from the Worker's
+R2 bucket.
 
 Supported paths under `/api/v1`:
 
@@ -28,9 +27,7 @@ directly from Flutter.
 
 1. The `PRIMARY_API` Service Binding points to the main Cloudflare Worker
    (`uber-backend-staging` in staging and `uber-backend` in production).
-2. `VPS_API_BASE_URL` is used only by the legacy food/pharmacy directory
-   routes; autocomplete no longer needs a VPS URL or shared secret.
-3. Deploy staging for verification:
+2. Deploy staging for verification:
 
    ```sh
    npx wrangler deploy
@@ -60,7 +57,7 @@ Staging uses `uber-db-staging` and `uber-assets-staging`; production uses
 ## Menu catalogs
 
 The Worker reads `PlaceMenuCatalog` and its ordered payload chunks from D1.
-Product photo files from `backend/prisma/data/menu_images` are uploaded to the
+Product photo files from `backend/data/menu_images` are uploaded to the
 environment's R2 bucket under `menu-images/`. The additive schema and catalog snapshot are in
 `backend/cloudflare_migrations/1011_place_menu_catalogs.sql` and
 `1012_seed_place_menu_catalogs.sql`. Regenerate the seed snapshot after editing

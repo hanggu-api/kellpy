@@ -64,6 +64,7 @@ function serializeStore(store: any, coords?: { lat: number; lng: number } | null
     heroImage: store.heroImage,
     coverImage: store.coverImage,
     deliveryEnabled: store.deliveryEnabled,
+    pickupEnabled: store.pickupEnabled,
     bookingEnabled: store.bookingEnabled,
     whatsapp: store.whatsapp,
     location,

@@ -1,16 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
-import type { D1Database } from "@cloudflare/workers-types";
+import type { Ai, D1Database } from "@cloudflare/workers-types";
 import { handleStorefrontRequest } from "./storefrontWorker";
 
 const store = {
   id: "store-1",
+  placeId: "place-1",
   slug: "smille-foods",
   type: "food",
+  businessCategoryId: null as string | null,
   status: "active",
   name: "Smille Foods",
   description: "Comida caseira",
   whatsapp: "9999999999",
   deliveryEnabled: 1,
+  pickupEnabled: 1,
   bookingEnabled: 0,
   deliveryFeeCents: 500,
   deliveryFeeMode: "FIXED",
@@ -41,16 +44,25 @@ function createEnvironment(
     placeActive?: boolean;
     categories?: Array<Record<string, unknown>>;
     products?: Array<Record<string, unknown>>;
+    productOptions?: Array<Record<string, unknown>>;
     order?: Record<string, unknown> | null;
     storeAdmins?: Array<{ userId: string }>;
     storeImageUrl?: string | null;
     deliveryQuote?: Record<string, unknown> | null;
     platformPricing?: Record<string, unknown> | null;
+    clientDeliveryCoordinates?: {
+      latitude: number | null;
+      longitude: number | null;
+    } | null;
     storePixConnected?: boolean;
     storePointConnected?: boolean;
     mapboxToken?: string;
     pharmacyProducts?: Array<Record<string, unknown>>;
     foodProducts?: Array<Record<string, unknown>>;
+    ai?: Ai;
+    storeSearchNoExactMatches?: boolean;
+    productSearchNoExactQuery?: string;
+    explorePlaces?: Array<Record<string, unknown>>;
     dishIllustrationCache?: string;
     dishIllustrationCacheKey?: string;
   } = {},
@@ -89,6 +101,14 @@ function createEnvironment(
             illustrationSearchCounts.set(clientKey, count);
             return { requestCount: count };
           }
+          if (sql.includes('FROM "StoreProduct" selected')) {
+            const selectedProduct = options.products?.find(
+              (product) => product.id === statement.values[0],
+            );
+            return selectedProduct
+              ? { storeId: selectedProduct.storeId ?? store.id }
+              : null;
+          }
           if (sql.includes('FROM "Store" s')) {
             const result = options.stores?.[0] ?? store;
             const resolvedStatus =
@@ -116,6 +136,9 @@ function createEnvironment(
           }
           if (sql.includes('FROM "StoreDeliveryPlatformConfig"')) {
             return options.platformPricing ?? null;
+          }
+          if (sql.includes('FROM "ClientStoreDeliveryAddress"')) {
+            return options.clientDeliveryCoordinates ?? null;
           }
           if (sql.includes('FROM "StoreDeliveryQuote"')) {
             return options.deliveryQuote ?? null;
@@ -145,22 +168,80 @@ function createEnvironment(
           return null;
         },
         async all() {
+          if (sql === 'PRAGMA table_info("ImportedPlace")') {
+            return {
+              results: [
+                "description",
+                "categoryName",
+                "openingHours",
+                "imageUrl",
+                "totalScore",
+                "reviewsCount",
+                "neighborhood",
+                "phone",
+              ].map((name) => ({ name })),
+            };
+          }
+          if (sql === 'PRAGMA table_info("Store")') {
+            return {
+              results: ["brandColor", "logoImage", "pickupEnabled"].map(
+                (name) => ({ name }),
+              ),
+            };
+          }
+          if (sql.includes('FROM "ImportedPlace" p')) {
+            const places = options.explorePlaces ?? [];
+            if (sql.includes('p."id" IN (')) {
+              const selectedIds = new Set(statement.values.map(String));
+              return {
+                results: places.filter((place) =>
+                  selectedIds.has(String(place.id)),
+                ),
+              };
+            }
+            return {
+              results: places.map(({ id, name, lat, lng }) => ({
+                id,
+                name,
+                lat,
+                lng,
+              })),
+            };
+          }
           if (sql.includes('FROM "StoreProduct" product')) {
             const products = sql.includes(
               `store."type" IN ('food','restaurant')`,
             )
               ? options.foodProducts
               : options.pharmacyProducts;
+            if (
+              options.productSearchNoExactQuery &&
+              sql.includes("INSTR(LOWER(") &&
+              statement.values
+                .slice(-3)
+                .every((value) => value === options.productSearchNoExactQuery)
+            ) {
+              return { results: [] };
+            }
             return { results: products ?? [] };
           }
           if (sql.includes('FROM "StoreAdmin"')) {
             return { results: options.storeAdmins ?? [] };
           }
           if (sql.includes('FROM "Store" s')) {
+            if (
+              options.storeSearchNoExactMatches &&
+              sql.includes('lower(s."name") LIKE lower(?)')
+            ) {
+              return { results: [] };
+            }
             return { results: options.stores ?? [store] };
           }
           if (sql.includes('FROM "StoreCategory"')) {
             return { results: options.categories ?? [] };
+          }
+          if (sql.includes('FROM "StoreProductOption"')) {
+            return { results: options.productOptions ?? [] };
           }
           if (sql.includes('FROM "StoreProduct"')) {
             return {
@@ -170,6 +251,8 @@ function createEnvironment(
                   name: "Combo",
                   description: "",
                   priceCents: 2500,
+                  originalPriceCents: 2500,
+                  promotionId: null,
                   imageUrl: null,
                   featured: 1,
                   categoryId: null,
@@ -203,6 +286,7 @@ function createEnvironment(
   return {
     env: {
       DB: database as unknown as D1Database,
+      AI: options.ai,
       MAPBOX_ACCESS_TOKEN: options.mapboxToken,
     },
     statements,
@@ -726,6 +810,181 @@ async function sha256Hex(value: string): Promise<string> {
 }
 
 describe("Cloudflare D1 storefront routes", () => {
+  it("returns active-offer and pickup availability for places", async () => {
+    const explorePlaces = [
+      {
+        id: "place-1",
+        name: "Loja com oferta",
+        description: null,
+        address: "Rua A",
+        neighborhood: "Centro",
+        city: "Imperatriz",
+        state: "MA",
+        lat: -5.52,
+        lng: -47.48,
+        category: "food",
+        categoryName: "Restaurante",
+        openingHours:
+          "segunda-feira: Atendimento 24 horas; terça-feira: Atendimento 24 horas",
+        active: 1,
+        phone: null,
+        website: null,
+        whatsapp: null,
+        imageUrl: null,
+        totalScore: null,
+        reviewsCount: 0,
+        storeStatus: "active",
+        storeDescription: null,
+        brandColor: null,
+        logoImage: null,
+        heroImage: null,
+        coverImage: null,
+        deliveryEnabled: 1,
+        pickupEnabled: 1,
+        bookingEnabled: 0,
+        hasActiveOffer: 1,
+      },
+      {
+        id: "place-2",
+        name: "Loja sem oferta ou retirada",
+        description: null,
+        address: "Rua B",
+        neighborhood: "Centro",
+        city: "Imperatriz",
+        state: "MA",
+        lat: -5.521,
+        lng: -47.481,
+        category: "food",
+        categoryName: "Restaurante",
+        active: 1,
+        phone: null,
+        website: null,
+        whatsapp: null,
+        imageUrl: null,
+        totalScore: null,
+        reviewsCount: 0,
+        storeStatus: "active",
+        storeDescription: null,
+        brandColor: null,
+        logoImage: null,
+        heroImage: null,
+        coverImage: null,
+        deliveryEnabled: 1,
+        pickupEnabled: 0,
+        bookingEnabled: 0,
+        hasActiveOffer: 0,
+      },
+    ];
+    const environment = createEnvironment({ explorePlaces });
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/places/explore?lat=-5.52&lng=-47.48",
+      ),
+      environment.env,
+      "/places/explore",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    const body = await json(response!);
+    expect(body.places).toEqual([
+      expect.objectContaining({
+        name: "Loja com oferta",
+        pickupEnabled: true,
+        hasActiveOffer: true,
+        openingHours: [
+          "segunda-feira: Atendimento 24 horas",
+          "terça-feira: Atendimento 24 horas",
+        ],
+      }),
+      expect.objectContaining({
+        name: "Loja sem oferta ou retirada",
+        pickupEnabled: false,
+        hasActiveOffer: false,
+      }),
+    ]);
+    const candidateQuery = environment.queries.find(
+      (query) =>
+        query.includes('FROM "ImportedPlace" p') &&
+        !query.includes('p."id" IN ('),
+    );
+    const detailsQuery = environment.queries.find((query) =>
+      query.includes('p."id" IN ('),
+    );
+    expect(candidateQuery).toContain(
+      'SELECT p."id",p."name",p."lat",p."lng"',
+    );
+    expect(candidateQuery).not.toContain('StorePromotion');
+    expect(detailsQuery).toContain('offer."active"=1');
+    expect(detailsQuery).toContain('offer."deletedAt" IS NULL');
+    expect(detailsQuery).toContain('offer."startsAt"<=?');
+    expect(detailsQuery).toContain('offer."endsAt">?');
+    expect(detailsQuery).toContain('p."openingHours"');
+  });
+
+  it("loads detailed place data only for the nearest page", async () => {
+    const environment = createEnvironment({
+      explorePlaces: [
+        {
+          id: "closest-place",
+          name: "Mais perto",
+          address: "Rua A",
+          city: "Imperatriz",
+          state: "MA",
+          lat: -5.52,
+          lng: -47.48,
+          category: "food",
+          active: 1,
+          storeStatus: "active",
+        },
+        {
+          id: "farther-place",
+          name: "Mais longe",
+          address: "Rua B",
+          city: "Imperatriz",
+          state: "MA",
+          lat: -5.53,
+          lng: -47.48,
+          category: "food",
+          active: 1,
+          storeStatus: "active",
+        },
+      ],
+    });
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/places/explore?lat=-5.52&lng=-47.48&limit=1",
+      ),
+      environment.env,
+      "/places/explore",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    await expect(response!.json()).resolves.toMatchObject({
+      places: [expect.objectContaining({ id: "closest-place" })],
+      hasMore: true,
+      nextOffset: 1,
+    });
+    const candidateQuery = environment.queries.find(
+      (query) =>
+        query.includes('FROM "ImportedPlace" p') &&
+        !query.includes('p."id" IN ('),
+    );
+    const detailsQuery = environment.queries.find((query) =>
+      query.includes('p."id" IN ('),
+    );
+    expect(candidateQuery).not.toContain('p."description"');
+    expect(candidateQuery).not.toContain('StorePromotion');
+    expect(detailsQuery).toContain('p."id" IN (?)');
+    const detailsBindings = environment.bindings.find(
+      ({ sql }) => sql === detailsQuery,
+    );
+    expect(detailsBindings?.values.slice(-1)).toEqual(["closest-place"]);
+  });
+
   it("searches Wikimedia Commons for reusable dish photos and caches results", async () => {
     const environment = createEnvironment();
     const fetchMock = vi.fn().mockResolvedValue(
@@ -734,13 +993,13 @@ describe("Cloudflare D1 storefront routes", () => {
           query: {
             pages: {
               1: {
+                pageid: 1,
                 title: "File:Batata frita.jpg",
                 imageinfo: [
                   {
                     thumburl: "https://upload.wikimedia.org/fries.jpg",
                     descriptionurl:
                       "https://commons.wikimedia.org/wiki/File:Batata_frita.jpg",
-                    mime: "image/jpeg",
                     extmetadata: {
                       LicenseShortName: { value: "CC BY-SA 4.0" },
                       LicenseUrl: {
@@ -753,13 +1012,13 @@ describe("Cloudflare D1 storefront routes", () => {
                 ],
               },
               2: {
+                pageid: 2,
                 title: "File:No license.jpg",
                 imageinfo: [
                   {
                     thumburl: "https://upload.wikimedia.org/no-license.jpg",
                     descriptionurl:
                       "https://commons.wikimedia.org/wiki/File:No_license.jpg",
-                    mime: "image/jpeg",
                     extmetadata: {
                       LicenseShortName: { value: "CC BY-NC 4.0" },
                       LicenseUrl: {
@@ -796,6 +1055,7 @@ describe("Cloudflare D1 storefront routes", () => {
       expect(firstResponse?.status).toBe(200);
       expect(firstBody.images).toEqual([
         {
+          pageId: 1,
           imageUrl: "https://upload.wikimedia.org/fries.jpg",
           title: "Batata frita.jpg",
           artist: "Autor",
@@ -828,12 +1088,12 @@ describe("Cloudflare D1 storefront routes", () => {
       Array.from({ length: 30 }, (_, index) => [
         `${index + 1}`,
         {
+          pageid: index + 1,
           title: `File:Food ${index + 1}.jpg`,
           imageinfo: [
             {
               thumburl: `https://thumb.wikimedia.org/food-${index + 1}.jpg`,
               descriptionurl: `https://commons.wikimedia.org/wiki/File:Food_${index + 1}.jpg`,
-              mime: "image/jpeg",
               extmetadata: {
                 LicenseShortName: { value: "CC BY 4.0" },
                 LicenseUrl: {
@@ -941,6 +1201,67 @@ describe("Cloudflare D1 storefront routes", () => {
       categories: [{ name: "Lanches", slug: "lanches" }],
       location: { lat: -5.52, lng: -47.48, city: "Imperatriz" },
     });
+    expect(environment.queries[0]).toContain(
+      `COALESCE(s."businessCategoryId",'')<>'service_professional'`,
+    );
+    expect(environment.queries[0]).not.toContain('p."imageUrl"');
+  });
+
+  it("hides a professional's precise location in public store details", async () => {
+    const professionalStore = {
+      ...store,
+      businessCategoryId: "service_professional",
+      address: "Rua privada, 123",
+      neighborhood: "Bairro privado",
+      lat: -5.53,
+      lng: -47.49,
+    };
+    const environment = createEnvironment({ stores: [professionalStore] });
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/store-1"),
+      environment.env,
+      "/stores/store-1",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    const result = await response!.json();
+    expect(result.location).toMatchObject({
+      lat: null,
+      lng: null,
+      address: "Imperatriz, MA",
+      neighborhood: null,
+      city: "Imperatriz",
+      state: "MA",
+    });
+    expect(JSON.stringify(result)).not.toContain("Rua privada");
+    expect(JSON.stringify(result)).not.toContain("-5.53");
+  });
+
+  it("finds a nearby store when its name has a small spelling error", async () => {
+    const environment = createEnvironment({
+      stores: [store],
+      storeSearchNoExactMatches: true,
+    });
+
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/search?q=smolle&lat=-5.52&lng=-47.48",
+      ),
+      environment.env,
+      "/stores/search",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toMatchObject([
+      { id: "store-1", name: "Smille Foods", distanceKm: 0 },
+    ]);
+    expect(environment.queries.some((query) => query.includes("LIMIT 500"))).toBe(
+      true,
+    );
   });
 
   it("matches food searches to both food and restaurant store types", async () => {
@@ -967,12 +1288,18 @@ describe("Cloudflare D1 storefront routes", () => {
 
     expect(response?.status).toBe(200);
     expect(environment.queries[0]).toContain('lower(s."type") IN (?,?)');
+    expect(environment.queries[0]).toContain('"businessCategoryId"');
+    expect(environment.queries[0]).toContain('s."hasPreparedFoodMenu"=1');
+    expect(environment.queries[0]).toContain("'fast_food'");
     const results = await response!.json();
     expect(results).toHaveLength(2);
     expect(results.map((result: { type: string }) => result.type)).toEqual([
       "restaurant",
       "food",
     ]);
+    expect(environment.queries[0]).toContain(
+      `COALESCE(s."businessCategoryId",'')<>'service_professional'`,
+    );
   });
 
   it("searches active pharmacy products by accent-insensitive name within 20 km", async () => {
@@ -995,6 +1322,7 @@ describe("Cloudflare D1 storefront routes", () => {
       storeDescription: null,
       storeWhatsapp: null,
       deliveryEnabled: 1,
+      pickupEnabled: 1,
       storeLat: -5.52,
       storeLng: -47.48,
       storeAddress: "Rua das Flores, 10",
@@ -1040,6 +1368,7 @@ describe("Cloudflare D1 storefront routes", () => {
             id: "pharmacy-1",
             name: "Farmácia Central",
             deliveryEnabled: true,
+            pickupEnabled: true,
             location: {
               address: "Rua das Flores, 10",
               phone: "9999999999",
@@ -1062,6 +1391,7 @@ describe("Cloudflare D1 storefront routes", () => {
     expect(searchQuery).toContain("store.\"status\"='active'");
     expect(searchQuery).toContain('place."active"=1');
     expect(searchQuery).toContain('product."active"=1');
+    expect(searchQuery).toContain('store."pickupEnabled"');
     expect(searchQuery).toContain("INSTR(");
   });
 
@@ -1097,12 +1427,14 @@ describe("Cloudflare D1 storefront routes", () => {
           categoryId: "category-1",
           category: "Lanches",
           storeId: store.id,
+          storePlaceId: store.placeId,
           storeSlug: store.slug,
           storeType: store.type,
           storeName: store.name,
           storeDescription: store.description,
           storeWhatsapp: store.whatsapp,
           deliveryEnabled: store.deliveryEnabled,
+          pickupEnabled: store.pickupEnabled,
           storeLat: store.lat,
           storeLng: store.lng,
           storeAddress: store.address,
@@ -1129,17 +1461,23 @@ describe("Cloudflare D1 storefront routes", () => {
     expect(body.products).toHaveLength(1);
     expect(body.products[0]).toMatchObject({
       product: { id: "dish-1", name: "X-tudo", category: "Lanches" },
-      store: { id: "store-1", name: "Smille Foods", type: "food" },
+      store: {
+        id: "store-1",
+        placeId: "place-1",
+        name: "Smille Foods",
+        type: "food",
+        deliveryEnabled: true,
+        pickupEnabled: true,
+      },
       distanceKm: 0,
     });
     const searchQuery = environment.queries.find((query) =>
       query.includes('FROM "StoreProduct" product'),
     );
-    expect(searchQuery).toContain(
-      `store."type" IN ('food','restaurant')`,
-    );
+    expect(searchQuery).toContain(`store."type" IN ('food','restaurant')`);
     expect(searchQuery).toContain('product."active"=1');
-    expect(searchQuery).toContain('INSTR(LOWER(');
+    expect(searchQuery).toContain('store."pickupEnabled"');
+    expect(searchQuery).toContain("INSTR(LOWER(");
     const searchBinding = environment.bindings.find((binding) =>
       binding.sql.includes('FROM "StoreProduct" product'),
     );
@@ -1148,6 +1486,453 @@ describe("Cloudflare D1 storefront routes", () => {
       "x-tudo",
       "x-tudo",
     ]);
+  });
+
+  it("finds food products with a typo and suggests the catalog name", async () => {
+    const environment = createEnvironment({
+      productSearchNoExactQuery: "piza",
+      foodProducts: [
+        {
+          id: "dish-pizza",
+          name: "Pizza de Calabresa",
+          description: "Queijo e calabresa",
+          priceCents: 4200,
+          compareAtPriceCents: null,
+          promotionName: null,
+          promotionEndsAt: null,
+          imageUrl: null,
+          featured: 0,
+          categoryId: "category-pizza",
+          category: "Pizzas",
+          storeId: store.id,
+          storeSlug: store.slug,
+          storeType: "food",
+          storeName: store.name,
+          storeDescription: store.description,
+          storeWhatsapp: store.whatsapp,
+          deliveryEnabled: store.deliveryEnabled,
+          storeLat: store.lat,
+          storeLng: store.lng,
+          storeAddress: store.address,
+          storeNeighborhood: store.neighborhood,
+          storeCity: store.city,
+          storeState: store.state,
+          storePhone: store.phone,
+        },
+      ],
+    });
+
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/food-products/search?q=piza&lat=-5.52&lng=-47.48",
+      ),
+      environment.env,
+      "/stores/food-products/search",
+      { id: "", role: "PUBLIC" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toMatchObject({
+      products: [{ product: { id: "dish-pizza", name: "Pizza de Calabresa" } }],
+      suggestedQuery: "Pizza de Calabresa",
+    });
+  });
+
+  it("uses Workers AI to suggest a corrected catalog query after no exact matches", async () => {
+    const ai = {
+      run: vi.fn().mockResolvedValue({
+        response: JSON.stringify({
+          correctedQuery: "pizza",
+          alternatives: [],
+        }),
+      }),
+    } as unknown as Ai;
+    const environment = createEnvironment({ ai, foodProducts: [] });
+
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/food-products/search?q=pizzz&lat=-5.52&lng=-47.48",
+      ),
+      environment.env,
+      "/stores/food-products/search",
+      { id: "", role: "PUBLIC" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toMatchObject({
+      products: [],
+      suggestedQuery: "pizza",
+    });
+    expect(ai.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("recommends only products from the selected dish's active store catalog", async () => {
+    const products = [
+      {
+        id: "dish-burger",
+        name: "Hambúrguer artesanal",
+        description: "Pão, carne e queijo",
+        priceCents: 2200,
+        imageUrl: null,
+        featured: 1,
+        categoryId: "food",
+        category: "Hambúrgueres",
+      },
+      {
+        id: "drink-cola",
+        name: "Refrigerante de cola",
+        description: "Lata 350 ml",
+        priceCents: 600,
+        imageUrl: "https://example.test/cola.webp",
+        featured: 0,
+        categoryId: "drinks",
+        category: "Bebidas",
+      },
+      {
+        id: "side-fries",
+        name: "Batata frita",
+        description: "Porção individual",
+        priceCents: 900,
+        imageUrl: null,
+        featured: 0,
+        categoryId: "sides",
+        category: "Acompanhamentos",
+      },
+    ];
+    const ai = {
+      run: vi.fn().mockResolvedValue({
+        response: {
+          beverages: [
+            { id: "dish-burger", reason: "Não deve repetir o prato." },
+            { id: "drink-cola", reason: "Combina com hambúrguer." },
+            { id: "made-up-product", reason: "Produto inventado." },
+          ],
+          accompaniments: [
+            { id: "side-fries", reason: "Um acompanhamento clássico." },
+            { id: "drink-cola", reason: "Não deve aparecer duas vezes." },
+          ],
+        },
+      }),
+    } as unknown as Ai;
+    const environment = createEnvironment({ ai, products });
+
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/food-products/dish-burger/combo-recommendations",
+      ),
+      environment.env,
+      "/stores/food-products/dish-burger/combo-recommendations",
+      { id: "", role: "PUBLIC" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await json(response!)).toMatchObject({
+      beverages: [
+        {
+          product: {
+            id: "drink-cola",
+            name: "Refrigerante de cola",
+            priceCents: 600,
+            imageUrl: "https://example.test/cola.webp",
+          },
+          reason: "Combina com hambúrguer.",
+        },
+      ],
+      accompaniments: [
+        {
+          product: { id: "side-fries", name: "Batata frita", priceCents: 900 },
+          reason: "Um acompanhamento clássico.",
+        },
+      ],
+    });
+    expect(ai.run).toHaveBeenCalledTimes(1);
+    expect(ai.run).toHaveBeenCalledWith(
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      expect.objectContaining({
+        response_format: expect.objectContaining({ type: "json_schema" }),
+      }),
+    );
+    const selectedProductQuery = environment.queries.find((query) =>
+      query.includes('FROM "StoreProduct" selected'),
+    );
+    expect(selectedProductQuery).toContain('selected."active"=1');
+    expect(selectedProductQuery).toContain('s."status"=\'active\'');
+    expect(selectedProductQuery).toContain('place."active"=1');
+  });
+
+  it("keeps AI pairing suggestions in their menu role", async () => {
+    const products = [
+      {
+        id: "dish-hot-dog",
+        name: "Cachorro Quente Completo",
+        description: "Pão, salsicha e molho.",
+        priceCents: 1400,
+        featured: 1,
+        category: "Lanches",
+      },
+      {
+        id: "drink-cola",
+        name: "Coca-Cola lata",
+        description: "Lata gelada",
+        priceCents: 500,
+        featured: 0,
+        category: "Bebidas",
+      },
+      {
+        id: "side-fries",
+        name: "Batata frita",
+        description: "Porção individual",
+        priceCents: 800,
+        featured: 0,
+        category: "Batatas Crocantes",
+      },
+      {
+        id: "duplicate-hot-dog",
+        name: "Cachorro Quente Completo",
+        description: "Mesmo prato em outra categoria",
+        priceCents: 1400,
+        featured: 0,
+        category: "A moda da casa",
+      },
+      {
+        id: "combo-hot-dog-cola",
+        name: "Combo Cachorro Quente + Coca-Cola",
+        description: "Prato e bebida juntos",
+        priceCents: 1900,
+        featured: 0,
+        category: "Combos",
+      },
+      {
+        id: "dessert-acai",
+        name: "Creme de Açaí",
+        description: "Sobremesa cremosa",
+        priceCents: 1200,
+        featured: 0,
+        category: "Açaís e Cremes",
+      },
+    ];
+    const run = vi.fn().mockResolvedValue({
+      response: JSON.stringify({
+        beverages: [
+          { id: "combo-hot-dog-cola", reason: "Combo completo." },
+          { id: "side-fries", reason: "Batata frita." },
+          {
+            id: "drink-cola",
+            reason: "Prioriza refrigerante ou guaraná gelado quando houver",
+          },
+        ],
+        accompaniments: [
+          { id: "duplicate-hot-dog", reason: "Outro cachorro-quente." },
+          { id: "dessert-acai", reason: "Creme para acompanhar." },
+          {
+            id: "side-fries",
+            reason: "Priorize batata frita como acompanhamento quando houver",
+          },
+        ],
+      }),
+    });
+    const ai = { run } as unknown as Ai;
+    const environment = createEnvironment({ ai, products });
+
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/food-products/dish-hot-dog/combo-recommendations",
+      ),
+      environment.env,
+      "/stores/food-products/dish-hot-dog/combo-recommendations",
+      { id: "", role: "PUBLIC" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await json(response!)).toMatchObject({
+      beverages: [
+        {
+          product: { id: "drink-cola" },
+          reason: "Uma bebida para acompanhar Cachorro Quente Completo.",
+        },
+      ],
+      accompaniments: [
+        {
+          product: { id: "side-fries" },
+          reason: "Um acompanhamento para completar Cachorro Quente Completo.",
+        },
+      ],
+    });
+    const request = run.mock.calls[0]?.[1] as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const promptData = JSON.parse(request.messages[1]!.content);
+    expect(request.messages[0]!.content).toContain(
+      "Para hambúrgueres e cachorro-quente",
+    );
+    expect(request.messages[0]!.content).toContain(
+      "Para saladas, priorize água com gás",
+    );
+    expect(
+      promptData.beverageCandidates.map(
+        (product: { id: string }) => product.id,
+      ),
+    ).toEqual(["drink-cola"]);
+    expect(
+      promptData.accompanimentCandidates.map(
+        (product: { id: string }) => product.id,
+      ),
+    ).toEqual(["side-fries"]);
+  });
+
+  it("does not offer soda instead of water with a salad", async () => {
+    const products = [
+      {
+        id: "dish-salad",
+        name: "Salada verde",
+        description: "Folhas, tomate e cenoura.",
+        priceCents: 1600,
+        featured: 1,
+        category: "Saladas",
+      },
+      {
+        id: "drink-cola",
+        name: "Refrigerante Coca-Cola",
+        description: "Lata 350ml",
+        priceCents: 500,
+        featured: 0,
+        category: "Bebidas",
+      },
+      {
+        id: "side-fries",
+        name: "Batata frita",
+        description: "Porção individual",
+        priceCents: 800,
+        featured: 0,
+        category: "Acompanhamentos",
+      },
+    ];
+    const run = vi.fn().mockResolvedValue({
+      response: JSON.stringify({
+        beverages: [{ id: "drink-cola", reason: "Bebida gelada." }],
+        accompaniments: [{ id: "side-fries", reason: "Porção crocante." }],
+      }),
+    });
+    const ai = { run } as unknown as Ai;
+    const environment = createEnvironment({ ai, products });
+
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/food-products/dish-salad/combo-recommendations",
+      ),
+      environment.env,
+      "/stores/food-products/dish-salad/combo-recommendations",
+      { id: "", role: "PUBLIC" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await json(response!)).toMatchObject({
+      beverages: [],
+      accompaniments: [{ product: { id: "side-fries" } }],
+    });
+    const request = run.mock.calls[0]?.[1] as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const promptData = JSON.parse(request.messages[1]!.content);
+    expect(promptData.beverageCandidates).toEqual([]);
+  });
+
+  it("offers sparkling water to salads only when it is on the menu", async () => {
+    const products = [
+      {
+        id: "dish-salad",
+        name: "Salada verde",
+        description: "Folhas, tomate e cenoura.",
+        priceCents: 1600,
+        featured: 1,
+        category: "Saladas",
+      },
+      {
+        id: "drink-cola",
+        name: "Refrigerante Coca-Cola",
+        description: "Lata 350ml",
+        priceCents: 500,
+        featured: 0,
+        category: "Bebidas",
+      },
+      {
+        id: "drink-water",
+        name: "Água mineral com gás",
+        description: "Garrafa 500ml",
+        priceCents: 450,
+        featured: 0,
+        category: "Bebidas",
+      },
+    ];
+    const ai = {
+      run: vi.fn().mockResolvedValue({
+        response: JSON.stringify({
+          beverages: [
+            { id: "drink-cola", reason: "Bebida gelada." },
+            { id: "drink-water", reason: "Água com gás refrescante." },
+          ],
+          accompaniments: [],
+        }),
+      }),
+    } as unknown as Ai;
+    const environment = createEnvironment({ ai, products });
+
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/food-products/dish-salad/combo-recommendations",
+      ),
+      environment.env,
+      "/stores/food-products/dish-salad/combo-recommendations",
+      { id: "", role: "PUBLIC" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await json(response!)).toMatchObject({
+      beverages: [{ product: { id: "drink-water" } }],
+      accompaniments: [],
+    });
+  });
+
+  it("reports unavailable AI instead of returning invented pairings", async () => {
+    const environment = createEnvironment({
+      products: [
+        {
+          id: "dish-burger",
+          name: "Hambúrguer artesanal",
+          priceCents: 2200,
+          featured: 1,
+          ratingCount: 0,
+        },
+        {
+          id: "drink-cola",
+          name: "Refrigerante de cola",
+          priceCents: 600,
+          featured: 0,
+          ratingCount: 0,
+        },
+      ],
+    });
+
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/food-products/dish-burger/combo-recommendations",
+      ),
+      environment.env,
+      "/stores/food-products/dish-burger/combo-recommendations",
+      { id: "", role: "PUBLIC" },
+      respond,
+    );
+
+    expect(response?.status).toBe(503);
+    expect(await json(response!)).toMatchObject({
+      error: "As sugestões inteligentes estão temporariamente indisponíveis.",
+    });
   });
 
   describe("Customer store-order tracking routes", () => {
@@ -1190,6 +1975,91 @@ describe("Cloudflare D1 storefront routes", () => {
         status: "PENDING",
         canCancel: true,
         store: { slug: "farmacia-central" },
+      });
+    });
+
+    it("keeps cancellation visible for restaurant orders after courier pickup", async () => {
+      const environment = createCustomerTrackingEnvironment({
+        order: {
+          id: "order-1",
+          status: "OUT_FOR_DELIVERY",
+          deliveryMethod: "DELIVERY",
+          totalCents: 3200,
+          deliveryFeeCents: 700,
+          paymentMethod: "CASH_ON_DELIVERY",
+          paymentStatus: "UNPAID",
+          createdAt: "2026-11-09T12:00:00.000Z",
+          storeName: "Smille Foods",
+          storeSlug: "smille-foods",
+          storeType: "food",
+          pickedUpOrderId: "order-1",
+          storeLat: null,
+          storeLng: null,
+          courierName: "Entregador Teste",
+          courierLat: null,
+          courierLng: null,
+          courierLocationUpdatedAt: null,
+        },
+      });
+
+      const response = await handleStorefrontRequest(
+        new Request(
+          "https://api.example/api/v1/client/store-orders/order-1/tracking",
+        ),
+        environment.env,
+        "/client/store-orders/order-1/tracking",
+        { id: "client-1", role: "CLIENT" },
+        respond,
+      );
+
+      expect(response?.status).toBe(200);
+      expect(await json(response!)).toMatchObject({
+        status: "OUT_FOR_DELIVERY",
+        paymentMethod: "CASH_ON_DELIVERY",
+        canCancel: true,
+      });
+    });
+
+    it("reports when a cancellation is waiting for store approval", async () => {
+      const environment = createCustomerTrackingEnvironment({
+        order: {
+          id: "order-1",
+          status: "CANCELLATION_PENDING",
+          deliveryMethod: "DELIVERY",
+          totalCents: 3200,
+          deliveryFeeCents: 700,
+          paymentMethod: "CASH_ON_DELIVERY",
+          paymentStatus: "UNPAID",
+          cancellationApprovalRequired: 1,
+          createdAt: "2026-11-09T12:00:00.000Z",
+          storeName: "Smille Foods",
+          storeSlug: "smille-foods",
+          storeType: "food",
+          pickedUpOrderId: "order-1",
+          storeLat: null,
+          storeLng: null,
+          courierName: "Entregador Teste",
+          courierLat: null,
+          courierLng: null,
+          courierLocationUpdatedAt: null,
+        },
+      });
+
+      const response = await handleStorefrontRequest(
+        new Request(
+          "https://api.example/api/v1/client/store-orders/order-1/tracking",
+        ),
+        environment.env,
+        "/client/store-orders/order-1/tracking",
+        { id: "client-1", role: "CLIENT" },
+        respond,
+      );
+
+      expect(response?.status).toBe(200);
+      expect(await json(response!)).toMatchObject({
+        status: "CANCELLATION_PENDING",
+        canCancel: true,
+        cancellationApprovalRequired: true,
       });
     });
 
@@ -1333,7 +2203,7 @@ describe("Cloudflare D1 storefront routes", () => {
         'LEFT JOIN "StoreService" svc',
       );
       expect(environment.queries[0]?.sql).toMatch(
-        /COALESCE\(NULLIF\(TRIM\(s\."heroImage"\),''\),\s*NULLIF\(TRIM\(s\."coverImage"\),''\),\s*NULLIF\(TRIM\(p\."imageUrl"\),''\)\) AS "storeImageUrl"/,
+        /COALESCE\(NULLIF\(TRIM\(s\."heroImage"\),''\),\s*NULLIF\(TRIM\(s\."coverImage"\),''\)\) AS "storeImageUrl"/,
       );
     });
 
@@ -1451,6 +2321,410 @@ describe("Cloudflare D1 storefront routes", () => {
     ]);
   });
 
+  it("rejects orders for a closed food store and reports its next opening", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-05T05:00:00.000Z"));
+    try {
+      const environment = createEnvironment({
+        stores: [{ ...store, openNow: 0 }],
+      });
+      const response = await handleStorefrontRequest(
+        new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "checkout-closed-store",
+          },
+          body: JSON.stringify({
+            deliveryMethod: "PICKUP",
+            items: [{ productId: "product-1", quantity: 1 }],
+          }),
+        }),
+        environment.env,
+        "/stores/smille-foods/orders",
+        { id: "client-1", role: "CLIENT" },
+        respond,
+      );
+
+      expect(response?.status).toBe(409);
+      expect(await json(response!)).toEqual({
+        error: "Esta loja está fechada. Abre em 7 horas.",
+      });
+      expect(environment.statements).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the schedule when a food store has no explicit open status", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-05T05:00:00.000Z"));
+    try {
+      const environment = createEnvironment({
+        stores: [{ ...store, openNow: null }],
+      });
+      const response = await handleStorefrontRequest(
+        new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "checkout-schedule-fallback",
+          },
+          body: JSON.stringify({
+            deliveryMethod: "PICKUP",
+            items: [{ productId: "product-1", quantity: 1 }],
+          }),
+        }),
+        environment.env,
+        "/stores/smille-foods/orders",
+        { id: "client-1", role: "CLIENT" },
+        respond,
+      );
+
+      expect(response?.status).toBe(409);
+      expect(await json(response!)).toMatchObject({
+        error: "Esta loja está fechada. Abre em 7 horas.",
+      });
+      expect(environment.statements).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects food orders when opening hours and open status are unknown", async () => {
+    const environment = createEnvironment({
+      stores: [{ ...store, openNow: null, openingHours: null }],
+    });
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "checkout-unknown-hours",
+        },
+        body: JSON.stringify({
+          deliveryMethod: "PICKUP",
+          items: [{ productId: "product-1", quantity: 1 }],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(await json(response!)).toEqual({
+      error:
+        "Não foi possível confirmar o horário da loja. O pedido está indisponível.",
+    });
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it("adds validated server-priced menu options to each order line", async () => {
+    const environment = createEnvironment({
+      productOptions: [
+        {
+          productId: "product-1",
+          id: "0:0:0:0",
+          groupId: "0:0:0",
+          groupName: "Adicionais",
+          name: "Queijo extra",
+          price: "R$ 5,00",
+          required: 1,
+          maxSelections: 2,
+          groupPosition: 0,
+          position: 0,
+        },
+      ],
+      order: {
+        id: "order-1",
+        status: "PENDING",
+        totalCents: 3000,
+        deliveryMethod: "PICKUP",
+        paymentMethod: "CONTACT_STORE",
+        paymentStatus: "UNPAID",
+        createdAt: "2026-11-07T12:00:00.000Z",
+      },
+    });
+
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "checkout-with-options",
+        },
+        body: JSON.stringify({
+          deliveryMethod: "PICKUP",
+          items: [
+            {
+              productId: "product-1",
+              quantity: 1,
+              optionIds: ["0:0:0:0"],
+              notes: "Sem cebola",
+            },
+          ],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(201);
+    expect(environment.statements[0]?.values).toContain(3000);
+    expect(environment.statements[1]?.values).toContain(3000);
+    expect(environment.statements[1]?.values).toContain(
+      "Opções: Queijo extra\nObservação: Sem cebola",
+    );
+  });
+
+  it("rejects unknown menu option IDs before creating an order", async () => {
+    const environment = createEnvironment({
+      productOptions: [
+        {
+          productId: "product-1",
+          id: "0:0:0:0",
+          groupId: "0:0:0",
+          groupName: "Adicionais",
+          name: "Queijo extra",
+          price: "R$ 5,00",
+          required: 0,
+          maxSelections: 2,
+        },
+      ],
+    });
+
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "checkout-unknown-option",
+        },
+        body: JSON.stringify({
+          deliveryMethod: "PICKUP",
+          items: [
+            {
+              productId: "product-1",
+              quantity: 1,
+              optionIds: ["not-in-this-menu"],
+            },
+          ],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(await json(response!)).toEqual({
+      error:
+        "As opções ou os preços de um dos produtos mudaram. Revise o pedido.",
+    });
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it("rejects selected menu options with invalid prices", async () => {
+    const environment = createEnvironment({
+      productOptions: [
+        {
+          productId: "product-1",
+          id: "0:0:0:0",
+          groupId: "0:0:0",
+          groupName: "Adicionais",
+          name: "Queijo extra",
+          price: "preço inválido",
+          required: 0,
+          maxSelections: 1,
+        },
+      ],
+    });
+
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "checkout-invalid-option-price",
+        },
+        body: JSON.stringify({
+          deliveryMethod: "PICKUP",
+          items: [
+            {
+              productId: "product-1",
+              quantity: 1,
+              optionIds: ["0:0:0:0"],
+            },
+          ],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(await json(response!)).toMatchObject({
+      error:
+        "As opções ou os preços de um dos produtos mudaram. Revise o pedido.",
+    });
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it("rejects orders missing a required menu option group", async () => {
+    const environment = createEnvironment({
+      productOptions: [
+        {
+          productId: "product-1",
+          id: "0:0:0:0",
+          groupId: "0:0:0",
+          groupName: "Tamanho",
+          name: "Grande",
+          price: "R$ 0,00",
+          required: 1,
+          maxSelections: 1,
+        },
+      ],
+    });
+
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "checkout-required-option",
+        },
+        body: JSON.stringify({
+          deliveryMethod: "PICKUP",
+          items: [{ productId: "product-1", quantity: 1 }],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it("rejects selections that exceed a menu option group's limit", async () => {
+    const environment = createEnvironment({
+      productOptions: [
+        {
+          productId: "product-1",
+          id: "0:0:0:0",
+          groupId: "0:0:0",
+          groupName: "Adicionais",
+          name: "Queijo",
+          price: "R$ 1,00",
+          required: 0,
+          maxSelections: 1,
+        },
+        {
+          productId: "product-1",
+          id: "0:0:0:1",
+          groupId: "0:0:0",
+          groupName: "Adicionais",
+          name: "Bacon",
+          price: "R$ 2,00",
+          required: 0,
+          maxSelections: 1,
+        },
+      ],
+    });
+
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "checkout-option-limit",
+        },
+        body: JSON.stringify({
+          deliveryMethod: "PICKUP",
+          items: [
+            {
+              productId: "product-1",
+              quantity: 1,
+              optionIds: ["0:0:0:0", "0:0:0:1"],
+            },
+          ],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it("rejects pickup orders when the store has disabled pickup", async () => {
+    const environment = createEnvironment({
+      stores: [{ ...store, pickupEnabled: 0 }],
+    });
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "checkout-pickup-disabled",
+        },
+        body: JSON.stringify({
+          deliveryMethod: "PICKUP",
+          items: [{ productId: "product-1", quantity: 1 }],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(422);
+    expect(await json(response!)).toEqual({
+      error: "Esta loja não oferece retirada.",
+    });
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it("rejects orders with an empty cart", async () => {
+    const environment = createEnvironment();
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "checkout-empty-cart",
+        },
+        body: JSON.stringify({
+          deliveryMethod: "PICKUP",
+          items: [],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(400);
+    expect(await json(response!)).toMatchObject({
+      error: "Confira os dados e os itens do pedido.",
+    });
+    expect(environment.statements).toHaveLength(0);
+  });
+
   it("persists the promotion that discounted each purchased item", async () => {
     const environment = createEnvironment({
       products: [
@@ -1555,6 +2829,8 @@ describe("Cloudflare D1 storefront routes", () => {
         deliveryFeeMode: "FIXED",
         pricePerKmCents: null,
         deliveryFeeCents: 500,
+        destinationLat: -5.51,
+        destinationLng: -47.46,
       },
       order: {
         id: "order-1",
@@ -1598,6 +2874,48 @@ describe("Cloudflare D1 storefront routes", () => {
     expect(environment.statements[0]?.values).toContain("quote-1");
     expect(environment.statements[1]?.values).toContain("Combo");
     expect(environment.statements).toHaveLength(3);
+  });
+
+  it("rejects delivery orders whose quote has no valid destination coordinates", async () => {
+    const environment = createEnvironment({
+      deliveryQuote: {
+        id: "quote-1",
+        deliveryAddress: "Rua das Flores, 12",
+        deliveryDistanceMeters: 4250,
+        deliveryDurationSeconds: 720,
+        deliveryFeeMode: "FIXED",
+        pricePerKmCents: null,
+        deliveryFeeCents: 500,
+        destinationLat: null,
+        destinationLng: null,
+      },
+    });
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "checkout-delivery-no-gps",
+        },
+        body: JSON.stringify({
+          deliveryMethod: "DELIVERY",
+          deliveryAddress: "Rua das Flores, 12",
+          deliveryQuoteId: "quote-1",
+          items: [{ productId: "product-1", quantity: 1 }],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(await json(response!)).toMatchObject({
+      error:
+        "A cotação não contém um ponto de entrega válido. Calcule novamente.",
+    });
+    expect(environment.statements).toHaveLength(0);
   });
 
   it("rejects delivery orders without an active quote", async () => {
@@ -1694,20 +3012,13 @@ describe("Cloudflare D1 storefront routes", () => {
 
   it("creates a delivery quote with the store configured fixed fee", async () => {
     const environment = createEnvironment({ mapboxToken: "pk.test-token" });
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ features: [{ center: [-47.46, -5.51] }] }),
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            routes: [{ distance: 4250, duration: 720 }],
-          }),
-        ),
-      );
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          routes: [{ distance: 4250, duration: 720 }],
+        }),
+      ),
+    );
     vi.stubGlobal("fetch", fetchMock);
     try {
       const response = await handleStorefrontRequest(
@@ -1716,7 +3027,11 @@ describe("Cloudflare D1 storefront routes", () => {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ deliveryAddress: "Rua das Flores, 12" }),
+            body: JSON.stringify({
+              deliveryAddress: "Rua das Flores, 12",
+              deliveryLat: -5.51,
+              deliveryLng: -47.46,
+            }),
           },
         ),
         environment.env,
@@ -1735,6 +3050,171 @@ describe("Cloudflare D1 storefront routes", () => {
         destinationLng: -47.46,
       });
       expect(environment.statements[0]?.values).toContain(500);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("uses the supplied client GPS coordinates for a delivery quote", async () => {
+    const deliveryAddress = "Rua Eldorado, 9, 65915-766";
+    const environment = createEnvironment({
+      mapboxToken: "pk.test-token",
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          routes: [{ distance: 820, duration: 180 }],
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const response = await handleStorefrontRequest(
+        new Request(
+          "https://api.example/api/v1/stores/smille-foods/delivery-quotes",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              deliveryAddress,
+              deliveryLat: -5.5058106,
+              deliveryLng: -47.4537421,
+            }),
+          },
+        ),
+        environment.env,
+        "/stores/smille-foods/delivery-quotes",
+        { id: "client-1", role: "CLIENT" },
+        respond,
+      );
+
+      expect(response?.status).toBe(200);
+      expect(await json(response!)).toMatchObject({
+        deliveryAddress,
+        deliveryDistanceMeters: 820,
+        destinationLat: -5.5058106,
+        destinationLng: -47.4537421,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/directions/");
+      expect(
+        environment.bindings.some((binding) =>
+          binding.sql.includes('FROM "ClientStoreDeliveryAddress"'),
+        ),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("uses the client's saved coordinates for an exact delivery address", async () => {
+    const deliveryAddress = "Rua Eldorado, 9, 65915-766";
+    const environment = createEnvironment({
+      clientDeliveryCoordinates: {
+        latitude: -5.5058106,
+        longitude: -47.4537421,
+      },
+      mapboxToken: "pk.test-token",
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          routes: [{ distance: 820, duration: 180 }],
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const response = await handleStorefrontRequest(
+        new Request(
+          "https://api.example/api/v1/stores/smille-foods/delivery-quotes",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ deliveryAddress }),
+          },
+        ),
+        environment.env,
+        "/stores/smille-foods/delivery-quotes",
+        { id: "client-1", role: "CLIENT" },
+        respond,
+      );
+
+      expect(response?.status).toBe(200);
+      expect(await json(response!)).toMatchObject({
+        deliveryAddress,
+        deliveryDistanceMeters: 820,
+        destinationLat: -5.5058106,
+        destinationLng: -47.4537421,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/directions/");
+      expect(environment.bindings).toContainEqual(
+        expect.objectContaining({
+          sql: expect.stringContaining('FROM "ClientStoreDeliveryAddress"'),
+          values: ["client-1", deliveryAddress],
+        }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects a delivery quote with only one destination coordinate", async () => {
+    const environment = createEnvironment();
+    const response = await handleStorefrontRequest(
+      new Request(
+        "https://api.example/api/v1/stores/smille-foods/delivery-quotes",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            deliveryAddress: "Rua Eldorado, 9, 65915-766",
+            deliveryLat: -5.5058106,
+          }),
+        },
+      ),
+      environment.env,
+      "/stores/smille-foods/delivery-quotes",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(400);
+    expect(await json(response!)).toMatchObject({
+      error: "Informe um endereço de entrega válido.",
+    });
+  });
+
+  it("rejects a delivery quote without GPS or saved destination coordinates", async () => {
+    const environment = createEnvironment({ mapboxToken: "pk.test-token" });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const response = await handleStorefrontRequest(
+        new Request(
+          "https://api.example/api/v1/stores/smille-foods/delivery-quotes",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              deliveryAddress: "Rua das Flores, 12",
+            }),
+          },
+        ),
+        environment.env,
+        "/stores/smille-foods/delivery-quotes",
+        { id: "client-1", role: "CLIENT" },
+        respond,
+      );
+
+      expect(response?.status).toBe(422);
+      expect(await json(response!)).toMatchObject({
+        error: "Selecione o ponto de entrega pelo GPS ou no mapa.",
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(environment.statements).toHaveLength(0);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1752,20 +3232,13 @@ describe("Cloudflare D1 storefront routes", () => {
       platformPricing: { pricePerKmCents: 200, maxFeeCents: 1000 },
       mapboxToken: "pk.test-token",
     });
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ features: [{ center: [-47.46, -5.51] }] }),
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            routes: [{ distance: 14_000, duration: 720 }],
-          }),
-        ),
-      );
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          routes: [{ distance: 14_000, duration: 720 }],
+        }),
+      ),
+    );
     vi.stubGlobal("fetch", fetchMock);
     try {
       const response = await handleStorefrontRequest(
@@ -1774,7 +3247,11 @@ describe("Cloudflare D1 storefront routes", () => {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ deliveryAddress: "Rua das Flores, 12" }),
+            body: JSON.stringify({
+              deliveryAddress: "Rua das Flores, 12",
+              deliveryLat: -5.51,
+              deliveryLng: -47.46,
+            }),
           },
         ),
         environment.env,
@@ -1790,7 +3267,7 @@ describe("Cloudflare D1 storefront routes", () => {
         deliveryDurationSeconds: 720,
         pricePerKmCents: 200,
       });
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1991,7 +3468,7 @@ describe("Cloudflare D1 storefront routes", () => {
     );
   });
 
-  it("uses the imported place photo when the store has no custom images", async () => {
+  it("uses store images without depending on an undeclared place image column", async () => {
     const environment = createEnvironment({
       storeImageUrl: "https://images.example/store.jpg",
     });
@@ -2005,12 +3482,14 @@ describe("Cloudflare D1 storefront routes", () => {
 
     expect(response?.status).toBe(200);
     expect(await json(response!)).toMatchObject({
+      placeId: "place-1",
       heroImage: "https://images.example/store.jpg",
       coverImage: "https://images.example/store.jpg",
     });
     expect(environment.queries[0]).toContain(
-      'COALESCE(NULLIF(TRIM(s."coverImage"),\'\'),NULLIF(TRIM(s."heroImage"),\'\'),NULLIF(TRIM(p."imageUrl"),\'\')) AS "coverImage"',
+      'COALESCE(NULLIF(TRIM(s."coverImage"),\'\'),NULLIF(TRIM(s."heroImage"),\'\')) AS "coverImage"',
     );
+    expect(environment.queries[0]).not.toContain('p."imageUrl"');
   });
 
   it("lets customers browse inactive stores and their public catalog", async () => {

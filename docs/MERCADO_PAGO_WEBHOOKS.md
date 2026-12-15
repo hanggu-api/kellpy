@@ -7,7 +7,7 @@ no painel do Mercado Pago:
 | Modo | URL |
 | --- | --- |
 | Teste | `https://uber-backend-staging.carrobomebarato.workers.dev/api/v1/payments/webhooks/mercadopago` |
-| Produção | `https://api-flowai.101service.com.br/api/v1/payments/webhooks/mercadopago` |
+| Produção | `https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/webhooks/mercadopago` |
 
 No painel, acesse **Suas integrações → aplicação → Webhooks → Configurar
 notificações**. Preencha a URL de teste e a URL de produção nos campos de seus
@@ -22,7 +22,7 @@ assinatura deve ser rejeitado.
 
 ## Credenciais e segredo de assinatura
 
-O Worker de staging e o backend de produção precisam ter as credenciais do modo
+Os Workers de staging e produção precisam ter as credenciais do modo
 correspondente ao endpoint. O segredo usado para validar o `x-signature` deve
 ser o segredo gerado para a aplicação no painel. Se teste e produção usam
 aplicações diferentes, configure o segredo de cada aplicação no ambiente que

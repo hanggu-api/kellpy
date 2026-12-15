@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => {
     auth: { userId: "driver-user-1", role: "PROVIDER" as AuthUser["role"] },
     tx,
     prisma: {
+      auditLog: { create: vi.fn() },
       serviceRequest: {
         findFirst: vi.fn(),
         findUnique: vi.fn(),
@@ -130,6 +131,7 @@ const service = {
   },
   status: "IN_PROGRESS",
   paymentMethod: "MERCADOPAGO_POINT",
+  pointTender: "PIX",
   paymentStatus: "PENDING",
   finalAmount: 20,
 };
@@ -209,10 +211,11 @@ async function withApi(run: (url: string) => Promise<void>) {
 beforeEach(() => {
   mocks.prisma.serviceRequest.findFirst.mockReset().mockResolvedValue(null);
   mocks.prisma.serviceRequest.findUnique.mockReset().mockResolvedValue(service);
-  mocks.prisma.serviceRequest.updateMany.mockReset();
+  mocks.prisma.serviceRequest.updateMany.mockReset().mockResolvedValue({ count: 1 });
   mocks.prisma.provider.findUnique.mockReset().mockResolvedValue(service.provider);
   mocks.prisma.provider.updateMany.mockReset().mockResolvedValue({ count: 1 });
   mocks.prisma.provider.update.mockReset().mockResolvedValue({});
+  mocks.prisma.auditLog.create.mockReset().mockResolvedValue({});
   mocks.prisma.mercadoPagoOAuthState.findUnique.mockReset();
   mocks.prisma.mercadoPagoOAuthState.deleteMany.mockReset();
   mocks.prisma.mercadoPagoOAuthState.create.mockReset().mockResolvedValue({});
@@ -1784,9 +1787,12 @@ describe("Point cash fallback", () => {
     const createOptions = fetchMock.mock.calls[1]?.[1];
     expect(JSON.parse(String(createOptions?.body))).toMatchObject({
       external_reference: service.id,
-      marketplace_fee: 0.5,
-      config: { point: { terminal_id: "point-1" } },
+      config: {
+        point: { terminal_id: "point-1" },
+        payment_method: { default_type: "qr" },
+      },
     });
+    expect(JSON.parse(String(createOptions?.body))).not.toHaveProperty("marketplace_fee");
   });
 
   it("retries an uncertain creation with the same Mercado Pago idempotency key", async () => {
@@ -1890,53 +1896,19 @@ describe("Point cash fallback", () => {
         body: JSON.stringify({ cashTendered: 50 }),
       });
 
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(202);
       expect(await response.json()).toMatchObject({
-        paymentMethod: "CASH",
-        paymentStatus: "PAID",
-        amount: 20,
-        cashTendered: 50,
-        changeDue: 30,
+        serviceId: "service-1",
+        pointCashFallbackStatus: "REQUESTED",
       });
     });
 
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      "https://api.mercadopago.com/v1/orders/order-1/cancel",
-      expect.objectContaining({
-        method: "POST",
-        headers: expect.objectContaining({
-          Authorization: "Bearer seller-access-token",
-          "X-Idempotency-Key": expect.any(String),
-        }),
-      }),
-    );
-    expect(mocks.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          paymentMethod: "MERCADOPAGO_POINT",
-          paymentStatus: { in: ["PENDING", "FAILED"] },
-        }),
-        data: expect.objectContaining({
-          paymentMethod: "CASH",
-          paymentStatus: "PAID",
-          paymentExternalId: null,
-        }),
-      }),
-    );
-    expect(mocks.tx.paymentTransaction.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        create: expect.objectContaining({
-          method: "CASH",
-          status: "PAID",
-          amount: 20,
-        }),
-      }),
-    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.tx.paymentTransaction.upsert).not.toHaveBeenCalled();
   });
 
   it("refuses cash when Mercado Pago reports the Point order as processed", async () => {
-    stubMercadoPagoFetch([
+    const fetchMock = stubMercadoPagoFetch([
       new Response(JSON.stringify(order("processed"))),
     ]);
 
@@ -1947,24 +1919,19 @@ describe("Point cash fallback", () => {
         body: JSON.stringify({ cashTendered: 20 }),
       });
 
-      expect(response.status).toBe(409);
+      expect(response.status).toBe(202);
       expect(await response.json()).toMatchObject({
-        code: "POINT_PAYMENT_ALREADY_APPROVED",
+        pointCashFallbackStatus: "REQUESTED",
       });
     });
 
-    expect(mocks.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          paymentMethod: "MERCADOPAGO_POINT",
-        }),
-      }),
-    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
     expect(mocks.tx.paymentTransaction.upsert).not.toHaveBeenCalled();
   });
 
   it("does not record cash if cancellation cannot be verified", async () => {
-    stubMercadoPagoFetch([
+    const fetchMock = stubMercadoPagoFetch([
       new Response(JSON.stringify(order("created"))),
       new Response(null, { status: 502 }),
       new Response(JSON.stringify(order("created"))),
@@ -1977,6 +1944,125 @@ describe("Point cash fallback", () => {
         body: JSON.stringify({ cashTendered: 20 }),
       });
 
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        pointCashFallbackStatus: "REQUESTED",
+      });
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+    expect(mocks.tx.paymentTransaction.upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("Point ride cash fallback consent", () => {
+  it("requests passenger consent without registering a cash payment", async () => {
+    mocks.prisma.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    const fetchMock = stubMercadoPagoFetch([]);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/rides/service-1/cash-fallback`, {
+        method: "POST",
+      });
+
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        serviceId: "service-1",
+        pointCashFallbackStatus: "REQUESTED",
+      });
+    });
+
+    expect(mocks.prisma.serviceRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: "service-1",
+          paymentMethod: "MERCADOPAGO_POINT",
+          pointCashFallbackStatus: null,
+        }),
+        data: expect.objectContaining({
+          pointCashFallbackStatus: "REQUESTED",
+        }),
+      }),
+    );
+    expect(mocks.tx.paymentTransaction.upsert).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("switches to pending cash only after the passenger accepts and Point cancellation is confirmed", async () => {
+    mocks.auth.role = "CLIENT";
+    mocks.auth.userId = "client-1";
+    mocks.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
+      ...service,
+      pointCashFallbackStatus: "REQUESTED",
+    });
+    mocks.prisma.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    const fetchMock = stubMercadoPagoFetch([
+      new Response(JSON.stringify(order("created"))),
+      new Response(null, { status: 200 }),
+      new Response(JSON.stringify(order("cancelled"))),
+    ]);
+
+    await withApi(async (url) => {
+      const response = await fetch(
+        `${url}/rides/service-1/cash-fallback-response`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ accept: true }),
+        },
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        serviceId: "service-1",
+        paymentMethod: "CASH",
+        paymentStatus: "PENDING",
+        pointCashFallbackStatus: "ACCEPTED",
+      });
+    });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "https://api.mercadopago.com/v1/orders/order-1/cancel",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(mocks.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          paymentMethod: "CASH",
+          paymentStatus: "PENDING",
+          pointCashFallbackStatus: "ACCEPTED",
+        }),
+      }),
+    );
+    expect(mocks.tx.paymentTransaction.upsert).not.toHaveBeenCalled();
+  });
+
+  it("keeps the ride on Point if the cancellation cannot be verified", async () => {
+    mocks.auth.role = "CLIENT";
+    mocks.auth.userId = "client-1";
+    mocks.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
+      ...service,
+      pointCashFallbackStatus: "REQUESTED",
+    });
+    mocks.prisma.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    stubMercadoPagoFetch([
+      new Response(JSON.stringify(order("created"))),
+      new Response(null, { status: 502 }),
+      new Response(JSON.stringify(order("created"))),
+    ]);
+
+    await withApi(async (url) => {
+      const response = await fetch(
+        `${url}/rides/service-1/cash-fallback-response`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ accept: true }),
+        },
+      );
+
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({
         code: "POINT_ORDER_CANCELLATION_UNCONFIRMED",
@@ -1985,5 +2071,44 @@ describe("Point cash fallback", () => {
 
     expect(mocks.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
     expect(mocks.tx.paymentTransaction.upsert).not.toHaveBeenCalled();
+  });
+
+  it("does not allow another cash request after the passenger declines", async () => {
+    mocks.auth.role = "CLIENT";
+    mocks.auth.userId = "client-1";
+    mocks.prisma.serviceRequest.findUnique
+      .mockResolvedValueOnce({
+        ...service,
+        pointCashFallbackStatus: "REQUESTED",
+      })
+      .mockResolvedValueOnce({
+        ...service,
+        pointCashFallbackStatus: "DECLINED",
+      });
+    mocks.prisma.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await withApi(async (url) => {
+      const declined = await fetch(
+        `${url}/rides/service-1/cash-fallback-response`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ accept: false }),
+        },
+      );
+      expect(declined.status).toBe(200);
+
+      mocks.auth.role = "PROVIDER";
+      mocks.auth.userId = "driver-user-1";
+      const repeated = await fetch(`${url}/rides/service-1/cash-fallback`, {
+        method: "POST",
+      });
+      expect(repeated.status).toBe(409);
+      expect(await repeated.json()).toMatchObject({
+        code: "POINT_CASH_FALLBACK_UNAVAILABLE",
+      });
+    });
+
+    expect(mocks.prisma.serviceRequest.updateMany).toHaveBeenCalledOnce();
   });
 });

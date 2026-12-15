@@ -1,17 +1,10 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
+import 'package:flowai/models/store.dart';
 import 'package:flowai/services/maps_service.dart';
-import 'package:flowai/widgets/food_place_page.dart';
-import 'package:flowai/widgets/fuel_place_page.dart';
-import 'package:flowai/widgets/fresh_buyer_place_storefront_page.dart';
-import 'package:flowai/widgets/group_place_page.dart';
-import 'package:flowai/widgets/hotel_place_page.dart';
-import 'package:flowai/widgets/pharmacy_place_page.dart';
-import 'package:flowai/widgets/place_page.dart';
+import 'package:flowai/screens/client/client_food_social_feed_screen.dart';
+import 'package:flowai/utils/food_store_policy.dart';
+import 'package:flowai/widgets/backend_storefront_page.dart';
 import 'package:flowai/widgets/place_router.dart';
 
 PlacePrediction _pred(PlaceGroup group) => PlacePrediction(
@@ -24,6 +17,83 @@ PlacePrediction _pred(PlaceGroup group) => PlacePrediction(
 );
 
 void main() {
+  test('classifica negócios de comida preparada pelo tipo ou categoria', () {
+    for (final type in [
+      'restaurant',
+      'fast_food',
+      'bakery',
+      'cafe',
+      'pizzeria',
+      'ice_cream',
+      'food_court',
+      'acai',
+      'espetinho',
+      'lanchonete',
+      'padaria',
+    ]) {
+      expect(
+        isFoodMenuStore(
+          StoreData(
+            id: 'store-$type',
+            slug: 'store-$type',
+            name: 'Estabelecimento',
+            type: type,
+            location: const StoreLocation(lat: null, lng: null, address: ''),
+          ),
+        ),
+        isTrue,
+        reason: '$type deve abrir o feed social',
+      );
+    }
+
+    expect(
+      isFoodMenuStore(
+        StoreData(
+          id: 'store-mixed',
+          slug: 'store-mixed',
+          name: 'Mercado com restaurante',
+          type: 'generic',
+          businessCategoryId: 'restaurant',
+          location: const StoreLocation(lat: null, lng: null, address: ''),
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      isFoodMenuStore(
+        StoreData(
+          id: 'store-mixed-flag',
+          slug: 'store-mixed-flag',
+          name: 'Mercado com restaurante',
+          type: 'generic',
+          hasPreparedFoodMenu: true,
+          location: const StoreLocation(lat: null, lng: null, address: ''),
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      isFoodMenuStore(
+        StoreData(
+          id: 'store-market',
+          slug: 'store-market',
+          name: 'Mercado',
+          type: 'grocery',
+          location: const StoreLocation(lat: null, lng: null, address: ''),
+        ),
+      ),
+      isFalse,
+    );
+    expect(
+      placeGroupFromJson('generic', types: const ['barber']),
+      PlaceGroup.generic,
+    );
+    expect(
+      placeGroupFromJson('generic', types: const ['fast_food']),
+      PlaceGroup.food,
+    );
+  });
+
   test('roteador abre pagina certa por grupo (Parte 2)', () {
     final food = placeGroupRoute(prediction: _pred(PlaceGroup.food));
     final pharmacy = placeGroupRoute(prediction: _pred(PlaceGroup.pharmacy));
@@ -45,98 +115,61 @@ void main() {
     }
   });
 
-  test('paginas por grupo aceitam o mesmo PlacePrediction', () {
-    expect(
-      () => FoodPlacePage(prediction: _pred(PlaceGroup.food)),
-      returnsNormally,
-    );
-    expect(
-      () => PharmacyPlacePage(prediction: _pred(PlaceGroup.pharmacy)),
-      returnsNormally,
-    );
-    expect(
-      () => FuelPlacePage(prediction: _pred(PlaceGroup.fuel)),
-      returnsNormally,
-    );
-    expect(
-      () => HotelPlacePage(prediction: _pred(PlaceGroup.hotel)),
-      returnsNormally,
-    );
-    expect(
-      () => PlacePage(prediction: _pred(PlaceGroup.generic)),
-      returnsNormally,
-    );
-  });
-
-  testWidgets('exibe a vitrine Fresh Buyer para todas as categorias', (
-    tester,
-  ) async {
-    final emptyTitles = {
-      PlaceGroup.food: 'Cardápio ainda não disponível',
-      PlaceGroup.pharmacy: 'Produtos ainda não disponíveis',
-      PlaceGroup.fuel: 'Combustíveis e serviços ainda não disponíveis',
-      PlaceGroup.hotel: 'Hospedagem e serviços ainda não disponíveis',
-      PlaceGroup.generic: 'Produtos e serviços ainda não disponíveis',
-    };
-
-    await http.runWithClient(
-      () async {
-        for (final group in PlaceGroup.values) {
-          await tester.pumpWidget(
-            MaterialApp(
-              home: GroupPlacePage(
-                prediction: _pred(group),
-                group: group,
-                tokenProvider: () => 'test-token',
-              ),
-            ),
-          );
-          await tester.pumpAndSettle();
-
-          expect(find.byType(FreshBuyerPlaceStorefrontPage), findsOneWidget);
-          expect(find.text(emptyTitles[group]!), findsOneWidget);
-          expect(tester.takeException(), isNull);
-        }
-      },
-      () => MockClient((request) async {
-        if (request.url.path.endsWith('/profile')) {
-          return http.Response(
-            jsonEncode({
-              'name': 'Loja de teste',
-              'address': 'Rua de Teste, 10',
-              'category': 'Loja',
-            }),
-            200,
-          );
-        }
-        if (request.url.path.endsWith('/menu')) {
-          return http.Response(
-            jsonEncode({'placeKey': 'test-store', 'categories': []}),
-            200,
-          );
-        }
-        return http.Response('{}', 404);
-      }),
-    );
-  });
-
-  testWidgets('direciona lojas genéricas para a página de grupo unificada', (
-    tester,
-  ) async {
-    final route = placeGroupRoute(prediction: _pred(PlaceGroup.generic));
-    late Widget routedPage;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) {
-            routedPage = (route as MaterialPageRoute<void>).builder(context);
-            return const SizedBox.shrink();
+  testWidgets(
+    'direciona restaurantes ao feed social e preserva outras vitrines',
+    (tester) async {
+      final foodRoute = placeGroupRoute(prediction: _pred(PlaceGroup.food));
+      final genericRoute = placeGroupRoute(
+        prediction: _pred(PlaceGroup.generic),
+      );
+      final pharmacyRoute = placeGroupRoute(
+        prediction: _pred(PlaceGroup.pharmacy),
+      );
+      final mixedFoodRoute = placeGroupRoute(
+        prediction: PlacePrediction(
+          placeId: 'mixed-store',
+          description: 'Loja mista',
+          mainText: 'Loja mista',
+          types: const ['generic'],
+          group: PlaceGroup.generic,
+          meta: const {
+            'storeType': 'generic',
+            'storeId': 'mixed-store',
+            'storeSlug': 'mixed-store',
+            'hasPreparedFoodMenu': true,
           },
         ),
-      ),
-    );
+      );
+      late Widget foodPage;
+      late Widget genericPage;
+      late Widget pharmacyPage;
+      late Widget mixedFoodPage;
 
-    expect(routedPage, isA<GroupPlacePage>());
-  });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) {
+              foodPage = (foodRoute as MaterialPageRoute<void>).builder(
+                context,
+              );
+              genericPage = (genericRoute as MaterialPageRoute<void>).builder(
+                context,
+              );
+              pharmacyPage = (pharmacyRoute as MaterialPageRoute<void>).builder(
+                context,
+              );
+              mixedFoodPage = (mixedFoodRoute as MaterialPageRoute<void>)
+                  .builder(context);
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+
+      expect(foodPage, isA<ClientFoodSocialFeedScreen>());
+      expect(genericPage, isA<BackendStorefrontPage>());
+      expect(pharmacyPage, isA<BackendStorefrontPage>());
+      expect(mixedFoodPage, isA<ClientFoodSocialFeedScreen>());
+    },
+  );
 }

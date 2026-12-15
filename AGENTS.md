@@ -73,9 +73,9 @@ Constraints for each level:
 - MUST still execute the user's choice if they disagree with a suggestion
 <!-- END AWS Agent Toolkit rules -->
 
-## Production backend deployment
+## Cloudflare backend deployment
 
-- After backend code changes, run the backend tests, lint, typechecks, and production build. If they pass, deploy to `104.251.211.12` with `bash tools/deploy_vps.sh` without asking for confirmation.
-- Preserve VPS data and secrets: use the deploy script's filtered, non-deleting sync; never use a broad `rsync --delete`.
-- Back up the production database before applying migrations, then verify the API health check and backend logs.
-- Stop and report a failed validation, unavailable VPS, or migration that could delete or irreversibly alter production data.
+- After backend changes, run the backend tests, lint, typechecks, and production build before publishing the Worker.
+- Back up production D1 before migrations; do not apply migrations that can delete or irreversibly alter production data without an approved recovery plan.
+- Publish with the matching Wrangler production configuration only after validation.
+- Verify the production health endpoint, Worker logs, and critical user flows after deployment.

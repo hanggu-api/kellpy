@@ -23,6 +23,9 @@ it('suggest e retrieve usam a mesma sessão e resolvem longitude/latitude', asyn
   expect(detail).toEqual({ lat: -5.53, lng: -47.47, address: 'Rua Teste', provider: 'mapbox_searchbox' });
   const urls = request.mock.calls.map((call) => call[0] as URL);
   expect(urls[0].pathname).toBe('/search/searchbox/v1/suggest');
+  expect(urls[0].searchParams.get('limit')).toBe('10');
+  expect(urls[0].searchParams.get('types')).toContain('poi');
+  expect(results.predictions[0].place_id).toBe('mapbox:test-id');
   expect(urls[1].pathname).toBe('/search/searchbox/v1/retrieve/test-id');
   expect(urls.every(url => url.searchParams.get('session_token') === session)).toBe(true);
   expect(urls[0].searchParams.get('proximity')).toBe('-47.47,-5.53');

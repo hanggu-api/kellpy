@@ -118,13 +118,13 @@ preenchem campo vazio — a função `upd()` nunca sobrescreve valor existente.
 
 
 
-Aplicação Python com interface gráfica (CustomTkinter) para fazer scraping do Google Places API usando grade geográfica (grid 1km) e salvar no PostgreSQL para uso no autocomplete do app.
+Aplicação Python com interface gráfica (CustomTkinter) para buscar lugares no Google Places e gravá-los no Cloudflare D1 para autocomplete do app.
 
 ## Funcionalidades
 
 - 🗺️ **Grade geográfica**: Divide a cidade em células de 1km (configurável)
 - 🔍 **Busca por categoria**: Usa Google Places API (New) - NearbySearch
-- 💾 **Salva no PostgreSQL**: Insere na tabela `ImportedPlace` (mesmo schema do backend)
+- 💾 **Salva no Cloudflare D1**: Insere na tabela `ImportedPlace`
 - ⏱️ **Rate limiting**: Delay configurável entre requisições
 - ⏸️ **Pausar/Retomar/Parar**: Controle total do processo
 - 📊 **Progresso em tempo real**: Barra de progresso + estatísticas
@@ -133,7 +133,7 @@ Aplicação Python com interface gráfica (CustomTkinter) para fazer scraping do
 ## Pré-requisitos
 
 - Python 3.10+
-- PostgreSQL rodando (mesmo banco do backend)
+- Cloudflare D1 configurado
 - Google Places API (New) habilitado no Google Cloud Console
 - API Key com Places API (New) habilitada
 
@@ -217,7 +217,7 @@ cd places_scraper
 source venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-# Edite .env com sua API Key e DATABASE_URL
+# Edite .env com sua API Key e credenciais do Cloudflare D1
 ```
 
 ## Configuração (.env)
@@ -227,14 +227,16 @@ cp .env.example .env
 # ATENÇÃO: Rotacione a chave se foi exposta!
 GOOGLE_PLACES_API_KEY=AIzaSy...
 
-# PostgreSQL - Use a mesma DATABASE_URL do backend
-DATABASE_URL=postgresql://user:pass@host:5432/db
+# Cloudflare D1
+CLOUDFLARE_ACCOUNT_ID=
+CLOUDFLARE_D1_DATABASE_ID=
+CLOUDFLARE_API_TOKEN=
 ```
 
 ## Como usar
 
 1. **Execute**: `source venv/bin/activate && python main.py`
-2. **Preencha**: API Key, DATABASE_URL, Cidade, Estado
+2. **Preencha**: API Key, Cidade e Estado
 3. **Clique**: "🔍 Obter Limites da Cidade" - busca bounding box via Geocoding API
 4. **Selecione**: Categoria (ex: `restaurant`, `pharmacy`, `gym`, `all` para todas)
 5. **Ajuste**: Tamanho da célula (1km recomendado), delay (0.2s), max resultados por célula
@@ -309,7 +311,7 @@ Os dados salvos ficam disponíveis na tabela `ImportedPlace`. Para usar no autoc
 
 ## Dedup real
 
-- Coluna nova `ImportedPlace.googlePlaceId` (UNIQUE, criada via `ensure_schema()` no scraper). Migracao Prisma pendente em `backend/prisma`: adicionar `googlePlaceId String? @unique`.
+- A coluna `ImportedPlace.googlePlaceId` é garantida por `ensure_schema()` no scraper, que escreve diretamente no D1.
 
 ## Scraper do TripAdvisor (restaurantes e hoteis)
 
@@ -429,9 +431,9 @@ bloqueio) e o scraper processa os arquivos HTML:
 
 ## Backend remoto (Cloudflare D1)
 
-O scraper grava direto no D1 remoto via REST API (`cloudflare_d1.py`), sem depender do PostgreSQL local.
+O scraper grava diretamente no D1 remoto via REST API (`cloudflare_d1.py`).
 
-- Destino: `PLACES_STORAGE=cloudflare|postgres|both` no `.env` ou `--storage` nos CLIs (`both` grava nos dois).
+- Destino único: Cloudflare D1; use `PLACES_STORAGE=cloudflare` no `.env` ou `--storage cloudflare` nos CLIs.
 - Variáveis: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_D1_DATABASE_ID`, `CLOUDFLARE_API_TOKEN`.
 - Token: crie em <https://dash.cloudflare.com/profile/api-tokens> (Create Token > Custom token > Account > D1 > Edit) e cole em `CLOUDFLARE_API_TOKEN` no `.env`.
 - Sem token, o script usa a credencial OAuth do wrangler (temporária, ~1h): renove com `npx wrangler whoami`.

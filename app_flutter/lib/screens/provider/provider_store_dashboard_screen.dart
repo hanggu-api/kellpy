@@ -8,33 +8,56 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:flowai/theme/app_appearance.dart';
 import '../../models/store.dart';
+import '../../models/store_link_request.dart';
 import '../../models/user_model.dart';
+import '../../modules/media/in_app_camera_page.dart';
+import '../../modules/media/media_selection_service.dart';
+import '../../modules/payment_wallet/payment_wallet_panel.dart';
+import '../../modules/payment_wallet/payment_wallet_service.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/dish_illustration_service.dart';
 import '../../services/last_visited_route_service.dart';
 import '../../services/store_service.dart';
 import '../../services/support_service.dart';
 import '../../utils/avatar_image.dart';
+import '../../utils/food_store_policy.dart';
+import '../../utils/perf_monitor.dart';
+import '../../utils/store_category_images.dart';
 import '../../widgets/account_deletion_button.dart';
 import '../../widgets/app_ui/app_page_content.dart';
 import '../../widgets/app_ui/app_date_time_picker.dart';
 import '../../widgets/app_ui/app_dialog.dart';
+import '../../widgets/app_ui/point_tender_selection_page.dart';
 import '../../widgets/backend_storefront_page.dart';
+import '../../widgets/fresh_buyer_storefront_widgets.dart'
+    show FreshBuyerProductCard;
+import '../../widgets/logout_confirmation_dialog.dart';
 import '../../widgets/promotion_artwork.dart';
+import '../../widgets/store_category_photo.dart';
+import '../../widgets/merchant_onboarding_sheet.dart';
+import '../../widgets/optimized_network_image.dart';
+import '../../widgets/store_service_request_page.dart';
+import '../../widgets/store_order_chat_screen.dart';
+import '../../widgets/place_group_config.dart' show PlaceCatalogItem;
+
+enum _OrderViewMode { expedition, boards }
 
 class ProviderStoreDashboardScreen extends StatefulWidget {
   const ProviderStoreDashboardScreen({
     super.key,
     this.service,
+    this.paymentWalletService,
     this.preferredStoreId,
     this.skipStartupRouteRestore = false,
   });
 
   final StoreService? service;
+  final PaymentWalletService? paymentWalletService;
   final String? preferredStoreId;
   final bool skipStartupRouteRestore;
 
@@ -53,10 +76,13 @@ class _ProviderStoreDashboardScreenState
   static const _legacyCanvas = AppAppearance.background;
   static const _pointTestAmountCents = 100;
   static const _pointTestDescription = 'Teste Point da loja';
+  static const _orderBoardLaneMaxWidth = 340.0;
 
   late final StoreService _service;
   late final bool _ownsService;
-  final _merchantImagePicker = ImagePicker();
+  late final PaymentWalletService _paymentWalletService;
+  late final bool _ownsPaymentWalletService;
+  final _merchantMediaPicker = MediaSelectionService();
   final _promotionNameController = TextEditingController();
   final _promotionValueController = TextEditingController();
   final _money = NumberFormat.currency(locale: 'pt_BR', symbol: 'R\$');
@@ -72,6 +98,7 @@ class _ProviderStoreDashboardScreenState
   StoreMerchantAnalytics? _analytics;
   StorePromotionAnalytics? _promotionAnalytics;
   StoreData? _store;
+  StoreLinkRequest? _storeLinkRequest;
   StoreMercadoPagoStatus? _mercadoPagoStatus;
   StoreMercadoPagoPointStatus? _mercadoPagoPointStatus;
   StoreMercadoPagoPointDevices? _mercadoPagoPointDevices;
@@ -92,9 +119,15 @@ class _ProviderStoreDashboardScreenState
   bool _storePointChargeLookupFailed = false;
   bool _storePointChargeTimedOut = false;
   bool _startupRouteRestoreChecked = false;
+  bool _hasAppliedInitialSection = false;
+  bool _userSelectedSection = false;
   bool _savingProfileAvatar = false;
   bool _saving = false;
   int _selectedTab = 0;
+  _OrderViewMode _orderViewMode = _OrderViewMode.expedition;
+  String _orderExpeditionFilterValue = 'ALL';
+  String _menuSearchQuery = '';
+  String? _menuSelectedCategoryId;
   int _moreReturnTab = 0;
   String _analyticsPeriod = '7d';
   String _promotionAnalyticsPeriod = '7d';
@@ -106,6 +139,7 @@ class _ProviderStoreDashboardScreenState
   String? _storePointChargeError;
   String? _storePointChargeErrorStoreId;
   String? _storePointChargeIdempotencyKey;
+  String? _storePointChargeTender;
   DateTime? _storePointChargeStartedAt;
 
   bool get _isAndroidDashboard =>
@@ -121,7 +155,7 @@ class _ProviderStoreDashboardScreenState
   Color get _canvas =>
       _isAndroidDashboard ? BrandColors.background : _legacyCanvas;
   Color get _surface =>
-      _isAndroidDashboard ? BrandColors.surface       : AppAppearance.background;
+      _isAndroidDashboard ? BrandColors.surface : AppAppearance.background;
   Color get _brandContainer => _isAndroidDashboard
       ? BrandColors.primary.withValues(alpha: 0.1)
       : AppAppearance.neutralSurface;
@@ -138,6 +172,12 @@ class _ProviderStoreDashboardScreenState
     _service =
         widget.service ??
         StoreService(tokenProvider: () => context.read<AuthProvider>().token);
+    _ownsPaymentWalletService = widget.paymentWalletService == null;
+    _paymentWalletService =
+        widget.paymentWalletService ??
+        PaymentWalletService(
+          tokenProvider: _service.tokenProvider ?? () => null,
+        );
     _loadStores();
   }
 
@@ -146,6 +186,7 @@ class _ProviderStoreDashboardScreenState
     _storePointChargeTimer?.cancel();
     _promotionNameController.dispose();
     _promotionValueController.dispose();
+    if (_ownsPaymentWalletService) _paymentWalletService.dispose();
     if (_ownsService) _service.dispose();
     super.dispose();
   }
@@ -157,9 +198,13 @@ class _ProviderStoreDashboardScreenState
     });
     try {
       final stores = await _service.getManagedStores();
+      final linkRequest = stores.isEmpty
+          ? await _service.getManagedStoreLinkRequest()
+          : null;
       if (!mounted) return;
       setState(() {
         _stores = stores;
+        _storeLinkRequest = linkRequest;
         final selectedStoreId = _store?.id ?? widget.preferredStoreId;
         _store = stores.isEmpty
             ? null
@@ -167,6 +212,12 @@ class _ProviderStoreDashboardScreenState
                 (store) => store.id == selectedStoreId,
                 orElse: () => stores.first,
               );
+        if (_store != null && !_hasAppliedInitialSection) {
+          if (!_userSelectedSection) {
+            _selectedTab = _isRestaurantStore(_store!) ? 1 : 0;
+          }
+          _hasAppliedInitialSection = true;
+        }
         _loadingStores = false;
       });
       if (_store != null) await _loadStoreContent(_store!);
@@ -177,6 +228,16 @@ class _ProviderStoreDashboardScreenState
         _error = _errorMessage(error);
       });
     }
+  }
+
+  Future<void> _requestStoreLink() async {
+    final result = await showMerchantOnboardingSheet(
+      context,
+      service: _service,
+    );
+    if (!mounted || result == null) return;
+    setState(() => _storeLinkRequest = result);
+    _showMessage('Solicitação enviada. Aguarde a análise da equipe.');
   }
 
   Future<void> _loadStoreContent(StoreData store) async {
@@ -314,19 +375,21 @@ class _ProviderStoreDashboardScreenState
   Future<void> _editProduct([StoreProduct? product]) async {
     final store = _store;
     if (store == null || _saving) return;
-    final values = await showAppFullScreenBottomSheet<Map<String, Object?>>(
+    final result = await showDialog<_ProductEditorResult>(
       context: context,
-      backgroundColor: AppAppearance.surface,
-      builder: (_) =>
-          _ProductEditorSheet(product: product, categories: _categories),
+      barrierDismissible: false,
+      builder: (_) => Dialog.fullscreen(
+        child: _ProductEditorSheet(product: product, categories: _categories),
+      ),
     );
-    if (values == null || !mounted) return;
+    if (result == null || !mounted) return;
     setState(() => _saving = true);
     try {
+      final values = result.values;
       final variantValues =
           (values.remove('variants') as List<Map<String, Object?>>?) ??
           const <Map<String, Object?>>[];
-      await _service.saveManagedProduct(
+      final savedProduct = await _service.saveManagedProduct(
         store.id,
         productId: product?.id,
         values: {...values, if (product == null) 'variants': variantValues},
@@ -358,6 +421,40 @@ class _ProviderStoreDashboardScreenState
           await _service.deleteManagedVariant(store.id, product.id, variant.id);
         }
       }
+      try {
+        final mediaIds = <String>[];
+        for (final media in result.mediaOrder) {
+          final savedMedia = media.savedMedia;
+          if (savedMedia != null) {
+            mediaIds.add(savedMedia.id);
+            continue;
+          }
+          final pendingMedia = media.pendingMedia!;
+          final uploaded = await _service.uploadManagedProductMedia(
+            store.id,
+            savedProduct.id,
+            mediaType: pendingMedia.mediaType,
+            contentType: pendingMedia.contentType,
+            sizeBytes: pendingMedia.sizeBytes,
+            openRead: pendingMedia.file.openRead,
+          );
+          mediaIds.add(uploaded.id);
+        }
+        await _service.saveManagedProductMediaOrder(
+          store.id,
+          savedProduct.id,
+          mediaIds: mediaIds,
+        );
+      } catch (error) {
+        await _loadStoreContent(store);
+        if (mounted) {
+          _showMessage(
+            'Produto salvo, mas não foi possível aplicar todas as mídias. '
+            '${_errorMessage(error)}',
+          );
+        }
+        return;
+      }
       await _loadStoreContent(store);
       if (mounted) _showMessage('Produto salvo.');
     } catch (error) {
@@ -367,15 +464,37 @@ class _ProviderStoreDashboardScreenState
     }
   }
 
-  Future<void> _removeProduct(StoreProduct product) async {
+  Future<void> _setProductActive(StoreProduct product, bool active) async {
     final store = _store;
     if (store == null || _saving) return;
-    final confirm = await showDialog<bool>(
+    setState(() => _saving = true);
+    try {
+      await _service.saveManagedProduct(
+        store.id,
+        productId: product.id,
+        values: {'active': active},
+      );
+      await _loadStoreContent(store);
+      if (mounted) {
+        _showMessage(active ? 'Produto reativado.' : 'Produto pausado.');
+      }
+    } catch (error) {
+      if (mounted) _showMessage(_errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _archiveProduct(StoreProduct product) async {
+    final store = _store;
+    if (store == null || _saving) return;
+    final confirm = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Desativar produto?'),
+        title: const Text('Arquivar produto?'),
         content: Text(
-          '${product.name} deixará de aparecer no catálogo da loja.',
+          '${product.name} sairá do catálogo e do painel. '
+          'Os pedidos antigos serão preservados.',
         ),
         actions: [
           TextButton(
@@ -384,7 +503,7 @@ class _ProviderStoreDashboardScreenState
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Desativar'),
+            child: const Text('Arquivar'),
           ),
         ],
       ),
@@ -394,7 +513,7 @@ class _ProviderStoreDashboardScreenState
     try {
       await _service.deleteManagedProduct(store.id, product.id);
       await _loadStoreContent(store);
-      if (mounted) _showMessage('Produto desativado.');
+      if (mounted) _showMessage('Produto arquivado.');
     } catch (error) {
       if (mounted) _showMessage(_errorMessage(error));
     } finally {
@@ -448,8 +567,8 @@ class _ProviderStoreDashboardScreenState
     );
   }
 
-  Future<ImageSource?> _chooseMerchantImageSource() =>
-      showAppFullScreenBottomSheet<ImageSource>(
+  Future<MediaSource?> _chooseMerchantImageSource() =>
+      showAppFullScreenBottomSheet<MediaSource>(
         context: context,
         backgroundColor: AppAppearance.surface,
         builder: (sheetContext) => AppBottomSheet(
@@ -462,7 +581,7 @@ class _ProviderStoreDashboardScreenState
                   leading: const Icon(Icons.photo_camera_outlined),
                   title: const Text('Tirar foto'),
                   onTap: () =>
-                      Navigator.of(sheetContext).pop(ImageSource.camera),
+                      Navigator.of(sheetContext).pop(MediaSource.camera),
                 ),
               ),
               Material(
@@ -471,7 +590,7 @@ class _ProviderStoreDashboardScreenState
                   leading: const Icon(Icons.photo_library_outlined),
                   title: const Text('Escolher da galeria'),
                   onTap: () =>
-                      Navigator.of(sheetContext).pop(ImageSource.gallery),
+                      Navigator.of(sheetContext).pop(MediaSource.gallery),
                 ),
               ),
             ],
@@ -479,13 +598,32 @@ class _ProviderStoreDashboardScreenState
         ),
       );
 
+  Future<XFile?> _pickMerchantImage({
+    required MediaSource source,
+    required int imageQuality,
+    required double maxWidth,
+    required double maxHeight,
+  }) => source == MediaSource.camera
+      ? InAppCameraPage.capture(
+          context,
+          allowedModes: const {CameraCaptureMode.photo},
+          imageQuality: imageQuality,
+          maxWidth: maxWidth,
+          maxHeight: maxHeight,
+        )
+      : _merchantMediaPicker.pickImage(
+          imageQuality: imageQuality,
+          maxWidth: maxWidth,
+          maxHeight: maxHeight,
+        );
+
   Future<void> _updateStoreLogo() async {
     final store = _store;
     if (store == null || _saving) return;
     final source = await _chooseMerchantImageSource();
     if (source == null || !mounted) return;
     try {
-      final file = await _merchantImagePicker.pickImage(
+      final file = await _pickMerchantImage(
         source: source,
         imageQuality: 82,
         maxWidth: 1280,
@@ -540,7 +678,7 @@ class _ProviderStoreDashboardScreenState
     final source = await _chooseMerchantImageSource();
     if (source == null || !mounted) return;
     try {
-      final file = await _merchantImagePicker.pickImage(
+      final file = await _pickMerchantImage(
         source: source,
         imageQuality: 60,
         maxWidth: 512,
@@ -586,6 +724,21 @@ class _ProviderStoreDashboardScreenState
     await _saveOrderStatus(store, order, nextStatus);
   }
 
+  void _openStoreOrderChat(StoreOrderSummary order) {
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => StoreOrderChatScreen(
+            service: _service,
+            orderId: order.id,
+            channel: 'store',
+            title: 'Conversa com cliente',
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _cancelOrder(StoreOrderSummary order) async {
     final store = _store;
     if (store == null || _saving || !_canCancelOrder(order)) return;
@@ -599,6 +752,43 @@ class _ProviderStoreDashboardScreenState
     );
     if (shouldCancel != true || !mounted) return;
     await _saveOrderStatus(store, order, 'CANCELLED');
+  }
+
+  Future<void> _decideOrderCancellation(
+    StoreOrderSummary order, {
+    required bool approve,
+  }) async {
+    final store = _store;
+    if (store == null || _saving || !order.cancellationApprovalRequired) return;
+    final confirmed = await showAppConfirmationDialog(
+      context: context,
+      title: approve ? 'Aceitar cancelamento?' : 'Recusar cancelamento?',
+      message: approve
+          ? 'O pedido será cancelado. Se já foi retirado, o entregador será avisado para combinar a devolução com a loja.'
+          : 'O pedido continuará na etapa atual e o cliente será avisado.',
+      confirmLabel: approve ? 'Aceitar cancelamento' : 'Recusar solicitação',
+      isDestructive: approve,
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _saving = true);
+    try {
+      await _service.decideManagedOrderCancellation(
+        store.id,
+        order.id,
+        approve: approve,
+      );
+      await _loadStoreContent(store);
+      if (mounted) {
+        _showMessage(
+          approve ? 'Cancelamento aceito.' : 'Solicitação recusada.',
+        );
+      }
+    } catch (error) {
+      if (mounted) _showMessage(_errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   Future<void> _saveOrderStatus(
@@ -621,7 +811,7 @@ class _ProviderStoreDashboardScreenState
   Future<void> _confirmOrderPayment(StoreOrderSummary order) async {
     final store = _store;
     if (store == null || _saving) return;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Confirmar pagamento recebido?'),
@@ -660,7 +850,7 @@ class _ProviderStoreDashboardScreenState
     try {
       final couriers = await _service.getManagedStoreCouriers(store.id);
       if (!mounted) return;
-      final shouldInvite = await showDialog<bool>(
+      final shouldInvite = await showAppFullscreenModal<bool>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('Entregadores da loja'),
@@ -733,7 +923,7 @@ class _ProviderStoreDashboardScreenState
       final result = await _service.dispatchStoreOrder(store.id, order.id);
       if (!mounted) return;
       final pin = result['pickupPin'];
-      await showDialog<void>(
+      await showAppFullscreenModal<void>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('Entrega despachada'),
@@ -806,7 +996,7 @@ class _ProviderStoreDashboardScreenState
     try {
       final pin = await _service.getStorePickupPin(store.id, order.id);
       if (!mounted) return;
-      await showDialog<void>(
+      await showAppFullscreenModal<void>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('PIN de retirada'),
@@ -1072,12 +1262,23 @@ class _ProviderStoreDashboardScreenState
       return;
     }
 
+    final selectedTender =
+        _storePointChargeTender ??
+        await showPointTenderSelectionPage(context: context);
+    if (selectedTender == null || !mounted) return;
+
     final confirmed = await showAppConfirmationDialog(
       context: context,
       title: 'Enviar teste para a maquininha?',
       message:
-          'Esta é uma cobrança real de R\$ 1,00. Se aprovada, o cartão será '
-          'debitado e o valor será creditado na conta Mercado Pago da loja. '
+          'Esta é uma cobrança real de R\$ 1,00. '
+          '${switch (selectedTender) {
+            'PIX' => 'O cliente pagará pelo QR Code da maquininha.',
+            'DEBIT' => 'O cartão de débito do cliente será debitado.',
+            'CREDIT' => 'O cartão de crédito do cliente será cobrado.',
+            _ => 'Confirme a forma de pagamento com o cliente.',
+          }} '
+          'O valor será creditado na conta Mercado Pago da loja. '
           'Confirme somente se a maquininha selecionada estiver ligada.',
       confirmLabel: 'Enviar R\$ 1,00',
       cancelLabel: 'Não enviar',
@@ -1091,6 +1292,7 @@ class _ProviderStoreDashboardScreenState
       _storePointCharge = null;
       _storePointChargeStoreId = null;
       _storePointChargeIdempotencyKey = null;
+      _storePointChargeTender = null;
     }
 
     setState(() {
@@ -1106,10 +1308,12 @@ class _ProviderStoreDashboardScreenState
       _storePointChargeIdempotencyKey ??=
           'store-point-test-${DateTime.now().microsecondsSinceEpoch}-'
           '${math.Random.secure().nextInt(0x7fffffff)}';
+      _storePointChargeTender ??= selectedTender;
       final charge = await _service.createManagedStorePointCharge(
         store.id,
         amountCents: _pointTestAmountCents,
         description: _pointTestDescription,
+        pointTender: _storePointChargeTender!,
         idempotencyKey: _storePointChargeIdempotencyKey!,
       );
       if (mounted) _applyStorePointCharge(store.id, charge);
@@ -1186,6 +1390,7 @@ class _ProviderStoreDashboardScreenState
       _storePointChargeTimer = null;
       _storePointChargeStartedAt = null;
       _storePointChargeIdempotencyKey = null;
+      _storePointChargeTender = null;
     }
   }
 
@@ -1200,6 +1405,7 @@ class _ProviderStoreDashboardScreenState
         if (mounted) setState(() => _storePointChargeTimedOut = true);
         return;
       }
+      PerfMonitor.countEvent('timer.payment.store_point_charge_tick');
       unawaited(_refreshStorePointCharge());
     });
   }
@@ -1447,23 +1653,31 @@ class _ProviderStoreDashboardScreenState
     );
   }
 
-  Future<void> _editCategory([StoreCategory? category]) async {
+  Future<bool> _editCategory(
+    StoreCategory? category, {
+    bool refreshContent = true,
+    List<StoreCategory>? categories,
+  }) async {
     final store = _store;
-    if (store == null || _saving) return;
-    final result = await showDialog<_StoreCategoryEditResult>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => Dialog.fullscreen(
-        child: _StoreCategoryEditorPage(
-          category: category,
-          initialOrder: _categories.length,
-          storeType: store.type,
+    if (store == null || _saving) return false;
+    final editableCategories = categories ?? _categories;
+    final pageTheme = _dashboardTheme(Theme.of(context));
+    final result = await Navigator.of(context).push<_StoreCategoryEditResult>(
+      MaterialPageRoute(
+        builder: (_) => Theme(
+          data: pageTheme,
+          child: _StoreCategoryEditorPage(
+            category: category,
+            categories: editableCategories,
+            storeType: store.type,
+          ),
         ),
       ),
     );
-    if (result == null || !mounted) return;
+    if (result == null || !mounted) return false;
     setState(() => _saving = true);
     var categorySaved = false;
+    String? postSaveAction;
     try {
       final savedCategory = await _service.saveManagedCategory(
         store.id,
@@ -1471,42 +1685,123 @@ class _ProviderStoreDashboardScreenState
         values: result.values,
       );
       categorySaved = true;
+      final orderedCategoryIds = result.orderedCategoryIds;
+      if (orderedCategoryIds != null) {
+        postSaveAction = 'reordenar categorias';
+        await _service.reorderManagedCategories(
+          store.id,
+          orderedCategoryIds
+              .map((id) => id ?? savedCategory.id)
+              .toList(growable: false),
+        );
+      }
       final image = result.image;
       if (image != null) {
+        postSaveAction = 'enviar a imagem';
         await _service.uploadManagedCategoryImage(
           store.id,
           savedCategory.id,
           bytes: image.bytes,
           contentType: image.contentType,
         );
+      } else if (result.commonsImagePageId != null) {
+        postSaveAction = 'salvar a imagem escolhida';
+        await _service.importManagedCategoryCommonsImage(
+          store.id,
+          savedCategory.id,
+          pageId: result.commonsImagePageId!,
+        );
       }
-      await _loadStoreContent(store);
       if (mounted) _showMessage('Categoria salva.');
     } catch (error) {
       if (mounted) {
         _showMessage(
-          categorySaved
-              ? 'Categoria salva, mas não foi possível enviar a imagem: '
+          categorySaved && postSaveAction != null
+              ? 'Categoria salva, mas não foi possível $postSaveAction: '
                     '${_errorMessage(error)}'
               : _errorMessage(error),
         );
-        if (categorySaved) await _loadStoreContent(store);
       }
+    } finally {
+      if (categorySaved && refreshContent && mounted) {
+        await _loadStoreContent(store);
+      }
+      if (mounted) setState(() => _saving = false);
+    }
+    return categorySaved;
+  }
+
+  Future<void> _manageCategories() async {
+    final store = _store;
+    if (store == null || _saving) return;
+    final pageTheme = _dashboardTheme(Theme.of(context));
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => Theme(
+          data: pageTheme,
+          child: _StoreCategoryManagementPage(
+            categories: _categories,
+            products: _products,
+            storeType: store.categoryName ?? store.type,
+            loadCategories: () => _service.getManagedCategories(store.id),
+            editCategory: (category, categories) => _editCategory(
+              category,
+              refreshContent: false,
+              categories: categories,
+            ),
+            toggleCategoryActive: _toggleManagedCategoryActive,
+            deleteCategory: _deleteManagedCategory,
+            reorderCategories: (categoryIds) =>
+                _service.reorderManagedCategories(store.id, categoryIds),
+            errorMessage: _errorMessage,
+          ),
+        ),
+      ),
+    );
+    if (mounted) await _loadStoreContent(store);
+  }
+
+  Future<bool> _toggleManagedCategoryActive(StoreCategory category) async {
+    final store = _store;
+    if (store == null || _saving) return false;
+    setState(() => _saving = true);
+    try {
+      await _service.saveManagedCategory(
+        store.id,
+        categoryId: category.id,
+        values: {'active': !category.active},
+      );
+      if (mounted) {
+        _showMessage(
+          category.active ? 'Categoria desativada.' : 'Categoria ativada.',
+        );
+      }
+      return true;
+    } catch (error) {
+      if (mounted) _showMessage(_errorMessage(error));
+      return false;
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
-  Future<void> _removeCategory(StoreCategory category) async {
+  Future<bool> _deleteManagedCategory(StoreCategory category) async {
     final store = _store;
-    if (store == null || _saving) return;
+    if (store == null || _saving) return false;
     setState(() => _saving = true);
     try {
       await _service.deleteManagedCategory(store.id, category.id);
-      await _loadStoreContent(store);
-      if (mounted) _showMessage('Categoria desativada.');
+      if (mounted) {
+        _showMessage(
+          category.productCount > 0
+              ? 'Categoria excluída. Os produtos ficaram sem categoria.'
+              : 'Categoria excluída.',
+        );
+      }
+      return true;
     } catch (error) {
       if (mounted) _showMessage(_errorMessage(error));
+      return false;
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -1884,7 +2179,7 @@ class _ProviderStoreDashboardScreenState
   Future<void> _removePromotion(StorePromotion promotion) async {
     final store = _store;
     if (store == null || _saving) return;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Excluir promoção?'),
@@ -1932,7 +2227,7 @@ class _ProviderStoreDashboardScreenState
       text: '${service?.durationMinutes ?? 30}',
     );
     String? professionalId = service?.professionalId;
-    final values = await showDialog<Map<String, Object?>>(
+    final values = await showAppFullscreenModal<Map<String, Object?>>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
@@ -2034,7 +2329,7 @@ class _ProviderStoreDashboardScreenState
     final role = TextEditingController(text: professional?.role ?? '');
     final bio = TextEditingController(text: professional?.bio ?? '');
     final photo = TextEditingController(text: professional?.photoUrl ?? '');
-    final values = await showDialog<Map<String, Object?>>(
+    final values = await showAppFullscreenModal<Map<String, Object?>>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
@@ -2143,7 +2438,7 @@ class _ProviderStoreDashboardScreenState
       if (picked != null) setDialogState(() => end = picked);
     }
 
-    final values = await showDialog<Map<String, Object?>>(
+    final values = await showAppFullscreenModal<Map<String, Object?>>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
@@ -2323,7 +2618,7 @@ class _ProviderStoreDashboardScreenState
   Future<void> _editPersonalData() async {
     final user = context.read<AuthProvider>().user;
     if (user == null) return;
-    final values = await showDialog<Map<String, String>>(
+    final values = await showAppFullscreenModal<Map<String, String>>(
       context: context,
       builder: (_) => _StoreOwnerPersonalDataDialog(user: user),
     );
@@ -2341,7 +2636,7 @@ class _ProviderStoreDashboardScreenState
   }
 
   Future<void> _changePassword() async {
-    final values = await showDialog<Map<String, String>>(
+    final values = await showAppFullscreenModal<Map<String, String>>(
       context: context,
       builder: (_) => const _StoreOwnerPasswordDialog(),
     );
@@ -2358,11 +2653,7 @@ class _ProviderStoreDashboardScreenState
   }
 
   Future<void> _logout() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const _StoreOwnerLogoutPage(),
-    );
+    final confirmed = await showLogoutConfirmationDialog(context);
     if (confirmed != true || !mounted) return;
     await context.read<AuthProvider>().logout();
     if (mounted) context.go('/login');
@@ -2371,7 +2662,7 @@ class _ProviderStoreDashboardScreenState
   Future<void> _openSupport() async {
     final subject = TextEditingController();
     final message = TextEditingController();
-    final send = await showDialog<bool>(
+    final send = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Falar com suporte'),
@@ -2441,27 +2732,12 @@ class _ProviderStoreDashboardScreenState
   }
 
   void _openMoreDetail(int tab) {
-    if (!_isAndroidDashboard) {
-      if (tab == 6) _moreReturnTab = 3;
-      _selectTab(tab);
-      return;
-    }
-    final currentTab = _selectedTab;
-    setState(() {
-      if (currentTab != 2 && currentTab != 4) {
-        _moreReturnTab = currentTab;
-      }
-      _selectedTab = tab;
-    });
-    if (tab == 2 && _store != null) _loadAnalytics(_store!);
-    if (tab == 6 && _store != null) _loadPromotionAnalytics(_store!);
+    _moreReturnTab = _selectedTab;
+    _selectTab(tab);
   }
 
   void _handleNavigationSelection(int index) {
-    if (!_isAndroidDashboard) {
-      _selectTab(index);
-      return;
-    }
+    _userSelectedSection = true;
     _selectTab(switch (index) {
       0 => 0,
       1 => 1,
@@ -2471,7 +2747,6 @@ class _ProviderStoreDashboardScreenState
   }
 
   int get _navigationSelectedIndex {
-    if (!_isAndroidDashboard) return _selectedTab == 6 ? 3 : _selectedTab;
     return switch (_selectedTab) {
       0 => 0,
       1 => 1,
@@ -2487,24 +2762,37 @@ class _ProviderStoreDashboardScreenState
 
   void _returnFromMoreDetail() => _selectTab(_moreReturnTab);
 
+  Future<void> _openStoreServiceRequests() async {
+    final store = _store;
+    if (store == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            StoreServiceRequestsPage(storeService: _service, storeId: store.id),
+      ),
+    );
+  }
+
+  ThemeData _dashboardTheme(ThemeData baseTheme) => baseTheme.copyWith(
+    colorScheme: baseTheme.colorScheme.copyWith(
+      primary: _brand,
+      onPrimary: AppAppearance.paletteWhite,
+      secondary: _brand,
+      surface: _isAndroidDashboard ? BrandColors.surface : null,
+      onSurface: _ink,
+      onSurfaceVariant: _muted,
+      outline: _border,
+    ),
+    scaffoldBackgroundColor: _canvas,
+  );
+
   @override
   Widget build(BuildContext context) {
     final store = _store;
     final wideLayout = MediaQuery.sizeOf(context).width >= 1000;
     final baseTheme = Theme.of(context);
     final destinations = _currentNavigationDestinations;
-    final theme = baseTheme.copyWith(
-      colorScheme: baseTheme.colorScheme.copyWith(
-        primary: _brand,
-        onPrimary: AppAppearance.paletteWhite,
-        secondary: _brand,
-        surface: _isAndroidDashboard ? BrandColors.surface : null,
-        onSurface: _ink,
-        onSurfaceVariant: _muted,
-        outline: _border,
-      ),
-      scaffoldBackgroundColor: _canvas,
-    );
+    final theme = _dashboardTheme(baseTheme);
     return Theme(
       data: theme,
       child: Scaffold(
@@ -2517,7 +2805,7 @@ class _ProviderStoreDashboardScreenState
                 leading:
                     (_isAndroidDashboard &&
                             (_selectedTab == 2 || _selectedTab == 4)) ||
-                        _selectedTab == 6
+                        const {6, 7, 8, 9}.contains(_selectedTab)
                     ? IconButton(
                         tooltip: 'Voltar',
                         onPressed: _returnFromMoreDetail,
@@ -2527,10 +2815,13 @@ class _ProviderStoreDashboardScreenState
                 title: Text(switch (_selectedTab) {
                   1 => 'Pedidos',
                   2 => 'Relatórios',
-                  3 => 'Loja',
+                  3 => 'Minha loja',
                   4 => _isAndroidDashboard ? 'Conta e suporte' : 'Suporte',
                   5 => 'Mais opções',
                   6 => 'Painel de promoções',
+                  7 => 'Pagamentos',
+                  8 => 'Serviços e profissionais',
+                  9 => 'Agenda e horários',
                   _ => 'Suporte',
                 }, style: TextStyle(fontWeight: AppAppearance.fontWeightBold)),
                 actions: [
@@ -2542,6 +2833,7 @@ class _ProviderStoreDashboardScreenState
                     ),
                   if (store != null && _selectedTab == 3)
                     IconButton(
+                      key: const ValueKey('merchant-store-details'),
                       tooltip: 'Configurações da loja',
                       onPressed: _editStore,
                       icon: const Icon(Icons.tune),
@@ -2553,6 +2845,9 @@ class _ProviderStoreDashboardScreenState
                           ? null
                           : _selectedTab == 6 && store != null
                           ? () => _loadPromotionAnalytics(store)
+                          : const {7, 8, 9}.contains(_selectedTab) &&
+                                store != null
+                          ? () => _loadStoreContent(store)
                           : _loadStores,
                       icon: const Icon(Icons.refresh),
                     ),
@@ -2606,12 +2901,28 @@ class _ProviderStoreDashboardScreenState
         ),
         bottomNavigationBar: wideLayout
             ? null
-            : NavigationBar(
-                backgroundColor: AppAppearance.surface,
-                indicatorColor: _navigationIndicator,
-                selectedIndex: _navigationSelectedIndex,
-                onDestinationSelected: _handleNavigationSelection,
-                destinations: destinations,
+            : Container(
+                decoration: const BoxDecoration(
+                  color: AppAppearance.paletteWhite,
+                  borderRadius: BorderRadius.vertical(
+                    top: Radius.circular(AppAppearance.radiusSheet),
+                  ),
+                  boxShadow: [AppAppearance.componentShadow15],
+                ),
+                child: ClipRRect(
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(AppAppearance.radiusSheet),
+                  ),
+                  child: NavigationBar(
+                    height: AppAppearance.layoutSize76,
+                    backgroundColor: AppAppearance.surface,
+                    elevation: AppAppearance.layoutSize0,
+                    indicatorColor: BrandColors.primaryContainer,
+                    selectedIndex: _navigationSelectedIndex,
+                    onDestinationSelected: _handleNavigationSelection,
+                    destinations: destinations,
+                  ),
+                ),
               ),
       ),
     );
@@ -2619,107 +2930,111 @@ class _ProviderStoreDashboardScreenState
 
   static const _navigationDestinations = [
     NavigationDestination(
-      label: 'Início',
-      icon: Icon(Icons.home_outlined),
-      selectedIcon: Icon(Icons.home_rounded),
+      label: 'Hoje',
+      icon: FaIcon(FontAwesomeIcons.house),
+      selectedIcon: FaIcon(FontAwesomeIcons.house),
     ),
     NavigationDestination(
       label: 'Pedidos',
-      icon: Icon(Icons.receipt_long_outlined),
-      selectedIcon: Icon(Icons.receipt_long_rounded),
+      icon: FaIcon(FontAwesomeIcons.receipt),
+      selectedIcon: FaIcon(FontAwesomeIcons.receipt),
     ),
     NavigationDestination(
-      label: 'Relatórios',
-      icon: Icon(Icons.bar_chart_outlined),
-      selectedIcon: Icon(Icons.bar_chart_rounded),
+      label: 'Minha loja',
+      icon: FaIcon(FontAwesomeIcons.store),
+      selectedIcon: FaIcon(FontAwesomeIcons.store),
     ),
     NavigationDestination(
-      label: 'Loja',
-      icon: Icon(Icons.storefront_outlined),
-      selectedIcon: Icon(Icons.storefront_rounded),
-    ),
-    NavigationDestination(
-      label: 'Suporte',
-      icon: Icon(Icons.help_outline_rounded),
-      selectedIcon: Icon(Icons.help_rounded),
+      label: 'Mais',
+      icon: FaIcon(FontAwesomeIcons.ellipsis),
+      selectedIcon: FaIcon(FontAwesomeIcons.ellipsis),
     ),
   ];
 
   static const _androidNavigationDestinations = [
     NavigationDestination(
-      label: 'Início',
-      icon: Icon(Icons.home_outlined),
-      selectedIcon: Icon(Icons.home_rounded),
+      label: 'Hoje',
+      icon: FaIcon(FontAwesomeIcons.house),
+      selectedIcon: FaIcon(FontAwesomeIcons.house),
     ),
     NavigationDestination(
       label: 'Pedidos',
-      icon: Icon(Icons.receipt_long_outlined),
-      selectedIcon: Icon(Icons.receipt_long_rounded),
+      icon: FaIcon(FontAwesomeIcons.receipt),
+      selectedIcon: FaIcon(FontAwesomeIcons.receipt),
     ),
     NavigationDestination(
-      label: 'Loja',
-      icon: Icon(Icons.storefront_outlined),
-      selectedIcon: Icon(Icons.storefront_rounded),
+      label: 'Minha loja',
+      icon: FaIcon(FontAwesomeIcons.store),
+      selectedIcon: FaIcon(FontAwesomeIcons.store),
     ),
     NavigationDestination(
       label: 'Mais',
-      icon: Icon(Icons.grid_view_rounded),
-      selectedIcon: Icon(Icons.apps_rounded),
+      icon: FaIcon(FontAwesomeIcons.ellipsis),
+      selectedIcon: FaIcon(FontAwesomeIcons.ellipsis),
     ),
   ];
 
   Widget _merchantActionCard({
     required Key key,
-    required IconData icon,
+    required Object icon,
     required String title,
     required String subtitle,
     required VoidCallback? onTap,
   }) => Material(
     color: AppAppearance.neutralSurface,
-    borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+    borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
     child: InkWell(
       key: key,
-      borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+      borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
       onTap: onTap,
       child: Container(
-        constraints: const BoxConstraints(minHeight: 144),
-        padding: const EdgeInsets.all(AppAppearance.spacing14),
+        constraints: const BoxConstraints(minHeight: 112),
+        padding: const EdgeInsets.all(AppAppearance.spacing12),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+          borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
           border: Border.all(color: BrandColors.inputBorder),
         ),
-        child: Column(
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             DecoratedBox(
               decoration: BoxDecoration(
-                color: AppAppearance.neutralSurface,
-                borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
+                color: BrandColors.primaryContainer,
+                borderRadius: BorderRadius.circular(AppAppearance.radiusSmall),
               ),
               child: SizedBox(
-                width: AppAppearance.layoutSize44,
-                height: AppAppearance.layoutSize44,
-                child: Icon(icon, color: BrandColors.primary),
+                width: AppAppearance.layoutSize40,
+                height: AppAppearance.layoutSize40,
+                child: icon is FaIconData
+                    ? FaIcon(icon, color: BrandColors.primary)
+                    : Icon(icon as IconData, color: BrandColors.primary),
               ),
             ),
-            const SizedBox(height: AppAppearance.spacing10),
-            Text(
-              title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                color: BrandColors.ink,
-                fontWeight: AppAppearance.fontWeightBold,
-              ),
-            ),
-            const SizedBox(height: AppAppearance.spacing4),
-            Text(
-              subtitle,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: BrandColors.muted,
-                height: AppAppearance.layoutSize1_3,
+            const SizedBox(width: AppAppearance.spacing10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      color: BrandColors.ink,
+                      fontWeight: AppAppearance.fontWeightExtraBold,
+                    ),
+                  ),
+                  const SizedBox(height: AppAppearance.spacing4),
+                  Text(
+                    subtitle,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: BrandColors.muted,
+                      height: AppAppearance.layoutSize1_25,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -2746,6 +3061,102 @@ class _ProviderStoreDashboardScreenState
       );
     },
   );
+
+  Widget _merchantHomeCategoryCards() {
+    final categories = [
+      (
+        key: const ValueKey('merchant-category-orders'),
+        label: 'Pedidos',
+        icon: FontAwesomeIcons.receipt,
+        onTap: () => _selectTab(1),
+      ),
+      (
+        key: const ValueKey('merchant-category-products'),
+        label: 'Produtos',
+        icon: FontAwesomeIcons.boxOpen,
+        onTap: () => _selectTab(3),
+      ),
+      (
+        key: const ValueKey('merchant-category-delivery'),
+        label: 'Entregadores',
+        icon: FontAwesomeIcons.personBiking,
+        onTap: _manageCouriers,
+      ),
+      (
+        key: const ValueKey('merchant-category-reports'),
+        label: 'Relatórios',
+        icon: FontAwesomeIcons.chartLine,
+        onTap: () => _openMoreDetail(2),
+      ),
+      (
+        key: const ValueKey('merchant-category-payments'),
+        label: 'Pagamentos',
+        icon: FontAwesomeIcons.creditCard,
+        onTap: () => _openMoreDetail(7),
+      ),
+    ];
+    return SizedBox(
+      height: AppAppearance.layoutSize82,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppAppearance.spacing16,
+        ),
+        itemCount: categories.length,
+        separatorBuilder: (_, _) =>
+            const SizedBox(width: AppAppearance.layoutSize6),
+        itemBuilder: (context, index) {
+          final category = categories[index];
+          return SizedBox(
+            width: AppAppearance.layoutSize88,
+            child: InkWell(
+              key: category.key,
+              borderRadius: BorderRadius.circular(
+                AppAppearance.radiusCardSmall,
+              ),
+              onTap: category.onTap,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppAppearance.spacing4,
+                  vertical: AppAppearance.spacing7,
+                ),
+                decoration: BoxDecoration(
+                  color: AppAppearance.paletteWhite,
+                  borderRadius: BorderRadius.circular(
+                    AppAppearance.radiusCardSmall,
+                  ),
+                  border: Border.all(color: BrandColors.inputBorder),
+                  boxShadow: const [AppAppearance.componentShadow15],
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    FaIcon(
+                      category.icon,
+                      size: AppAppearance.layoutSize23,
+                      color: BrandColors.primary,
+                    ),
+                    const SizedBox(height: AppAppearance.spacing4),
+                    Text(
+                      category.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: BrandColors.ink,
+                        fontSize: AppAppearance.fontSizeCaptionSmall,
+                        fontWeight: AppAppearance.fontWeightSemiBold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 
   Widget _merchantHomeHeader(StoreData store) {
     if (_isAndroidDashboard) return _androidMerchantHomeHeader(store);
@@ -2828,7 +3239,7 @@ class _ProviderStoreDashboardScreenState
                           color: _brand,
                           size: AppAppearance.layoutSize30,
                         )
-                      : Image.network(
+                      : OptimizedNetworkImage.network(
                           logo,
                           fit: BoxFit.cover,
                           cacheWidth: 174,
@@ -2920,10 +3331,15 @@ class _ProviderStoreDashboardScreenState
         AppAppearance.spacing16,
         AppAppearance.spacing0,
       ),
-      padding: const EdgeInsets.all(AppAppearance.spacing16),
+      padding: const EdgeInsets.fromLTRB(
+        AppAppearance.spacing12,
+        AppAppearance.spacing10,
+        AppAppearance.spacing12,
+        AppAppearance.spacing10,
+      ),
       decoration: BoxDecoration(
-        color: BrandColors.surface,
-        borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
+        color: AppAppearance.paletteWhite,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
         border: Border.all(color: BrandColors.inputBorder),
       ),
       child: Row(
@@ -2931,7 +3347,7 @@ class _ProviderStoreDashboardScreenState
           ClipRRect(
             borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
             child: Material(
-              color: AppAppearance.neutralSurface,
+              color: AppAppearance.paletteWhite,
               child: Semantics(
                 button: true,
                 label: 'Atualizar imagem da loja',
@@ -2939,8 +3355,8 @@ class _ProviderStoreDashboardScreenState
                   key: const ValueKey('merchant-store-logo-edit'),
                   onTap: _saving ? null : _updateStoreLogo,
                   child: SizedBox(
-                    width: AppAppearance.layoutSize56,
-                    height: AppAppearance.layoutSize56,
+                    width: AppAppearance.layoutSize52,
+                    height: AppAppearance.layoutSize52,
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
@@ -2951,7 +3367,7 @@ class _ProviderStoreDashboardScreenState
                             size: AppAppearance.layoutSize30,
                           )
                         else
-                          Image.network(
+                          OptimizedNetworkImage.network(
                             logo,
                             fit: BoxFit.cover,
                             cacheWidth: 168,
@@ -3036,235 +3452,8 @@ class _ProviderStoreDashboardScreenState
     );
   }
 
-  Widget _homeMetricCard({
-    required String title,
-    required String value,
-    required IconData icon,
-    required Color background,
-    required Color foreground,
-  }) {
-    return Container(
-      constraints: const BoxConstraints(minHeight: 100),
-      padding: const EdgeInsets.fromLTRB(
-        AppAppearance.spacing10,
-        AppAppearance.spacing12,
-        AppAppearance.spacing10,
-        AppAppearance.spacing10,
-      ),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Icon(icon, size: AppAppearance.layoutSize20, color: foreground),
-          const SizedBox(height: AppAppearance.layoutSize7),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: foreground,
-              fontSize: AppAppearance.fontSizeTitle,
-              height: AppAppearance.layoutSize1_1,
-              fontWeight: AppAppearance.fontWeightExtraBold,
-            ),
-          ),
-          const SizedBox(height: AppAppearance.layoutSize3),
-          Text(
-            title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: foreground,
-              fontSize: AppAppearance.fontSizeMicro,
-              height: AppAppearance.layoutSize1_15,
-              fontWeight: AppAppearance.fontWeightSemiBold,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _promotionHighlight() {
-    return Container(
-      padding: const EdgeInsets.all(AppAppearance.spacing14),
-      decoration: BoxDecoration(
-        color: _brandContainer,
-        borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final compact = constraints.maxWidth < 390;
-          final message = Row(
-            children: [
-              Icon(
-                Icons.campaign_rounded,
-                color: _brand,
-                size: AppAppearance.layoutSize40,
-              ),
-              const SizedBox(width: AppAppearance.layoutSize10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Destaque seu negócio',
-                      style: TextStyle(
-                        color: _ink,
-                        fontSize: AppAppearance.fontSizeBody,
-                        fontWeight: AppAppearance.fontWeightExtraBold,
-                      ),
-                    ),
-                    SizedBox(height: AppAppearance.layoutSize3),
-                    Text(
-                      'Crie descontos para atrair mais clientes.',
-                      style: TextStyle(
-                        color: _muted,
-                        fontSize: AppAppearance.fontSizeCaptionSmall,
-                        height: AppAppearance.layoutSize1_25,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-          final button = FilledButton(
-            onPressed: _saving ? null : () => _editPromotion(),
-            style: AppAppearance.filledButtonStyle(
-              backgroundColor: _brand,
-              foregroundColor: AppAppearance.paletteWhite,
-              minimumSize: const Size(
-                AppAppearance.layoutSize48,
-                AppAppearance.layoutSize48,
-              ),
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppAppearance.spacing12,
-              ),
-            ),
-            child: const Text('Criar promoção'),
-          );
-          if (compact) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                message,
-                const SizedBox(height: AppAppearance.layoutSize10),
-                Align(alignment: Alignment.centerRight, child: button),
-              ],
-            );
-          }
-          return Row(
-            children: [
-              Expanded(child: message),
-              const SizedBox(width: AppAppearance.layoutSize8),
-              button,
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _storeQuickLink(StoreData store) {
-    final address = [
-      store.location.address,
-      store.location.city,
-      store.location.state,
-    ].whereType<String>().where((part) => part.trim().isNotEmpty).join(', ');
-    return Container(
-      padding: const EdgeInsets.all(AppAppearance.spacing14),
-      decoration: BoxDecoration(
-        color: _brandContainer,
-        borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final compact = constraints.maxWidth < 390;
-          final info = Row(
-            children: [
-              Icon(
-                Icons.storefront_rounded,
-                color: _brand,
-                size: AppAppearance.layoutSize34,
-              ),
-              const SizedBox(width: AppAppearance.layoutSize10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Sua loja',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: _ink,
-                        fontSize: AppAppearance.fontSizeBody,
-                        fontWeight: AppAppearance.fontWeightExtraBold,
-                      ),
-                    ),
-                    Text(
-                      address.isEmpty
-                          ? 'Mantenha os dados da loja atualizados.'
-                          : address,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: _muted,
-                        fontSize: AppAppearance.fontSizeCaptionSmall,
-                        height: AppAppearance.layoutSize1_25,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-          final button = OutlinedButton(
-            onPressed: () => _selectTab(3),
-            style: AppAppearance.outlinedButtonStyle(
-              foregroundColor: _brand,
-              minimumSize: const Size(
-                AppAppearance.layoutSize48,
-                AppAppearance.layoutSize48,
-              ),
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppAppearance.spacing10,
-              ),
-              side: BorderSide(color: _brand),
-            ),
-            child: const Text('Gerenciar loja'),
-          );
-          if (compact) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                info,
-                const SizedBox(height: AppAppearance.layoutSize8),
-                Align(alignment: Alignment.centerRight, child: button),
-              ],
-            );
-          }
-          return Row(
-            children: [
-              Expanded(child: info),
-              const SizedBox(width: AppAppearance.layoutSize8),
-              button,
-            ],
-          );
-        },
-      ),
-    );
-  }
-
   Widget _buildHomeTab(StoreData store) {
-    final analytics = _analytics;
     final activeOrders = _orders.where(_isActiveOrder).toList(growable: false);
-    final pendingOrders = activeOrders.length;
     final pendingAppointments = _appointments
         .where((appointment) => appointment.status == 'PENDING')
         .length;
@@ -3290,48 +3479,55 @@ class _ProviderStoreDashboardScreenState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                const SizedBox(height: AppAppearance.spacing12),
+                _merchantHomeCategoryCards(),
+                const SizedBox(height: AppAppearance.spacing10),
                 Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: AppAppearance.spacing14,
-                    vertical: AppAppearance.spacing12,
+                    horizontal: AppAppearance.spacing16,
+                    vertical: AppAppearance.spacing14,
                   ),
                   decoration: BoxDecoration(
-                    color: AppAppearance.paletteWhite,
+                    color: store.status == 'active'
+                        ? AppAppearance.positiveSurface
+                        : AppAppearance.warningSurface,
                     borderRadius: BorderRadius.circular(
-                      AppAppearance.radiusCardSmall,
+                      AppAppearance.radiusLarge,
                     ),
                     border: Border.all(color: _border),
                   ),
                   child: Row(
                     children: [
-                      Icon(
-                        Icons.circle,
+                      FaIcon(
+                        store.status == 'active'
+                            ? FontAwesomeIcons.circleCheck
+                            : FontAwesomeIcons.pause,
                         color: store.status == 'active'
-                            ? AppAppearance.colorFF19A66A
-                            : AppAppearance.colorFFEA9B20,
-                        size: AppAppearance.layoutSize13,
+                            ? AppAppearance.positive
+                            : AppAppearance.warning,
+                        size: AppAppearance.layoutSize22,
                       ),
-                      const SizedBox(width: AppAppearance.layoutSize9),
+                      const SizedBox(width: AppAppearance.spacing10),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               store.status == 'active'
-                                  ? 'Loja ativa'
-                                  : 'Atendimento pausado',
+                                  ? 'Recebendo pedidos'
+                                  : 'Loja pausada',
                               style: TextStyle(
                                 color: store.status == 'active'
                                     ? AppAppearance.colorFF188453
                                     : AppAppearance.colorFFB96800,
                                 fontWeight: AppAppearance.fontWeightExtraBold,
-                                fontSize: AppAppearance.fontSizeSmall,
+                                fontSize: AppAppearance.fontSizeBody,
                               ),
                             ),
                             Text(
                               store.status == 'active'
-                                  ? 'Sua loja está visível para os clientes.'
-                                  : 'A vitrine não está recebendo pedidos.',
+                                  ? 'Os clientes podem encontrar e comprar.'
+                                  : 'Os pedidos estão temporariamente fechados.',
                               style: TextStyle(
                                 color: _muted,
                                 fontSize: AppAppearance.fontSizeCaptionSmall,
@@ -3348,125 +3544,6 @@ class _ProviderStoreDashboardScreenState
                     ],
                   ),
                 ),
-                if (_isAndroidDashboard) ...[
-                  const SizedBox(height: AppAppearance.spacing20),
-                  Text(
-                    'Atalhos rápidos',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      color: BrandColors.ink,
-                      fontWeight: AppAppearance.fontWeightBold,
-                    ),
-                  ),
-                  const SizedBox(height: AppAppearance.spacing10),
-                  _merchantActionGrid([
-                    _merchantActionCard(
-                      key: const ValueKey('merchant-action-orders'),
-                      icon: Icons.receipt_long_rounded,
-                      title: 'Pedidos',
-                      subtitle: 'Aceite e acompanhe os pedidos dos clientes.',
-                      onTap: () => _selectTab(1),
-                    ),
-                    _merchantActionCard(
-                      key: const ValueKey('merchant-action-store'),
-                      icon: Icons.storefront_rounded,
-                      title: 'Organizar loja',
-                      subtitle: 'Edite produtos, dados e horários.',
-                      onTap: () => _selectTab(3),
-                    ),
-                    _merchantActionCard(
-                      key: const ValueKey('merchant-action-couriers'),
-                      icon: Icons.delivery_dining_rounded,
-                      title: 'Entregadores',
-                      subtitle: 'Convide e gerencie a equipe de entrega.',
-                      onTap: _manageCouriers,
-                    ),
-                    _merchantActionCard(
-                      key: const ValueKey('merchant-action-reports'),
-                      icon: Icons.bar_chart_rounded,
-                      title: 'Relatórios',
-                      subtitle: 'Confira vendas e desempenho da loja.',
-                      onTap: () => _openMoreDetail(2),
-                    ),
-                  ]),
-                ],
-                const SizedBox(height: AppAppearance.layoutSize14),
-                _sectionHeader('Resumo de hoje'),
-                if (_analyticsError != null)
-                  _MessageState(
-                    icon: Icons.cloud_off_outlined,
-                    title: 'Indicadores indisponíveis',
-                    message: _analyticsError!,
-                    actionLabel: 'Tentar novamente',
-                    onAction: () => _loadAnalytics(store),
-                  )
-                else if (_loadingAnalytics && analytics == null)
-                  Padding(
-                    padding: const EdgeInsets.all(AppAppearance.spacing20),
-                    child: Center(
-                      child: CircularProgressIndicator(color: _brand),
-                    ),
-                  )
-                else
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      final columns = constraints.maxWidth < 360 ? 2 : 4;
-                      final gap = 8.0;
-                      final width =
-                          (constraints.maxWidth - gap * (columns - 1)) /
-                          columns;
-                      final items = [
-                        _homeMetricCard(
-                          title: 'Faturamento hoje',
-                          value: _money.format(
-                            (analytics?.todayRevenueCents ?? 0) / 100,
-                          ),
-                          icon: Icons.payments_rounded,
-                          background: _brandContainer,
-                          foreground: _brand,
-                        ),
-                        _homeMetricCard(
-                          title: 'Pedidos hoje',
-                          value: '${analytics?.todayOrders ?? 0}',
-                          icon: Icons.shopping_cart_rounded,
-                          background: AppAppearance.colorFFFFEBD8,
-                          foreground: AppAppearance.colorFFB96800,
-                        ),
-                        _homeMetricCard(
-                          title: 'Em andamento',
-                          value: '${pendingOrders + pendingAppointments}',
-                          icon: Icons.local_shipping_rounded,
-                          background: AppAppearance.colorFFE1F4E7,
-                          foreground: AppAppearance.colorFF16834F,
-                        ),
-                        _homeMetricCard(
-                          title: 'Avaliação (${analytics?.ratingCount ?? 0})',
-                          value: analytics?.ratingAvg == null
-                              ? '—'
-                              : analytics!.ratingAvg!.toStringAsFixed(1),
-                          icon: Icons.star_rounded,
-                          background: AppAppearance.colorFFE1E9FF,
-                          foreground: AppAppearance.colorFF2456C5,
-                        ),
-                      ];
-                      return Wrap(
-                        spacing: gap,
-                        runSpacing: gap,
-                        children: [
-                          for (final item in items)
-                            SizedBox(width: width, child: item),
-                        ],
-                      );
-                    },
-                  ),
-                const SizedBox(height: AppAppearance.layoutSize14),
-                _promotionHighlight(),
-                const SizedBox(height: AppAppearance.layoutSize20),
-                _sectionHeader(
-                  'Desempenho recente',
-                  actionLabel: 'Relatórios',
-                  onAction: () => _openMoreDetail(2),
-                ),
-                _salesBars(analytics?.salesByDay ?? const []),
                 const SizedBox(height: AppAppearance.layoutSize18),
                 _sectionHeader(
                   'Pedidos em andamento',
@@ -3488,6 +3565,14 @@ class _ProviderStoreDashboardScreenState
                           ? null
                           : () => _advanceOrderStatus(order),
                       onCancel: _saving ? null : () => _cancelOrder(order),
+                      onApproveCancellation: _saving
+                          ? null
+                          : () =>
+                                _decideOrderCancellation(order, approve: true),
+                      onRejectCancellation: _saving
+                          ? null
+                          : () =>
+                                _decideOrderCancellation(order, approve: false),
                       onConfirmPayment: _saving
                           ? null
                           : () => _confirmOrderPayment(order),
@@ -3496,13 +3581,14 @@ class _ProviderStoreDashboardScreenState
                           ? null
                           : () => _settleCourierFreight(order),
                       onViewPickupPin: () => _showPickupPin(order),
+                      onChat: () => _openStoreOrderChat(order),
                     ),
                 if (pendingAppointments > 0) ...[
                   const SizedBox(height: AppAppearance.layoutSize8),
                   _sectionHeader(
                     'Agendamentos aguardando aprovação',
                     actionLabel: 'Analisar',
-                    onAction: () => _selectTab(1),
+                    onAction: () => _openMoreDetail(9),
                   ),
                   for (final appointment
                       in _appointments
@@ -3510,8 +3596,6 @@ class _ProviderStoreDashboardScreenState
                           .take(2))
                     _merchantAppointmentTile(appointment),
                 ],
-                const SizedBox(height: AppAppearance.layoutSize8),
-                _storeQuickLink(store),
               ],
             ),
           ),
@@ -3537,11 +3621,39 @@ class _ProviderStoreDashboardScreenState
       const SizedBox(height: AppAppearance.spacing18),
       _merchantActionGrid([
         _merchantActionCard(
+          key: const ValueKey('merchant-more-payments'),
+          icon: Icons.payments_outlined,
+          title: 'Pagamentos',
+          subtitle: 'Configure o Pix e a maquininha da loja.',
+          onTap: () => _openMoreDetail(7),
+        ),
+        _merchantActionCard(
           key: const ValueKey('merchant-more-promotions'),
           icon: Icons.local_offer_rounded,
           title: 'Painel de promoções',
           subtitle: 'Gerencie ofertas e acompanhe resultados.',
           onTap: () => _openMoreDetail(6),
+        ),
+        _merchantActionCard(
+          key: const ValueKey('merchant-more-services'),
+          icon: Icons.design_services_outlined,
+          title: 'Serviços e profissionais',
+          subtitle: 'Cadastre e organize o que sua loja oferece.',
+          onTap: () => _openMoreDetail(8),
+        ),
+        _merchantActionCard(
+          key: const ValueKey('merchant-more-service-requests'),
+          icon: Icons.assignment_outlined,
+          title: 'Pedidos de serviço',
+          subtitle: 'Responda orçamentos e chamados urgentes.',
+          onTap: _openStoreServiceRequests,
+        ),
+        _merchantActionCard(
+          key: const ValueKey('merchant-more-agenda'),
+          icon: Icons.calendar_month_outlined,
+          title: 'Agenda e horários',
+          subtitle: 'Gerencie os horários disponíveis.',
+          onTap: () => _openMoreDetail(9),
         ),
         _merchantActionCard(
           key: const ValueKey('merchant-more-reports'),
@@ -3577,14 +3689,52 @@ class _ProviderStoreDashboardScreenState
       );
     }
     if (_stores.isEmpty) {
+      final request = _storeLinkRequest;
+      if (request?.status == 'PENDING') {
+        final requestLabel = request!.requestType == 'CREATE'
+            ? 'cadastro'
+            : 'vínculo';
+        return _MessageState(
+          icon: Icons.hourglass_top_rounded,
+          title: 'Cadastro em análise',
+          message:
+              'Recebemos o $requestLabel de ${request.storeName}. '
+              'A equipe vai conferir os dados antes de liberar o painel.',
+          actionLabel: 'Atualizar status',
+          onAction: _loadStores,
+        );
+      }
+      if (request?.status == 'APPROVED') {
+        return _MessageState(
+          icon: Icons.verified_outlined,
+          title: 'Vínculo aprovado',
+          message:
+              'A loja foi aprovada. Atualize para carregar o painel do comerciante.',
+          actionLabel: 'Atualizar painel',
+          onAction: _loadStores,
+        );
+      }
+      if (request?.status == 'REJECTED') {
+        return _MessageState(
+          icon: Icons.storefront_outlined,
+          title: 'Solicitação não aprovada',
+          message: [
+            if (request!.reviewReason?.isNotEmpty == true)
+              'Motivo: ${request.reviewReason}',
+            'Confira os dados e envie uma nova solicitação.',
+          ].join('\n'),
+          actionLabel: 'Solicitar novamente',
+          onAction: _requestStoreLink,
+        );
+      }
       return _MessageState(
         icon: Icons.storefront_outlined,
         title: 'Nenhuma loja vinculada',
         message:
-            'Seu perfil ainda não tem uma loja atribuída. Fale com a equipe '
-            'da plataforma para vincular sua loja.',
-        actionLabel: 'Atualizar',
-        onAction: _loadStores,
+            'Informe o endereço e os dados do estabelecimento para iniciar o cadastro. '
+            'A equipe vai conferir e aprovar antes de liberar o painel.',
+        actionLabel: 'Cadastrar estabelecimento',
+        onAction: _requestStoreLink,
       );
     }
     if (_loadingContent) {
@@ -3632,6 +3782,9 @@ class _ProviderStoreDashboardScreenState
             1 => _buildOrdersTab(store!),
             2 => _buildReportsTab(store!),
             6 => _buildPromotionAnalyticsTab(store!),
+            7 => _buildPaymentsTab(store!),
+            8 => _buildServicesTab(store!),
+            9 => _buildAvailabilityTab(store!),
             _ => _buildStoreTab(store!),
           },
         ),
@@ -4189,304 +4342,512 @@ class _ProviderStoreDashboardScreenState
   }
 
   Widget _buildStoreTab(StoreData store) {
+    final search = _menuSearchQuery.trim().toLowerCase();
+    final visibleProducts = _products
+        .where((product) {
+          if (_menuSelectedCategoryId != null &&
+              product.categoryId != _menuSelectedCategoryId) {
+            return false;
+          }
+          if (search.isEmpty) return true;
+          return [
+            if (store.searchFields.contains('name')) product.name,
+            if (store.searchFields.contains('description')) product.description,
+            if (store.searchFields.contains('category')) product.category ?? '',
+          ].join(' ').toLowerCase().contains(search);
+        })
+        .toList(growable: false);
     return RefreshIndicator(
       color: _panelAccent,
       onRefresh: () => _loadStoreContent(store),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(
-          AppAppearance.spacing16,
-          AppAppearance.spacing16,
-          AppAppearance.spacing16,
-          AppAppearance.spacing28,
-        ),
-        children: [
-          _StoreHeader(store: store),
-          const SizedBox(height: AppAppearance.layoutSize12),
-          if (_isAndroidDashboard) ...[
-            Text(
-              'O que você quer fazer?',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: BrandColors.ink,
-                fontWeight: AppAppearance.fontWeightBold,
-              ),
+      child: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              AppAppearance.spacing16,
+              AppAppearance.spacing16,
+              AppAppearance.spacing16,
+              AppAppearance.spacing12,
             ),
-            const SizedBox(height: AppAppearance.spacing10),
-            _merchantActionGrid([
-              _merchantActionCard(
-                key: const ValueKey('merchant-store-details'),
-                icon: Icons.storefront_outlined,
-                title: 'Dados e aparência',
-                subtitle: 'Atualize informações e apresentação da loja.',
-                onTap: _saving ? null : _editStore,
-              ),
-              _merchantActionCard(
-                key: const ValueKey('merchant-store-couriers'),
-                icon: Icons.delivery_dining_rounded,
-                title: 'Entregadores',
-                subtitle: 'Convide e organize quem faz as entregas.',
-                onTap: _saving ? null : _manageCouriers,
-              ),
-              _merchantActionCard(
-                key: const ValueKey('merchant-store-add-product'),
-                icon: Icons.add_shopping_cart_rounded,
-                title: 'Adicionar produto',
-                subtitle: 'Cadastre um item para vender na vitrine.',
-                onTap: _saving ? null : () => _editProduct(),
-              ),
-              _merchantActionCard(
-                key: const ValueKey('merchant-store-add-promotion'),
-                icon: Icons.local_offer_rounded,
-                title: 'Criar promoção',
-                subtitle: 'Ofereça descontos por produto e período.',
-                onTap: _saving ? null : () => _editPromotion(),
-              ),
-            ]),
-          ] else
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: _saving ? null : _editStore,
-                  icon: const Icon(Icons.palette_outlined),
-                  label: const Text('Editar aparência e dados'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: _saving ? null : _manageCouriers,
-                  icon: const Icon(Icons.delivery_dining_outlined),
-                  label: const Text('Entregadores'),
-                ),
-              ],
-            ),
-          const SizedBox(height: AppAppearance.layoutSize12),
-          _mercadoPagoCard(),
-          _mercadoPagoPointCard(),
-          const SizedBox(height: AppAppearance.layoutSize12),
-          _profileSection(
-            'Categorias',
-            children: [
-              ListTile(
-                leading: const Icon(Icons.add_circle_outline),
-                title: const Text('Adicionar categoria'),
-                onTap: _saving ? null : () => _editCategory(),
-              ),
-              if (_categories.isEmpty)
-                const ListTile(
-                  title: Text('Nenhuma categoria cadastrada'),
-                  subtitle: Text('Organize os produtos por seção.'),
-                ),
-              for (final category in _categories)
-                ListTile(
-                  leading: ClipRRect(
-                    borderRadius: BorderRadius.circular(
-                      AppAppearance.radiusSmall,
-                    ),
-                    child: Container(
-                      width: AppAppearance.layoutSize48,
-                      height: AppAppearance.layoutSize48,
-                      color: _brandContainer,
-                      child: category.imageUrl == null
-                          ? Icon(Icons.category_outlined, color: _brand)
-                          : Image.network(
-                              category.imageUrl!,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) =>
-                                  Icon(Icons.category_outlined, color: _brand),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Cardápio',
+                              style: Theme.of(context).textTheme.headlineSmall
+                                  ?.copyWith(
+                                    color: BrandColors.ink,
+                                    fontWeight:
+                                        AppAppearance.fontWeightExtraBold,
+                                  ),
                             ),
+                            Text(
+                              '${_products.length} itens cadastrados',
+                              style: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(color: BrandColors.muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('merchant-edit-store'),
+                        tooltip: 'Editar dados da loja',
+                        onPressed: _saving ? null : _editStore,
+                        icon: const Icon(Icons.edit_outlined),
+                      ),
+                      FilledButton.icon(
+                        key: const ValueKey('merchant-store-add-product'),
+                        onPressed: _saving ? null : () => _editProduct(),
+                        style: AppAppearance.filledButtonStyle(
+                          backgroundColor: BrandColors.primary,
+                          foregroundColor: AppAppearance.paletteWhite,
+                          minimumSize: const Size(
+                            AppAppearance.layoutSize48,
+                            AppAppearance.layoutSize48,
+                          ),
+                        ),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Adicionar'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppAppearance.layoutSize12),
+                  TextField(
+                    key: const ValueKey('merchant-menu-search'),
+                    onChanged: (value) =>
+                        setState(() => _menuSearchQuery = value),
+                    decoration: InputDecoration(
+                      hintText: store.searchHint?.trim().isNotEmpty == true
+                          ? store.searchHint!.trim()
+                          : 'Buscar produto',
+                      prefixIcon: const Icon(Icons.search),
+                      border: const OutlineInputBorder(),
                     ),
                   ),
-                  title: Text(category.name),
-                  subtitle: Text(
-                    '${category.productCount} produtos'
-                    '${category.active ? '' : ' · inativa'}',
-                  ),
-                  trailing: PopupMenuButton<String>(
-                    tooltip: 'Editar categoria',
-                    onSelected: (value) {
-                      if (value == 'edit') _editCategory(category);
-                      if (value == 'disable') _removeCategory(category);
-                    },
-                    itemBuilder: (_) => [
-                      const PopupMenuItem(value: 'edit', child: Text('Editar')),
-                      if (category.active)
-                        const PopupMenuItem(
-                          value: 'disable',
-                          child: Text('Desativar'),
+                  const SizedBox(height: AppAppearance.layoutSize12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Categorias',
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(
+                                color: BrandColors.ink,
+                                fontWeight: AppAppearance.fontWeightBold,
+                              ),
                         ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: AppAppearance.layoutSize12),
-          _sectionHeader(
-            'Cardápio e produtos',
-            actionLabel: 'Adicionar',
-            onAction: _saving ? null : () => _editProduct(),
-          ),
-          if (_products.isEmpty)
-            const _EmptyPanel(
-              title: 'Seu catálogo está vazio',
-              message: 'Cadastre produtos para vender na vitrine.',
-            ),
-          for (final product in _products)
-            _ProductTile(
-              product: product,
-              money: _money,
-              onEdit: () => _editProduct(product),
-              onRemove: () => _removeProduct(product),
-            ),
-          const SizedBox(height: AppAppearance.layoutSize12),
-          _profileSection(
-            'Promoções automáticas',
-            children: [
-              ListTile(
-                leading: const Icon(Icons.insights_outlined),
-                title: const Text('Painel de promoções'),
-                subtitle: const Text('Métricas e gerenciamento das ofertas'),
-                onTap: () => _openMoreDetail(6),
-              ),
-              ListTile(
-                leading: const Icon(Icons.local_offer_outlined),
-                title: const Text('Criar promoção'),
-                subtitle: const Text('Desconto por produto e período'),
-                onTap: _saving ? null : () => _editPromotion(),
-              ),
-              if (_promotions.isEmpty)
-                const ListTile(
-                  title: Text('Nenhuma promoção cadastrada'),
-                  subtitle: Text(
-                    'O desconto será aplicado pelo servidor durante a validade.',
-                  ),
-                ),
-              for (final promotion in _promotions)
-                ListTile(
-                  leading: const Icon(Icons.sell_outlined),
-                  title: Text(promotion.name),
-                  subtitle: Text(
-                    '${promotion.productName} · '
-                    '${promotion.discountType == 'PERCENT' ? '${promotion.discountValue}%' : _money.format(promotion.discountValue / 100)}'
-                    '${promotion.active ? '' : ' · inativa'}',
-                  ),
-                  trailing: PopupMenuButton<String>(
-                    tooltip: 'Ações da promoção',
-                    onSelected: (value) {
-                      if (value == 'edit') _editPromotion(promotion);
-                      if (value == 'archive') _removePromotion(promotion);
-                      if (value == 'art') {
-                        _sharePromotionArtwork(store, promotion);
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      const PopupMenuItem(value: 'edit', child: Text('Editar')),
-                      const PopupMenuItem(
-                        value: 'art',
-                        child: Text('Editar arte'),
                       ),
-                      const PopupMenuItem(
-                        value: 'archive',
-                        child: Text('Excluir e arquivar'),
+                      TextButton(
+                        key: const ValueKey('merchant-manage-categories'),
+                        onPressed: _manageCategories,
+                        style: AppAppearance.textButtonStyle(
+                          minimumSize: const Size(
+                            0,
+                            AppAppearance.layoutSize48,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppAppearance.spacing4,
+                          ),
+                        ),
+                        child: const Text('Gerenciar'),
+                      ),
+                      TextButton.icon(
+                        key: const ValueKey('menu-category-add'),
+                        onPressed: _saving ? null : () => _editCategory(null),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Adicionar'),
                       ),
                     ],
                   ),
-                ),
-            ],
-          ),
-          const SizedBox(height: AppAppearance.layoutSize12),
-          _profileSection(
-            'Serviços e profissionais',
-            children: [
-              ListTile(
-                leading: const Icon(Icons.add_circle_outline),
-                title: const Text('Cadastrar serviço'),
-                onTap: _saving ? null : () => _editService(),
+                  SizedBox(
+                    height: AppAppearance.layoutSize48,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        ChoiceChip(
+                          key: const ValueKey('menu-category-all'),
+                          label: const Text('Todas'),
+                          selected: _menuSelectedCategoryId == null,
+                          onSelected: (_) =>
+                              setState(() => _menuSelectedCategoryId = null),
+                        ),
+                        const SizedBox(width: AppAppearance.spacing8),
+                        for (final category in _categories.where(
+                          (item) => item.active,
+                        ))
+                          Padding(
+                            padding: const EdgeInsets.only(
+                              right: AppAppearance.spacing8,
+                            ),
+                            child: ChoiceChip(
+                              key: ValueKey('menu-category-${category.id}'),
+                              label: Text(category.name),
+                              selected: _menuSelectedCategoryId == category.id,
+                              onSelected: (_) => setState(
+                                () => _menuSelectedCategoryId = category.id,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: AppAppearance.layoutSize12),
+                  _sectionHeader('Produtos'),
+                  if (visibleProducts.isEmpty)
+                    const _EmptyPanel(
+                      title: 'Nenhum produto encontrado',
+                      message:
+                          'Tente outra busca ou selecione outra categoria.',
+                    ),
+                ],
               ),
-              for (final service in _services)
-                ListTile(
-                  title: Text(service.name),
-                  subtitle: Text(
-                    '${_money.format(service.priceCents / 100)} · '
-                    '${service.durationMinutes} min'
-                    '${service.professional?.name == null ? '' : ' · ${service.professional!.name}'}',
-                  ),
-                  trailing: PopupMenuButton<String>(
-                    tooltip: 'Ações do serviço',
-                    onSelected: (value) {
-                      if (value == 'edit') _editService(service);
-                      if (value == 'disable') _removeService(service);
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'edit', child: Text('Editar')),
-                      PopupMenuItem(value: 'disable', child: Text('Desativar')),
-                    ],
-                  ),
-                ),
-              ListTile(
-                leading: const Icon(Icons.person_add_alt_1_outlined),
-                title: const Text('Cadastrar profissional'),
-                onTap: _saving ? null : () => _editProfessional(),
-              ),
-              for (final professional in _professionals)
-                ListTile(
-                  title: Text(professional.name),
-                  subtitle: Text(professional.role),
-                  trailing: PopupMenuButton<String>(
-                    tooltip: 'Ações do profissional',
-                    onSelected: (value) {
-                      if (value == 'edit') _editProfessional(professional);
-                      if (value == 'disable') {
-                        _removeProfessional(professional);
-                      }
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'edit', child: Text('Editar')),
-                      PopupMenuItem(value: 'disable', child: Text('Desativar')),
-                    ],
-                  ),
-                ),
-            ],
+            ),
           ),
-          const SizedBox(height: AppAppearance.layoutSize12),
-          _profileSection(
-            'Agenda e horários',
-            children: [
-              ListTile(
-                leading: const Icon(Icons.event_available_outlined),
-                title: const Text('Adicionar horário'),
-                subtitle: const Text('Horários só confirmam após aprovação'),
-                onTap: _saving ? null : _createAvailability,
+          if (visibleProducts.isNotEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(
+                AppAppearance.spacing16,
+                AppAppearance.spacing0,
+                AppAppearance.spacing16,
+                AppAppearance.spacing28,
               ),
-              if (_availability.isEmpty)
-                const ListTile(
-                  title: Text('Sem horários cadastrados para hoje'),
-                ),
-              for (final slot in _availability)
-                ListTile(
-                  leading: Icon(
-                    slot.status == 'AVAILABLE'
-                        ? Icons.schedule_rounded
-                        : Icons.event_busy_outlined,
-                  ),
-                  title: Text('${slot.startTime} – ${slot.endTime}'),
-                  subtitle: Text(
-                    '${slot.serviceName ?? 'Atendimento'} · ${slot.status}',
-                  ),
-                  trailing: slot.status == 'AVAILABLE'
-                      ? IconButton(
-                          tooltip: 'Remover horário',
-                          onPressed: _saving
-                              ? null
-                              : () => _removeAvailability(slot),
-                          icon: const Icon(Icons.delete_outline),
-                        )
-                      : null,
-                ),
-            ],
-          ),
+              sliver: SliverLayoutBuilder(
+                builder: (context, constraints) {
+                  const columns = 2;
+                  const spacing = 12.0;
+                  final cardWidth =
+                      (constraints.crossAxisExtent - spacing * (columns - 1)) /
+                      columns;
+                  return SliverGrid(
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) =>
+                          _merchantProductCard(visibleProducts[index]),
+                      childCount: visibleProducts.length,
+                    ),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: columns,
+                      crossAxisSpacing: spacing,
+                      mainAxisSpacing: spacing,
+                      mainAxisExtent: (cardWidth / 1.4 + 190)
+                          .clamp(280, 600)
+                          .toDouble(),
+                    ),
+                  );
+                },
+              ),
+            ),
         ],
       ),
     );
   }
+
+  Widget _merchantProductCard(StoreProduct product) => Stack(
+    children: [
+      Positioned.fill(
+        child: FreshBuyerProductCard(
+          key: ValueKey('merchant-product-card-${product.id}'),
+          backgroundColor: AppAppearance.paletteGrey.shade100,
+          product: PlaceCatalogItem(
+            productKey: product.id,
+            name: product.name,
+            description: product.description,
+            image: product.imageUrl ?? '',
+            price: _money.format(product.priceCents / 100),
+            priceOriginal: product.compareAtPriceCents == null
+                ? null
+                : _money.format(product.compareAtPriceCents! / 100),
+            priceCents: product.priceCents,
+            promotionId: product.promotionId,
+            ratingAvg: product.ratingAvg,
+            ratingCount: product.ratingCount,
+            category: product.category ?? 'Outros',
+            media: product.media,
+          ),
+          imageCategory: product.category,
+          onTap: () => _editProduct(product),
+          actionTooltip: 'Editar produto ${product.name}',
+          onAction: () => _editProduct(product),
+          actionIcon: Icons.edit_outlined,
+        ),
+      ),
+      if (!product.active)
+        Positioned(
+          left: AppAppearance.spacing8,
+          top: AppAppearance.spacing8,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: AppAppearance.errorSurface,
+              borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
+            ),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: AppAppearance.spacing8,
+                vertical: AppAppearance.spacing4,
+              ),
+              child: Text('Pausado'),
+            ),
+          ),
+        ),
+      Positioned(
+        right: AppAppearance.spacing2,
+        top: AppAppearance.spacing2,
+        child: PopupMenuButton<String>(
+          tooltip: 'Mais ações de ${product.name}',
+          onSelected: (value) {
+            if (value == 'pause') _setProductActive(product, false);
+            if (value == 'activate') _setProductActive(product, true);
+            if (value == 'archive') _archiveProduct(product);
+          },
+          itemBuilder: (_) => [
+            PopupMenuItem(
+              key: ValueKey(
+                'merchant-product-${product.active ? 'pause' : 'activate'}-${product.id}',
+              ),
+              value: product.active ? 'pause' : 'activate',
+              child: Row(
+                children: [
+                  Icon(
+                    product.active
+                        ? Icons.pause_circle_outline
+                        : Icons.play_circle_outline,
+                    size: 20,
+                  ),
+                  const SizedBox(width: AppAppearance.spacing8),
+                  Text(product.active ? 'Pausar produto' : 'Reativar produto'),
+                ],
+              ),
+            ),
+            PopupMenuItem(
+              key: ValueKey('merchant-product-archive-${product.id}'),
+              value: 'archive',
+              child: const Row(
+                children: [
+                  Icon(Icons.archive_outlined, size: 20),
+                  SizedBox(width: AppAppearance.spacing8),
+                  Text('Arquivar produto'),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  Widget _buildPaymentsTab(StoreData store) => RefreshIndicator(
+    color: _panelAccent,
+    onRefresh: () => _loadStoreContent(store),
+    child: ListView(
+      padding: const EdgeInsets.fromLTRB(
+        AppAppearance.spacing16,
+        AppAppearance.spacing16,
+        AppAppearance.spacing16,
+        AppAppearance.spacing28,
+      ),
+      children: [
+        Text(
+          'Meios de recebimento',
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+            color: BrandColors.ink,
+            fontWeight: AppAppearance.fontWeightExtraBold,
+          ),
+        ),
+        const SizedBox(height: AppAppearance.spacing4),
+        Text(
+          'Configure como sua loja recebe pagamentos dos clientes.',
+          style: Theme.of(
+            context,
+          ).textTheme.bodyMedium?.copyWith(color: BrandColors.muted),
+        ),
+        const SizedBox(height: AppAppearance.layoutSize16),
+        PaymentWalletPanel(
+          service: _paymentWalletService,
+          contextKey: 'merchant',
+          storeId: store.id,
+        ),
+        const SizedBox(height: AppAppearance.layoutSize12),
+        _mercadoPagoCard(),
+        _mercadoPagoPointCard(),
+      ],
+    ),
+  );
+
+  Widget _buildServicesTab(StoreData store) => RefreshIndicator(
+    color: _panelAccent,
+    onRefresh: () => _loadStoreContent(store),
+    child: ListView(
+      padding: const EdgeInsets.fromLTRB(
+        AppAppearance.spacing16,
+        AppAppearance.spacing16,
+        AppAppearance.spacing16,
+        AppAppearance.spacing28,
+      ),
+      children: [
+        Text(
+          'Serviços e profissionais',
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+            color: BrandColors.ink,
+            fontWeight: AppAppearance.fontWeightExtraBold,
+          ),
+        ),
+        const SizedBox(height: AppAppearance.spacing4),
+        Text(
+          'Organize o que sua loja oferece e quem realiza cada atendimento.',
+          style: Theme.of(
+            context,
+          ).textTheme.bodyMedium?.copyWith(color: BrandColors.muted),
+        ),
+        const SizedBox(height: AppAppearance.layoutSize16),
+        _profileSection(
+          'Serviços',
+          children: [
+            ListTile(
+              leading: const Icon(Icons.add_circle_outline),
+              title: const Text('Cadastrar serviço'),
+              onTap: _saving ? null : () => _editService(),
+            ),
+            if (_services.isEmpty)
+              const ListTile(
+                title: Text('Nenhum serviço cadastrado'),
+                subtitle: Text('Cadastre os serviços oferecidos pela loja.'),
+              ),
+            for (final service in _services)
+              ListTile(
+                title: Text(service.name),
+                subtitle: Text(
+                  '${_money.format(service.priceCents / 100)} · '
+                  '${service.durationMinutes} min'
+                  '${service.professional?.name == null ? '' : ' · ${service.professional!.name}'}',
+                ),
+                trailing: PopupMenuButton<String>(
+                  tooltip: 'Ações do serviço',
+                  onSelected: (value) {
+                    if (value == 'edit') _editService(service);
+                    if (value == 'disable') _removeService(service);
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'edit', child: Text('Editar')),
+                    PopupMenuItem(value: 'disable', child: Text('Desativar')),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: AppAppearance.layoutSize12),
+        _profileSection(
+          'Profissionais',
+          children: [
+            ListTile(
+              leading: const Icon(Icons.person_add_alt_1_outlined),
+              title: const Text('Cadastrar profissional'),
+              onTap: _saving ? null : () => _editProfessional(),
+            ),
+            if (_professionals.isEmpty)
+              const ListTile(
+                title: Text('Nenhum profissional cadastrado'),
+                subtitle: Text(
+                  'Cadastre a equipe que realiza os atendimentos.',
+                ),
+              ),
+            for (final professional in _professionals)
+              ListTile(
+                title: Text(professional.name),
+                subtitle: Text(professional.role),
+                trailing: PopupMenuButton<String>(
+                  tooltip: 'Ações do profissional',
+                  onSelected: (value) {
+                    if (value == 'edit') _editProfessional(professional);
+                    if (value == 'disable') {
+                      _removeProfessional(professional);
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'edit', child: Text('Editar')),
+                    PopupMenuItem(value: 'disable', child: Text('Desativar')),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
+
+  Widget _buildAvailabilityTab(StoreData store) => RefreshIndicator(
+    color: _panelAccent,
+    onRefresh: () => _loadStoreContent(store),
+    child: ListView(
+      padding: const EdgeInsets.fromLTRB(
+        AppAppearance.spacing16,
+        AppAppearance.spacing16,
+        AppAppearance.spacing16,
+        AppAppearance.spacing28,
+      ),
+      children: [
+        Text(
+          'Agenda e horários',
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+            color: BrandColors.ink,
+            fontWeight: AppAppearance.fontWeightExtraBold,
+          ),
+        ),
+        const SizedBox(height: AppAppearance.spacing4),
+        Text(
+          'Defina os horários em que os clientes podem agendar.',
+          style: Theme.of(
+            context,
+          ).textTheme.bodyMedium?.copyWith(color: BrandColors.muted),
+        ),
+        const SizedBox(height: AppAppearance.layoutSize16),
+        _profileSection(
+          'Horários disponíveis',
+          children: [
+            ListTile(
+              leading: const Icon(Icons.add_circle_outline),
+              title: const Text('Adicionar horário'),
+              subtitle: const Text('Os horários só confirmam após aprovação.'),
+              onTap: _saving ? null : _createAvailability,
+            ),
+            if (_availability.isEmpty)
+              const ListTile(
+                title: Text('Nenhum horário cadastrado'),
+                subtitle: Text(
+                  'Adicione horários para permitir novos agendamentos.',
+                ),
+              ),
+            for (final slot in _availability)
+              ListTile(
+                leading: Icon(
+                  slot.status == 'AVAILABLE'
+                      ? Icons.schedule_rounded
+                      : Icons.event_busy_outlined,
+                ),
+                title: Text('${slot.startTime} – ${slot.endTime}'),
+                subtitle: Text(
+                  '${slot.serviceName ?? 'Atendimento'} · ${slot.status}',
+                ),
+                trailing: slot.status == 'AVAILABLE'
+                    ? IconButton(
+                        tooltip: 'Remover horário',
+                        onPressed: _saving
+                            ? null
+                            : () => _removeAvailability(slot),
+                        icon: const Icon(Icons.delete_outline),
+                      )
+                    : null,
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
 
   Widget _buildProfileTab(StoreData? store) {
     final user = context.watch<AuthProvider>().user;
@@ -4770,10 +5131,15 @@ class _ProviderStoreDashboardScreenState
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _manageCouriers,
               ),
+              ListTile(
+                leading: const Icon(Icons.payments_outlined),
+                title: const Text('Pagamentos'),
+                subtitle: const Text('Pix online e maquininha Point'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openMoreDetail(7),
+              ),
             ],
           ),
-          _mercadoPagoCard(),
-          _mercadoPagoPointCard(),
         ],
         const SizedBox(height: AppAppearance.layoutSize14),
         _profileSection(
@@ -5100,81 +5466,509 @@ class _ProviderStoreDashboardScreenState
     );
   }
 
+  Widget _orderExpeditionFilter({
+    required Key key,
+    required String value,
+    required String label,
+    required int count,
+    bool urgent = false,
+  }) {
+    final selected = _orderExpeditionFilterValue == value;
+    final color = urgent
+        ? AppAppearance.appRed
+        : selected
+        ? BrandColors.primary
+        : BrandColors.ink;
+    return Material(
+      key: key,
+      color: selected
+          ? BrandColors.primaryContainer
+          : AppAppearance.paletteWhite,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
+        onTap: () => setState(() => _orderExpeditionFilterValue = value),
+        child: Container(
+          constraints: const BoxConstraints(
+            minHeight: AppAppearance.layoutSize48,
+          ),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppAppearance.spacing12,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppAppearance.radiusPill),
+            border: Border.all(
+              color: selected ? BrandColors.primary : BrandColors.inputBorder,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  color: color,
+                  fontWeight: AppAppearance.fontWeightBold,
+                ),
+              ),
+              const SizedBox(width: AppAppearance.spacing8),
+              Container(
+                constraints: const BoxConstraints(
+                  minWidth: AppAppearance.layoutSize24,
+                  minHeight: AppAppearance.layoutSize24,
+                ),
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppAppearance.spacing6,
+                ),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? BrandColors.primary
+                      : urgent
+                      ? AppAppearance.appRed
+                      : BrandColors.primaryContainer,
+                  shape: BoxShape.circle,
+                ),
+                child: Text(
+                  '$count',
+                  style: TextStyle(
+                    color: selected || urgent
+                        ? AppAppearance.paletteWhite
+                        : BrandColors.primary,
+                    fontSize: AppAppearance.fontSizeCaptionSmall,
+                    fontWeight: AppAppearance.fontWeightExtraBold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildOrdersTab(StoreData store) {
-    final activeOrders = _orders.where(_isActiveOrder).toList(growable: false);
+    final activeOrders = _orders.where(_isActiveOrder).toList()
+      ..sort(_compareExpeditionOrders);
+    final activeOrdersLabel = activeOrders.length == 1
+        ? '1 pedido ativo'
+        : '${activeOrders.length} pedidos ativos';
     final completedOrders = _orders
         .where((order) => order.status == 'COMPLETED')
         .toList(growable: false);
     final cancelledOrders = _orders
         .where((order) => order.status == 'CANCELLED')
         .toList(growable: false);
-    final orderRows = <_OrderListRow>[];
-
-    void addOrderSection(
-      String title,
-      List<StoreOrderSummary> orders,
-      String emptyMessage,
-    ) {
-      orderRows.add(_OrderListRow.header(title));
-      if (orders.isEmpty) {
-        orderRows.add(_OrderListRow.empty(emptyMessage));
-      } else {
-        for (final order in orders) {
-          orderRows.add(_OrderListRow.order(order));
-        }
-      }
-    }
-
-    addOrderSection(
-      'Pedidos em andamento',
-      activeOrders,
-      'Não há pedidos em andamento.',
-    );
-    addOrderSection(
-      'Finalizados',
-      completedOrders,
-      'Os pedidos concluídos aparecerão aqui.',
-    );
-    addOrderSection(
-      'Cancelados',
-      cancelledOrders,
-      'Não há pedidos cancelados.',
-    );
-    final appointmentCount = _appointments.isEmpty ? 1 : _appointments.length;
-    return RefreshIndicator(
-      color: _panelAccent,
-      onRefresh: () => _loadStoreContent(store),
-      child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(
-          AppAppearance.spacing16,
-          AppAppearance.spacing12,
-          AppAppearance.spacing16,
-          AppAppearance.spacing24,
+    final pendingOrders = activeOrders
+        .where((order) => order.status == 'PENDING')
+        .length;
+    final preparingOrders = activeOrders
+        .where(
+          (order) => order.status == 'ACCEPTED' || order.status == 'PREPARING',
+        )
+        .length;
+    final readyOrders = activeOrders
+        .where(
+          (order) =>
+              order.status == 'READY_FOR_PICKUP' ||
+              order.status == 'OUT_FOR_DELIVERY',
+        )
+        .length;
+    final pendingCount = activeOrders
+        .where(
+          (order) =>
+              order.status == 'CANCELLATION_PENDING' ||
+              order.paymentStatus == 'PENDING',
+        )
+        .length;
+    final visibleOrders = switch (_orderExpeditionFilterValue) {
+      'PENDING' =>
+        activeOrders
+            .where((order) => order.status == 'PENDING')
+            .toList(growable: false),
+      'PREPARING' =>
+        activeOrders
+            .where(
+              (order) =>
+                  order.status == 'ACCEPTED' || order.status == 'PREPARING',
+            )
+            .toList(growable: false),
+      'READY' =>
+        activeOrders
+            .where(
+              (order) =>
+                  order.status == 'READY_FOR_PICKUP' ||
+                  order.status == 'OUT_FOR_DELIVERY',
+            )
+            .toList(growable: false),
+      'PENDING_ACTION' =>
+        activeOrders
+            .where(
+              (order) =>
+                  order.status == 'CANCELLATION_PENDING' ||
+                  order.paymentStatus == 'PENDING',
+            )
+            .toList(growable: false),
+      'COMPLETED' => completedOrders,
+      'CANCELLED' => cancelledOrders,
+      _ => activeOrders,
+    };
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing16,
+            AppAppearance.spacing12,
+            AppAppearance.spacing16,
+            AppAppearance.spacing12,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                activeOrdersLabel,
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  color: BrandColors.ink,
+                  fontWeight: AppAppearance.fontWeightBold,
+                ),
+              ),
+              const SizedBox(height: AppAppearance.spacing4),
+              Text(
+                '$pendingOrders novos · $preparingOrders em preparo · '
+                '$readyOrders prontos',
+                style: Theme.of(
+                  context,
+                ).textTheme.bodyMedium?.copyWith(color: BrandColors.muted),
+              ),
+              const SizedBox(height: AppAppearance.spacing12),
+              SegmentedButton<_OrderViewMode>(
+                key: const ValueKey('order-view-mode'),
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: _OrderViewMode.expedition,
+                    icon: Icon(Icons.view_list_outlined),
+                    label: Text('Expedição'),
+                  ),
+                  ButtonSegment(
+                    value: _OrderViewMode.boards,
+                    icon: Icon(Icons.view_kanban_outlined),
+                    label: Text('Quadros'),
+                  ),
+                ],
+                selected: {_orderViewMode},
+                onSelectionChanged: (selection) {
+                  if (selection.isEmpty) return;
+                  setState(() => _orderViewMode = selection.first);
+                },
+              ),
+            ],
+          ),
         ),
-        itemCount: 1 + appointmentCount + orderRows.length,
-        itemBuilder: (context, index) {
-          if (index == 0) return _sectionHeader('Agendamentos');
-          if (index <= appointmentCount) {
-            if (_appointments.isEmpty) {
-              return const _EmptyPanel(
-                title: 'Nenhum agendamento',
-                message: 'As solicitações de horário aparecerão aqui.',
-              );
-            }
-            return _merchantAppointmentTile(_appointments[index - 1]);
-          }
-
-          final row = orderRows[index - appointmentCount - 1];
-          return switch (row.type) {
-            _OrderListRowType.header => _sectionHeader(row.title!),
-            _OrderListRowType.empty => _EmptyPanel(
-              title: row.title!,
-              message: row.message!,
+        Expanded(
+          child: switch (_orderViewMode) {
+            _OrderViewMode.expedition => RefreshIndicator(
+              color: _panelAccent,
+              onRefresh: () => _loadStoreContent(store),
+              child: CustomScrollView(
+                key: const ValueKey('order-expedition-list'),
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppAppearance.spacing12,
+                      ),
+                      child: SizedBox(
+                        height: AppAppearance.layoutSize48,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          children: [
+                            _orderExpeditionFilter(
+                              key: const ValueKey('order-filter-all'),
+                              value: 'ALL',
+                              label: 'Todos',
+                              count: activeOrders.length,
+                            ),
+                            const SizedBox(width: AppAppearance.spacing8),
+                            _orderExpeditionFilter(
+                              key: const ValueKey('order-filter-pending'),
+                              value: 'PENDING',
+                              label: 'Novos',
+                              count: pendingOrders,
+                              urgent: pendingOrders > 0,
+                            ),
+                            const SizedBox(width: AppAppearance.spacing8),
+                            _orderExpeditionFilter(
+                              key: const ValueKey('order-filter-preparing'),
+                              value: 'PREPARING',
+                              label: 'Preparando',
+                              count: preparingOrders,
+                            ),
+                            const SizedBox(width: AppAppearance.spacing8),
+                            _orderExpeditionFilter(
+                              key: const ValueKey('order-filter-ready'),
+                              value: 'READY',
+                              label: 'Prontos',
+                              count: readyOrders,
+                            ),
+                            const SizedBox(width: AppAppearance.spacing8),
+                            _orderExpeditionFilter(
+                              key: const ValueKey(
+                                'order-filter-pending-action',
+                              ),
+                              value: 'PENDING_ACTION',
+                              label: 'Pendências',
+                              count: pendingCount,
+                              urgent: pendingCount > 0,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (visibleOrders.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: _EmptyPanel(
+                        title: switch (_orderExpeditionFilterValue) {
+                          'PENDING' => 'Nenhum pedido novo',
+                          'PREPARING' => 'Nada em preparo',
+                          'READY' => 'Nenhum pedido pronto',
+                          'PENDING_ACTION' => 'Sem pendências',
+                          'COMPLETED' => 'Nenhum pedido concluído',
+                          'CANCELLED' => 'Nenhum pedido cancelado',
+                          _ => 'Nenhum pedido ativo',
+                        },
+                        message: 'Os pedidos desta etapa aparecerão aqui.',
+                      ),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(
+                        AppAppearance.spacing12,
+                        AppAppearance.spacing12,
+                        AppAppearance.spacing12,
+                        AppAppearance.spacing24,
+                      ),
+                      sliver: SliverList(
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) =>
+                              _buildOrderTile(visibleOrders[index]),
+                          childCount: visibleOrders.length,
+                        ),
+                      ),
+                    ),
+                  if (_orderExpeditionFilterValue == 'ALL' &&
+                      (completedOrders.isNotEmpty ||
+                          cancelledOrders.isNotEmpty))
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(
+                        AppAppearance.spacing12,
+                        AppAppearance.spacing12,
+                        AppAppearance.spacing12,
+                        AppAppearance.spacing24,
+                      ),
+                      sliver: SliverToBoxAdapter(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (completedOrders.isNotEmpty) ...[
+                              Text(
+                                'Finalizados',
+                                style: Theme.of(context).textTheme.titleMedium
+                                    ?.copyWith(
+                                      color: BrandColors.ink,
+                                      fontWeight: AppAppearance.fontWeightBold,
+                                    ),
+                              ),
+                              const SizedBox(height: AppAppearance.spacing8),
+                              for (final order in completedOrders)
+                                _buildOrderTile(order),
+                            ],
+                            if (cancelledOrders.isNotEmpty) ...[
+                              if (completedOrders.isNotEmpty)
+                                const SizedBox(height: AppAppearance.spacing12),
+                              Text(
+                                'Cancelados',
+                                style: Theme.of(context).textTheme.titleMedium
+                                    ?.copyWith(
+                                      color: BrandColors.ink,
+                                      fontWeight: AppAppearance.fontWeightBold,
+                                    ),
+                              ),
+                              const SizedBox(height: AppAppearance.spacing8),
+                              for (final order in cancelledOrders)
+                                _buildOrderTile(order),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
-            _OrderListRowType.order => _buildOrderTile(row.order!),
-          };
-        },
+            _OrderViewMode.boards => _buildOrdersBoard(store, activeOrders),
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOrdersBoard(
+    StoreData store,
+    List<StoreOrderSummary> activeOrders,
+  ) {
+    final lanes = [
+      (
+        key: 'new',
+        title: 'Novos',
+        icon: Icons.fiber_new_rounded,
+        orders: activeOrders
+            .where(
+              (order) =>
+                  order.status == 'PENDING' && order.paymentStatus != 'PENDING',
+            )
+            .toList(growable: false),
       ),
+      (
+        key: 'preparing',
+        title: 'Em preparo',
+        icon: Icons.soup_kitchen_outlined,
+        orders: activeOrders
+            .where(
+              (order) =>
+                  order.status == 'ACCEPTED' || order.status == 'PREPARING',
+            )
+            .toList(growable: false),
+      ),
+      (
+        key: 'ready',
+        title: 'Prontos',
+        icon: Icons.task_alt_rounded,
+        orders: activeOrders
+            .where(
+              (order) =>
+                  order.status == 'READY_FOR_PICKUP' ||
+                  order.status == 'OUT_FOR_DELIVERY',
+            )
+            .toList(growable: false),
+      ),
+      (
+        key: 'issues',
+        title: 'Pendências',
+        icon: Icons.warning_amber_rounded,
+        orders: activeOrders
+            .where(
+              (order) =>
+                  order.status == 'CANCELLATION_PENDING' ||
+                  order.paymentStatus == 'PENDING',
+            )
+            .toList(growable: false),
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final laneWidth = math
+            .min(
+              _orderBoardLaneMaxWidth,
+              math.max(
+                AppAppearance.layoutSize280,
+                constraints.maxWidth * 0.86,
+              ),
+            )
+            .toDouble();
+        return ListView.separated(
+          key: const ValueKey('order-board'),
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing12,
+            AppAppearance.spacing4,
+            AppAppearance.spacing12,
+            AppAppearance.spacing20,
+          ),
+          itemCount: lanes.length,
+          separatorBuilder: (_, _) =>
+              const SizedBox(width: AppAppearance.spacing10),
+          itemBuilder: (context, index) {
+            final lane = lanes[index];
+            return SizedBox(
+              width: laneWidth,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: BrandColors.background,
+                  borderRadius: BorderRadius.circular(
+                    AppAppearance.radiusLarge,
+                  ),
+                  border: Border.all(color: BrandColors.inputBorder),
+                ),
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(AppAppearance.spacing12),
+                      child: Row(
+                        children: [
+                          Icon(lane.icon, color: BrandColors.primary),
+                          const SizedBox(width: AppAppearance.spacing8),
+                          Expanded(
+                            child: Text(
+                              lane.title,
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(
+                                    color: BrandColors.ink,
+                                    fontWeight: AppAppearance.fontWeightBold,
+                                  ),
+                            ),
+                          ),
+                          CircleAvatar(
+                            radius: AppAppearance.layoutSize14,
+                            backgroundColor: BrandColors.primaryContainer,
+                            child: Text(
+                              '${lane.orders.length}',
+                              style: const TextStyle(
+                                color: BrandColors.primary,
+                                fontWeight: AppAppearance.fontWeightBold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: AppAppearance.layoutSize1),
+                    Expanded(
+                      child: RefreshIndicator(
+                        color: _panelAccent,
+                        onRefresh: () => _loadStoreContent(store),
+                        child: ListView.builder(
+                          key: ValueKey('order-board-lane-${lane.key}'),
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.all(AppAppearance.spacing8),
+                          itemCount: lane.orders.isEmpty
+                              ? 1
+                              : lane.orders.length,
+                          itemBuilder: (context, orderIndex) {
+                            if (lane.orders.isEmpty) {
+                              return const Padding(
+                                padding: EdgeInsets.symmetric(
+                                  vertical: AppAppearance.spacing24,
+                                  horizontal: AppAppearance.spacing12,
+                                ),
+                                child: Text('Nenhum pedido nesta etapa.'),
+                              );
+                            }
+                            return _buildOrderTile(lane.orders[orderIndex]);
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -5183,10 +5977,17 @@ class _ProviderStoreDashboardScreenState
     money: _money,
     onAdvance: _saving ? null : () => _advanceOrderStatus(order),
     onCancel: _saving ? null : () => _cancelOrder(order),
+    onApproveCancellation: _saving
+        ? null
+        : () => _decideOrderCancellation(order, approve: true),
+    onRejectCancellation: _saving
+        ? null
+        : () => _decideOrderCancellation(order, approve: false),
     onConfirmPayment: _saving ? null : () => _confirmOrderPayment(order),
     onDispatch: _saving ? null : () => _dispatchOrder(order),
     onSettleCourierFreight: _saving ? null : () => _settleCourierFreight(order),
     onViewPickupPin: () => _showPickupPin(order),
+    onChat: () => _openStoreOrderChat(order),
   );
 
   Widget _merchantAppointmentTile(StoreAppointment appointment) {
@@ -5277,7 +6078,7 @@ class _ProviderStoreDashboardScreenState
     final store = _store;
     if (store == null || _saving) return;
     final noteController = TextEditingController();
-    final note = await showDialog<String>(
+    final note = await showAppFullscreenModal<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
@@ -5324,198 +6125,49 @@ class _ProviderStoreDashboardScreenState
   }
 }
 
-class _StoreHeader extends StatelessWidget {
-  const _StoreHeader({required this.store});
-
-  final StoreData store;
-
-  @override
-  Widget build(BuildContext context) {
-    final brand = _storeBrandColor(store.brandColor);
-    final logo = store.logoImage;
-    return Container(
-      padding: const EdgeInsets.all(AppAppearance.spacing16),
-      decoration: BoxDecoration(
-        color: AppAppearance.paletteWhite,
-        borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
-        border: Border.all(color: AppAppearance.colorFFE8E1ED),
-      ),
-      child: Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
-            child: Container(
-              width: AppAppearance.layoutSize56,
-              height: AppAppearance.layoutSize56,
-              color: brand.withValues(alpha: 0.1),
-              child: logo == null
-                  ? Icon(
-                      Icons.storefront_outlined,
-                      size: AppAppearance.layoutSize28,
-                      color: brand,
-                    )
-                  : Image.network(
-                      logo,
-                      fit: BoxFit.cover,
-                      cacheWidth: 168,
-                      errorBuilder: (_, _, _) => Icon(
-                        Icons.storefront_outlined,
-                        size: AppAppearance.layoutSize28,
-                        color: brand,
-                      ),
-                    ),
-            ),
-          ),
-          const SizedBox(width: AppAppearance.layoutSize12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  store.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: AppAppearance.fontSizeLarge,
-                    fontWeight: AppAppearance.fontWeightBold,
-                  ),
-                ),
-                const SizedBox(height: AppAppearance.layoutSize3),
-                Text(
-                  store.status == 'active'
-                      ? 'Loja ativa'
-                      : 'Status: ${store.status}',
-                  style: const TextStyle(
-                    color: AppAppearance.storefrontMuted,
-                    fontSize: AppAppearance.fontSizeSmall,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ProductTile extends StatelessWidget {
-  const _ProductTile({
-    required this.product,
-    required this.money,
-    required this.onEdit,
-    required this.onRemove,
-  });
-
-  final StoreProduct product;
-  final NumberFormat money;
-  final VoidCallback onEdit;
-  final VoidCallback onRemove;
-
-  @override
-  Widget build(BuildContext context) => Card(
-    color: AppAppearance.paletteWhite,
-    elevation: AppAppearance.layoutSize0,
-    margin: const EdgeInsets.only(bottom: AppAppearance.spacing10),
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
-      side: const BorderSide(color: AppAppearance.storefrontBorder),
-    ),
-    child: ListTile(
-      minTileHeight: 76,
-      contentPadding: const EdgeInsets.symmetric(
-        horizontal: AppAppearance.spacing14,
-        vertical: AppAppearance.spacing6,
-      ),
-      leading: Container(
-        width: AppAppearance.layoutSize48,
-        height: AppAppearance.layoutSize48,
-        decoration: BoxDecoration(
-          color: AppAppearance.storefrontSubtle,
-          borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
-        ),
-        child: const Icon(
-          Icons.inventory_2_outlined,
-          color: AppAppearance.colorFF444444,
-        ),
-      ),
-      title: Text(
-        product.name,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontWeight: AppAppearance.fontWeightBold),
-      ),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: AppAppearance.spacing4),
-        child: Text(
-          '${money.format(product.priceCents / 100)}'
-          '${product.trackInventory ? '  ·  estoque ${product.stockQuantity}' : ''}'
-          '${product.active ? '' : '  ·  inativo'}',
-          style: const TextStyle(color: AppAppearance.storefrontMuted),
-        ),
-      ),
-      trailing: PopupMenuButton<String>(
-        tooltip: 'Ações do produto',
-        onSelected: (value) => value == 'edit' ? onEdit() : onRemove(),
-        itemBuilder: (context) => const [
-          PopupMenuItem(value: 'edit', child: Text('Editar')),
-          PopupMenuItem(value: 'remove', child: Text('Desativar')),
-        ],
-      ),
-      onTap: onEdit,
-    ),
-  );
-}
-
-enum _OrderListRowType { header, empty, order }
-
-class _OrderListRow {
-  const _OrderListRow.header(this.title)
-    : type = _OrderListRowType.header,
-      order = null,
-      message = null;
-
-  const _OrderListRow.empty(this.message)
-    : type = _OrderListRowType.empty,
-      title = 'Nenhum pedido',
-      order = null;
-
-  const _OrderListRow.order(this.order)
-    : type = _OrderListRowType.order,
-      title = null,
-      message = null;
-
-  final _OrderListRowType type;
-  final String? title;
-  final String? message;
-  final StoreOrderSummary? order;
-}
-
 class _OrderTile extends StatelessWidget {
   const _OrderTile({
     required this.order,
     required this.money,
     required this.onAdvance,
     required this.onCancel,
+    required this.onApproveCancellation,
+    required this.onRejectCancellation,
     required this.onConfirmPayment,
     required this.onDispatch,
     required this.onSettleCourierFreight,
     required this.onViewPickupPin,
+    required this.onChat,
   });
 
   final StoreOrderSummary order;
   final NumberFormat money;
   final VoidCallback? onAdvance;
   final VoidCallback? onCancel;
+  final VoidCallback? onApproveCancellation;
+  final VoidCallback? onRejectCancellation;
   final VoidCallback? onConfirmPayment;
   final VoidCallback? onDispatch;
   final VoidCallback? onSettleCourierFreight;
   final VoidCallback? onViewPickupPin;
+  final VoidCallback? onChat;
 
   @override
   Widget build(BuildContext context) {
     final nextStatus = _nextOrderStage(order);
     final canCancel = _canCancelOrder(order);
+    final elapsed = order.createdAt == null
+        ? null
+        : DateTime.now().difference(order.createdAt!);
+    final elapsedLabel = elapsed == null
+        ? null
+        : elapsed.inMinutes < 1
+        ? 'agora'
+        : '${elapsed.inMinutes} min';
+    final isUrgent =
+        elapsed != null &&
+        elapsed.inMinutes >= 10 &&
+        const {'PENDING', 'ACCEPTED', 'PREPARING'}.contains(order.status);
     final needsPaymentConfirmation =
         order.status == 'COMPLETED' &&
         order.paymentStatus == 'UNPAID' &&
@@ -5539,15 +6191,21 @@ class _OrderTile extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: AppAppearance.spacing12),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
-        side: const BorderSide(color: AppAppearance.storefrontBorder),
+        borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+        side: BorderSide(
+          color: isUrgent
+              ? AppAppearance.appRed.withValues(alpha: 0.35)
+              : AppAppearance.storefrontBorder,
+        ),
       ),
       child: Container(
         decoration: BoxDecoration(
           border: Border(
-            left: BorderSide(
-              color: _orderStatusColor(order.status),
-              width: AppAppearance.layoutSize6,
+            top: BorderSide(
+              color: isUrgent
+                  ? AppAppearance.appRed
+                  : _orderStatusColor(order.status),
+              width: AppAppearance.layoutSize4,
             ),
           ),
         ),
@@ -5559,11 +6217,58 @@ class _OrderTile extends StatelessWidget {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      'Pedido ${order.id.substring(0, order.id.length.clamp(0, 8).toInt())}',
-                      style: const TextStyle(
-                        fontWeight: AppAppearance.fontWeightBold,
-                      ),
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: AppAppearance.spacing8,
+                      runSpacing: AppAppearance.spacing4,
+                      children: [
+                        Text(
+                          '#${order.id.substring(0, order.id.length.clamp(0, 8).toInt()).toUpperCase()}',
+                          style: const TextStyle(
+                            fontSize: AppAppearance.fontSizeBodyLarge,
+                            fontWeight: AppAppearance.fontWeightExtraBold,
+                          ),
+                        ),
+                        if (elapsedLabel != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: AppAppearance.spacing8,
+                              vertical: AppAppearance.spacing4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isUrgent
+                                  ? AppAppearance.errorSurface
+                                  : BrandColors.primaryContainer,
+                              borderRadius: BorderRadius.circular(
+                                AppAppearance.radiusPill,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                FaIcon(
+                                  FontAwesomeIcons.clock,
+                                  size: AppAppearance.layoutSize12,
+                                  color: isUrgent
+                                      ? AppAppearance.appRed
+                                      : BrandColors.primary,
+                                ),
+                                const SizedBox(width: AppAppearance.spacing4),
+                                Text(
+                                  elapsedLabel,
+                                  style: TextStyle(
+                                    color: isUrgent
+                                        ? AppAppearance.appRed
+                                        : BrandColors.primary,
+                                    fontSize:
+                                        AppAppearance.fontSizeCaptionSmall,
+                                    fontWeight: AppAppearance.fontWeightBold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                   _StatusBadge(status: order.status),
@@ -5594,6 +6299,56 @@ class _OrderTile extends StatelessWidget {
                     ),
                   ),
                 ),
+              if (onChat != null) ...[
+                const SizedBox(height: AppAppearance.layoutSize8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: onChat,
+                    icon: const Icon(Icons.chat_bubble_outline_rounded),
+                    label: const Text('Conversar com o cliente'),
+                  ),
+                ),
+              ],
+              if (order.status == 'CANCELLATION_PENDING' &&
+                  order.cancellationApprovalRequired) ...[
+                const SizedBox(height: AppAppearance.layoutSize10),
+                const Text(
+                  'O cliente solicitou o cancelamento deste pedido.',
+                  style: TextStyle(
+                    color: AppAppearance.colorFFB96800,
+                    fontWeight: AppAppearance.fontWeightBold,
+                  ),
+                ),
+                const SizedBox(height: AppAppearance.layoutSize8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: onRejectCancellation,
+                        child: const Text('Recusar'),
+                      ),
+                    ),
+                    const SizedBox(width: AppAppearance.spacing8),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: onApproveCancellation,
+                        style: AppAppearance.filledButtonStyle(
+                          backgroundColor: AppAppearance.paletteRed,
+                          foregroundColor: AppAppearance.paletteWhite,
+                        ),
+                        child: const Text('Aceitar cancelamento'),
+                      ),
+                    ),
+                  ],
+                ),
+              ] else if (order.status == 'CANCELLATION_PENDING') ...[
+                const SizedBox(height: AppAppearance.layoutSize8),
+                const Text(
+                  'Cancelamento automático em processamento.',
+                  style: TextStyle(color: AppAppearance.storefrontMuted),
+                ),
+              ],
               const Divider(height: AppAppearance.layoutSize20),
               Row(
                 children: [
@@ -5627,35 +6382,19 @@ class _OrderTile extends StatelessWidget {
                 const SizedBox(height: AppAppearance.layoutSize12),
                 Row(
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Próxima etapa',
-                            style: TextStyle(
-                              color: AppAppearance.storefrontMuted,
-                              fontSize: AppAppearance.fontSizeCaption,
-                            ),
-                          ),
-                          const SizedBox(height: AppAppearance.layoutSize3),
-                          Text(
-                            'Segure 3s para ${_statusLabel(nextStatus)}',
-                            style: Theme.of(context).textTheme.bodyMedium
-                                ?.copyWith(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurface,
-                                  fontWeight: AppAppearance.fontWeightBold,
-                                ),
-                          ),
-                        ],
-                      ),
-                    ),
                     _HoldToAdvanceButton(
                       nextStatus: nextStatus,
                       color: _orderStatusColor(nextStatus),
                       onComplete: onAdvance,
+                    ),
+                    const SizedBox(width: AppAppearance.spacing12),
+                    Expanded(
+                      child: Text(
+                        'Segure por 3 segundos para marcar como ${_statusLabel(nextStatus)}.',
+                        style: const TextStyle(
+                          color: AppAppearance.storefrontMuted,
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -6019,6 +6758,49 @@ class _MessageState extends StatelessWidget {
   );
 }
 
+class _ProductEditorResult {
+  const _ProductEditorResult({required this.values, required this.mediaOrder});
+
+  final Map<String, Object?> values;
+  final List<_ProductMediaDraft> mediaOrder;
+}
+
+class _PendingProductMedia {
+  const _PendingProductMedia({
+    required this.key,
+    required this.file,
+    required this.mediaType,
+    required this.contentType,
+    required this.sizeBytes,
+    this.previewBytes,
+  });
+
+  final String key;
+  final XFile file;
+  final String mediaType;
+  final String contentType;
+  final int sizeBytes;
+  final Uint8List? previewBytes;
+}
+
+class _ProductMediaDraft {
+  _ProductMediaDraft.saved(StoreProductMedia media)
+    : key = media.id,
+      savedMedia = media,
+      pendingMedia = null;
+
+  _ProductMediaDraft.pending(_PendingProductMedia media)
+    : key = media.key,
+      savedMedia = null,
+      pendingMedia = media;
+
+  final String key;
+  final StoreProductMedia? savedMedia;
+  final _PendingProductMedia? pendingMedia;
+
+  bool get isVideo => savedMedia?.isVideo ?? pendingMedia?.mediaType == 'VIDEO';
+}
+
 class _ProductEditorSheet extends StatefulWidget {
   const _ProductEditorSheet({this.product, required this.categories});
 
@@ -6030,15 +6812,21 @@ class _ProductEditorSheet extends StatefulWidget {
 }
 
 class _ProductEditorSheetState extends State<_ProductEditorSheet> {
+  static const _keepCurrentCategory = '__keep_current_category__';
+
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _name;
   late final TextEditingController _description;
   late final TextEditingController _price;
-  late final TextEditingController _imageUrl;
   late final TextEditingController _stock;
+  final _mediaPicker = MediaSelectionService();
   final List<_VariantDraft> _variants = [];
+  final List<_ProductMediaDraft> _mediaItems = [];
+  Key _categoryFieldKey = UniqueKey();
+  String? _mediaSelectionError;
   bool _trackInventory = false;
   bool _active = true;
+  bool _pickingMedia = false;
   String? _categoryId;
 
   @override
@@ -6050,11 +6838,28 @@ class _ProductEditorSheetState extends State<_ProductEditorSheet> {
     _price = TextEditingController(
       text: product == null ? '' : _moneyField(product.priceCents),
     );
-    _imageUrl = TextEditingController(text: product?.imageUrl ?? '');
     _stock = TextEditingController(text: '${product?.stockQuantity ?? 0}');
     _trackInventory = product?.trackInventory ?? false;
     _active = product?.active ?? true;
     _categoryId = product?.categoryId;
+    final legacyImageUrl = product?.imageUrl?.trim();
+    final savedMedia = [...?product?.media]
+      ..sort((first, second) => first.position.compareTo(second.position));
+    if (savedMedia.isNotEmpty) {
+      _mediaItems.addAll(savedMedia.map(_ProductMediaDraft.saved));
+    } else if (product != null &&
+        legacyImageUrl != null &&
+        legacyImageUrl.isNotEmpty) {
+      _mediaItems.add(
+        _ProductMediaDraft.saved(
+          StoreProductMedia(
+            id: '${product.id}:legacy-image',
+            mediaType: 'IMAGE',
+            url: legacyImageUrl,
+          ),
+        ),
+      );
+    }
     for (final variant
         in product?.variants.where((item) => item.active) ??
             const <StoreProductVariant>[]) {
@@ -6067,7 +6872,6 @@ class _ProductEditorSheetState extends State<_ProductEditorSheet> {
     _name.dispose();
     _description.dispose();
     _price.dispose();
-    _imageUrl.dispose();
     _stock.dispose();
     for (final variant in _variants) {
       variant.dispose();
@@ -6077,19 +6881,490 @@ class _ProductEditorSheetState extends State<_ProductEditorSheet> {
 
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
-    Navigator.pop(context, <String, Object?>{
-      'name': _name.text.trim(),
-      'description': _description.text.trim(),
-      'priceCents': _parseMoney(_price.text),
-      'imageUrl': _imageUrl.text.trim().isEmpty ? null : _imageUrl.text.trim(),
-      'categoryId': _categoryId,
-      'trackInventory': _trackInventory,
-      'stockQuantity': _trackInventory ? int.parse(_stock.text.trim()) : 0,
-      'active': _active,
-      'variants': [for (final variant in _variants) variant.toJson()],
+    Navigator.pop(
+      context,
+      _ProductEditorResult(
+        values: {
+          'name': _name.text.trim(),
+          'description': _description.text.trim(),
+          'priceCents': _parseMoney(_price.text),
+          'imageUrl': widget.product?.imageUrl,
+          'categoryId': _categoryId,
+          'trackInventory': _trackInventory,
+          'stockQuantity': _trackInventory ? int.parse(_stock.text.trim()) : 0,
+          'active': _active,
+          'variants': [for (final variant in _variants) variant.toJson()],
+        },
+        mediaOrder: List.unmodifiable(_mediaItems),
+      ),
+    );
+  }
+
+  Future<void> _pickProductPhotos({
+    required MediaSource source,
+    int? replaceIndex,
+  }) async {
+    if (_pickingMedia ||
+        (replaceIndex == null && _mediaItems.length >= 10) ||
+        (replaceIndex != null &&
+            (replaceIndex < 0 ||
+                replaceIndex >= _mediaItems.length ||
+                _mediaItems[replaceIndex].isVideo))) {
+      return;
+    }
+    setState(() {
+      _pickingMedia = true;
+      _mediaSelectionError = null;
+    });
+    try {
+      final List<XFile> files;
+      final selectionLimit = replaceIndex == null ? 10 - _mediaItems.length : 1;
+      if (source == MediaSource.gallery) {
+        files = await _mediaPicker.pickImages(
+          limit: selectionLimit,
+          imageQuality: 82,
+          maxWidth: 1280,
+          maxHeight: 1280,
+        );
+      } else {
+        final file = await InAppCameraPage.capture(
+          context,
+          allowedModes: const {CameraCaptureMode.photo},
+          imageQuality: 82,
+          maxWidth: 1280,
+          maxHeight: 1280,
+        );
+        files = file == null ? const [] : [file];
+      }
+      if (files.isEmpty || !mounted) return;
+      if (replaceIndex != null && files.length > 1) {
+        throw const FormatException('Escolha apenas uma foto para substituir.');
+      }
+
+      final newMedia = <_ProductMediaDraft>[];
+      for (final file in files) {
+        if (replaceIndex == null &&
+            _mediaItems.length + newMedia.length >= 10) {
+          throw const FormatException(
+            'Um produto pode ter no máximo 10 mídias.',
+          );
+        }
+        final contentType = _imageContentTypeFor(file);
+        if (contentType == null ||
+            !const {
+              'image/jpeg',
+              'image/png',
+              'image/webp',
+            }.contains(contentType)) {
+          throw const FormatException('Use uma imagem JPG, PNG ou WEBP.');
+        }
+        final fileSize = await file.length();
+        if (fileSize <= 0 || fileSize > 5 * 1024 * 1024) {
+          throw const FormatException('Cada imagem deve ter até 5 MB.');
+        }
+        final previewBytes = await file.readAsBytes();
+        newMedia.add(
+          _ProductMediaDraft.pending(
+            _PendingProductMedia(
+              key:
+                  'pending-${DateTime.now().microsecondsSinceEpoch}-${newMedia.length}',
+              file: file,
+              mediaType: 'IMAGE',
+              contentType: contentType,
+              sizeBytes: fileSize,
+              previewBytes: previewBytes,
+            ),
+          ),
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        if (replaceIndex == null) {
+          _mediaItems.addAll(newMedia);
+        } else {
+          _mediaItems[replaceIndex] = newMedia.single;
+        }
+        _mediaSelectionError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _mediaSelectionError = error is FormatException
+            ? error.message
+            : 'Não foi possível acessar as fotos. Verifique a permissão e tente novamente.';
+      });
+    } finally {
+      if (mounted) setState(() => _pickingMedia = false);
+    }
+  }
+
+  Future<void> _pickProductVideo({required MediaSource source}) async {
+    if (_pickingMedia || _mediaItems.length >= 10) return;
+    setState(() {
+      _pickingMedia = true;
+      _mediaSelectionError = null;
+    });
+    try {
+      final file = source == MediaSource.gallery
+          ? await _mediaPicker.pickVideo(
+              maxDuration: const Duration(minutes: 2),
+            )
+          : await InAppCameraPage.capture(
+              context,
+              allowedModes: const {CameraCaptureMode.video},
+              maxVideoDuration: const Duration(minutes: 2),
+            );
+      if (file == null || !mounted) return;
+      final contentType = _videoContentTypeFor(file);
+      if (contentType == null) {
+        throw const FormatException('Use um vídeo MP4 ou MOV.');
+      }
+      final sizeBytes = await file.length();
+      if (sizeBytes <= 0 || sizeBytes > 1024 * 1024 * 1024) {
+        throw const FormatException('O vídeo deve ter até 1 GB.');
+      }
+      setState(() {
+        _mediaItems.add(
+          _ProductMediaDraft.pending(
+            _PendingProductMedia(
+              key: 'pending-${DateTime.now().microsecondsSinceEpoch}',
+              file: file,
+              mediaType: 'VIDEO',
+              contentType: contentType,
+              sizeBytes: sizeBytes,
+            ),
+          ),
+        );
+        _mediaSelectionError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _mediaSelectionError = error is FormatException
+            ? error.message
+            : 'Não foi possível acessar o vídeo. Verifique a permissão e tente novamente.';
+      });
+    } finally {
+      if (mounted) setState(() => _pickingMedia = false);
+    }
+  }
+
+  void _moveProductMedia(int index, int direction) {
+    final target = index + direction;
+    if (target < 0 || target >= _mediaItems.length) return;
+    setState(() {
+      final item = _mediaItems.removeAt(index);
+      _mediaItems.insert(target, item);
     });
   }
 
+  Widget _productMediaPreview(_ProductMediaDraft media) {
+    final pending = media.pendingMedia;
+    if (media.isVideo) {
+      return const ColoredBox(
+        color: AppAppearance.appearanceColorFF171717,
+        child: Center(
+          child: Icon(
+            Icons.play_circle_outline_rounded,
+            color: AppAppearance.paletteWhite,
+            size: 38,
+          ),
+        ),
+      );
+    }
+    if (pending?.previewBytes != null) {
+      return Image.memory(
+        pending!.previewBytes!,
+        fit: BoxFit.cover,
+        cacheWidth: 1080,
+      );
+    }
+    final url = media.savedMedia?.url;
+    if (url == null || url.isEmpty) {
+      return const Center(child: Icon(Icons.image_outlined));
+    }
+    return OptimizedNetworkImage.network(
+      url,
+      fit: BoxFit.cover,
+      cacheWidth: 1080,
+      errorBuilder: (_, _, _) =>
+          const Center(child: Icon(Icons.broken_image_outlined)),
+    );
+  }
+
+  String _productMediaName(_ProductMediaDraft media) {
+    if (media.isVideo) return media.pendingMedia?.file.name ?? 'Vídeo salvo';
+    return media.pendingMedia?.file.name ?? 'Foto do produto';
+  }
+
+  String _productMediaSize(_ProductMediaDraft media) {
+    final size = media.pendingMedia?.sizeBytes ?? media.savedMedia?.sizeBytes;
+    if (size == null) return media.isVideo ? 'Vídeo atual' : 'Imagem atual';
+    return '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  Widget _productMediaSection(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        'Fotos e vídeos',
+        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+          color: BrandColors.ink,
+          fontWeight: AppAppearance.fontWeightExtraBold,
+        ),
+      ),
+      const SizedBox(height: AppAppearance.spacing4),
+      Text(
+        'Até 10 mídias. Vídeos de até 2 minutos e 1 GB.',
+        style: Theme.of(
+          context,
+        ).textTheme.bodySmall?.copyWith(color: BrandColors.muted),
+      ),
+      const SizedBox(height: AppAppearance.spacing8),
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final cellWidth = (constraints.maxWidth - AppAppearance.spacing8) / 2;
+          Widget actionButton({
+            required Key key,
+            required IconData icon,
+            required String label,
+            required VoidCallback? onPressed,
+          }) => OutlinedButton.icon(
+            key: key,
+            onPressed: onPressed,
+            style: AppAppearance.outlinedButtonStyle(
+              minimumSize: const Size(0, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            icon: Icon(icon, size: 16),
+            label: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: AppAppearance.fontSizeSmall),
+            ),
+          );
+
+          return GridView.count(
+            crossAxisCount: 2,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisSpacing: AppAppearance.spacing8,
+            mainAxisSpacing: AppAppearance.spacing8,
+            childAspectRatio: cellWidth / 48,
+            children: [
+              actionButton(
+                key: const ValueKey('product-media-gallery-photos'),
+                icon: Icons.photo_library_outlined,
+                label: 'Fotos da galeria',
+                onPressed: _pickingMedia || _mediaItems.length >= 10
+                    ? null
+                    : () => _pickProductPhotos(source: MediaSource.gallery),
+              ),
+              actionButton(
+                key: const ValueKey('product-media-camera-photo'),
+                icon: Icons.camera_alt_outlined,
+                label: 'Tirar foto',
+                onPressed: _pickingMedia || _mediaItems.length >= 10
+                    ? null
+                    : () => _pickProductPhotos(source: MediaSource.camera),
+              ),
+              actionButton(
+                key: const ValueKey('product-media-gallery-video'),
+                icon: Icons.video_library_outlined,
+                label: 'Vídeo da galeria',
+                onPressed: _pickingMedia || _mediaItems.length >= 10
+                    ? null
+                    : () => _pickProductVideo(source: MediaSource.gallery),
+              ),
+              actionButton(
+                key: const ValueKey('product-media-camera-video'),
+                icon: Icons.videocam_outlined,
+                label: 'Gravar vídeo',
+                onPressed: _pickingMedia || _mediaItems.length >= 10
+                    ? null
+                    : () => _pickProductVideo(source: MediaSource.camera),
+              ),
+            ],
+          );
+        },
+      ),
+      if (_pickingMedia)
+        const Padding(
+          padding: EdgeInsets.all(AppAppearance.spacing8),
+          child: LinearProgressIndicator(),
+        ),
+      if (_mediaSelectionError != null)
+        Padding(
+          padding: const EdgeInsets.only(top: AppAppearance.spacing8),
+          child: Text(
+            _mediaSelectionError!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+      if (_mediaItems.isEmpty)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: AppAppearance.spacing12),
+          child: Text('Nenhuma mídia adicionada.'),
+        )
+      else
+        LayoutBuilder(
+          builder: (context, constraints) => SizedBox(
+            height: 260,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _mediaItems.length,
+              separatorBuilder: (_, _) =>
+                  const SizedBox(width: AppAppearance.spacing8),
+              itemBuilder: (context, index) {
+                final media = _mediaItems[index];
+                return Container(
+                  key: ValueKey(media.key),
+                  width: constraints.maxWidth,
+                  padding: const EdgeInsets.all(AppAppearance.layoutSize0_8),
+                  decoration: BoxDecoration(
+                    color: AppAppearance.surface,
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusMedium,
+                    ),
+                    border: Border.all(color: BrandColors.inputBorder),
+                  ),
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(
+                            AppAppearance.radiusSmall,
+                          ),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              _productMediaPreview(media),
+                              if (!media.isVideo)
+                                Positioned(
+                                  top: AppAppearance.spacing8,
+                                  right: AppAppearance.spacing8,
+                                  child: Material(
+                                    color: AppAppearance.paletteBlack54,
+                                    shape: const CircleBorder(),
+                                    child: IconButton(
+                                      key: ValueKey(
+                                        'product-media-edit-${media.key}',
+                                      ),
+                                      tooltip: 'Editar foto',
+                                      constraints:
+                                          const BoxConstraints.tightFor(
+                                            width: 48,
+                                            height: 48,
+                                          ),
+                                      padding: EdgeInsets.zero,
+                                      onPressed: _pickingMedia
+                                          ? null
+                                          : () => _pickProductPhotos(
+                                              source: MediaSource.gallery,
+                                              replaceIndex: index,
+                                            ),
+                                      icon: const Icon(
+                                        Icons.edit_outlined,
+                                        color: AppAppearance.paletteWhite,
+                                        size: 16,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppAppearance.spacing6,
+                        ),
+                        child: Text(
+                          _productMediaName(media),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppAppearance.spacing6,
+                        ),
+                        child: Text(
+                          '${media.isVideo ? 'Vídeo' : 'Foto'} · ${_productMediaSize(media)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppAppearance.spacing6,
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            IconButton(
+                              tooltip: 'Mover para a esquerda',
+                              constraints: const BoxConstraints.tightFor(
+                                width: 48,
+                                height: 48,
+                              ),
+                              padding: EdgeInsets.zero,
+                              onPressed: _pickingMedia || index == 0
+                                  ? null
+                                  : () => _moveProductMedia(index, -1),
+                              icon: const Icon(
+                                Icons.chevron_left_rounded,
+                                size: 16,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Remover mídia',
+                              constraints: const BoxConstraints.tightFor(
+                                width: 48,
+                                height: 48,
+                              ),
+                              padding: EdgeInsets.zero,
+                              onPressed: _pickingMedia
+                                  ? null
+                                  : () => setState(
+                                      () => _mediaItems.removeAt(index),
+                                    ),
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 16,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Mover para a direita',
+                              constraints: const BoxConstraints.tightFor(
+                                width: 48,
+                                height: 48,
+                              ),
+                              padding: EdgeInsets.zero,
+                              onPressed:
+                                  _pickingMedia ||
+                                      index == _mediaItems.length - 1
+                                  ? null
+                                  : () => _moveProductMedia(index, 1),
+                              icon: const Icon(
+                                Icons.chevron_right_rounded,
+                                size: 16,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+    ],
+  );
   void _addVariant() {
     setState(() => _variants.add(_VariantDraft()));
   }
@@ -6101,28 +7376,45 @@ class _ProductEditorSheetState extends State<_ProductEditorSheet> {
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: EdgeInsets.only(
-      left: AppAppearance.spacing20,
-      right: AppAppearance.spacing20,
-      top: AppAppearance.spacing16,
-      bottom: MediaQuery.viewInsetsOf(context).bottom + AppAppearance.spacing20,
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppAppearance.background,
+    appBar: AppBar(
+      backgroundColor: AppAppearance.surface,
+      foregroundColor: BrandColors.ink,
+      title: Text(
+        widget.product == null ? 'Novo produto' : 'Editar produto',
+        style: const TextStyle(fontWeight: AppAppearance.fontWeightBold),
+      ),
+      leading: IconButton(
+        tooltip: 'Fechar',
+        onPressed: () => Navigator.of(context).pop(),
+        icon: const Icon(Icons.arrow_back),
+      ),
     ),
-    child: Form(
+    body: Form(
       key: _formKey,
       child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(
+          AppAppearance.spacing16,
+          AppAppearance.spacing16,
+          AppAppearance.spacing16,
+          AppAppearance.spacing24,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              widget.product == null ? 'Novo produto' : 'Editar produto',
-              style: const TextStyle(
-                fontSize: AppAppearance.fontSizeDisplaySmall,
-                fontWeight: AppAppearance.fontWeightBold,
-              ),
-            ),
+            _productMediaSection(context),
             const SizedBox(height: AppAppearance.layoutSize16),
             _field(_name, 'Nome do produto', required: true),
+            const SizedBox(height: AppAppearance.layoutSize4),
+            Text(
+              'Detalhes',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: BrandColors.ink,
+                fontWeight: AppAppearance.fontWeightExtraBold,
+              ),
+            ),
+            const SizedBox(height: AppAppearance.spacing8),
             _field(_description, 'Descrição', maxLines: 3),
             _field(
               _price,
@@ -6135,36 +7427,54 @@ class _ProductEditorSheetState extends State<_ProductEditorSheet> {
                   ? 'Informe um preço válido.'
                   : null,
             ),
-            _field(
-              _imageUrl,
-              'URL da imagem (opcional)',
-              keyboardType: TextInputType.url,
-            ),
-            DropdownButtonFormField<String?>(
-              initialValue: _categoryId,
-              decoration: const InputDecoration(labelText: 'Categoria'),
-              items: [
-                const DropdownMenuItem<String?>(
-                  value: null,
-                  child: Text('Sem categoria'),
-                ),
-                for (final category in widget.categories.where(
-                  (item) => item.active,
-                ))
-                  DropdownMenuItem<String?>(
-                    value: category.id,
-                    child: Text(category.name),
+            KeyedSubtree(
+              key: const ValueKey('product-category-field'),
+              child: DropdownButtonFormField<String?>(
+                key: _categoryFieldKey,
+                initialValue: _categoryId,
+                decoration: const InputDecoration(labelText: 'Categoria'),
+                isExpanded: true,
+                items: [
+                  if (widget.product != null)
+                    const DropdownMenuItem<String?>(
+                      value: _keepCurrentCategory,
+                      child: Text('Manter categoria atual'),
+                    ),
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('Sem categoria'),
                   ),
-              ],
-              onChanged: (value) => setState(() => _categoryId = value),
+                  for (final category in widget.categories.where(
+                    (item) => item.active || item.id == _categoryId,
+                  ))
+                    DropdownMenuItem<String?>(
+                      value: category.id,
+                      child: Text(
+                        category.active
+                            ? category.name
+                            : '${category.name} (inativa)',
+                      ),
+                    ),
+                ],
+                onChanged: (value) {
+                  if (value == _keepCurrentCategory) {
+                    setState(() => _categoryFieldKey = UniqueKey());
+                    return;
+                  }
+                  setState(() => _categoryId = value);
+                },
+              ),
             ),
             const SizedBox(height: AppAppearance.layoutSize12),
             Row(
               children: [
                 const Expanded(
                   child: Text(
-                    'Variantes',
-                    style: TextStyle(fontWeight: AppAppearance.fontWeightBold),
+                    'Tamanhos e opções',
+                    style: TextStyle(
+                      fontSize: AppAppearance.fontSizeBodyLarge,
+                      fontWeight: AppAppearance.fontWeightExtraBold,
+                    ),
                   ),
                 ),
                 TextButton.icon(
@@ -6180,11 +7490,22 @@ class _ProductEditorSheetState extends State<_ProductEditorSheet> {
                 variant: _variants[index],
                 onRemove: () => _removeVariant(index),
               ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Controlar estoque'),
-              value: _trackInventory,
-              onChanged: (value) => setState(() => _trackInventory = value),
+            Material(
+              color: BrandColors.primaryContainer,
+              borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+              clipBehavior: Clip.antiAlias,
+              child: SwitchListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: AppAppearance.spacing12,
+                ),
+                title: const Text(
+                  'Controlar estoque',
+                  style: TextStyle(fontWeight: AppAppearance.fontWeightBold),
+                ),
+                subtitle: const Text('A vitrine mostra quando o item acaba.'),
+                value: _trackInventory,
+                onChanged: (value) => setState(() => _trackInventory = value),
+              ),
             ),
             if (_trackInventory)
               _field(
@@ -6196,11 +7517,29 @@ class _ProductEditorSheetState extends State<_ProductEditorSheet> {
                     ? 'Informe uma quantidade entre 0 e 1.000.000.'
                     : null,
               ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Produto ativo na vitrine'),
-              value: _active,
-              onChanged: (value) => setState(() => _active = value),
+            const SizedBox(height: AppAppearance.layoutSize12),
+            Material(
+              color: _active
+                  ? AppAppearance.positiveSurface
+                  : AppAppearance.errorSurface,
+              borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+              clipBehavior: Clip.antiAlias,
+              child: SwitchListTile(
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: AppAppearance.spacing12,
+                ),
+                title: const Text(
+                  'Disponível na loja',
+                  style: TextStyle(fontWeight: AppAppearance.fontWeightBold),
+                ),
+                subtitle: Text(
+                  _active
+                      ? 'Este produto aparece para os clientes.'
+                      : 'Este produto fica oculto da vitrine.',
+                ),
+                value: _active,
+                onChanged: (value) => setState(() => _active = value),
+              ),
             ),
             const SizedBox(height: AppAppearance.layoutSize12),
             SizedBox(
@@ -6230,12 +7569,14 @@ class _ProductEditorSheetState extends State<_ProductEditorSheet> {
     int maxLines = 1,
     TextInputType? keyboardType,
     String? Function(String?)? validator,
+    ValueChanged<String>? onChanged,
   }) => Padding(
     padding: const EdgeInsets.only(bottom: AppAppearance.spacing12),
     child: TextFormField(
       controller: controller,
       maxLines: maxLines,
       keyboardType: keyboardType,
+      onChanged: onChanged,
       decoration: InputDecoration(
         labelText: label,
         border: const OutlineInputBorder(),
@@ -6391,9 +7732,15 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
     '#ed2b5a': 'Vermelho',
     '#2e7d32': 'Verde',
   };
+  static const _searchFieldLabels = <String, String>{
+    'name': 'Nome do produto',
+    'description': 'Descrição',
+    'category': 'Categoria',
+  };
 
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _name;
+  late final TextEditingController _address;
   late final TextEditingController _description;
   late final TextEditingController _whatsapp;
   late final TextEditingController _fee;
@@ -6401,16 +7748,31 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
   late final TextEditingController _website;
   late final TextEditingController _logoImage;
   late final TextEditingController _heroImage;
+  late final TextEditingController _coverImage;
+  late final TextEditingController _searchHint;
+  late Set<String> _searchFields;
   late bool _deliveryEnabled;
+  late bool _pickupEnabled;
   late bool _bookingEnabled;
+  late bool _hasPreparedFoodMenu;
   late String _brandColor;
   late String _deliveryFeeMode;
+  String? _searchFieldsError;
+
+  bool get _foodMenuInferredFromCategory {
+    final store = widget.store;
+    return isFoodMenuType(store.type) ||
+        isFoodMenuType(store.businessCategoryId ?? '') ||
+        isFoodMenuType(store.businessCategoryName ?? '') ||
+        isFoodMenuType(store.categoryName ?? '');
+  }
 
   @override
   void initState() {
     super.initState();
     final store = widget.store;
     _name = TextEditingController(text: store.name);
+    _address = TextEditingController(text: store.location.address);
     _description = TextEditingController(text: store.description ?? '');
     _whatsapp = TextEditingController(text: store.whatsapp ?? '');
     _fee = TextEditingController(text: _moneyField(store.deliveryFeeCents));
@@ -6420,8 +7782,14 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
     _website = TextEditingController(text: store.website ?? '');
     _logoImage = TextEditingController(text: store.logoImage ?? '');
     _heroImage = TextEditingController(text: store.heroImage ?? '');
+    _coverImage = TextEditingController(text: store.coverImage ?? '');
+    _searchHint = TextEditingController(text: store.searchHint ?? '');
+    _searchFields = store.searchFields.toSet();
     _deliveryEnabled = store.deliveryEnabled;
+    _pickupEnabled = store.pickupEnabled;
     _bookingEnabled = store.bookingEnabled;
+    _hasPreparedFoodMenu =
+        store.hasPreparedFoodMenu || _foodMenuInferredFromCategory;
     final normalizedBrandColor = store.brandColor.toLowerCase();
     _brandColor = RegExp(r'^#[0-9a-f]{6}$').hasMatch(normalizedBrandColor)
         ? normalizedBrandColor
@@ -6432,6 +7800,7 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
   @override
   void dispose() {
     _name.dispose();
+    _address.dispose();
     _description.dispose();
     _whatsapp.dispose();
     _fee.dispose();
@@ -6439,19 +7808,36 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
     _website.dispose();
     _logoImage.dispose();
     _heroImage.dispose();
+    _coverImage.dispose();
+    _searchHint.dispose();
     super.dispose();
   }
 
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
+    if (_searchFields.isEmpty) {
+      setState(
+        () => _searchFieldsError = 'Selecione pelo menos um campo de busca.',
+      );
+      return;
+    }
     Navigator.pop(context, <String, Object?>{
       'name': _name.text.trim(),
+      'address': _address.text.trim(),
       'description': _description.text.trim(),
       'whatsapp': _whatsapp.text.trim(),
       'bookingEnabled': _bookingEnabled,
+      'hasPreparedFoodMenu': _hasPreparedFoodMenu,
+      'pickupEnabled': _pickupEnabled,
       'brandColor': _brandColor,
       'logoImage': _logoImage.text.trim(),
       'heroImage': _heroImage.text.trim(),
+      'coverImage': _coverImage.text.trim(),
+      'searchHint': _searchHint.text.trim(),
+      'searchFields': [
+        for (final field in _searchFieldLabels.keys)
+          if (_searchFields.contains(field)) field,
+      ],
       'deliveryEnabled': _deliveryEnabled,
       'deliveryFeeMode': _deliveryEnabled ? _deliveryFeeMode : 'FIXED',
       'deliveryFeeCents': _deliveryEnabled && _deliveryFeeMode == 'FIXED'
@@ -6463,6 +7849,18 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
           : 0,
       'website': _website.text.trim(),
     });
+  }
+
+  String? _validateOptionalHttpsUrl(String? value) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        uri.scheme.toLowerCase() != 'https' ||
+        uri.host.isEmpty) {
+      return 'Informe um endereço HTTPS válido.';
+    }
+    return null;
   }
 
   @override
@@ -6488,6 +7886,17 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
             ),
             const SizedBox(height: AppAppearance.layoutSize16),
             _settingField(_name, 'Nome', required: true),
+            _settingField(
+              _address,
+              'Endereço da loja',
+              validator: (value) {
+                final address = value?.trim() ?? '';
+                if (address.length > 300) {
+                  return 'Use até 300 caracteres.';
+                }
+                return null;
+              },
+            ),
             _settingField(_description, 'Descrição', maxLines: 3),
             _settingField(_whatsapp, 'WhatsApp'),
             DropdownButtonFormField<String>(
@@ -6514,7 +7923,73 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
             ),
             const SizedBox(height: AppAppearance.layoutSize12),
             _settingField(_logoImage, 'Logo da loja (URL HTTPS, opcional)'),
-            _settingField(_heroImage, 'Imagem de capa (URL HTTPS, opcional)'),
+            _settingField(
+              _heroImage,
+              'Foto de destaque (URL HTTPS, opcional)',
+              validator: _validateOptionalHttpsUrl,
+            ),
+            _settingField(
+              _coverImage,
+              'Outra foto de destaque (URL HTTPS, opcional)',
+              validator: _validateOptionalHttpsUrl,
+            ),
+            const SizedBox(height: AppAppearance.spacing4),
+            Text(
+              'Busca no catálogo',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontWeight: AppAppearance.fontWeightBold,
+              ),
+            ),
+            const SizedBox(height: AppAppearance.spacing4),
+            Text(
+              'Defina o texto da busca e quais informações dos produtos '
+              'serão pesquisadas.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            _settingField(
+              _searchHint,
+              'Texto mostrado no campo de busca',
+              validator: (value) => (value?.trim().length ?? 0) > 80
+                  ? 'Use até 80 caracteres.'
+                  : null,
+            ),
+            for (final entry in _searchFieldLabels.entries)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(entry.value),
+                value: _searchFields.contains(entry.key),
+                onChanged: (value) {
+                  setState(() {
+                    if (value) {
+                      _searchFields.add(entry.key);
+                    } else {
+                      _searchFields.remove(entry.key);
+                    }
+                    _searchFieldsError = null;
+                  });
+                },
+              ),
+            if (_searchFieldsError != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: AppAppearance.spacing8),
+                child: Text(
+                  _searchFieldsError!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Este negócio oferece cardápio de alimentos preparados',
+              ),
+              subtitle: const Text(
+                'Clientes verão o feed de pratos como vitrine da loja.',
+              ),
+              value: _hasPreparedFoodMenu,
+              onChanged: _foodMenuInferredFromCategory
+                  ? null
+                  : (value) => setState(() => _hasPreparedFoodMenu = value),
+            ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Aceita solicitações de agendamento'),
@@ -6526,6 +8001,12 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
               title: const Text('Oferece entrega'),
               value: _deliveryEnabled,
               onChanged: (value) => setState(() => _deliveryEnabled = value),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Aceita retirada na loja'),
+              value: _pickupEnabled,
+              onChanged: (value) => setState(() => _pickupEnabled = value),
             ),
             if (_deliveryEnabled && _deliveryFeeMode == 'FIXED')
               const Padding(
@@ -6663,12 +8144,17 @@ String? _imageContentTypeFor(XFile file) {
   };
 }
 
-Color _storeBrandColor(String value) {
-  if (!RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(value)) {
-    return AppAppearance.primary;
+String? _videoContentTypeFor(XFile file) {
+  final mimeType = file.mimeType?.toLowerCase();
+  if (mimeType == 'video/mp4' || mimeType == 'video/quicktime') {
+    return mimeType;
   }
-  final rgb = int.tryParse(value.substring(1), radix: 16);
-  return rgb == null ? AppAppearance.primary : Color(0xFF000000 | rgb);
+  final extension = file.path.toLowerCase().split('.').last;
+  return switch (extension) {
+    'mp4' || 'm4v' => 'video/mp4',
+    'mov' => 'video/quicktime',
+    _ => null,
+  };
 }
 
 const Map<String, List<String>> _nextStatuses = {
@@ -6687,6 +8173,43 @@ bool _isActiveOrder(StoreOrderSummary order) => const {
   'OUT_FOR_DELIVERY',
   'CANCELLATION_PENDING',
 }.contains(order.status);
+
+bool _isRestaurantStore(StoreData store) {
+  final type = store.type.trim().toLowerCase();
+  if (const {'food', 'restaurant'}.contains(type)) return true;
+  final category = store.categoryName?.trim().toLowerCase() ?? '';
+  return category.contains('restaurante') ||
+      category.contains('restaurant') ||
+      category.contains('lanchonete') ||
+      category.contains('cafeteria');
+}
+
+int _compareExpeditionOrders(StoreOrderSummary left, StoreOrderSummary right) {
+  final leftPriority = _expeditionPriority(left);
+  final rightPriority = _expeditionPriority(right);
+  if (leftPriority != rightPriority) {
+    return leftPriority.compareTo(rightPriority);
+  }
+
+  final leftCreatedAt = left.createdAt;
+  final rightCreatedAt = right.createdAt;
+  if (leftCreatedAt == null) return rightCreatedAt == null ? 0 : 1;
+  if (rightCreatedAt == null) return -1;
+  return leftCreatedAt.compareTo(rightCreatedAt);
+}
+
+int _expeditionPriority(StoreOrderSummary order) {
+  if (order.status == 'CANCELLATION_PENDING' ||
+      order.paymentStatus == 'PENDING') {
+    return 0;
+  }
+  return switch (order.status) {
+    'PENDING' => 1,
+    'ACCEPTED' || 'PREPARING' => 2,
+    'READY_FOR_PICKUP' || 'OUT_FOR_DELIVERY' => 3,
+    _ => 4,
+  };
+}
 
 String? _nextOrderStage(StoreOrderSummary order) {
   for (final status in _nextStatuses[order.status] ?? const <String>[]) {
@@ -6967,76 +8490,6 @@ class _StoreOwnerPasswordDialogState extends State<_StoreOwnerPasswordDialog> {
   );
 }
 
-class _StoreOwnerLogoutPage extends StatelessWidget {
-  const _StoreOwnerLogoutPage();
-
-  @override
-  Widget build(BuildContext context) => Dialog.fullscreen(
-    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-    child: Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar: AppBar(
-        backgroundColor: AppAppearance.surface,
-        title: const Text('Sair da conta'),
-        leading: IconButton(
-          tooltip: 'Voltar',
-          onPressed: () => Navigator.of(context).pop(false),
-          icon: const Icon(Icons.arrow_back_rounded),
-        ),
-      ),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: Padding(
-              padding: const EdgeInsets.all(AppAppearance.spacing24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Icon(
-                    Icons.logout_rounded,
-                    size: AppAppearance.layoutSize48,
-                    color: Theme.of(context).colorScheme.error,
-                  ),
-                  const SizedBox(height: AppAppearance.spacing20),
-                  Text(
-                    'Deseja sair da sua conta?',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurface,
-                      fontWeight: AppAppearance.fontWeightBold,
-                    ),
-                  ),
-                  const SizedBox(height: AppAppearance.spacing8),
-                  const Text(
-                    'Sua sessão será encerrada neste dispositivo.',
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: AppAppearance.spacing24),
-                  FilledButton(
-                    onPressed: () => Navigator.of(context).pop(true),
-                    style: AppAppearance.filledButtonStyle(
-                      backgroundColor: AppAppearance.error,
-                      foregroundColor: AppAppearance.paletteWhite,
-                    ),
-                    child: const Text('Sair da conta'),
-                  ),
-                  const SizedBox(height: AppAppearance.spacing8),
-                  OutlinedButton(
-                    onPressed: () => Navigator.of(context).pop(false),
-                    child: const Text('Continuar na conta'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
 class _CategoryLocalImage {
   const _CategoryLocalImage({required this.bytes, required this.contentType});
 
@@ -7045,21 +8498,708 @@ class _CategoryLocalImage {
 }
 
 class _StoreCategoryEditResult {
-  const _StoreCategoryEditResult({required this.values, this.image});
+  const _StoreCategoryEditResult({
+    required this.values,
+    this.image,
+    this.commonsImagePageId,
+    this.orderedCategoryIds,
+  });
 
   final Map<String, Object?> values;
   final _CategoryLocalImage? image;
+  final int? commonsImagePageId;
+  final List<String?>? orderedCategoryIds;
+}
+
+class _CategoryOrderEntry {
+  const _CategoryOrderEntry({
+    required this.categoryId,
+    required this.name,
+    required this.isBeingEdited,
+    this.active = true,
+  });
+
+  final String? categoryId;
+  final String name;
+  final bool isBeingEdited;
+  final bool active;
+}
+
+class _CategoryOrderResult {
+  const _CategoryOrderResult(this.categoryIds);
+
+  final List<String?> categoryIds;
+}
+
+class _StoreCategoryReorderPage extends StatefulWidget {
+  const _StoreCategoryReorderPage({required this.entries});
+
+  final List<_CategoryOrderEntry> entries;
+
+  @override
+  State<_StoreCategoryReorderPage> createState() =>
+      _StoreCategoryReorderPageState();
+}
+
+class _StoreCategoryReorderPageState extends State<_StoreCategoryReorderPage> {
+  late final List<_CategoryOrderEntry> _entries = List.of(widget.entries);
+  late final Color _primary = Theme.of(context).colorScheme.primary;
+  late final Color _onSurface = Theme.of(context).colorScheme.onSurface;
+  late final Color _surface = Theme.of(context).colorScheme.surface;
+
+  void _moveEditedCategoryTo(int position) {
+    final currentPosition = _entries.indexWhere((entry) => entry.isBeingEdited);
+    if (currentPosition < 0 || currentPosition == position) return;
+    setState(() {
+      final editedEntry = _entries.removeAt(currentPosition);
+      _entries.insert(position.clamp(0, _entries.length).toInt(), editedEntry);
+    });
+  }
+
+  void _reorder(int oldIndex, int newIndex) {
+    setState(() {
+      final entry = _entries.removeAt(oldIndex);
+      _entries.insert(newIndex, entry);
+    });
+  }
+
+  Widget _categoryRow(int index) {
+    final entry = _entries[index];
+    final status = entry.isBeingEdited
+        ? 'Categoria em edição'
+        : entry.active
+        ? 'Ativa'
+        : 'Inativa';
+    return Container(
+      key: ValueKey(entry.categoryId ?? 'new-category-order-placeholder'),
+      margin: const EdgeInsets.only(bottom: AppAppearance.spacing8),
+      decoration: BoxDecoration(
+        color: entry.isBeingEdited
+            ? Theme.of(context).colorScheme.primaryContainer
+            : _surface,
+        border: Border.all(
+          color: entry.isBeingEdited
+              ? _primary
+              : Theme.of(context).colorScheme.outlineVariant,
+        ),
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppAppearance.spacing8,
+          vertical: AppAppearance.spacing8,
+        ),
+        child: Row(
+          children: [
+            Semantics(
+              button: true,
+              label:
+                  'Mover ${entry.isBeingEdited ? 'esta categoria' : 'a categoria em edição'} '
+                  'para a posição ${index + 1}',
+              child: InkWell(
+                key: ValueKey('category-order-position-$index'),
+                onTap: () => _moveEditedCategoryTo(index),
+                borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
+                child: Container(
+                  constraints: const BoxConstraints(
+                    minWidth: AppAppearance.layoutSize48,
+                    minHeight: AppAppearance.layoutSize48,
+                  ),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: entry.isBeingEdited
+                        ? _primary
+                        : Theme.of(context).colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusInput,
+                    ),
+                  ),
+                  child: Text(
+                    '${index + 1}',
+                    style: TextStyle(
+                      color: entry.isBeingEdited
+                          ? Theme.of(context).colorScheme.onPrimary
+                          : _onSurface,
+                      fontWeight: AppAppearance.fontWeightBold,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: AppAppearance.spacing12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    entry.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: _onSurface,
+                      fontWeight: AppAppearance.fontWeightSemiBold,
+                    ),
+                  ),
+                  const SizedBox(height: AppAppearance.spacing4),
+                  Text(
+                    status,
+                    style: TextStyle(
+                      color: entry.isBeingEdited ? _primary : _onSurface,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            ReorderableDragStartListener(
+              index: index,
+              child: Semantics(
+                label: 'Arrastar para reordenar',
+                child: SizedBox(
+                  width: AppAppearance.layoutSize48,
+                  height: AppAppearance.layoutSize48,
+                  child: Icon(Icons.drag_handle, color: _onSurface),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('Reordenar categorias'),
+      foregroundColor: _onSurface,
+      backgroundColor: _surface,
+    ),
+    backgroundColor: Theme.of(context).colorScheme.surface,
+    body: SafeArea(
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(AppAppearance.spacing12),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(AppAppearance.spacing12),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(
+                  AppAppearance.radiusCardSmall,
+                ),
+              ),
+              child: Text(
+                'Toque em um número para mover a categoria em edição para '
+                'essa posição, ou arraste pelo ícone. A lista é a prévia '
+                'da ordem que seus clientes verão.',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onPrimaryContainer,
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: ReorderableListView.builder(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppAppearance.spacing12,
+              ),
+              buildDefaultDragHandles: false,
+              itemCount: _entries.length,
+              onReorderItem: _reorder,
+              itemBuilder: (_, index) => _categoryRow(index),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(AppAppearance.spacing12),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () => Navigator.of(context).pop(
+                  _CategoryOrderResult(
+                    _entries
+                        .map((entry) => entry.categoryId)
+                        .toList(growable: false),
+                  ),
+                ),
+                icon: const Icon(Icons.check),
+                label: const Text('Usar esta ordem'),
+                style: AppAppearance.filledButtonStyle(
+                  backgroundColor: _primary,
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                  minimumSize: const Size.fromHeight(
+                    AppAppearance.layoutSize48,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _StoreCategoryManagementPage extends StatefulWidget {
+  const _StoreCategoryManagementPage({
+    required this.categories,
+    required this.products,
+    required this.storeType,
+    required this.loadCategories,
+    required this.editCategory,
+    required this.toggleCategoryActive,
+    required this.deleteCategory,
+    required this.reorderCategories,
+    required this.errorMessage,
+  });
+
+  final List<StoreCategory> categories;
+  final List<StoreProduct> products;
+  final String storeType;
+  final Future<List<StoreCategory>> Function() loadCategories;
+  final Future<bool> Function(StoreCategory?, List<StoreCategory>) editCategory;
+  final Future<bool> Function(StoreCategory) toggleCategoryActive;
+  final Future<bool> Function(StoreCategory) deleteCategory;
+  final Future<void> Function(List<String>) reorderCategories;
+  final String Function(Object) errorMessage;
+
+  @override
+  State<_StoreCategoryManagementPage> createState() =>
+      _StoreCategoryManagementPageState();
+}
+
+class _StoreCategoryManagementPageState
+    extends State<_StoreCategoryManagementPage> {
+  late List<StoreCategory> _categories = List.of(widget.categories);
+  String? _workingCategoryId;
+  bool _refreshing = false;
+  bool _reordering = false;
+
+  Future<void> _reloadCategories() async {
+    setState(() => _refreshing = true);
+    try {
+      final categories = await widget.loadCategories();
+      if (mounted) setState(() => _categories = categories);
+    } catch (error) {
+      if (mounted) _showMessage(widget.errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  Future<void> _editCategory([StoreCategory? category]) async {
+    if (_workingCategoryId != null) return;
+    setState(() => _workingCategoryId = category?.id ?? 'new');
+    try {
+      if (await widget.editCategory(category, _categories)) {
+        await _reloadCategories();
+      }
+    } catch (error) {
+      if (mounted) _showMessage(widget.errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _workingCategoryId = null);
+    }
+  }
+
+  Future<void> _reorderCategories(int oldIndex, int newIndex) async {
+    if (_reordering ||
+        _refreshing ||
+        _workingCategoryId != null ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final previousOrder = _categories;
+    final reorderedCategories = List<StoreCategory>.of(_categories);
+    final movedCategory = reorderedCategories.removeAt(oldIndex);
+    reorderedCategories.insert(newIndex, movedCategory);
+    final categoriesWithUpdatedPositions = List<StoreCategory>.generate(
+      reorderedCategories.length,
+      (index) => reorderedCategories[index].copyWith(order: index),
+      growable: false,
+    );
+    setState(() {
+      _categories = categoriesWithUpdatedPositions;
+      _reordering = true;
+    });
+    try {
+      await widget.reorderCategories(
+        categoriesWithUpdatedPositions
+            .map((category) => category.id)
+            .toList(growable: false),
+      );
+    } catch (error) {
+      if (mounted) {
+        setState(() => _categories = previousOrder);
+        _showMessage(widget.errorMessage(error));
+      }
+    } finally {
+      if (mounted) setState(() => _reordering = false);
+    }
+  }
+
+  Future<void> _toggleCategoryActive(StoreCategory category) async {
+    await _runCategoryAction(
+      category,
+      () => widget.toggleCategoryActive(category),
+    );
+  }
+
+  Future<void> _confirmDelete(StoreCategory category) async {
+    final productDescription = category.productCount == 1
+        ? '1 produto continuará na loja, mas ficará sem categoria.'
+        : '${category.productCount} produtos continuarão na loja, mas ficarão sem categoria.';
+    final confirmed = await showAppFullscreenModal<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Excluir categoria?'),
+        content: Text(
+          category.productCount > 0
+              ? 'A categoria ficará inativa. $productDescription '
+                    'Você poderá ativá-la novamente depois.'
+              : 'A categoria ficará inativa. Você poderá ativá-la novamente depois.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(context, true),
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Excluir categoria'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _runCategoryAction(category, () => widget.deleteCategory(category));
+  }
+
+  Future<void> _runCategoryAction(
+    StoreCategory category,
+    Future<bool> Function() action,
+  ) async {
+    if (_workingCategoryId != null) return;
+    setState(() => _workingCategoryId = category.id);
+    try {
+      if (await action()) await _reloadCategories();
+    } catch (error) {
+      if (mounted) _showMessage(widget.errorMessage(error));
+    } finally {
+      if (mounted) setState(() => _workingCategoryId = null);
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  String? _categoryImageUrl(StoreCategory category) {
+    final categoryImage = category.imageUrl?.trim();
+    if (categoryImage != null && categoryImage.isNotEmpty) {
+      return categoryImage;
+    }
+    for (final product in widget.products) {
+      final sameCategory =
+          product.categoryId == category.id ||
+          product.category?.trim().toLowerCase() ==
+              category.name.trim().toLowerCase();
+      final productImage = product.imageUrl?.trim();
+      if (sameCategory && productImage != null && productImage.isNotEmpty) {
+        return productImage;
+      }
+    }
+    return null;
+  }
+
+  StoreCategoryImage? _fallbackImage(StoreCategory category) {
+    final storeType = widget.storeType.trim().toLowerCase();
+    final storeImageCategory = switch (storeType) {
+      'food' || 'restaurant' => 'Restaurante',
+      _ => widget.storeType,
+    };
+    return StoreCategoryImages.forCategory(category.name) ??
+        StoreCategoryImages.forCategory(storeImageCategory);
+  }
+
+  Widget _categoryImage(StoreCategory category) {
+    final imageUrl = _categoryImageUrl(category);
+    if (imageUrl != null) {
+      return OptimizedNetworkImage.network(
+        imageUrl,
+        key: ValueKey('manage-category-image-${category.id}'),
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => _categoryImagePlaceholder(),
+      );
+    }
+    final fallback = _fallbackImage(category);
+    if (fallback == null) return _categoryImagePlaceholder();
+    return StoreCategoryPhoto(
+      key: ValueKey('manage-category-image-${category.id}'),
+      image: fallback,
+      fit: BoxFit.cover,
+      errorBuilder: (_, _, _) => _categoryImagePlaceholder(),
+    );
+  }
+
+  Widget _categoryImagePlaceholder() => ColoredBox(
+    color: BrandColors.primaryContainer,
+    child: const Center(
+      child: Icon(Icons.category_outlined, color: BrandColors.primary),
+    ),
+  );
+
+  Widget _categoryCard(StoreCategory category, int index) {
+    final busy = _workingCategoryId != null || _reordering || _refreshing;
+    return ReorderableDelayedDragStartListener(
+      key: ValueKey('manage-category-${category.id}'),
+      index: index,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: AppAppearance.spacing8),
+        child: Card(
+          margin: EdgeInsets.zero,
+          color: AppAppearance.surface,
+          child: Padding(
+            padding: const EdgeInsets.all(AppAppearance.spacing8),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(
+                    AppAppearance.radiusMedium,
+                  ),
+                  child: SizedBox(
+                    width: AppAppearance.layoutSize68,
+                    height: AppAppearance.layoutSize68,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _categoryImage(category),
+                        ReorderableDragStartListener(
+                          key: ValueKey(
+                            'manage-category-reorder-${category.id}',
+                          ),
+                          index: index,
+                          child: Align(
+                            alignment: Alignment.bottomRight,
+                            child: Container(
+                              width: AppAppearance.layoutSize32,
+                              height: AppAppearance.layoutSize32,
+                              decoration: BoxDecoration(
+                                color: AppAppearance.surface.withValues(
+                                  alpha: 0.9,
+                                ),
+                                borderRadius: BorderRadius.only(
+                                  topLeft: Radius.circular(
+                                    AppAppearance.radiusInput,
+                                  ),
+                                ),
+                              ),
+                              alignment: Alignment.center,
+                              child: Semantics(
+                                label:
+                                    'Arraste ${category.name} para mudar a ordem',
+                                child: const Icon(
+                                  Icons.drag_indicator,
+                                  color: BrandColors.muted,
+                                  size: AppAppearance.layoutSize20,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: AppAppearance.spacing10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        category.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: BrandColors.ink,
+                          fontWeight: AppAppearance.fontWeightSemiBold,
+                        ),
+                      ),
+                      const SizedBox(height: AppAppearance.spacing4),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${category.active ? 'Ativa' : 'Inativa'} · '
+                              '${category.productCount} '
+                              '${category.productCount == 1 ? 'produto' : 'produtos'}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: BrandColors.muted),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  key: ValueKey('manage-category-edit-${category.id}'),
+                  tooltip: 'Editar ${category.name}',
+                  onPressed: busy ? null : () => _editCategory(category),
+                  icon: const Icon(Icons.edit_outlined),
+                ),
+                IconButton(
+                  key: ValueKey('manage-category-toggle-${category.id}'),
+                  tooltip: category.active
+                      ? 'Desativar ${category.name}'
+                      : 'Ativar ${category.name}',
+                  onPressed: busy
+                      ? null
+                      : () => _toggleCategoryActive(category),
+                  icon: Icon(
+                    category.active
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                  ),
+                ),
+                IconButton(
+                  key: ValueKey('manage-category-delete-${category.id}'),
+                  tooltip: 'Excluir ${category.name}',
+                  onPressed: busy ? null : () => _confirmDelete(category),
+                  color: BrandColors.error,
+                  icon: const Icon(Icons.delete_outline),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _emptyState() => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(AppAppearance.spacing24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.category_outlined,
+            size: AppAppearance.layoutSize48,
+            color: BrandColors.muted,
+          ),
+          const SizedBox(height: AppAppearance.spacing12),
+          const Text('Nenhuma categoria cadastrada.'),
+          const SizedBox(height: AppAppearance.spacing8),
+          FilledButton.icon(
+            onPressed:
+                _workingCategoryId == null && !_reordering && !_refreshing
+                ? () => _editCategory()
+                : null,
+            icon: const Icon(Icons.add),
+            label: const Text('Adicionar categoria'),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: BrandColors.background,
+    appBar: AppBar(
+      backgroundColor: AppAppearance.surface,
+      foregroundColor: BrandColors.ink,
+      title: const Text('Gerenciar categorias'),
+      actions: [
+        IconButton(
+          tooltip: 'Adicionar categoria',
+          onPressed: _workingCategoryId == null && !_reordering && !_refreshing
+              ? () => _editCategory()
+              : null,
+          icon: const Icon(Icons.add),
+        ),
+      ],
+    ),
+    body: Column(
+      children: [
+        if (_refreshing) const LinearProgressIndicator(),
+        if (_categories.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppAppearance.spacing16,
+              AppAppearance.spacing8,
+              AppAppearance.spacing16,
+              0,
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.drag_indicator,
+                  color: BrandColors.muted,
+                  size: AppAppearance.layoutSize20,
+                ),
+                const SizedBox(width: AppAppearance.spacing8),
+                Expanded(
+                  child: Text(
+                    _reordering
+                        ? 'Salvando a nova ordem...'
+                        : 'Segure uma categoria e arraste para mudar a ordem.',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: BrandColors.muted),
+                  ),
+                ),
+                if (_reordering)
+                  const SizedBox(
+                    width: AppAppearance.layoutSize20,
+                    height: AppAppearance.layoutSize20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: _categories.isEmpty
+              ? _emptyState()
+              : RefreshIndicator(
+                  onRefresh: _reloadCategories,
+                  child: IgnorePointer(
+                    ignoring:
+                        _reordering ||
+                        _refreshing ||
+                        _workingCategoryId != null,
+                    child: ReorderableListView.builder(
+                      key: const ValueKey('manage-category-list'),
+                      padding: const EdgeInsets.all(AppAppearance.spacing12),
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      itemCount: _categories.length,
+                      buildDefaultDragHandles: false,
+                      onReorderItem: _reorderCategories,
+                      itemBuilder: (_, index) =>
+                          _categoryCard(_categories[index], index),
+                    ),
+                  ),
+                ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _StoreCategoryEditorPage extends StatefulWidget {
   const _StoreCategoryEditorPage({
     required this.category,
-    required this.initialOrder,
+    required this.categories,
     required this.storeType,
   });
 
   final StoreCategory? category;
-  final int initialOrder;
+  final List<StoreCategory> categories;
   final String storeType;
 
   @override
@@ -7093,6 +9233,8 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
       _isAndroidDashboard ? BrandColors.inputBorder : _legacyBorder;
   Color get _canvas =>
       _isAndroidDashboard ? BrandColors.background : _legacyCanvas;
+  Color get _surface =>
+      _isAndroidDashboard ? BrandColors.surface : AppAppearance.background;
   Color get _brandContainer => _isAndroidDashboard
       ? BrandColors.primary.withValues(alpha: 0.1)
       : _legacyBrandContainer;
@@ -7100,9 +9242,10 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
   final _picker = ImagePicker();
   final _imageSearch = TextEditingController();
   late final TextEditingController _name;
-  late final TextEditingController _order;
   List<DishIllustrationImage> _images = const [];
   DishIllustrationImage? _selectedIllustration;
+  List<String?>? _orderedCategoryIds;
+  late int _position;
   Uint8List? _localImageBytes;
   String? _localImageContentType;
   String? _existingImageUrl;
@@ -7111,25 +9254,102 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
   bool _pickingImage = false;
   bool _imageChanged = false;
   bool _removeImage = false;
+  late bool _active;
   String? _searchError;
 
   @override
   void initState() {
     super.initState();
     _name = TextEditingController(text: widget.category?.name ?? '');
-    _order = TextEditingController(
-      text: '${widget.category?.order ?? widget.initialOrder}',
+    final categories = _categoriesInOrder();
+    final currentIndex = categories.indexWhere(
+      (category) => category.id == widget.category?.id,
     );
+    _position = widget.category == null
+        ? categories.length
+        : currentIndex >= 0
+        ? currentIndex
+        : widget.category!.order;
     _imageSearch.text = widget.category?.name ?? '';
     _existingImageUrl = widget.category?.imageUrl;
+    _active = widget.category?.active ?? true;
   }
 
   @override
   void dispose() {
     _name.dispose();
-    _order.dispose();
     _imageSearch.dispose();
     super.dispose();
+  }
+
+  List<StoreCategory> _categoriesInOrder() {
+    final categories = List<StoreCategory>.of(widget.categories);
+    categories.sort((left, right) {
+      final byOrder = left.order.compareTo(right.order);
+      if (byOrder != 0) return byOrder;
+      final byName = left.name.toLowerCase().compareTo(
+        right.name.toLowerCase(),
+      );
+      return byName != 0 ? byName : left.id.compareTo(right.id);
+    });
+    return categories;
+  }
+
+  Future<void> _reorderCategories() async {
+    final categories = _categoriesInOrder();
+    final categoriesById = {
+      for (final category in categories) category.id: category,
+    };
+    final categoryIds = List<String?>.of(
+      _orderedCategoryIds ??
+          categories.map<String?>((category) => category.id).toList(),
+    );
+    if (widget.category == null && !categoryIds.contains(null)) {
+      categoryIds.insert(_position.clamp(0, categoryIds.length).toInt(), null);
+    } else if (widget.category != null &&
+        !categoryIds.contains(widget.category!.id)) {
+      categoryIds.insert(
+        _position.clamp(0, categoryIds.length).toInt(),
+        widget.category!.id,
+      );
+    }
+    final entries = categoryIds
+        .map((id) {
+          if (id == null) {
+            final name = _name.text.trim();
+            return _CategoryOrderEntry(
+              categoryId: null,
+              name: name.isEmpty ? 'Nova categoria' : name,
+              isBeingEdited: true,
+            );
+          }
+          final category = categoriesById[id];
+          return _CategoryOrderEntry(
+            categoryId: id,
+            name: id == widget.category?.id && _name.text.trim().isNotEmpty
+                ? _name.text.trim()
+                : category?.name ?? id,
+            isBeingEdited: id == widget.category?.id,
+            active: category?.active ?? true,
+          );
+        })
+        .toList(growable: true);
+    final result = await Navigator.of(context).push<_CategoryOrderResult>(
+      MaterialPageRoute(
+        builder: (_) => Theme(
+          data: Theme.of(context),
+          child: _StoreCategoryReorderPage(entries: entries),
+        ),
+      ),
+    );
+    if (!mounted || result == null) return;
+    final editedId = widget.category?.id;
+    final editedPosition = result.categoryIds.indexOf(editedId);
+    if (editedPosition < 0) return;
+    setState(() {
+      _orderedCategoryIds = result.categoryIds;
+      _position = editedPosition;
+    });
   }
 
   Future<void> _searchCategoryImages() async {
@@ -7166,16 +9386,24 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
     }
   }
 
-  Future<void> _pickLocalImage(ImageSource source) async {
+  Future<void> _pickLocalImage(MediaSource source) async {
     if (_pickingImage) return;
     setState(() => _pickingImage = true);
     try {
-      final file = await _picker.pickImage(
-        source: source,
-        imageQuality: 82,
-        maxWidth: 1280,
-        maxHeight: 1280,
-      );
+      final file = source == MediaSource.camera
+          ? await InAppCameraPage.capture(
+              context,
+              allowedModes: const {CameraCaptureMode.photo},
+              imageQuality: 82,
+              maxWidth: 1280,
+              maxHeight: 1280,
+            )
+          : await _picker.pickImage(
+              source: ImageSource.gallery,
+              imageQuality: 82,
+              maxWidth: 1280,
+              maxHeight: 1280,
+            );
       if (file == null || !mounted) return;
       final bytes = await file.readAsBytes();
       final contentType = _contentTypeFor(file);
@@ -7222,6 +9450,13 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
   }
 
   void _selectIllustration(DishIllustrationImage image) {
+    if (image.pageId == null) {
+      setState(
+        () => _searchError =
+            'Não foi possível registrar a origem desta imagem. Faça outra busca.',
+      );
+      return;
+    }
     setState(() {
       _selectedIllustration = image;
       _localImageBytes = null;
@@ -7245,8 +9480,15 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
 
   void _save() {
     final name = _name.text.trim();
-    final order = int.tryParse(_order.text.trim());
-    if (name.isEmpty || name.length > 80 || order == null || order < 0) {
+    final orderedCategoryIds = _orderedCategoryIds;
+    final order = orderedCategoryIds == null
+        ? _position
+        : orderedCategoryIds.indexOf(widget.category?.id);
+    if (name.isEmpty ||
+        name.length > 80 ||
+        order < 0 ||
+        (_selectedIllustration != null &&
+            _selectedIllustration!.pageId == null)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Confira o nome e a posição da categoria.'),
@@ -7257,7 +9499,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
     final values = <String, Object?>{
       'name': name,
       'order': order,
-      'active': widget.category?.active ?? true,
+      'active': _active,
     };
     if (_imageChanged && _removeImage) {
       values.addAll({
@@ -7267,17 +9509,6 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
         'imageLicenseUrl': null,
         'imageSourceUrl': null,
       });
-    } else {
-      final illustration = _selectedIllustration;
-      if (illustration != null) {
-        values.addAll({
-          'imageUrl': illustration.imageUrl,
-          'imageCredit': illustration.artist,
-          'imageLicense': illustration.license,
-          'imageLicenseUrl': illustration.licenseUrl,
-          'imageSourceUrl': illustration.sourceUrl,
-        });
-      }
     }
     final imageBytes = _localImageBytes;
     final imageType = _localImageContentType;
@@ -7287,6 +9518,8 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
         image: imageBytes == null || imageType == null
             ? null
             : _CategoryLocalImage(bytes: imageBytes, contentType: imageType),
+        commonsImagePageId: _selectedIllustration?.pageId,
+        orderedCategoryIds: orderedCategoryIds,
       ),
     );
   }
@@ -7326,7 +9559,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
         width: double.infinity,
         child: localBytes != null
             ? Image.memory(localBytes, fit: BoxFit.cover)
-            : Image.network(
+            : OptimizedNetworkImage.network(
                 illustration?.imageUrl ?? existingUrl!,
                 fit: BoxFit.cover,
                 errorBuilder: (_, _, _) => ColoredBox(
@@ -7349,7 +9582,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
         child: OutlinedButton.icon(
           onPressed: _pickingImage
               ? null
-              : () => _pickLocalImage(ImageSource.gallery),
+              : () => _pickLocalImage(MediaSource.gallery),
           icon: const Icon(Icons.photo_library_outlined),
           label: const Text('Galeria'),
           style: AppAppearance.outlinedButtonStyle(
@@ -7363,7 +9596,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
         child: OutlinedButton.icon(
           onPressed: _pickingImage
               ? null
-              : () => _pickLocalImage(ImageSource.camera),
+              : () => _pickLocalImage(MediaSource.camera),
           icon: const Icon(Icons.photo_camera_outlined),
           label: const Text('Câmera'),
           style: AppAppearance.outlinedButtonStyle(
@@ -7437,7 +9670,7 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
-                    child: Image.network(
+                    child: OptimizedNetworkImage.network(
                       image.imageUrl,
                       fit: BoxFit.cover,
                       errorBuilder: (_, _, _) => const Center(
@@ -7466,197 +9699,318 @@ class _StoreCategoryEditorPageState extends State<_StoreCategoryEditorPage> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: _canvas,
-    appBar: AppBar(
-      backgroundColor: AppAppearance.surface,
-      foregroundColor: _ink,
-      title: Text(
-        widget.category == null ? 'Nova categoria' : 'Editar categoria',
-        style: const TextStyle(fontWeight: AppAppearance.fontWeightBold),
-      ),
-      leading: IconButton(
-        tooltip: 'Fechar',
-        onPressed: () => Navigator.of(context).pop(),
-        icon: const Icon(Icons.arrow_back),
-      ),
+  Widget _editorSection({
+    required String title,
+    required String description,
+    required List<Widget> children,
+  }) => Card(
+    margin: EdgeInsets.zero,
+    color: _surface,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
+      side: BorderSide(color: _border),
     ),
-    body: SafeArea(
-      top: false,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(
-          AppAppearance.spacing16,
-          AppAppearance.spacing16,
-          AppAppearance.spacing16,
-          AppAppearance.spacing24,
-        ),
+    child: Padding(
+      padding: const EdgeInsets.all(AppAppearance.spacing16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          TextField(
-            controller: _name,
-            maxLength: 80,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(
-              labelText: 'Nome da categoria',
-              border: OutlineInputBorder(),
-              filled: true,
-              fillColor: AppAppearance.paletteWhite,
-            ),
-          ),
-          const SizedBox(height: AppAppearance.layoutSize10),
-          TextField(
-            controller: _order,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: 'Posição',
-              border: OutlineInputBorder(),
-              filled: true,
-              fillColor: AppAppearance.paletteWhite,
-            ),
-          ),
-          const SizedBox(height: AppAppearance.layoutSize22),
           Text(
-            'Imagem da categoria',
-            style: TextStyle(
+            title,
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
               color: _ink,
-              fontSize: AppAppearance.fontSizeTitle,
-              fontWeight: AppAppearance.fontWeightExtraBold,
+              fontWeight: AppAppearance.fontWeightBold,
             ),
           ),
-          const SizedBox(height: AppAppearance.layoutSize10),
-          _selectedImagePreview(),
-          if (_selectedIllustration != null) ...[
-            const SizedBox(height: AppAppearance.layoutSize8),
-            Text(
-              'Crédito: ${_selectedIllustration!.artist} · '
-              '${_selectedIllustration!.license}',
-              style: TextStyle(
-                color: _muted,
-                fontSize: AppAppearance.fontSizeCaption,
-              ),
-            ),
-          ],
-          if (_pickingImage) ...[
-            const SizedBox(height: AppAppearance.layoutSize10),
-            LinearProgressIndicator(color: _brand),
-          ],
-          const SizedBox(height: AppAppearance.layoutSize12),
-          _imageSourceButtons(),
-          if (_selectedIllustration != null ||
-              _localImageBytes != null ||
-              _existingImageUrl != null) ...[
-            const SizedBox(height: AppAppearance.layoutSize4),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                onPressed: _clearImage,
-                icon: const Icon(Icons.delete_outline),
-                label: const Text('Remover imagem'),
-              ),
-            ),
-          ],
-          const SizedBox(height: AppAppearance.layoutSize14),
-          const Divider(),
-          const SizedBox(height: AppAppearance.layoutSize8),
+          const SizedBox(height: AppAppearance.spacing4),
           Text(
-            'Banco de imagens',
-            style: TextStyle(
-              color: _ink,
-              fontSize: AppAppearance.fontSizeBodyLarge,
-              fontWeight: AppAppearance.fontWeightExtraBold,
-            ),
+            description,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: _muted),
           ),
-          const SizedBox(height: AppAppearance.layoutSize4),
-          Text(
-            'Busque no Wikimedia Commons. Mostramos imagens com licença '
-            'reutilizável e os dados de autoria.',
-            style: TextStyle(
-              color: _muted,
-              fontSize: AppAppearance.fontSizeCaption,
-            ),
-          ),
-          const SizedBox(height: AppAppearance.layoutSize10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              for (final suggestion in _foodSearchSuggestions)
-                OutlinedButton(
-                  onPressed: _searching
-                      ? null
-                      : () => _searchSuggestedFood(suggestion),
-                  style: AppAppearance.outlinedButtonStyle(
-                    foregroundColor: _brand,
-                    minimumSize: const Size(
-                      AppAppearance.layoutSize0,
-                      AppAppearance.layoutSize48,
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppAppearance.spacing12,
-                    ),
-                  ),
-                  child: Text(suggestion),
-                ),
-            ],
-          ),
-          const SizedBox(height: AppAppearance.layoutSize10),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _imageSearch,
-                  maxLength: 120,
-                  textInputAction: TextInputAction.search,
-                  onSubmitted: (_) => _searchCategoryImages(),
-                  decoration: const InputDecoration(
-                    labelText: 'Buscar alimento ou bebida',
-                    counterText: '',
-                    border: OutlineInputBorder(),
-                    filled: true,
-                    fillColor: AppAppearance.paletteWhite,
-                  ),
-                ),
-              ),
-              const SizedBox(width: AppAppearance.layoutSize8),
-              SizedBox(
-                height: AppAppearance.layoutSize56,
-                width: AppAppearance.layoutSize56,
-                child: IconButton.filled(
-                  tooltip: 'Buscar no banco de imagens',
-                  onPressed: _searching ? null : _searchCategoryImages,
-                  icon: const Icon(Icons.search),
-                ),
-              ),
-            ],
-          ),
-          _imageSearchResults(),
+          const SizedBox(height: AppAppearance.spacing16),
+          ...children,
         ],
       ),
     ),
-    bottomNavigationBar: SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppAppearance.spacing16,
-          AppAppearance.spacing10,
-          AppAppearance.spacing16,
-          AppAppearance.spacing12,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final title = widget.category == null
+        ? 'Nova categoria'
+        : 'Editar categoria';
+    return Scaffold(
+      backgroundColor: _canvas,
+      appBar: AppBar(
+        backgroundColor: _surface,
+        foregroundColor: _ink,
+        title: Text(
+          title,
+          style: Theme.of(context).textTheme.titleLarge?.copyWith(
+            color: _ink,
+            fontWeight: AppAppearance.fontWeightBold,
+          ),
         ),
-        child: SizedBox(
-          height: AppAppearance.layoutSize52,
-          child: FilledButton(
-            onPressed: _pickingImage ? null : _save,
-            style: AppAppearance.filledButtonStyle(
-              backgroundColor: _brand,
-              foregroundColor: AppAppearance.paletteWhite,
-              textStyle: const TextStyle(
-                fontWeight: AppAppearance.fontWeightBold,
+        leading: IconButton(
+          tooltip: 'Voltar',
+          onPressed: () => Navigator.of(context).pop(),
+          icon: const Icon(Icons.arrow_back_rounded),
+        ),
+      ),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(
+            AppAppearance.spacing16,
+            AppAppearance.spacing16,
+            AppAppearance.spacing16,
+            AppAppearance.spacing24,
+          ),
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppAppearance.spacing16),
+              child: Text(
+                widget.category == null
+                    ? 'Organize como os clientes encontrarão seus itens.'
+                    : 'Atualize como os clientes veem esta categoria.',
+                style: Theme.of(
+                  context,
+                ).textTheme.bodyMedium?.copyWith(color: _muted),
               ),
             ),
-            child: const Text('Salvar categoria'),
+            _editorSection(
+              title: 'Detalhes da categoria',
+              description: 'Defina o nome, a ordem e a visibilidade.',
+              children: [
+                TextField(
+                  controller: _name,
+                  maxLength: 80,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: 'Nome da categoria',
+                  ),
+                ),
+                const SizedBox(height: AppAppearance.spacing12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Posição na loja',
+                            style: Theme.of(
+                              context,
+                            ).textTheme.labelLarge?.copyWith(color: _muted),
+                          ),
+                          const SizedBox(height: AppAppearance.spacing4),
+                          Text(
+                            '${_position + 1} de ${widget.categories.length + (widget.category == null ? 1 : 0)} categorias',
+                            style: Theme.of(
+                              context,
+                            ).textTheme.bodyMedium?.copyWith(color: _ink),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Semantics(
+                      key: const ValueKey('category-editor-position'),
+                      button: true,
+                      label:
+                          'Posição ${_position + 1}. Toque para reordenar categorias.',
+                      child: InkWell(
+                        onTap: _reorderCategories,
+                        borderRadius: BorderRadius.circular(
+                          AppAppearance.radiusInput,
+                        ),
+                        child: Container(
+                          constraints: const BoxConstraints(
+                            minWidth: AppAppearance.layoutSize48,
+                            minHeight: AppAppearance.layoutSize48,
+                          ),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: _brandContainer,
+                            border: Border.all(color: _brand),
+                            borderRadius: BorderRadius.circular(
+                              AppAppearance.radiusInput,
+                            ),
+                          ),
+                          child: Text(
+                            '${_position + 1}',
+                            style: TextStyle(
+                              color: _brand,
+                              fontWeight: AppAppearance.fontWeightBold,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppAppearance.spacing8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('category-reorder-button'),
+                    onPressed: _reorderCategories,
+                    icon: const Icon(Icons.reorder),
+                    label: const Text('Reordenar categorias'),
+                    style: AppAppearance.outlinedButtonStyle(
+                      foregroundColor: _brand,
+                      minimumSize: const Size.fromHeight(
+                        AppAppearance.layoutSize48,
+                      ),
+                    ),
+                  ),
+                ),
+                if (widget.category != null)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Categoria visível na loja'),
+                    subtitle: Text(
+                      _active
+                          ? 'Os clientes podem encontrar esta categoria.'
+                          : 'A categoria fica oculta; os produtos são preservados.',
+                    ),
+                    value: _active,
+                    onChanged: (value) => setState(() => _active = value),
+                  ),
+              ],
+            ),
+            const SizedBox(height: AppAppearance.spacing12),
+            _editorSection(
+              title: 'Imagem da categoria',
+              description: 'Escolha uma imagem que represente esta categoria.',
+              children: [
+                _selectedImagePreview(),
+                if (_selectedIllustration != null) ...[
+                  const SizedBox(height: AppAppearance.spacing8),
+                  Text(
+                    'Crédito: ${_selectedIllustration!.artist} · '
+                    '${_selectedIllustration!.license}',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: _muted),
+                  ),
+                ],
+                if (_pickingImage) ...[
+                  const SizedBox(height: AppAppearance.spacing10),
+                  LinearProgressIndicator(color: _brand),
+                ],
+                const SizedBox(height: AppAppearance.spacing12),
+                _imageSourceButtons(),
+                if (_selectedIllustration != null ||
+                    _localImageBytes != null ||
+                    _existingImageUrl != null) ...[
+                  const SizedBox(height: AppAppearance.spacing4),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: _clearImage,
+                      icon: const Icon(Icons.delete_outline),
+                      label: const Text('Remover imagem'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: AppAppearance.spacing12),
+            _editorSection(
+              title: 'Banco de imagens',
+              description:
+                  'Busque no Wikimedia Commons imagens com licença '
+                  'reutilizável e dados de autoria.',
+              children: [
+                Wrap(
+                  spacing: AppAppearance.spacing8,
+                  runSpacing: AppAppearance.spacing4,
+                  children: [
+                    for (final suggestion in _foodSearchSuggestions)
+                      OutlinedButton(
+                        onPressed: _searching
+                            ? null
+                            : () => _searchSuggestedFood(suggestion),
+                        style: AppAppearance.outlinedButtonStyle(
+                          foregroundColor: _brand,
+                          minimumSize: const Size(
+                            AppAppearance.layoutSize0,
+                            AppAppearance.layoutSize48,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppAppearance.spacing12,
+                          ),
+                        ),
+                        child: Text(suggestion),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: AppAppearance.spacing12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _imageSearch,
+                        maxLength: 120,
+                        textInputAction: TextInputAction.search,
+                        onSubmitted: (_) => _searchCategoryImages(),
+                        decoration: const InputDecoration(
+                          labelText: 'Buscar alimento ou bebida',
+                          counterText: '',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppAppearance.spacing8),
+                    SizedBox(
+                      height: AppAppearance.layoutSize56,
+                      width: AppAppearance.layoutSize56,
+                      child: IconButton.filled(
+                        tooltip: 'Buscar no banco de imagens',
+                        onPressed: _searching ? null : _searchCategoryImages,
+                        icon: const Icon(Icons.search),
+                      ),
+                    ),
+                  ],
+                ),
+                _imageSearchResults(),
+              ],
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: AppPageContent(
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(
+              AppAppearance.spacing16,
+              AppAppearance.spacing10,
+              AppAppearance.spacing16,
+              AppAppearance.spacing12,
+            ),
+            decoration: BoxDecoration(
+              color: _surface,
+              border: Border(top: BorderSide(color: _border)),
+            ),
+            child: SizedBox(
+              height: AppAppearance.layoutSize52,
+              child: FilledButton(
+                onPressed: _pickingImage ? null : _save,
+                style: AppAppearance.filledButtonStyle(
+                  backgroundColor: _brand,
+                  foregroundColor: AppAppearance.paletteWhite,
+                  textStyle: const TextStyle(
+                    fontWeight: AppAppearance.fontWeightBold,
+                  ),
+                ),
+                child: const Text('Salvar categoria'),
+              ),
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }

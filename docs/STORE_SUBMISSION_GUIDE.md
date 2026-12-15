@@ -9,7 +9,7 @@
 
 | Ativo | Local |
 |---|---|
-| Ícone fonte 1024px | `app_flutter/assets/icon/icon-1024.png` |
+| Ícone fonte 1024px | `app_flutter/assets/icon/icone2/icon-1024.webp` |
 | Ícones Android (mipmap) | `app_flutter/android/app/src/main/res/mipmap-*/ic_launcher.png` |
 | Splash Android | `app_flutter/android/app/src/main/res/mipmap-*/launch_image.png` + `drawable*/launch_background.xml` |
 | Ícones iOS | `app_flutter/ios/Runner/Assets.xcassets/AppIcon.appiconset/` |

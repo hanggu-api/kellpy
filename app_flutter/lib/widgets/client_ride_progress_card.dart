@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_appearance.dart';
 import '../theme/brand_theme.dart';
 import 'ride_progress_card.dart';
 
@@ -145,6 +146,85 @@ class ClientRideProgressCard extends StatelessWidget {
       accent: BrandColors.primary,
     ),
   };
+}
+
+class ClientRideArrivalActionRow extends StatelessWidget {
+  const ClientRideArrivalActionRow({super.key, required this.startPin});
+
+  final String startPin;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    key: const ValueKey('client-ride-arrival-action-row'),
+    children: [
+      Expanded(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: const ClientRideProgressCard(
+            status: 'ARRIVED',
+            hasStartPin: true,
+            titleOnly: true,
+          ),
+        ),
+      ),
+      const SizedBox(width: AppAppearance.spacing8),
+      SizedBox(
+        width: 120,
+        child: Align(alignment: Alignment.centerRight, child: _startPinBadge()),
+      ),
+    ],
+  );
+
+  Widget _startPinBadge() => Semantics(
+    container: true,
+    label: 'PIN do embarque: $startPin',
+    child: ExcludeSemantics(
+      child: Container(
+        key: const ValueKey('arrival-start-pin-badge'),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        decoration: BoxDecoration(
+          color: AppAppearance.paletteBlack,
+          borderRadius: BorderRadius.circular(AppAppearance.radiusButton),
+        ),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.lock_rounded,
+              size: 14,
+              color: AppAppearance.paletteWhite,
+            ),
+            const SizedBox(width: 3),
+            const Expanded(
+              child: Text(
+                'PIN',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: AppAppearance.paletteWhite,
+                  fontSize: 10,
+                  fontWeight: AppAppearance.fontWeightExtraBold,
+                ),
+              ),
+            ),
+            const SizedBox(width: 3),
+            Text(
+              startPin,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: AppAppearance.paletteWhite,
+                fontSize: 20,
+                fontWeight: AppAppearance.fontWeightBlack,
+                letterSpacing: 1,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _RideProgressContent {

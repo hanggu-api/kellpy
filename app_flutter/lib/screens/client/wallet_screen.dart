@@ -7,6 +7,7 @@ import '../../providers/auth_provider.dart';
 import '../../providers/service_provider.dart';
 import '../../theme/brand_theme.dart';
 import '../../theme/app_appearance.dart';
+import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/skeleton.dart';
 import '../../widgets/stripe_intent_element.dart';
@@ -65,7 +66,7 @@ class _WalletScreenState extends State<WalletScreen> {
   }
 
   Future<void> _removeCard(String cardId) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppFullscreenModal<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Remover cartão?'),
@@ -325,9 +326,9 @@ class _PaymentMethodCard extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          CircleAvatar(
-            radius: 18,
-            backgroundColor: BrandColors.primary.withValues(alpha: 0.12),
+          SizedBox(
+            width: 36,
+            height: 36,
             child: Icon(
               icon,
               color: BrandColors.primary,

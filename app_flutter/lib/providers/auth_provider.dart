@@ -51,7 +51,12 @@ class AuthProvider with ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       _authService = AuthService(prefs, client: client, tokenStore: tokenStore);
-      _user = await _authService!.loadCurrentUser() ?? _authService!.user;
+      // A sessão já conhecida permite montar a primeira tela imediatamente;
+      // a validação remota continua em segundo plano e corrige a sessão se
+      // necessário. Isso evita prender a splash à latência do /auth/me.
+      _user = _authService!.user;
+      final remoteUser = await _authService!.loadCurrentUser();
+      _user = remoteUser ?? _authService!.user;
       if (_user != null) {
         unawaited(syncFcmToken());
       }
@@ -178,10 +183,6 @@ class AuthProvider with ChangeNotifier {
       _loading = false;
       notifyListeners();
     }
-  }
-
-  Future<void> trackReferralClick(String code) async {
-    await _authService?.trackReferralClick(code);
   }
 
   Future<void> login({

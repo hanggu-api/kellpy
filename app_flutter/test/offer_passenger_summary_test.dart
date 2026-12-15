@@ -44,6 +44,26 @@ void main() {
     expect(find.text('Data de cadastro indisponível'), findsOneWidget);
   });
 
+  testWidgets('uses the supplied demo avatar when the passenger has no photo', (
+    tester,
+  ) async {
+    const demoAvatar = AssetImage('assets/debug/driver-avatar-male.jpg');
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: OfferPassengerSummary(
+            compact: true,
+            passenger: {'name': 'Passageiro'},
+            fallbackAvatar: demoAvatar,
+          ),
+        ),
+      ),
+    );
+
+    final image = tester.widget<Image>(find.byType(Image));
+    expect(image.image, same(demoAvatar));
+  });
+
   testWidgets('compact summary shows passenger icon, name, trips, and rating', (
     tester,
   ) async {
@@ -68,5 +88,40 @@ void main() {
     expect(find.text('12 viagens'), findsOneWidget);
     expect(find.text('4,8'), findsOneWidget);
     expect(find.textContaining('No app desde '), findsNothing);
+  });
+
+  testWidgets('compact summary shows an enlarged tappable passenger photo', (
+    tester,
+  ) async {
+    const avatar =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    var photoOpened = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: OfferPassengerSummary(
+            compact: true,
+            avatarRadius: 54,
+            passenger: {
+              'name': 'Mariana Silva',
+              'avatarUrl': avatar,
+              'completedTrips': 12,
+              'ratingAvg': 4.8,
+              'ratingCount': 5,
+            },
+            onAvatarTap: (_) {
+              photoOpened = true;
+            },
+          ),
+        ),
+      ),
+    );
+
+    final photo = find.byKey(const ValueKey('passenger-profile-photo'));
+    expect(tester.getSize(photo).height, 108);
+    expect(find.text('12 viagens'), findsOneWidget);
+    expect(find.text('4,8'), findsOneWidget);
+    await tester.tap(photo);
+    expect(photoOpened, isTrue);
   });
 }

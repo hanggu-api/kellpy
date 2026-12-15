@@ -2,12 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../models/store.dart';
+import '../services/app_route_link_service.dart';
 
-void navigateToStoreDestination(
+Future<void> navigateToStoreDestination(
   BuildContext context,
   StoreData store, {
   String? rideCategory,
-}) {
+}) async {
   final latitude = store.location.lat;
   final longitude = store.location.lng;
   if (latitude == null ||
@@ -44,7 +45,10 @@ void navigateToStoreDestination(
     if (rideCategory == 'carro' || rideCategory == 'moto')
       'rideRequest': rideCategory!,
   };
-  context.go(
-    Uri(path: '/client/home', queryParameters: queryParameters).toString(),
+  final resolved = await resolveAppRouteLink(
+    context,
+    rideCategory == 'moto' ? 'client.request_moto' : 'client.request_car',
+    queryParameters: queryParameters,
   );
+  if (context.mounted) context.go(resolved);
 }

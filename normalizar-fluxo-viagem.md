@@ -34,7 +34,7 @@ Antes de confirmar Pix/cartão, e no encerramento para dinheiro, a API retorna o
 
 ## Tarefas
 
-- [ ] **1. Consolidar o modelo de corrida e o contrato HTTP.** Em `backend/prisma/schema.prisma`, acrescentar `expiresAt`, valores da rota/ETA, tarifa-base, total final, forma de pagamento e uma razão auditável para cada adicional; em `backend/src/lib/validation.ts`, exigir origem, destino, categoria e `PIX|CARD|CASH`, removendo `suggestedPrice` como valor informado pelo cliente. → Verificar migration aplicada e payload inválido retorna 400.
+- [ ] **1. Consolidar o modelo de corrida e o contrato HTTP.** Em `backend/cloudflare_migrations/`, acrescentar campos D1 para `expiresAt`, valores da rota/ETA, tarifa-base, total final, forma de pagamento e uma razão auditável para cada adicional; validar no Worker origem, destino, categoria e `PIX|CARD|CASH`, removendo `suggestedPrice` como valor informado pelo cliente. → Verificar migration aplicada e payload inválido retorna 400.
 
 - [ ] **2. Criar cotação de rota e motor de adicionais no servidor.** Centralizar em uma função de domínio a consulta de rota (Mapbox/OSRM já disponíveis), com fallback controlado; ela retorna distância viária, duração estimada e tarifa-base por categoria. Criar um livro-razão de adicionais para espera, retenção acima da tolerância, parada e mudança solicitada pelo passageiro; cada item deve ter regra, período/rota de origem e valor. Persistir a cotação em `POST /services` antes de disparar a corrida. → Testes comprovam tarifa-base pela rota, adicionais corretos e total final igual à soma dos itens.
 

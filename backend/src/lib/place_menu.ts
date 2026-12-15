@@ -2,11 +2,14 @@ import path from 'node:path';
 import { prisma } from './prisma';
 import { haversineKm } from './geo';
 import { nameSimilarity } from './place_profile';
+import { parseOptionPriceCents, parsePriceCents } from './place_menu_options';
+
+export { parseOptionPriceCents, parsePriceCents } from './place_menu_options';
 
 // ── Cardápio do estabelecimento (place page / marketplace) ─────────────────
 //
 // O documento completo vive em PlaceMenu.payload (gerado a partir de
-// prisma/data/menus/*.json pelo seed). Aqui apenas validamos/montamos a
+// data/menus/*.json pelo seed). Aqui apenas validamos/montamos a
 // resposta e resolvemos a identificação do lugar, espelhando a mesma lógica
 // do findLocalSocial: chave exata primeiro, e só então nome + proximidade.
 
@@ -84,15 +87,6 @@ function parseCategories(raw: unknown): PlaceMenuCategory[] {
   return categories;
 }
 
-function parsePriceCents(raw: string): number | null {
-  const normalized = raw.trim().replace(/^R\$\s*/i, '').replace(/\s/g, '');
-  if (!/^\d+(?:\.\d{3})*(?:,\d{1,2})?$/.test(normalized)) return null;
-  const cents = Number(normalized.replace(/\./g, '').replace(',', '.')) * 100;
-  return Number.isSafeInteger(Math.round(cents)) && cents > 0
-    ? Math.round(cents)
-    : null;
-}
-
 function parseOptionGroups(
   raw: unknown,
   categoryIndex: number,
@@ -109,7 +103,7 @@ function parseOptionGroups(
       if (!rawOption || typeof rawOption !== 'object') continue;
       const option = rawOption as Record<string, unknown>;
       if (typeof option.name !== 'string') continue;
-      const priceCents = parsePriceCents(
+      const priceCents = parseOptionPriceCents(
         typeof option.price === 'string' ? option.price : 'R$ 0,00',
       ) ?? 0;
       options.push({
@@ -195,7 +189,7 @@ export function menuPhotoUrl(imageFile: string): string {
   return `/geo/places/menu/photo/${encodeURIComponent(imageFile)}`;
 }
 
-// Arquivos de foto servidos de prisma/data/menu_images — nome estrito para
+// Arquivos de foto servidos de data/menu_images — nome estrito para
 // barrar path traversal (sem "/", ".." ou caracteres fora do esperado).
 const MENU_IMAGE_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*\.(?:jpg|jpeg|png|webp)$/i;
 
@@ -205,5 +199,5 @@ export function isAllowedMenuImage(file: string): boolean {
 
 // dist/routes → backend/... e src/routes → backend/... (mesmo relativo).
 export function menuImagesDir(): string {
-  return path.resolve(__dirname, '../../prisma/data/menu_images');
+  return path.resolve(__dirname, '../../data/menu_images');
 }

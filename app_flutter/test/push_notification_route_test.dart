@@ -56,4 +56,83 @@ void main() {
       );
     });
   });
+
+  group('conversationPushRouteFor', () {
+    test('routes a driver direct message to its conversation', () {
+      expect(
+        conversationPushRouteFor({
+          'type': 'DRIVER_MESSAGE',
+          'conversationId': 'conversation-123',
+        }),
+        '/provider/network/chat/conversation-123',
+      );
+    });
+
+    test('routes a driver group message to its group', () {
+      expect(
+        conversationPushRouteFor({
+          'type': 'DRIVER_GROUP_MESSAGE',
+          'groupId': 'group-123',
+        }),
+        '/provider/network/group-chat/group-123',
+      );
+    });
+
+    test('routes store and courier messages to the matching order channel', () {
+      expect(
+        conversationPushRouteFor({
+          'type': 'STORE_ORDER_CHAT_MESSAGE',
+          'orderId': 'order-123',
+          'channel': 'COURIER',
+        }),
+        '/store-order-chat/order-123/courier',
+      );
+      expect(
+        conversationPushRouteFor({
+          'type': 'STORE_ORDER_CHAT_MESSAGE',
+          'orderId': 'order-123',
+          'channel': 'STORE',
+        }),
+        '/store-order-chat/order-123/store',
+      );
+    });
+
+    test('rejects missing conversation IDs and invalid order channels', () {
+      expect(conversationPushRouteFor({'type': 'DRIVER_MESSAGE'}), isNull);
+      expect(
+        conversationPushRouteFor({
+          'type': 'STORE_ORDER_CHAT_MESSAGE',
+          'orderId': 'order-123',
+          'channel': 'UNKNOWN',
+        }),
+        isNull,
+      );
+    });
+  });
+
+  group('messageNotificationInboxRouteFor', () {
+    test('opens the notification inbox for direct driver messages', () {
+      expect(
+        messageNotificationInboxRouteFor({
+          'type': 'DRIVER_MESSAGE',
+          'conversationId': 'conversation-123',
+        }),
+        '/provider/notifications',
+      );
+    });
+
+    test('opens the notification inbox for driver group messages', () {
+      expect(
+        messageNotificationInboxRouteFor({
+          'type': 'DRIVER_GROUP_MESSAGE',
+          'groupId': 'group-123',
+        }),
+        '/provider/notifications',
+      );
+    });
+
+    test('does not redirect unrelated notifications to the inbox', () {
+      expect(messageNotificationInboxRouteFor({'type': 'RIDE_STATUS'}), isNull);
+    });
+  });
 }

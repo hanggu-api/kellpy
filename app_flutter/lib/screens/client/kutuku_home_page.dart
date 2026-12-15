@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:flowai/theme/app_appearance.dart';
+import '../../widgets/optimized_network_image.dart';
 
 // -----------------------------------------------------------------------------
 // 1. MODELO DE DADOS (IDs e propriedades do produto — dados locais)
@@ -399,7 +400,7 @@ class _KutukuHomePageState extends State<KutukuHomePage> {
                   borderRadius: const BorderRadius.vertical(
                     top: Radius.circular(AppAppearance.radiusCardSmall),
                   ),
-                  child: Image.network(
+                  child: OptimizedNetworkImage.network(
                     product.imageUrl,
                     width: double.infinity,
                     height: double.infinity,

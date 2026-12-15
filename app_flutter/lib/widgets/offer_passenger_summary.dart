@@ -8,11 +8,17 @@ import '../theme/provider_theme.dart';
 class OfferPassengerSummary extends StatelessWidget {
   final Map<String, dynamic> passenger;
   final bool compact;
+  final double avatarRadius;
+  final ValueChanged<ImageProvider<Object>>? onAvatarTap;
+  final ImageProvider<Object>? fallbackAvatar;
 
   const OfferPassengerSummary({
     super.key,
     required this.passenger,
     this.compact = false,
+    this.avatarRadius = 32,
+    this.onAvatarTap,
+    this.fallbackAvatar,
   });
 
   @override
@@ -23,11 +29,13 @@ class OfferPassengerSummary extends StatelessWidget {
             (passenger['name'] as String).trim().isNotEmpty
         ? (passenger['name'] as String).trim()
         : 'Passageiro';
-    final avatar = avatarImageProvider(
-      passenger['avatarUrl'] is String
-          ? passenger['avatarUrl'] as String
-          : null,
-    );
+    final avatar =
+        avatarImageProvider(
+          passenger['avatarUrl'] is String
+              ? passenger['avatarUrl'] as String
+              : null,
+        ) ??
+        fallbackAvatar;
     final completedTrips = _integer(passenger['completedTrips']) ?? 0;
     final rating = _number(passenger['ratingAvg']);
     final ratingCount = _integer(passenger['ratingCount']) ?? 0;
@@ -39,14 +47,44 @@ class OfferPassengerSummary extends StatelessWidget {
         : 'No app desde ${_formatDate(registeredAt)}';
 
     if (compact) {
+      final canOpenAvatar = avatar != null && onAvatarTap != null;
+      final fallback = Icon(
+        Icons.person_rounded,
+        color: BrandColors.primary,
+        size: AppAppearance.layoutSize48,
+      );
       return Row(
         children: [
-          CircleAvatar(
-            radius: 20,
-            backgroundColor: DriverColors.accent,
-            child: Icon(
-              Icons.person_rounded,
-              color: providerTokens?.ink ?? BrandColors.ink,
+          Semantics(
+            key: const ValueKey('passenger-profile-photo'),
+            button: canOpenAvatar,
+            label: avatar == null
+                ? 'Foto de $name indisponível'
+                : canOpenAvatar
+                ? 'Ver foto de $name'
+                : 'Foto de $name',
+            onTap: canOpenAvatar ? () => onAvatarTap!(avatar) : null,
+            child: ExcludeSemantics(
+              child: Material(
+                color: BrandColors.primary.withValues(alpha: 0.12),
+                shape: const CircleBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: canOpenAvatar ? () => onAvatarTap!(avatar) : null,
+                  child: SizedBox(
+                    width: avatarRadius * 2,
+                    height: avatarRadius * 2,
+                    child: avatar == null
+                        ? fallback
+                        : Image(
+                            image: avatar,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => fallback,
+                          ),
+                  ),
+                ),
+              ),
             ),
           ),
           const SizedBox(width: AppAppearance.layoutSize10),
@@ -60,8 +98,8 @@ class OfferPassengerSummary extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: providerTokens?.ink ?? BrandColors.ink,
-                    fontSize: AppAppearance.fontSizeBodyCompact,
-                    fontWeight: AppAppearance.fontWeightExtraBold,
+                    fontSize: AppAppearance.fontSizeBody,
+                    fontWeight: AppAppearance.fontWeightBlack,
                   ),
                 ),
                 const SizedBox(height: AppAppearance.layoutSize3),
@@ -78,7 +116,7 @@ class OfferPassengerSummary extends StatelessWidget {
                       _PassengerStat(
                         icon: Icons.star_rounded,
                         label: rating.toStringAsFixed(1).replaceAll('.', ','),
-                        iconColor: DriverColors.warning,
+                        iconColor: AppAppearance.rideRatingStar,
                       )
                     else
                       const _PassengerStat(

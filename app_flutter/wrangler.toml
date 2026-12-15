@@ -5,3 +5,8 @@ compatibility_date = "2026-10-01"
 [[r2_buckets]]
 binding = "ASSETS_BUCKET"
 bucket_name = "uber-assets"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "uber-db"
+database_id = "e362e7e2-e142-429b-a9f7-dbcb83a5b1b2"

@@ -17,17 +17,26 @@ import '../../services/maps_service.dart';
 import '../../services/last_visited_route_service.dart';
 import '../../services/push_service.dart';
 import '../../services/store_service.dart';
+import '../../services/live_location_session.dart';
+import '../../services/gps_tracking_service.dart';
+import '../../services/ws_service.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/provider_theme.dart';
 import '../../utils/app_logger.dart';
+import '../../utils/perf_monitor.dart';
 import '../../utils/geo_distance.dart';
 import '../../widgets/app_ui/app_dialog.dart';
+import '../../widgets/app_ui/point_tender_selection_page.dart';
 import '../../widgets/osm_map.dart';
+import '../../widgets/optimized_network_image.dart';
 import '../../widgets/driver_navigation_bar.dart';
 import '../../widgets/swipe_to_confirm_button.dart';
+import '../../widgets/store_order_chat_screen.dart';
 
 class DeliveryDriverHomeScreen extends StatefulWidget {
-  const DeliveryDriverHomeScreen({super.key});
+  const DeliveryDriverHomeScreen({super.key, this.showMapTiles = true});
+
+  final bool showMapTiles;
 
   @override
   State<DeliveryDriverHomeScreen> createState() =>
@@ -38,6 +47,8 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     with WidgetsBindingObserver {
   late final StoreService _service;
   late final MapsService _maps;
+  final LiveLocationSession _liveLocationSession = LiveLocationSession();
+  final Map<String, WsService> _deliveryLocationSockets = {};
   final MapController _mapController = MapController();
   final MapController _offerMapController = MapController();
   final AudioPlayer _offerAudioPlayer = AudioPlayer();
@@ -50,6 +61,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   bool _simulatingGps = false;
   bool _hasCenteredOnDriver = false;
   bool _deliveryRouteLoading = false;
+  String? _manuallyMovedDeliveryAssignmentId;
   int _deliveryRouteGeneration = 0;
   List<LatLng> _deliveryRoute = const [];
   LatLng? _deliveryRouteOrigin;
@@ -71,7 +83,6 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   bool _deliveryOfferResponding = false;
   bool _offerAudioReady = false;
   String? _pointPaymentLoadingAssignmentId;
-  bool _mapTilted = true;
   String? _offerSoundAssignmentId;
   String? _focusedDeliveryStageKey;
   int _selectedTab = 0;
@@ -92,14 +103,14 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     _storeDeliveryOfferSubscription = PushService.storeDeliveryOfferEvents
         .listen((_) => unawaited(_refreshInvitationsAndDeliveries()));
     unawaited(_load());
-    _refreshTimer = Timer.periodic(
-      const Duration(seconds: 15),
-      (_) => unawaited(_refreshInvitationsAndDeliveries()),
-    );
-    _locationTimer = Timer.periodic(
-      const Duration(seconds: 20),
-      (_) => _syncLocation(),
-    );
+    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      PerfMonitor.countEvent('timer.delivery.refresh_tick');
+      unawaited(_refreshInvitationsAndDeliveries());
+    });
+    _locationTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      PerfMonitor.countEvent('timer.delivery.location_tick');
+      _syncLocation();
+    });
   }
 
   @override
@@ -110,6 +121,9 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     _gpsSimulationTimer?.cancel();
     _refreshTimer?.cancel();
     _offerExpiryTimer?.cancel();
+    for (final socket in _deliveryLocationSockets.values) {
+      socket.dispose();
+    }
     _mapController.dispose();
     _offerMapController.dispose();
     unawaited(_offerAudioPlayer.dispose());
@@ -121,9 +135,21 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _refreshTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
+        PerfMonitor.countEvent('timer.delivery.refresh_tick');
+        unawaited(_refreshInvitationsAndDeliveries());
+      });
+      _locationTimer ??= Timer.periodic(_locationPollingInterval, (_) {
+        PerfMonitor.countEvent('timer.delivery.location_tick');
+        _syncLocation();
+      });
       unawaited(_refreshInvitationsAndDeliveries());
       unawaited(_syncLocation());
     } else {
+      _refreshTimer?.cancel();
+      _refreshTimer = null;
+      _locationTimer?.cancel();
+      _locationTimer = null;
       unawaited(_offerAudioPlayer.pause());
     }
   }
@@ -143,7 +169,10 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     if (_locationPollingInterval == interval) return;
     _locationTimer?.cancel();
     _locationPollingInterval = interval;
-    _locationTimer = Timer.periodic(interval, (_) => _syncLocation());
+    _locationTimer = Timer.periodic(interval, (_) {
+      PerfMonitor.countEvent('timer.delivery.location_tick');
+      _syncLocation();
+    });
   }
 
   Future<void> _refresh({
@@ -212,6 +241,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
         _error = null;
       });
       _syncLocationPolling();
+      _syncDeliveryLocationSockets();
       _focusedDeliveryStageKey = activeDeliveryStageKey;
       if (deliveryStageChanged) {
         _deliveryRouteGeneration++;
@@ -292,9 +322,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   }
 
   Future<void> _syncLocation() async {
-    final hasPickedUpDelivery = _deliveries.any(
-      (item) => item['status'] == 'PICKED_UP',
-    );
+    final hasPickedUpDelivery = _pickedUpDelivery != null;
     final activeAssignmentId = _activeDelivery?['assignmentId']?.toString();
     if (_simulatingGps ||
         (_simulatedGpsHoldAssignmentId != null &&
@@ -305,17 +333,15 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     }
     _locationSyncing = true;
     try {
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
+      final permission = await GpsTrackingService.shared
+          .requestPermissionIfDenied();
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
         throw StateError(
           'Permissão de localização necessária para ficar online.',
         );
       }
-      final position = await Geolocator.getCurrentPosition();
+      final position = await GpsTrackingService.shared.getCurrentPosition();
       if (_simulatingGps) return;
       final location = LatLng(position.latitude, position.longitude);
       final shouldCenterMap = !_hasCenteredOnDriver;
@@ -341,9 +367,13 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
         });
       }
       unawaited(_refreshDeliveryRoute(location));
-      await _service.updateDeliveryDriverLocation(
-        position.latitude,
-        position.longitude,
+      await _publishDeliveryLocation(
+        lat: position.latitude,
+        lng: position.longitude,
+        capturedAt: position.timestamp,
+        accuracyM: position.accuracy,
+        speedMps: position.speed,
+        headingDeg: position.heading,
       );
     } catch (error) {
       if (mounted) {
@@ -354,6 +384,81 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     } finally {
       _locationSyncing = false;
     }
+  }
+
+  List<Map<String, dynamic>> get _pickedUpDeliveries => _deliveries
+      .where((delivery) => delivery['status'] == 'PICKED_UP')
+      .toList(growable: false);
+
+  void _syncDeliveryLocationSockets() {
+    final orderIds = _pickedUpDeliveries
+        .map((delivery) => delivery['orderId']?.toString())
+        .whereType<String>()
+        .where((orderId) => orderId.isNotEmpty)
+        .toSet();
+    for (final entry in _deliveryLocationSockets.entries.toList()) {
+      if (!orderIds.contains(entry.key)) {
+        entry.value.dispose();
+        _deliveryLocationSockets.remove(entry.key);
+      }
+    }
+
+    final auth = context.read<AuthProvider>();
+    for (final orderId in orderIds) {
+      if (_deliveryLocationSockets.containsKey(orderId)) continue;
+      final socket = WsService(
+        tokenProvider: () => auth.token,
+        serviceId: orderId,
+        scopeType: 'STORE_DELIVERY',
+      );
+      _deliveryLocationSockets[orderId] = socket;
+      socket.connect();
+    }
+  }
+
+  Map<String, dynamic>? get _pickedUpDelivery {
+    final deliveries = _pickedUpDeliveries;
+    return deliveries.isEmpty ? null : deliveries.first;
+  }
+
+  Future<void> _publishDeliveryLocation({
+    required double lat,
+    required double lng,
+    required DateTime capturedAt,
+    double accuracyM = 100,
+    double? speedMps,
+    double? headingDeg,
+  }) async {
+    final sample = _liveLocationSession.createSample(
+      lat: lat,
+      lng: lng,
+      capturedAt: capturedAt,
+      accuracyM: accuracyM,
+      speedMps: speedMps,
+      headingDeg: headingDeg,
+    );
+    final activeDeliveries = _pickedUpDeliveries;
+    if (activeDeliveries.isNotEmpty) {
+      _syncDeliveryLocationSockets();
+      for (final delivery in activeDeliveries) {
+        final orderId = delivery['orderId']?.toString();
+        final socket = orderId == null
+            ? null
+            : _deliveryLocationSockets[orderId];
+        if (socket == null || !socket.sendLocation(sample)) {
+          throw StateError(
+            'WebSocket da entrega indisponível para enviar GPS.',
+          );
+        }
+      }
+      return;
+    }
+
+    await _service.updateDeliveryDriverLocation(
+      lat,
+      lng,
+      locationMetadata: sample,
+    );
   }
 
   Future<void> _refreshDeliveryRoute(LatLng origin) async {
@@ -504,9 +609,10 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
       try {
         while (true) {
           pendingLocation = null;
-          await _service.updateDeliveryDriverLocation(
-            nextLocation.latitude,
-            nextLocation.longitude,
+          await _publishDeliveryLocation(
+            lat: nextLocation.latitude,
+            lng: nextLocation.longitude,
+            capturedAt: DateTime.now().toUtc(),
           );
           final queuedLocation = pendingLocation;
           if (queuedLocation == null) break;
@@ -598,7 +704,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   }) async {
     String? pin;
     if (needsPin) {
-      pin = await showDialog<String>(
+      pin = await showAppFullscreenModal<String>(
         context: context,
         builder: (_) => _DeliveryPinDialog(action: action),
       );
@@ -621,10 +727,13 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     if (assignmentId.isEmpty || _pointPaymentLoadingAssignmentId != null) {
       return;
     }
+    final pointTender = await showPointTenderSelectionPage(context: context);
+    if (pointTender == null || !mounted) return;
     setState(() => _pointPaymentLoadingAssignmentId = assignmentId);
     try {
       final result = await _service.requestDeliveryDriverPointPayment(
         assignmentId,
+        pointTender: pointTender,
       );
       final paymentStatus = result['paymentStatus'] as String;
       if (!mounted) return;
@@ -632,16 +741,25 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
         _deliveries = [
           for (final existing in _deliveries)
             if (existing['assignmentId'] == assignmentId)
-              {...existing, 'paymentStatus': paymentStatus}
+              {
+                ...existing,
+                'paymentStatus': paymentStatus,
+                'pointTender': pointTender,
+              }
             else
               existing,
         ];
       });
+      final tenderLabel = switch (pointTender) {
+        'DEBIT' => 'débito',
+        'CREDIT' => 'crédito',
+        _ => 'Pix',
+      };
       final message = switch (paymentStatus) {
         'PAID' => 'Pagamento confirmado na maquininha Point.',
         'FAILED' => 'Cobrança não aprovada. Você pode tentar novamente.',
         _ =>
-          'Cobrança enviada. Aguarde o pagamento e consulte o status novamente.',
+          'Cobrança enviada via $tenderLabel. Aguarde o pagamento na maquininha.',
       };
       ScaffoldMessenger.of(
         context,
@@ -662,7 +780,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     Map<String, dynamic> invitation,
     bool accept,
   ) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(accept ? 'Aceitar convite?' : 'Recusar convite?'),
@@ -963,7 +1081,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
                                           color: DriverColors.muted,
                                         ),
                                       )
-                                    : Image.network(
+                                    : OptimizedNetworkImage.network(
                                         imageUrl,
                                         fit: BoxFit.cover,
                                         errorBuilder: (_, _, _) =>
@@ -1078,6 +1196,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
               controller: _offerMapController,
               initialCenter: storePoint,
               initialZoom: homeMapZoom,
+              showTiles: widget.showMapTiles,
               myLocationEnabled: true,
               myLocation: _currentLocation,
               markers: [
@@ -1364,6 +1483,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   Widget _deliveryCard(Map<String, dynamic> delivery) {
     final status = delivery['status']?.toString() ?? '';
     final assignmentId = delivery['assignmentId'] as String;
+    final orderId = delivery['orderId']?.toString();
     final isStorePointOrder = delivery['paymentMethod'] == 'CARD_ON_DELIVERY';
     final pointPaymentStatus =
         delivery['paymentStatus']?.toString() ?? 'UNPAID';
@@ -1395,6 +1515,24 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
         ),
       );
     } else if (status == 'PICKED_UP') {
+      if (orderId != null && orderId.isNotEmpty) {
+        actions.add(
+          OutlinedButton.icon(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => StoreOrderChatScreen(
+                  service: _service,
+                  orderId: orderId,
+                  channel: 'courier',
+                  title: 'Conversa com cliente',
+                ),
+              ),
+            ),
+            icon: const Icon(Icons.chat_bubble_outline_rounded),
+            label: const Text('Conversar com cliente'),
+          ),
+        );
+      }
       if (isStorePointOrder) {
         actions.add(
           FilledButton.icon(
@@ -1405,7 +1543,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
                 ? const SizedBox(
                     width: 18,
                     height: 18,
-                    child: const StoreListingCardSkeletonList(itemCount: 2),
+                    child: StoreListingCardSkeletonList(itemCount: 2),
                   )
                 : const Icon(Icons.point_of_sale_outlined),
             label: Text(
@@ -1698,7 +1836,7 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
         child: Opacity(
           opacity: opacity,
           child: Material(
-            color: Colors.transparent,
+            color: AppAppearance.paletteTransparent,
             child: InkWell(
               onTap: () => _showStoreDetails(store),
               child: homeMapPinImage(
@@ -1993,6 +2131,9 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     final target = _mapTarget;
     final activeDelivery = _activeDelivery;
     final activeAssignmentId = activeDelivery?['assignmentId']?.toString();
+    final mapFollowPaused =
+        activeAssignmentId != null &&
+        activeAssignmentId == _manuallyMovedDeliveryAssignmentId;
     final otherDeliveries = _deliveries
         .where(
           (delivery) =>
@@ -2026,16 +2167,24 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
               controller: _mapController,
               initialCenter: defaultCenter,
               initialZoom: homeMapZoom,
-              pitch: _mapTilted ? 60 : 30,
+              showTiles: widget.showMapTiles,
               routePoints: _deliveryRoute,
-              routeColor: AppAppearance.origem,
-              routeEndColor: AppAppearance.destino,
               myLocationEnabled: true,
               myLocation: _currentLocation,
-              cameraFollowPosition: activeDelivery != null && !_simulatingGps
+              cameraFollowPosition:
+                  activeDelivery != null && !_simulatingGps && !mapFollowPaused
                   ? _currentLocation
                   : null,
-              cameraFollowZoom: 16,
+              onUserInteraction: () {
+                if (activeAssignmentId != null &&
+                    !_simulatingGps &&
+                    !mapFollowPaused) {
+                  setState(
+                    () =>
+                        _manuallyMovedDeliveryAssignmentId = activeAssignmentId,
+                  );
+                }
+              },
               markers: [
                 ..._linkedStores.map(_storeMarker).whereType<Marker>(),
                 if (target != null)
@@ -2048,29 +2197,33 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
               ],
             ),
           ),
+          if (mapFollowPaused)
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + 72,
+              right: AppAppearance.spacing16,
+              child: FloatingActionButton.small(
+                heroTag: 'delivery_map_follow',
+                tooltip: 'Voltar a acompanhar a entrega',
+                onPressed: () =>
+                    setState(() => _manuallyMovedDeliveryAssignmentId = null),
+                child: const Icon(Icons.my_location_rounded),
+              ),
+            ),
           if (!_dynamicIslandExpanded)
             Positioned(
-              top: MediaQuery.paddingOf(context).top + 84,
-              right: AppAppearance.spacing16,
-              child: MapPitchToggle(
-                is3D: _mapTilted,
-                onToggle: () => setState(() => _mapTilted = !_mapTilted),
-              ),
-            ),
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppAppearance.spacing16,
-                  vertical: AppAppearance.spacing8,
+              top: 0,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppAppearance.spacing16,
+                    vertical: AppAppearance.spacing8,
+                  ),
+                  child: Center(child: _availabilityIsland()),
                 ),
-                child: Center(child: _availabilityIsland()),
               ),
             ),
-          ),
           if (showContentSheet)
             DraggableScrollableSheet(
               initialChildSize: activeDelivery == null ? 0.32 : 0.42,

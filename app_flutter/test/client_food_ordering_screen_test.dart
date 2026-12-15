@@ -18,12 +18,10 @@ import 'package:flowai/screens/client/pharmacy_screen.dart';
 import 'package:flowai/widgets/fresh_buyer_storefront_widgets.dart'
     show FreshBuyerProductCard, StorefrontProductImage;
 import 'package:flowai/widgets/skeleton.dart';
-import 'package:flowai/widgets/store_directory_card.dart';
+import 'package:flowai/widgets/store_discovery_list_card.dart';
 
 void main() {
-  testWidgets('lists Cloudflare food stores and opens their catalog', (
-    tester,
-  ) async {
+  testWidgets('opens the selected restaurant social feed', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(393, 852);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -35,6 +33,18 @@ void main() {
     final requests = <http.Request>[];
     final client = MockClient((request) async {
       requests.add(request);
+      if (request.url.path == '/api/v1/client/food-feed') {
+        return http.Response(
+          jsonEncode({'items': [], 'hasMore': false, 'nextOffset': 0}),
+          200,
+        );
+      }
+      if (request.url.path == '/api/v1/places/explore') {
+        return http.Response(
+          jsonEncode({'places': [], 'hasMore': false, 'nextOffset': 0}),
+          200,
+        );
+      }
       if (request.url.path == '/api/v1/stores/search') {
         return http.Response(
           jsonEncode([
@@ -120,6 +130,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('perto.'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('food-social-search')));
+      await tester.pumpAndSettle();
       expect(
         requests.map((request) => request.url.path),
         contains('/api/v1/stores/search'),
@@ -161,7 +174,7 @@ void main() {
       );
 
       final restaurantName = find.descendant(
-        of: find.byType(StoreDirectoryCard),
+        of: find.byType(StoreDiscoveryListCard),
         matching: find.text('Smille Foods'),
       );
       await tester.scrollUntilVisible(
@@ -171,7 +184,7 @@ void main() {
       );
       expect(restaurantName, findsOneWidget);
       expect(find.textContaining('2,5 km'), findsOneWidget);
-      expect(find.byType(StoreDirectoryCard), findsOneWidget);
+      expect(find.byType(StoreDiscoveryListCard), findsOneWidget);
       await tester.tap(restaurantName);
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 100));
@@ -180,21 +193,16 @@ void main() {
       expect(
         requests.any(
           (request) =>
-              request.url.path == '/api/v1/stores/smille-foods/catalog',
+              request.url.path == '/api/v1/client/food-feed' &&
+              request.url.queryParameters['placeId'] == 'store-1',
         ),
         isTrue,
       );
-      await tester.scrollUntilVisible(
-        find.text('X-tudo'),
-        400,
-        scrollable: find
-            .descendant(
-              of: find.byType(CustomScrollView),
-              matching: find.byType(Scrollable),
-            )
-            .first,
+      expect(
+        find.byKey(const ValueKey('restaurant-profile-name')),
+        findsOneWidget,
       );
-      expect(find.text('X-tudo'), findsOneWidget);
+      expect(find.text('Pratos, vídeos e novidades'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpWidget(const SizedBox.shrink());
@@ -210,6 +218,12 @@ void main() {
     final requests = <http.Request>[];
     final client = MockClient((request) async {
       requests.add(request);
+      if (request.url.path == '/api/v1/client/food-feed') {
+        return http.Response(
+          jsonEncode({'items': [], 'hasMore': false, 'nextOffset': 0}),
+          200,
+        );
+      }
       if (request.url.path == '/api/v1/stores/search') {
         return http.Response('[]', 200);
       }
@@ -298,6 +312,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const ValueKey('food-social-search')));
+      await tester.pumpAndSettle();
       expect(
         find.byWidgetPredicate((widget) => widget is SegmentedButton<dynamic>),
         findsNothing,
@@ -519,9 +535,9 @@ void main() {
 
       expect(find.text('Farmácias próximas'), findsOneWidget);
       expect(find.text('TESTE - Farma Centro'), findsOneWidget);
-      expect(find.text('1,2 km'), findsOneWidget);
-      expect(find.text('Centro • Imperatriz'), findsOneWidget);
-      expect(find.byType(StoreDirectoryCard), findsOneWidget);
+      expect(find.textContaining('1,2 km'), findsOneWidget);
+      expect(find.textContaining('Centro • Imperatriz'), findsOneWidget);
+      expect(find.byType(StoreDiscoveryListCard), findsOneWidget);
       final request = requests.singleWhere(
         (request) => request.url.path == '/api/v1/stores/search',
       );

@@ -261,7 +261,7 @@ class D1RestClient:
 
 
 class CloudflareD1Store:
-    """Destino de gravacao no D1 remoto, com a interface do DatabaseManager.
+    """Destino de gravacao no D1 remoto usado pelo scraper.
 
     Metodos espelhados: connect / ensure_schema / upsert_place / count_places /
     disconnect. Os lugares sao agrupados em lotes (batch) antes de ir para a API.

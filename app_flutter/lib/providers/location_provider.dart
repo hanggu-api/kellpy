@@ -6,14 +6,43 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/api_config.dart';
+import '../services/gps_tracking_service.dart';
+import '../services/maps_service.dart';
 import '../utils/app_logger.dart';
+import '../utils/perf_monitor.dart';
+
+class CurrentLocationSnapshot {
+  const CurrentLocationSnapshot({
+    required this.position,
+    this.reverseGeocodedAddress,
+  });
+
+  final Position position;
+  final ReverseGeocodedAddress? reverseGeocodedAddress;
+
+  String? get address => reverseGeocodedAddress?.address;
+}
 
 class LocationProvider with ChangeNotifier {
   static const monitoringInterval = Duration(seconds: 10);
+  static const _positionCacheKey = 'location.last_position.v1';
+  static const _cachedPositionMaxAge = Duration(minutes: 2);
+  static const _currentLocationRefreshInterval = Duration(minutes: 2);
+  static const _reverseGeocodeDistanceMeters = 50.0;
+  static const _positionPersistInterval = Duration(minutes: 1);
+  static const _positionPersistDistanceMeters = 50.0;
 
   Position? _position;
+  Position? _lastPersistedPosition;
+  ReverseGeocodedAddress? _reverseGeocodedAddress;
+  double? _addressLatitude;
+  double? _addressLongitude;
+  Future<Position?>? _cachedPositionLoad;
+  Future<CurrentLocationSnapshot>? _currentLocationRefresh;
+  DateTime? _lastCurrentLocationCheckAt;
   bool _loading = false;
   bool _disposed = false;
   bool _monitoring = false;
@@ -44,50 +73,323 @@ class LocationProvider with ChangeNotifier {
     _lifecycleListener = null;
     final subscription = _positionSubscription;
     _positionSubscription = null;
-    if (subscription != null) unawaited(subscription.cancel());
+    if (_ownsGpsService) {
+      unawaited(_disposeGpsService(subscription));
+    } else if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
     super.dispose();
+  }
+
+  Future<void> _disposeGpsService(
+    StreamSubscription<Position>? subscription,
+  ) async {
+    await subscription?.cancel();
+    await gpsService.dispose();
   }
 
   String? _error;
 
   Position? get position => _position;
+  String? get address => _reverseGeocodedAddress?.address;
   bool get loading => _loading;
   String? get error => _error;
   bool get backgroundMonitoringEnabled => _backgroundMonitoringEnabled;
 
+  Future<CurrentLocationSnapshot?> getCachedLocation() async {
+    final previous = _position;
+    final previousPersistedPosition = _lastPersistedPosition;
+    final position = previous ?? await _loadPersistedPosition();
+    if (position == null) return null;
+
+    if (previous == null &&
+        previousPersistedPosition == null &&
+        _lifecycleState == AppLifecycleState.resumed) {
+      notifyListeners();
+    }
+    return CurrentLocationSnapshot(
+      position: position,
+      reverseGeocodedAddress: _reverseGeocodedAddress,
+    );
+  }
+
+  Future<CurrentLocationSnapshot> getCurrentLocation({
+    bool forceRefresh = false,
+    void Function(CurrentLocationSnapshot snapshot)? onCachedLocation,
+    Future<ReverseGeocodedAddress?> Function(double latitude, double longitude)?
+    reverseGeocode,
+  }) async {
+    final cached = await PerfMonitor.measure(
+      'gps_cache_read',
+      getCachedLocation,
+      category: PerfCategory.location,
+    );
+    if (cached != null) onCachedLocation?.call(cached);
+
+    final inProgress = _currentLocationRefresh;
+    if (inProgress != null) return inProgress;
+
+    final currentPosition = _position;
+    final lastCheck = _lastCurrentLocationCheckAt;
+    final now = DateTime.now();
+    final positionAge = currentPosition == null
+        ? null
+        : now.difference(currentPosition.timestamp);
+    final hasRecentPosition =
+        positionAge != null &&
+        !positionAge.isNegative &&
+        positionAge < _currentLocationRefreshInterval;
+    final hasRecentCheck =
+        lastCheck != null &&
+        now.difference(lastCheck) < _currentLocationRefreshInterval;
+    if (!forceRefresh &&
+        currentPosition != null &&
+        (hasRecentPosition || hasRecentCheck)) {
+      await _refreshAddressForPosition(
+        currentPosition,
+        reverseGeocode ?? reverseGeocodeFetcher,
+      );
+      return CurrentLocationSnapshot(
+        position: currentPosition,
+        reverseGeocodedAddress: _reverseGeocodedAddress,
+      );
+    }
+
+    final pendingRefresh = _currentLocationRefresh;
+    if (pendingRefresh != null) return pendingRefresh;
+
+    final refresh = _refreshCurrentLocation(
+      reverseGeocode ?? reverseGeocodeFetcher,
+      allowRecentCachedFix: !forceRefresh,
+    );
+    _currentLocationRefresh = refresh;
+    try {
+      return await refresh;
+    } finally {
+      if (identical(_currentLocationRefresh, refresh)) {
+        _currentLocationRefresh = null;
+      }
+    }
+  }
+
+  Future<Position?> getCachedPosition() async {
+    final previous = _position;
+    final position = previous ?? await _loadPersistedPosition();
+    if (position == null ||
+        DateTime.now().difference(position.timestamp) > _cachedPositionMaxAge) {
+      return null;
+    }
+    if (previous == null && _lifecycleState == AppLifecycleState.resumed) {
+      notifyListeners();
+    }
+    return position;
+  }
+
   final String? Function()? tokenProvider;
   final Future<Position> Function()? currentPositionFetcher;
+  final Future<Position?> Function()? lastKnownPositionFetcher;
   final Future<LocationPermission> Function()? permissionFetcher;
   final Stream<Position> Function(LocationSettings settings)?
   positionStreamFactory;
+  final Future<ReverseGeocodedAddress?> Function(
+    double latitude,
+    double longitude,
+  )?
+  reverseGeocodeFetcher;
+  final GpsTrackingService gpsService;
+  final bool _ownsGpsService;
 
   LocationProvider({
+    GpsTrackingService? gpsService,
     this.tokenProvider,
     this.currentPositionFetcher,
+    this.lastKnownPositionFetcher,
     this.permissionFetcher,
     this.positionStreamFactory,
-  });
+    this.reverseGeocodeFetcher,
+  }) : _ownsGpsService =
+           gpsService == null &&
+           (currentPositionFetcher != null ||
+               lastKnownPositionFetcher != null ||
+               permissionFetcher != null ||
+               positionStreamFactory != null),
+       gpsService =
+           gpsService ??
+           ((currentPositionFetcher != null ||
+                   lastKnownPositionFetcher != null ||
+                   permissionFetcher != null ||
+                   positionStreamFactory != null)
+               ? GpsTrackingService(
+                   permissionFetcher: permissionFetcher,
+                   positionStreamFactory: positionStreamFactory,
+                 )
+               : GpsTrackingService.shared);
 
-  Future<Position> getCurrentPosition() async {
+  Future<CurrentLocationSnapshot> _refreshCurrentLocation(
+    Future<ReverseGeocodedAddress?> Function(double latitude, double longitude)?
+    reverseGeocode, {
+    required bool allowRecentCachedFix,
+  }) async {
+    try {
+      final position = await getCurrentPosition(
+        allowRecentCachedFix: allowRecentCachedFix,
+      );
+      await _refreshAddressForPosition(position, reverseGeocode);
+      try {
+        await _persistPosition(position);
+        _lastPersistedPosition = position;
+      } catch (error, stack) {
+        AppLogger.warn(
+          'LocationProvider',
+          'Não foi possível salvar o último GPS local.',
+          error: error,
+          stack: stack,
+        );
+      }
+      return CurrentLocationSnapshot(
+        position: position,
+        reverseGeocodedAddress: _reverseGeocodedAddress,
+      );
+    } finally {
+      _lastCurrentLocationCheckAt = DateTime.now();
+    }
+  }
+
+  Future<void> _refreshAddressForPosition(
+    Position position,
+    Future<ReverseGeocodedAddress?> Function(double latitude, double longitude)?
+    reverseGeocode,
+  ) async {
+    if (reverseGeocode == null) return;
+
+    final latitude = _addressLatitude;
+    final longitude = _addressLongitude;
+    if (_reverseGeocodedAddress != null &&
+        latitude != null &&
+        longitude != null &&
+        Geolocator.distanceBetween(
+              latitude,
+              longitude,
+              position.latitude,
+              position.longitude,
+            ) <
+            _reverseGeocodeDistanceMeters) {
+      return;
+    }
+
+    try {
+      final address = await PerfMonitor.measure(
+        'reverse_geocode',
+        () => reverseGeocode(position.latitude, position.longitude),
+        category: PerfCategory.location,
+      );
+      if (address == null || address.address.trim().isEmpty) return;
+
+      _reverseGeocodedAddress = address;
+      _addressLatitude = position.latitude;
+      _addressLongitude = position.longitude;
+      await _persistPosition(position);
+      if (_lifecycleState == AppLifecycleState.resumed) notifyListeners();
+    } catch (error, stack) {
+      AppLogger.warn(
+        'LocationProvider',
+        'Não foi possível atualizar o endereço reverso; mantendo o último salvo.',
+        error: error,
+        stack: stack,
+      );
+    }
+  }
+
+  Future<Position> getCurrentPositionTransient() async {
+    final fetcher = currentPositionFetcher;
+    if (fetcher == null) return getCurrentPosition();
+    final position = await PerfMonitor.measure(
+      'gps_fix',
+      fetcher,
+      category: PerfCategory.location,
+    );
+    _position = position;
+    _error = null;
+    if (_lifecycleState == AppLifecycleState.resumed) notifyListeners();
+    return position;
+  }
+
+  Future<Position> getCurrentPosition({
+    void Function(Position position)? onRecentCachedPosition,
+    bool allowRecentCachedFix = false,
+  }) async {
     final positionFetcher = currentPositionFetcher;
     if (positionFetcher != null) {
-      _position = await positionFetcher();
+      final persisted = await PerfMonitor.measure(
+        'gps_cached_position_read',
+        getCachedPosition,
+        category: PerfCategory.location,
+      );
+      _publishRecentCachedPosition(persisted, onRecentCachedPosition);
+      final cachedFetcher = lastKnownPositionFetcher;
+      Position? lastKnown;
+      if (cachedFetcher != null) {
+        lastKnown = await PerfMonitor.measure(
+          'gps_last_known',
+          cachedFetcher,
+          category: PerfCategory.location,
+        );
+        if (lastKnown != null &&
+            (persisted == null ||
+                lastKnown.timestamp.isAfter(persisted.timestamp))) {
+          _publishRecentCachedPosition(lastKnown, onRecentCachedPosition);
+        }
+      }
+      final fallbackPosition = _recentPosition(
+        _newerPosition(_newerPosition(persisted, lastKnown), _position),
+      );
+      if (allowRecentCachedFix && fallbackPosition != null) {
+        _error = null;
+        if (_lifecycleState == AppLifecycleState.resumed) notifyListeners();
+        return fallbackPosition;
+      }
+      try {
+        await _recordPosition(
+          await PerfMonitor.measure(
+            'gps_fix',
+            positionFetcher,
+            category: PerfCategory.location,
+          ),
+        );
+      } on TimeoutException {
+        if (fallbackPosition == null) rethrow;
+        await _recordPosition(fallbackPosition);
+      } catch (_) {
+        if (fallbackPosition == null) rethrow;
+        await _recordPosition(fallbackPosition);
+      }
       _error = null;
       if (_lifecycleState == AppLifecycleState.resumed) notifyListeners();
       return _position!;
     }
 
-    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    final serviceEnabled = await PerfMonitor.measure(
+      'gps_service_check',
+      gpsService.isLocationServiceEnabled,
+      category: PerfCategory.location,
+    );
     if (!serviceEnabled) {
       throw Exception('Localização desativada');
     }
 
-    var permission = await Geolocator.checkPermission();
+    final permission = await PerfMonitor.measure(
+      'gps_permission_check',
+      () async {
+        var currentPermission = await gpsService.checkPermission();
+        if (currentPermission == LocationPermission.denied) {
+          currentPermission = await gpsService.requestPermission();
+        }
+        return currentPermission;
+      },
+      category: PerfCategory.location,
+    );
     if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.denied) {
-        throw Exception('Permissão de localização negada');
-      }
+      throw Exception('Permissão de localização negada');
     }
 
     if (permission == LocationPermission.deniedForever) {
@@ -96,33 +398,273 @@ class LocationProvider with ChangeNotifier {
 
     // Geolocator Web does not implement getLastKnownPosition; use cached fixes
     // only on native platforms and request the browser's current GPS position.
-    final lastKnown = kIsWeb ? null : await Geolocator.getLastKnownPosition();
+    final persisted = await PerfMonitor.measure(
+      'gps_cached_position_read',
+      getCachedPosition,
+      category: PerfCategory.location,
+    );
+    _publishRecentCachedPosition(persisted, onRecentCachedPosition);
+    final lastKnown = kIsWeb
+        ? null
+        : await PerfMonitor.measure(
+            'gps_last_known',
+            () =>
+                lastKnownPositionFetcher?.call() ??
+                gpsService.getLastKnownPosition(),
+            category: PerfCategory.location,
+          );
+    final fallbackPosition = _recentPosition(
+      _newerPosition(persisted, lastKnown),
+    );
+    if (lastKnown != null &&
+        (persisted == null ||
+            lastKnown.timestamp.isAfter(persisted.timestamp))) {
+      _publishRecentCachedPosition(lastKnown, onRecentCachedPosition);
+    }
+    if (allowRecentCachedFix && fallbackPosition != null) {
+      _error = null;
+      if (_lifecycleState == AppLifecycleState.resumed) notifyListeners();
+      return fallbackPosition;
+    }
     try {
-      _position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 0,
-          timeLimit: Duration(seconds: 8),
+      _position = await PerfMonitor.measure(
+        'gps_fix',
+        () => gpsService.getCurrentPosition(
+          settings: const LocationSettings(
+            accuracy: LocationAccuracy.medium,
+            distanceFilter: 25,
+            timeLimit: Duration(seconds: 8),
+          ),
         ),
+        category: PerfCategory.location,
       );
     } on TimeoutException {
-      if (lastKnown == null ||
-          DateTime.now().difference(lastKnown.timestamp) >
-              const Duration(minutes: 2)) {
-        rethrow;
-      }
-      _position = lastKnown;
+      if (fallbackPosition == null) rethrow;
+      _position = fallbackPosition;
     } catch (_) {
-      if (lastKnown == null ||
-          DateTime.now().difference(lastKnown.timestamp) >
-              const Duration(minutes: 2)) {
-        rethrow;
-      }
-      _position = lastKnown;
+      if (fallbackPosition == null) rethrow;
+      _position = fallbackPosition;
     }
+    await PerfMonitor.measure(
+      'gps_position_persist',
+      () => _recordPosition(_position!),
+      category: PerfCategory.location,
+    );
     _error = null;
     if (_lifecycleState == AppLifecycleState.resumed) notifyListeners();
     return _position!;
+  }
+
+  Position? _newerPosition(Position? first, Position? second) {
+    if (first == null) return second;
+    if (second == null || !second.timestamp.isAfter(first.timestamp)) {
+      return first;
+    }
+    return second;
+  }
+
+  Position? _recentPosition(Position? position) {
+    if (position == null ||
+        DateTime.now().difference(position.timestamp) > _cachedPositionMaxAge) {
+      return null;
+    }
+    return position;
+  }
+
+  void _publishRecentCachedPosition(
+    Position? position,
+    void Function(Position)? onRecentCachedPosition,
+  ) {
+    if (position == null ||
+        DateTime.now().difference(position.timestamp) > _cachedPositionMaxAge) {
+      return;
+    }
+
+    final previous = _position;
+    final changed =
+        previous == null ||
+        previous.latitude != position.latitude ||
+        previous.longitude != position.longitude ||
+        previous.timestamp != position.timestamp;
+    _position = position;
+    _error = null;
+    if (changed && _lifecycleState == AppLifecycleState.resumed) {
+      notifyListeners();
+    }
+    onRecentCachedPosition?.call(position);
+    unawaited(_recordPosition(position));
+  }
+
+  Future<Position?> _loadPersistedPosition() async {
+    final previous = _lastPersistedPosition;
+    if (previous != null) return previous;
+
+    final inProgress = _cachedPositionLoad;
+    if (inProgress != null) return inProgress;
+
+    final load = _readPersistedPosition();
+    _cachedPositionLoad = load;
+    try {
+      return await load;
+    } finally {
+      if (identical(_cachedPositionLoad, load)) _cachedPositionLoad = null;
+    }
+  }
+
+  Future<Position?> _readPersistedPosition() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final encoded = preferences.getString(_positionCacheKey);
+      if (encoded == null) return null;
+
+      try {
+        final decoded = jsonDecode(encoded);
+        if (decoded is! Map) throw const FormatException('Formato inválido');
+        final data = Map<String, dynamic>.from(decoded);
+        final latitude = data['latitude'];
+        final longitude = data['longitude'];
+        final timestamp = DateTime.tryParse(data['timestamp'] as String? ?? '');
+        if (latitude is! num ||
+            longitude is! num ||
+            timestamp == null ||
+            !latitude.toDouble().isFinite ||
+            !longitude.toDouble().isFinite ||
+            latitude < -90 ||
+            latitude > 90 ||
+            longitude < -180 ||
+            longitude > 180) {
+          throw const FormatException('Coordenadas inválidas');
+        }
+
+        final position = Position(
+          latitude: latitude.toDouble(),
+          longitude: longitude.toDouble(),
+          timestamp: timestamp,
+          accuracy: (data['accuracy'] as num?)?.toDouble() ?? 0,
+          altitude: (data['altitude'] as num?)?.toDouble() ?? 0,
+          altitudeAccuracy: (data['altitudeAccuracy'] as num?)?.toDouble() ?? 0,
+          heading: (data['heading'] as num?)?.toDouble() ?? 0,
+          headingAccuracy: (data['headingAccuracy'] as num?)?.toDouble() ?? 0,
+          speed: (data['speed'] as num?)?.toDouble() ?? 0,
+          speedAccuracy: (data['speedAccuracy'] as num?)?.toDouble() ?? 0,
+        );
+
+        final rawAddress = data['reverseGeocodedAddress'];
+        if (rawAddress is Map) {
+          _reverseGeocodedAddress = ReverseGeocodedAddress.fromJson(
+            Map<String, dynamic>.from(rawAddress),
+          );
+        } else {
+          _reverseGeocodedAddress = null;
+        }
+        final addressLatitude = data['addressLatitude'];
+        final addressLongitude = data['addressLongitude'];
+        if (addressLatitude is num &&
+            addressLongitude is num &&
+            addressLatitude.toDouble().isFinite &&
+            addressLongitude.toDouble().isFinite &&
+            addressLatitude >= -90 &&
+            addressLatitude <= 90 &&
+            addressLongitude >= -180 &&
+            addressLongitude <= 180) {
+          _addressLatitude = addressLatitude.toDouble();
+          _addressLongitude = addressLongitude.toDouble();
+        } else {
+          _addressLatitude = null;
+          _addressLongitude = null;
+        }
+
+        if (DateTime.now().difference(timestamp) <= _cachedPositionMaxAge) {
+          _position = position;
+        }
+        _lastPersistedPosition = position;
+        return position;
+      } catch (error, stack) {
+        AppLogger.warn(
+          'LocationProvider',
+          'Cache local de GPS inválido; removendo.',
+          error: error,
+          stack: stack,
+        );
+        await preferences.remove(_positionCacheKey);
+        return null;
+      }
+    } catch (error, stack) {
+      AppLogger.warn(
+        'LocationProvider',
+        'Não foi possível ler o cache local de GPS.',
+        error: error,
+        stack: stack,
+      );
+      return null;
+    }
+  }
+
+  Future<void> _recordPosition(Position position) async {
+    PerfMonitor.countEvent('gps.location_provider.position_recorded');
+    _position = position;
+    final previous = _lastPersistedPosition;
+    final shouldPersist =
+        previous == null ||
+        DateTime.now().difference(previous.timestamp) >=
+            _positionPersistInterval ||
+        Geolocator.distanceBetween(
+              previous.latitude,
+              previous.longitude,
+              position.latitude,
+              position.longitude,
+            ) >=
+            _positionPersistDistanceMeters;
+    if (!shouldPersist) return;
+
+    _lastPersistedPosition = position;
+    try {
+      await _persistPosition(position);
+    } catch (error, stack) {
+      if (identical(_lastPersistedPosition, position)) {
+        _lastPersistedPosition = previous;
+      }
+      AppLogger.warn(
+        'LocationProvider',
+        'Não foi possível salvar a posição GPS local.',
+        error: error,
+        stack: stack,
+      );
+    }
+  }
+
+  Future<void> _persistPosition(Position position) async {
+    final address = _reverseGeocodedAddress;
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(
+      _positionCacheKey,
+      jsonEncode({
+        'latitude': position.latitude,
+        'longitude': position.longitude,
+        'timestamp': position.timestamp.toIso8601String(),
+        'accuracy': position.accuracy,
+        'altitude': position.altitude,
+        'altitudeAccuracy': position.altitudeAccuracy,
+        'heading': position.heading,
+        'headingAccuracy': position.headingAccuracy,
+        'speed': position.speed,
+        'speedAccuracy': position.speedAccuracy,
+        'addressLatitude': _addressLatitude,
+        'addressLongitude': _addressLongitude,
+        'reverseGeocodedAddress': address == null
+            ? null
+            : {
+                'address': address.address,
+                'components': {
+                  'street': address.street,
+                  'number': address.number,
+                  'city': address.city,
+                  'state': address.state,
+                  'postalCode': address.postalCode,
+                },
+              },
+      }),
+    );
   }
 
   Future<void> startMonitoring() async {
@@ -141,11 +683,11 @@ class LocationProvider with ChangeNotifier {
 
   Future<void> _startMonitoring() async {
     final generation = ++_monitoringGeneration;
-    await getCurrentPosition();
+    await getCurrentLocation();
     if (_disposed || generation != _monitoringGeneration) return;
 
     final permission =
-        await (permissionFetcher?.call() ?? Geolocator.checkPermission());
+        await (permissionFetcher?.call() ?? gpsService.checkPermission());
     if (_disposed || generation != _monitoringGeneration) return;
     _backgroundMonitoringEnabled =
         !kIsWeb && permission == LocationPermission.always;
@@ -207,29 +749,30 @@ class LocationProvider with ChangeNotifier {
     }
 
     if (_lifecycleState == AppLifecycleState.resumed) {
-      _monitoringTimer = Timer.periodic(
-        monitoringInterval,
-        (_) => unawaited(_refreshMonitoredPosition()),
-      );
+      _monitoringTimer = Timer.periodic(monitoringInterval, (_) {
+        PerfMonitor.countEvent('timer.location_provider.monitor_tick');
+        unawaited(_refreshMonitoredPosition());
+      });
       return;
     }
 
     if (!_backgroundMonitoringEnabled) return;
     try {
-      final stream =
-          positionStreamFactory?.call(_backgroundLocationSettings) ??
-          Geolocator.getPositionStream(
-            locationSettings: _backgroundLocationSettings,
+      _positionSubscription = gpsService
+          .watch(
+            settings: _backgroundLocationSettings,
+            allowBackgroundUpdates: true,
+          )
+          .listen(
+            (position) {
+              PerfMonitor.countEvent('gps.location_provider.stream_update');
+              unawaited(_recordPosition(position));
+              _error = null;
+            },
+            onError: (Object error, StackTrace stack) {
+              _recordMonitoringError(error, stack);
+            },
           );
-      _positionSubscription = stream.listen(
-        (position) {
-          _position = position;
-          _error = null;
-        },
-        onError: (Object error, StackTrace stack) {
-          _recordMonitoringError(error, stack);
-        },
-      );
     } catch (error, stack) {
       _recordMonitoringError(error, stack);
     }
@@ -238,14 +781,14 @@ class LocationProvider with ChangeNotifier {
   LocationSettings get _backgroundLocationSettings {
     if (kIsWeb) {
       return const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 0,
+        accuracy: LocationAccuracy.medium,
+        distanceFilter: 50,
       );
     }
     if (defaultTargetPlatform == TargetPlatform.android) {
       return AndroidSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 0,
+        accuracy: LocationAccuracy.medium,
+        distanceFilter: 50,
         intervalDuration: monitoringInterval,
         foregroundNotificationConfig: const ForegroundNotificationConfig(
           notificationTitle: 'Localização em atualização',
@@ -258,8 +801,8 @@ class LocationProvider with ChangeNotifier {
     }
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       return AppleSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 0,
+        accuracy: LocationAccuracy.medium,
+        distanceFilter: 50,
         activityType: ActivityType.otherNavigation,
         pauseLocationUpdatesAutomatically: false,
         allowBackgroundLocationUpdates: true,
@@ -267,8 +810,8 @@ class LocationProvider with ChangeNotifier {
       );
     }
     return const LocationSettings(
-      accuracy: LocationAccuracy.high,
-      distanceFilter: 0,
+      accuracy: LocationAccuracy.medium,
+      distanceFilter: 50,
     );
   }
 

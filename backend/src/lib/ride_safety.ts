@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { config } from "./config";
 
-const SHARE_LINK_TTL_MS = 24 * 60 * 60 * 1000;
+const SHARE_LINK_EXPIRES_AT = new Date("9999-12-31T23:59:59.999Z");
 
 export function createRideShareToken(): {
   token: string;
@@ -12,7 +12,7 @@ export function createRideShareToken(): {
   return {
     token,
     tokenHash: createHash("sha256").update(token).digest("hex"),
-    expiresAt: new Date(Date.now() + SHARE_LINK_TTL_MS),
+    expiresAt: SHARE_LINK_EXPIRES_AT,
   };
 }
 

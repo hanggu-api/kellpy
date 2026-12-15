@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Google Places Grid Scraper - GUI Application
-Busca lugares por grade geográfica (1km) e salva no PostgreSQL para autocomplete.
+Busca lugares por grade geográfica e salva no Cloudflare D1.
 """
 
 import os
@@ -12,7 +12,6 @@ import math
 import threading
 import queue
 import logging
-import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional, List, Dict, Any, Tuple
@@ -20,8 +19,6 @@ from pathlib import Path
 
 import customtkinter as ctk
 import requests
-import psycopg2
-from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -443,108 +440,11 @@ class GridGenerator:
         return cells
 
 
-class DatabaseManager:
-    def __init__(self, dsn: str):
-        self.dsn = dsn
-        self.conn = None
-
-    def connect(self) -> bool:
-        try:
-            self.conn = psycopg2.connect(self.dsn, cursor_factory=RealDictCursor)
-            self.conn.autocommit = False
-            logger.info("Conectado ao PostgreSQL")
-            return True
-        except psycopg2.Error as e:
-            logger.error(f"Erro ao conectar no banco: {e}")
-            return False
-
-    def disconnect(self):
-        if self.conn:
-            self.conn.close()
-            self.conn = None
-
-    def ensure_schema(self):
-        """Cria coluna googlePlaceId (dedup real) se nao existir."""
-        if not self.conn:
-            return
-        try:
-            with self.conn.cursor() as cur:
-                cur.execute(
-                    'ALTER TABLE "ImportedPlace" '
-                    'ADD COLUMN IF NOT EXISTS "googlePlaceId" TEXT'
-                )
-                cur.execute(
-                    'CREATE UNIQUE INDEX IF NOT EXISTS '
-                    '"ImportedPlace_googlePlaceId_uidx" '
-                    'ON "ImportedPlace"("googlePlaceId")'
-                )
-            self.conn.commit()
-        except psycopg2.Error as e:
-            logger.warning("ensure_schema googlePlaceId: %s", e)
-            self.conn.rollback()
-
-    def upsert_place(self, place: PlaceResult, city_context: str) -> str:
-        """Retorna 'saved' | 'duplicate' | 'error'."""
-        if not self.conn:
-            return "error"
-        try:
-            with self.conn.cursor() as cur:
-                cur.execute("""
-                    INSERT INTO "ImportedPlace" (
-                        id, name, address, neighborhood, city, state, postcode,
-                        lat, lng, category, phone, website, "openingHours",
-                        source, "cityContext", "googlePlaceId",
-                        active, "createdAt", "updatedAt"
-                    ) VALUES (
-                        %(id)s, %(name)s, %(address)s, %(neighborhood)s, %(city)s, %(state)s, %(postcode)s,
-                        %(lat)s, %(lng)s, %(category)s, %(phone)s, %(website)s, %(opening_hours)s,
-                        %(source)s, %(city_context)s, %(google_place_id)s,
-                        %(active)s, NOW(), NOW()
-                    )
-                    ON CONFLICT ("googlePlaceId") DO NOTHING
-                    RETURNING id
-                """, {
-                    "id": str(uuid.uuid4()),
-                    "name": place.name,
-                    "address": place.address,
-                    "neighborhood": None,
-                    "city": city_context.split("-")[0] if "-" in city_context else city_context,
-                    "state": city_context.split("-")[1] if "-" in city_context else "MA",
-                    "postcode": None,
-                    "lat": place.lat,
-                    "lng": place.lng,
-                    "category": place.category,
-                    "phone": place.phone,
-                    "website": place.website,
-                    "opening_hours": place.opening_hours,
-                    "source": place.source,
-                    "city_context": city_context,
-                    "google_place_id": place.place_id or None,
-                    "active": True,
-                })
-                self.conn.commit()
-                return "saved" if cur.rowcount > 0 else "duplicate"
-        except psycopg2.Error as e:
-            logger.error(f"Erro ao salvar place {place.name}: {e}")
-            self.conn.rollback()
-            return "error"
-
-    def count_places(self, city_context: str) -> int:
-        if not self.conn:
-            return 0
-        try:
-            with self.conn.cursor() as cur:
-                cur.execute('SELECT COUNT(*) as cnt FROM "ImportedPlace" WHERE city_context = %s', (city_context,))
-                return cur.fetchone()["cnt"]
-        except psycopg2.Error:
-            return 0
-
-
 class ScraperWorker:
     def __init__(
         self,
         client: GooglePlacesClient,
-        db: DatabaseManager,
+        db: Any,
         bounds: CityBounds,
         category: str,
         cell_km: float = 2.0,
@@ -670,7 +570,6 @@ class ScraperApp(ctk.CTk):
         self.minsize(950, 750)
 
         self.api_key = os.getenv("GOOGLE_PLACES_API_KEY", "")
-        self.db_dsn = os.getenv("DATABASE_URL", "")
         self.worker: Optional[ScraperWorker] = None
         self.worker_thread: Optional[threading.Thread] = None
         self.progress_queue: queue.Queue = queue.Queue()
@@ -703,12 +602,9 @@ class ScraperApp(ctk.CTk):
         if self.api_key:
             self.api_key_entry.insert(0, self.api_key)
 
-        # Database URL
-        ctk.CTkLabel(config_frame, text="PostgreSQL DATABASE_URL:").grid(row=1, column=0, sticky="w", padx=10, pady=5)
-        self.db_url_entry = ctk.CTkEntry(config_frame, placeholder_text="postgresql://user:pass@host:5432/db")
-        self.db_url_entry.grid(row=1, column=1, sticky="ew", padx=10, pady=5)
-        if self.db_dsn:
-            self.db_url_entry.insert(0, self.db_dsn)
+        ctk.CTkLabel(config_frame, text="Destino: Cloudflare D1").grid(
+            row=1, column=0, columnspan=2, sticky="w", padx=10, pady=5
+        )
 
         # City / State
         ctk.CTkLabel(config_frame, text="Cidade:").grid(row=2, column=0, sticky="w", padx=10, pady=5)
@@ -751,13 +647,13 @@ class ScraperApp(ctk.CTk):
         ctk.CTkLabel(config_frame, text="essentials=barato / full=caro (tel+site+horario)",
                      text_color="orange").grid(row=8, column=2, sticky="w", padx=5)
 
-        # Destino da gravação (backend remoto Cloudflare D1 / PostgreSQL local)
+        # Destino de gravação
         ctk.CTkLabel(config_frame, text="Destino:").grid(row=9, column=0, sticky="w", padx=10, pady=5)
         self._label_to_storage = {label: code for code, label in STORAGE_LABELS.items()}
         self.storage_var = ctk.StringVar(value=STORAGE_LABELS[normalize_storage()])
         self.storage_combo = ctk.CTkComboBox(
             config_frame,
-            values=[STORAGE_LABELS["cloudflare"], STORAGE_LABELS["postgres"], STORAGE_LABELS["both"]],
+            values=[STORAGE_LABELS["cloudflare"]],
             variable=self.storage_var, width=300)
         self.storage_combo.grid(row=9, column=1, sticky="w", padx=10, pady=5)
         ctk.CTkLabel(config_frame, text="Cloudflare D1 = backend remoto",
@@ -814,8 +710,6 @@ class ScraperApp(ctk.CTk):
     def _load_env(self):
         if self.api_key:
             self._log(f"API Key carregada do .env: {self.api_key[:10]}...")
-        if self.db_dsn:
-            self._log("DATABASE_URL carregada do .env")
         try:
             choice = normalize_storage()
             self._log(f"Destino padrão: {STORAGE_LABELS[choice]}")
@@ -894,7 +788,6 @@ class ScraperApp(ctk.CTk):
 
     def _start_scraping(self):
         api_key = self.api_key_entry.get().strip()
-        db_url = self.db_url_entry.get().strip()
         city = self.city_entry.get().strip()
         state = self.state_entry.get().strip().upper()
         category = self.category_var.get().strip()
@@ -904,9 +797,6 @@ class ScraperApp(ctk.CTk):
 
         if not all([api_key, city, state, category]):
             self._log("❌ Preencha API Key, Cidade, Estado e Categoria")
-            return
-        if storage in ("postgres", "both") and not db_url:
-            self._log("❌ Destino PostgreSQL exige o campo DATABASE_URL")
             return
         if cf_token:
             os.environ["CLOUDFLARE_API_TOKEN"] = cf_token
@@ -953,7 +843,7 @@ class ScraperApp(ctk.CTk):
 
         client = GooglePlacesClient(api_key, budget=budget, detail_mode=detail_mode)
         try:
-            db = create_store(storage, db_url, DatabaseManager)
+            db = create_store(storage)
         except Exception as exc:
             self._log(f"❌ Falha ao preparar o destino "
                       f"({STORAGE_LABELS.get(storage, storage)}): {exc}")

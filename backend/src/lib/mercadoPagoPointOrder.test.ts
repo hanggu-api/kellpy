@@ -8,7 +8,7 @@ import {
 } from "./mercadoPagoPointOrder";
 
 describe("Mercado Pago Point order payload", () => {
-  it("sends a fixed R$ 0.50 marketplace fee with the Point terminal order", () => {
+  it("builds a ride Point order without a marketplace fee", () => {
     expect(
       buildPointOrderPayload({
         serviceId: "ride-123",
@@ -28,7 +28,6 @@ describe("Mercado Pago Point order payload", () => {
           print_on_terminal: "no_ticket",
         },
       },
-      marketplace_fee: 0.5,
     });
     expect(
       buildPointOrderPayload({
@@ -40,15 +39,23 @@ describe("Mercado Pago Point order payload", () => {
     ).not.toHaveProperty("notification_url");
   });
 
-  it("rejects amounts that cannot cover the fixed platform fee", () => {
+  it("accepts any positive ride amount and rejects invalid amounts", () => {
     expect(isValidPointChargeAmount(51)).toBe(true);
     expect(isValidPointChargeAmount(50)).toBe(false);
     expect(isValidPointChargeAmount(Number.NaN)).toBe(false);
+    expect(
+      buildPointOrderPayload({
+        serviceId: "ride-123",
+        category: "carro",
+        amountCents: 1,
+        terminalId: "device-123",
+      }).transactions.payments[0]?.amount,
+    ).toBe("0.01");
     expect(() =>
       buildPointOrderPayload({
         serviceId: "ride-123",
         category: "carro",
-        amountCents: 50,
+        amountCents: 0,
         terminalId: "device-123",
       }),
     ).toThrow(RangeError);

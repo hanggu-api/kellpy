@@ -3,19 +3,21 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-import '../constants/api_config.dart';
 import '../models/store.dart';
 import '../providers/auth_provider.dart';
 import '../providers/service_provider.dart';
 import '../services/store_service.dart';
+import '../services/store_directory_clock.dart';
 import '../theme/app_appearance.dart';
 import '../utils/app_logger.dart';
 import '../utils/place_category_translation.dart';
 import '../utils/store_category_images.dart';
+import '../utils/store_image_helpers.dart';
 import 'hours_section.dart';
 import 'remote_asset_image.dart';
+import 'store_category_photo.dart';
+import 'optimized_network_image.dart';
 
 class StoreDirectoryCard extends StatefulWidget {
   const StoreDirectoryCard({
@@ -46,12 +48,13 @@ class StoreDirectoryCard extends StatefulWidget {
 class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
   static const _locationRefreshThresholdMeters = 500.0;
 
-  Timer? _clockTimer;
   DateTime _now = DateTime.now();
   int _estimateGeneration = 0;
   bool _rideQuotesLoading = false;
   double? _carFare;
   double? _motoFare;
+  int? _carDistanceMeters;
+  int? _motoDistanceMeters;
   int? _carDurationSeconds;
   bool _deliveryEstimateLoading = false;
   StoreDeliveryEstimate? _deliveryEstimate;
@@ -64,9 +67,7 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
     super.initState();
     _now = widget.now ?? DateTime.now();
     if (widget.now == null && widget.store.openingHours.isNotEmpty) {
-      _clockTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-        if (mounted) setState(() => _now = DateTime.now());
-      });
+      StoreDirectoryClock.start();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_loadEstimates());
@@ -117,7 +118,6 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
   @override
   void dispose() {
     _estimateGeneration++;
-    _clockTimer?.cancel();
     super.dispose();
   }
 
@@ -157,6 +157,8 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
         _rideQuotesLoading = false;
         _carFare = null;
         _motoFare = null;
+        _carDistanceMeters = null;
+        _motoDistanceMeters = null;
         _carDurationSeconds = null;
         _deliveryEstimateLoading = false;
         _deliveryEstimate = null;
@@ -169,6 +171,8 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
       _rideQuotesLoading = true;
       _carFare = null;
       _motoFare = null;
+      _carDistanceMeters = null;
+      _motoDistanceMeters = null;
       _carDurationSeconds = null;
       _deliveryEstimateLoading = canEstimateDelivery;
       _deliveryEstimate = null;
@@ -204,8 +208,10 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
 
     setState(() {
       _carFare = rideQuotes[0]?.amount;
+      _carDistanceMeters = rideQuotes[0]?.distanceMeters;
       _carDurationSeconds = rideQuotes[0]?.durationSeconds;
       _motoFare = rideQuotes[1]?.amount;
+      _motoDistanceMeters = rideQuotes[1]?.distanceMeters;
       _rideQuotesLoading = false;
       _deliveryEstimate = delivery;
       _deliveryEstimateLoading = false;
@@ -230,15 +236,25 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
         destAddress: _storeAddress(widget.store),
         destLat: destinationLatitude,
         destLng: destinationLongitude,
-        paymentMethod: 'CASH',
+        paymentMethod: 'MERCADOPAGO_POINT',
       );
       final amount = quote['amount'];
       if (amount is! num || !amount.isFinite || amount < 0) {
         throw const FormatException('A cotação da corrida não trouxe o valor.');
       }
+      final distanceMeters = quote['distanceM'];
+      if (distanceMeters is! num ||
+          !distanceMeters.isFinite ||
+          distanceMeters < 0 ||
+          distanceMeters > 2147483647) {
+        throw const FormatException(
+          'A cotação da corrida não trouxe a distância.',
+        );
+      }
       final durationSeconds = (quote['durationS'] as num?)?.toInt();
       return _RideQuote(
         amount: amount.toDouble(),
+        distanceMeters: distanceMeters.toInt(),
         durationSeconds: durationSeconds != null && durationSeconds > 0
             ? durationSeconds
             : null,
@@ -278,6 +294,16 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.now == null && widget.store.openingHours.isNotEmpty) {
+      return ValueListenableBuilder<DateTime>(
+        valueListenable: StoreDirectoryClock.now,
+        builder: (_, now, _) => _buildCard(context, now),
+      );
+    }
+    return _buildCard(context, _now);
+  }
+
+  Widget _buildCard(BuildContext context, DateTime now) {
     final store = widget.store;
     final imageAsset = storeCardImageAsset(store);
     final rawCategory = store.categoryName?.trim().isNotEmpty == true
@@ -303,7 +329,7 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
         : '${store.distanceKm!.toStringAsFixed(1).replaceAll('.', ',')} km';
     final hours = BusinessHoursSchedule.resolve(
       store.openingHours,
-      now: widget.now ?? _now,
+      now: widget.now ?? now,
       fallbackOpenNow: null,
     );
     final hoursLabel = _openingLabel(hours);
@@ -317,6 +343,8 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
     final carTime = _carDurationSeconds == null
         ? null
         : '${(_carDurationSeconds! / 60).ceil()} min de carro';
+    final showCarAction = true;
+    final showMotoAction = true;
 
     return Card(
       margin: EdgeInsets.zero,
@@ -485,23 +513,26 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
                     spacing: AppAppearance.layoutSize8,
                     runSpacing: AppAppearance.layoutSize8,
                     children: [
-                      const _StoreFeaturePill(
-                        icon: Icons.local_offer_outlined,
-                        label: 'Ofertas',
-                      ),
+                      if (store.hasActiveOffer)
+                        const _StoreFeaturePill(
+                          icon: Icons.local_offer_outlined,
+                          label: 'Ofertas',
+                        ),
                       if (store.deliveryEnabled)
                         _StoreFeaturePill(
                           icon: Icons.delivery_dining_outlined,
                           label: 'Entrega · $deliveryFeeLabel',
                         ),
-                      _StoreFeaturePill(
-                        icon: store.bookingEnabled
-                            ? Icons.calendar_month_outlined
-                            : Icons.storefront_outlined,
-                        label: store.bookingEnabled
-                            ? 'Agendamento'
-                            : 'Retirada',
-                      ),
+                      if (store.bookingEnabled)
+                        const _StoreFeaturePill(
+                          icon: Icons.calendar_month_outlined,
+                          label: 'Agendamento',
+                        ),
+                      if (store.pickupEnabled)
+                        const _StoreFeaturePill(
+                          icon: Icons.storefront_outlined,
+                          label: 'Retirada',
+                        ),
                     ],
                   ),
                   const SizedBox(height: AppAppearance.layoutSize12),
@@ -515,28 +546,42 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
                           onPressed: widget.onDetails,
                         ),
                       ),
-                      const SizedBox(width: AppAppearance.layoutSize6),
-                      Expanded(
-                        child: _StoreActionButton(
-                          label: _fareLabel(_carFare, _rideQuotesLoading),
-                          semanticLabel:
-                              'Pedir corrida de carro até ${store.name}'
-                              '${_fareLabel(_carFare, _rideQuotesLoading) == '—' ? ', valor indisponível' : ', ${_fareLabel(_carFare, _rideQuotesLoading)}'}',
-                          icon: const Icon(Icons.local_taxi_rounded),
-                          onPressed: widget.onRequestCar,
+                      if (showCarAction) ...[
+                        const SizedBox(width: AppAppearance.layoutSize6),
+                        Expanded(
+                          child: _StoreActionButton(
+                            label: _fareLabel(_carFare, _rideQuotesLoading),
+                            subtitle: _carDistanceMeters == null
+                                ? (_rideQuotesLoading ? 'calculando' : null)
+                                : _formatRideDistance(_carDistanceMeters!),
+                            semanticLabel:
+                                'Pedir corrida de carro até ${store.name}'
+                                '${_carFare == null ? ', cotação carregando' : ', ${_fareLabel(_carFare, false)}, ${_formatRideDistance(_carDistanceMeters!)}'}',
+                            icon: const Icon(Icons.local_taxi_rounded),
+                            onPressed: _carFare == null
+                                ? null
+                                : widget.onRequestCar,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: AppAppearance.layoutSize6),
-                      Expanded(
-                        child: _StoreActionButton(
-                          label: _fareLabel(_motoFare, _rideQuotesLoading),
-                          semanticLabel:
-                              'Pedir corrida de moto até ${store.name}'
-                              '${_fareLabel(_motoFare, _rideQuotesLoading) == '—' ? ', valor indisponível' : ', ${_fareLabel(_motoFare, _rideQuotesLoading)}'}',
-                          icon: const Icon(Icons.two_wheeler_rounded),
-                          onPressed: widget.onRequestMoto,
+                      ],
+                      if (showMotoAction) ...[
+                        const SizedBox(width: AppAppearance.layoutSize6),
+                        Expanded(
+                          child: _StoreActionButton(
+                            label: _fareLabel(_motoFare, _rideQuotesLoading),
+                            subtitle: _motoDistanceMeters == null
+                                ? (_rideQuotesLoading ? 'calculando' : null)
+                                : _formatRideDistance(_motoDistanceMeters!),
+                            semanticLabel:
+                                'Pedir corrida de moto até ${store.name}'
+                                '${_motoFare == null ? ', cotação carregando' : ', ${_fareLabel(_motoFare, false)}, ${_formatRideDistance(_motoDistanceMeters!)}'}',
+                            icon: const Icon(Icons.two_wheeler_rounded),
+                            onPressed: _motoFare == null
+                                ? null
+                                : widget.onRequestMoto,
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ],
@@ -566,14 +611,23 @@ class _StoreDirectoryCardState extends State<StoreDirectoryCard> {
 
   static String _fareLabel(double? amount, bool loading) {
     if (loading) return '…';
-    return amount == null ? '—' : _formatMoney(amount);
+    return amount == null ? 'Cotação' : _formatMoney(amount);
   }
+
+  static String _formatRideDistance(int meters) => meters < 1000
+      ? '$meters m'
+      : '${(meters / 1000).toStringAsFixed(1).replaceAll('.', ',')} km';
 }
 
 class _RideQuote {
-  const _RideQuote({required this.amount, this.durationSeconds});
+  const _RideQuote({
+    required this.amount,
+    required this.distanceMeters,
+    this.durationSeconds,
+  });
 
   final double amount;
+  final int distanceMeters;
   final int? durationSeconds;
 }
 
@@ -697,9 +751,11 @@ class _StoreActionButton extends StatelessWidget {
     required this.semanticLabel,
     required this.icon,
     required this.onPressed,
+    this.subtitle,
   });
 
   final String label;
+  final String? subtitle;
   final String semanticLabel;
   final Widget icon;
   final VoidCallback? onPressed;
@@ -730,23 +786,40 @@ class _StoreActionButton extends StatelessWidget {
                 ),
                 const SizedBox(width: AppAppearance.layoutSize4),
                 Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: AppAppearance.colorFF211A2B,
-                      fontSize: AppAppearance.fontSizeCaption,
-                      fontWeight: AppAppearance.fontWeightBold,
-                    ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: AppAppearance.colorFF211A2B,
+                          fontSize: AppAppearance.fontSizeCaption,
+                          fontWeight: AppAppearance.fontWeightBold,
+                        ),
+                      ),
+                      if (subtitle != null)
+                        Text(
+                          subtitle!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: AppAppearance.colorFF777180,
+                            fontSize: AppAppearance.fontSizeCaption,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-                const Icon(
-                  Icons.chevron_right_rounded,
-                  size: AppAppearance.layoutSize18,
-                  color: AppAppearance.colorFF211A2B,
-                ),
+                if (subtitle == null)
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    size: AppAppearance.layoutSize18,
+                    color: AppAppearance.colorFF211A2B,
+                  ),
               ],
             ),
           ),
@@ -773,9 +846,9 @@ class _StoreCardPhoto extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final resolvedUrl = _resolvedImageUrl(url);
+    final resolvedUrl = resolveStoreImageUrl(url);
     if (resolvedUrl != null) {
-      return Image.network(
+      return OptimizedNetworkImage.network(
         resolvedUrl,
         fit: fit,
         cacheWidth: fit == BoxFit.cover ? 960 : 240,
@@ -800,37 +873,15 @@ class _StoreCardPhoto extends StatelessWidget {
   }
 
   Widget _categoryPhoto(StoreCategoryImage image) {
-    final attributionLabel = image.attributionLabel;
-    final attributionUrl = image.attributionUrl;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Image.asset(
-          image.assetPath,
-          key: ValueKey('store-category-photo-${image.category}'),
-          fit: fit,
-          cacheWidth: fit == BoxFit.cover ? 960 : 240,
-          semanticLabel: 'Imagem ilustrativa para ${image.category}',
-          errorBuilder: (_, _, _) => _placeholder(),
-        ),
-        if (attributionLabel != null && attributionUrl != null)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: _StorePhotoCredit(
-              label: attributionLabel,
-              url: attributionUrl,
-            ),
-          ),
-      ],
+    return StoreCategoryPhoto(
+      image: image,
+      fit: fit,
+      errorBuilder: (_, _, _) => _placeholder(),
     );
   }
 
   Widget _categoryPhotoOrPlaceholder() {
-    final categoryImage = this.categoryImage;
-    if (categoryImage != null) return _categoryPhoto(categoryImage);
-    return _placeholder();
+    return _categoryPhoto(categoryImage ?? StoreCategoryImages.defaultStore);
   }
 
   Widget _placeholder() => ColoredBox(
@@ -843,85 +894,6 @@ class _StoreCardPhoto extends StatelessWidget {
       ),
     ),
   );
-}
-
-class _StorePhotoCredit extends StatelessWidget {
-  const _StorePhotoCredit({required this.label, required this.url});
-
-  final String label;
-  final String url;
-
-  @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: AppAppearance.paletteBlack54,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: AppAppearance.spacing4),
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: _StorePhotoCreditLink(label: label, url: url),
-      ),
-    ),
-  );
-}
-
-class _StorePhotoCreditLink extends StatelessWidget {
-  const _StorePhotoCreditLink({required this.label, required this.url});
-
-  final String label;
-  final String url;
-
-  @override
-  Widget build(BuildContext context) => TextButton(
-    onPressed: () async {
-      final opened = await launchUrl(
-        Uri.parse(url),
-        mode: LaunchMode.externalApplication,
-      );
-      if (!opened) {
-        AppLogger.warn(
-          'StoreDirectoryCard',
-          'Não foi possível abrir o crédito da imagem.',
-        );
-      }
-    },
-    style: TextButton.styleFrom(
-      foregroundColor: AppAppearance.paletteWhite,
-      minimumSize: const Size(44, 44),
-      padding: const EdgeInsets.symmetric(horizontal: AppAppearance.spacing6),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      visualDensity: VisualDensity.compact,
-    ),
-    child: Text(
-      label,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: const TextStyle(
-        color: AppAppearance.paletteWhite,
-        fontSize: AppAppearance.fontSizeCaption,
-        fontWeight: AppAppearance.fontWeightSemiBold,
-      ),
-    ),
-  );
-}
-
-String? _resolvedImageUrl(String? value) {
-  final trimmed = value?.trim();
-  if (trimmed == null || trimmed.isEmpty) return null;
-  final uri = Uri.tryParse(trimmed);
-  if (uri == null) return null;
-  return uri.hasScheme
-      ? uri.toString()
-      : Uri.parse(ApiConfig.baseUrl).resolve(trimmed).toString();
-}
-
-String? storeCardImageAsset(StoreData store) {
-  final identity = '${store.slug} ${store.name}'.toLowerCase().replaceAll(
-    RegExp(r'[^a-z0-9]+'),
-    ' ',
-  );
-  if (identity.contains('smille')) return 'assets/icon/smille';
-  if (identity.contains('vitta farma')) return 'assets/icon/vittafarma';
-  return null;
 }
 
 String _storeAddress(StoreData store) =>

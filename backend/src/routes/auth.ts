@@ -16,7 +16,7 @@ import {
 import { createProviderUser } from '../lib/providerOnboarding';
 import { writeAuditLog } from '../lib/audit';
 import { randomUUID } from 'crypto';
-import { ServiceStatus } from '@prisma/client';
+import { ServiceStatus } from '../lib/legacyEnums';
 
 const router = Router();
 

@@ -45,12 +45,12 @@ void main() {
       ),
     );
 
-    expect(find.text('Pedido enviado'), findsOneWidget);
-    expect(find.text('Aceito pela loja'), findsOneWidget);
-    expect(find.text('Em preparo'), findsOneWidget);
-    expect(find.text('Aguardando entregador'), findsOneWidget);
-    expect(find.text('Saiu para entrega'), findsOneWidget);
-    expect(find.text('Entregue'), findsOneWidget);
+    expect(find.text('Aguardando resposta da loja'), findsOneWidget);
+    expect(find.text('Pedido recebido'), findsOneWidget);
+    expect(find.text('Pedido em preparação'), findsOneWidget);
+    expect(find.text('Pedido pronto para envio'), findsOneWidget);
+    expect(find.text('Pedido a caminho'), findsOneWidget);
+    expect(find.text('Pedido entregue'), findsOneWidget);
     final activeStages = tester
         .widgetList<CircleAvatar>(find.byType(CircleAvatar))
         .toList();
@@ -59,19 +59,22 @@ void main() {
       AppAppearance.positive,
       AppAppearance.positive,
       AppAppearance.positive,
-      AppAppearance.foodPrimary,
       Colors.black12,
     ]);
+    expect(
+      find.byKey(const ValueKey('store-order-active-stage-OUT_FOR_DELIVERY')),
+      findsOneWidget,
+    );
     final stageTexts = tester
         .widgetList<Text>(find.byType(Text))
         .where(
           (text) => const {
-            'Pedido enviado',
-            'Aceito pela loja',
-            'Em preparo',
-            'Aguardando entregador',
-            'Saiu para entrega',
-            'Entregue',
+            'Aguardando resposta da loja',
+            'Pedido recebido',
+            'Pedido em preparação',
+            'Pedido pronto para envio',
+            'Pedido a caminho',
+            'Pedido entregue',
           }.contains(text.data),
         )
         .toList();
@@ -90,6 +93,48 @@ void main() {
     expect(completedConnectors, 4);
   });
 
+  testWidgets('active status transitions to a slow blue pulse', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: StoreOrderProgressTimeline(
+            status: 'PENDING',
+            deliveryMethod: 'DELIVERY',
+          ),
+        ),
+      ),
+    );
+
+    final indicatorFinder = find.byKey(
+      const ValueKey('store-order-processing-indicator'),
+    );
+    var indicator = tester.widget<Container>(indicatorFinder);
+    var decoration = indicator.decoration as BoxDecoration;
+    expect(decoration.color, AppAppearance.positive);
+    expect(decoration.border!.top.color, AppAppearance.foodPrimary);
+    expect(decoration.border!.top.width, 2);
+
+    await tester.pump(const Duration(seconds: 1));
+    indicator = tester.widget<Container>(indicatorFinder);
+    decoration = indicator.decoration as BoxDecoration;
+    expect(decoration.color, AppAppearance.foodPrimary);
+    expect(decoration.border!.top.width, closeTo(0, 0.01));
+
+    final pulseFinder = find.byKey(
+      const ValueKey('store-order-processing-pulse'),
+    );
+    final firstScale = tester
+        .widget<Transform>(pulseFinder)
+        .transform
+        .getMaxScaleOnAxis();
+    await tester.pump(const Duration(seconds: 3));
+    final laterScale = tester
+        .widget<Transform>(pulseFinder)
+        .transform
+        .getMaxScaleOnAxis();
+    expect(laterScale, isNot(closeTo(firstScale, 0.01)));
+  });
+
   testWidgets('uses pickup stages and shows cancellation clearly', (
     tester,
   ) async {
@@ -105,8 +150,8 @@ void main() {
     );
 
     expect(find.text('Pronto para retirada'), findsOneWidget);
-    expect(find.text('Saiu para entrega'), findsNothing);
-    expect(find.text('Entregue'), findsNothing);
+    expect(find.text('Pedido a caminho'), findsNothing);
+    expect(find.text('Pedido entregue'), findsNothing);
 
     await tester.pumpWidget(
       const MaterialApp(
@@ -153,11 +198,11 @@ void main() {
       ),
     );
 
-    expect(find.text('Aguardando entregador'), findsOneWidget);
-    expect(find.text('Saiu para entrega'), findsOneWidget);
-    expect(find.text('Pedido enviado'), findsNothing);
-    expect(find.text('Aceito pela loja'), findsNothing);
-    expect(find.text('Em preparo'), findsNothing);
-    expect(find.text('Entregue'), findsNothing);
+    expect(find.text('Pedido pronto para envio'), findsOneWidget);
+    expect(find.text('Pedido a caminho'), findsOneWidget);
+    expect(find.text('Aguardando resposta da loja'), findsNothing);
+    expect(find.text('Pedido recebido'), findsNothing);
+    expect(find.text('Pedido em preparação'), findsNothing);
+    expect(find.text('Pedido entregue'), findsNothing);
   });
 }

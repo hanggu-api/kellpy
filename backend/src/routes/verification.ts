@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { randomUUID } from 'crypto';
-import { VerificationAssetType, VerificationStatus } from '@prisma/client';
+import { VerificationAssetType, VerificationStatus } from '../lib/legacyEnums';
 import Stripe from 'stripe';
 import { requireAuth, requireRole } from '../lib/auth';
 import { userRateLimit } from '../lib/rateLimit';

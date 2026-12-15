@@ -5,7 +5,7 @@ Configure os endpoints de teste e produção no Dashboard Stripe:
 | Ambiente | Endpoint |
 | --- | --- |
 | Staging (Cloudflare Worker) | `https://uber-backend-staging.carrobomebarato.workers.dev/api/v1/payments/webhooks/stripe` |
-| Produção (Express/VPS) | `https://api-flowai.101service.com.br/api/v1/payments/webhooks/stripe` |
+| Produção (Cloudflare Worker) | `https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/webhooks/stripe` |
 
 No endpoint live da plataforma (`connect=false`), assine estes eventos:
 
@@ -42,8 +42,8 @@ chave secreta no app Flutter, no frontend ou em arquivos versionados.
 
 As URLs HTTPS live de retorno do Connect são:
 
-- `STRIPE_CONNECT_RETURN_URL=https://api-flowai.101service.com.br/api/v1/payments/connect/return`
-- `STRIPE_CONNECT_REFRESH_URL=https://api-flowai.101service.com.br/api/v1/payments/connect/refresh`
+- `STRIPE_CONNECT_RETURN_URL=https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/connect/return`
+- `STRIPE_CONNECT_REFRESH_URL=https://uber-backend.carrobomebarato.workers.dev/api/v1/payments/connect/refresh`
 
 As duas páginas explicam o próximo passo e oferecem um link
 `flowai:///provider/connect-onboarding` para reabrir a tela de recebimentos no
@@ -62,7 +62,7 @@ Em produção, defina `RIDE_FARE_POC_CENTS=0` para usar a tarifa calculada da
 corrida. `STRIPE_APPLICATION_FEE_CENTS` define a comissão fixa da plataforma;
 para a configuração live aprovada, use `50` centavos de real.
 
-O Worker e o Express verificam a assinatura sobre o corpo HTTP original e
+O Worker verifica a assinatura sobre o corpo HTTP original e
 rejeitam assinaturas inválidas ou fora da janela de cinco minutos. Use o botão
 de teste do Dashboard Stripe para validar a configuração de cada ambiente.
 

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flowai/constants/api_config.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,7 +42,70 @@ class _PreviewClient extends http.BaseClient {
   }
 }
 
+class _ImagePreviewClient extends http.BaseClient {
+  http.BaseRequest? request;
+  final String contentType;
+  final List<int> bytes;
+
+  _ImagePreviewClient({
+    this.contentType = 'image/png',
+    this.bytes = const [0x89, 0x50, 0x4e, 0x47],
+  });
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    this.request = request;
+    return http.StreamedResponse(
+      Stream.value(bytes),
+      200,
+      headers: {'content-type': contentType},
+    );
+  }
+}
+
 void main() {
+  test('detects supported verification image and PDF signatures', () {
+    final samples = <String, Uint8List>{
+      'image/jpeg': Uint8List.fromList([0xff, 0xd8, 0xff, 0xe0]),
+      'image/png': Uint8List.fromList([
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+      ]),
+      'image/webp': Uint8List.fromList(utf8.encode('RIFF0000WEBP')),
+      'image/gif': Uint8List.fromList(utf8.encode('GIF89a')),
+      'image/bmp': Uint8List.fromList([0x42, 0x4d, ...List.filled(12, 0)]),
+      'image/tiff': Uint8List.fromList([0x49, 0x49, 0x2a, 0x00]),
+      'image/avif': Uint8List.fromList(utf8.encode('....ftypavif')),
+      'image/heic': Uint8List.fromList(utf8.encode('....ftypheic')),
+      'image/heif': Uint8List.fromList(utf8.encode('....ftypmif1')),
+      'application/pdf': Uint8List.fromList(utf8.encode('%PDF-1.7\n')),
+    };
+
+    for (final entry in samples.entries) {
+      expect(
+        detectVerificationAssetContentType(entry.value),
+        entry.key,
+        reason: 'should detect ${entry.key}',
+      );
+    }
+  });
+
+  test('does not classify SVG or unknown bytes as verification images', () {
+    expect(
+      detectVerificationAssetContentType(
+        Uint8List.fromList(utf8.encode('<svg><script>alert(1)</script></svg>')),
+      ),
+      isNull,
+    );
+    expect(verificationImageContentTypes, isNot(contains('image/svg+xml')));
+  });
+
   test('streams uploads with the exact signed content length', () async {
     final client = _StreamingUploadClient();
     final service = VerificationService(
@@ -102,6 +166,30 @@ void main() {
     expect(status.vehicleVerificationRejectionReason, 'Placa ilegível');
   });
 
+  test('preserves repeated vehicle-photo types for the upload count', () {
+    final status = VerificationStatusInfo.fromJson({
+      'assets': [
+        {'type': 'VEHICLE_PHOTO'},
+        {'type': 'VEHICLE_PHOTO'},
+      ],
+      'requiredAssets': ['VEHICLE_PHOTO'],
+    });
+
+    expect(status.assetTypes, ['VEHICLE_PHOTO', 'VEHICLE_PHOTO']);
+    expect(status.requiredAssets, ['VEHICLE_PHOTO']);
+  });
+
+  test('parses uploaded asset content types for image previews', () {
+    final status = VerificationStatusInfo.fromJson({
+      'assets': [
+        {'type': 'ID_FRONT', 'contentType': 'image/jpeg'},
+        {'type': 'VEHICLE_DOCUMENT'},
+      ],
+    });
+
+    expect(status.assetContentTypes, {'ID_FRONT': 'image/jpeg'});
+  });
+
   test('requests a temporary preview URL for the selected own asset', () async {
     final client = _PreviewClient();
     final service = VerificationService(client: client);
@@ -115,6 +203,42 @@ void main() {
       endsWith('/verification/provider/assets/ID_FRONT/url'),
     );
     expect(client.request?.method, 'GET');
+  });
+
+  test(
+    'downloads an image preview with the authenticated API request',
+    () async {
+      final client = _ImagePreviewClient();
+      final service = VerificationService(
+        client: client,
+        tokenProvider: () => 'test-session-token',
+      );
+      addTearDown(service.dispose);
+
+      final bytes = await service.getAssetPreviewBytes('ID_FRONT');
+
+      expect(bytes, client.bytes);
+      expect(
+        client.request?.url.path,
+        endsWith('/verification/provider/assets/ID_FRONT/content'),
+      );
+      expect(
+        client.request?.headers['Authorization'],
+        'Bearer test-session-token',
+      );
+    },
+  );
+
+  test('accepts WebP verification image previews', () async {
+    final bytes = utf8.encode('RIFF0000WEBP');
+    final client = _ImagePreviewClient(contentType: 'image/webp', bytes: bytes);
+    final service = VerificationService(
+      client: client,
+      tokenProvider: () => 'test-session-token',
+    );
+    addTearDown(service.dispose);
+
+    expect(await service.getAssetPreviewBytes('VEHICLE_PHOTO'), bytes);
   });
 
   test('uses the delivery-driver upload and submit routes', () async {
@@ -150,5 +274,21 @@ void main() {
       '/api/v1/verification/delivery-driver/assets/presign',
       '/api/v1/verification/delivery-driver/submit',
     ]);
+  });
+
+  test('submits only vehicle documents in the replacement flow', () async {
+    final requests = <http.Request>[];
+    final service = VerificationService(
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response(jsonEncode({'status': 'IN_REVIEW'}), 200);
+      }),
+    );
+
+    expect(await service.submitVehicleDocuments(), 'IN_REVIEW');
+    expect(
+      requests.single.url.path,
+      '/api/v1/verification/provider/vehicle/submit',
+    );
   });
 }

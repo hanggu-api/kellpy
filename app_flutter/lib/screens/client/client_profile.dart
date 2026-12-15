@@ -9,7 +9,10 @@ import '../../providers/service_provider.dart';
 import '../../models/service_model.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/account_deletion_button.dart';
+import '../../widgets/app_ui/app_dialog.dart';
+import '../../widgets/app_ui/app_status_view.dart';
 import '../../widgets/client_section_navigation_bar.dart';
+import '../../widgets/logout_confirmation_dialog.dart';
 import '../../services/support_service.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/skeleton.dart';
@@ -29,7 +32,7 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
   Future<void> _openSupport() async {
     final subject = TextEditingController();
     final message = TextEditingController();
-    final send = await showDialog<bool>(
+    final send = await showAppFullscreenModal<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Falar com suporte'),
@@ -90,7 +93,7 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
     final name = TextEditingController(text: user?.name ?? '');
     final phone = TextEditingController(text: user?.phone ?? '');
     final email = TextEditingController(text: user?.email ?? '');
-    final save = await showDialog<bool>(
+    final save = await showAppFullscreenModal<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Dados pessoais'),
@@ -150,7 +153,7 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
   Future<void> _changePassword() async {
     final current = TextEditingController();
     final next = TextEditingController();
-    final save = await showDialog<bool>(
+    final save = await showAppFullscreenModal<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Alterar senha'),
@@ -200,6 +203,8 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
   }
 
   Future<void> _logout() async {
+    final confirmed = await showLogoutConfirmationDialog(context);
+    if (confirmed != true || !mounted) return;
     await context.read<AuthProvider>().logout();
     if (mounted) context.go('/login');
   }
@@ -211,13 +216,6 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
       backgroundColor: BrandColors.background,
       appBar: AppBar(
         title: Text(_screenTitle),
-        actions: [
-          IconButton(
-            tooltip: 'Motorista favorito',
-            onPressed: () => context.push('/client/favorite-driver'),
-            icon: const Icon(Icons.favorite_outline_rounded),
-          ),
-        ],
         leading: IconButton(
           onPressed: () {
             if (context.canPop()) {
@@ -322,12 +320,6 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
             _SectionCard(
               title: 'Sua experiência',
               children: [
-                _ProfileTile(
-                  Icons.favorite_outline_rounded,
-                  'Motorista favorito',
-                  'Escolha quem recebe suas corridas primeiro',
-                  onTap: () => context.push('/client/favorite-driver'),
-                ),
                 _ProfileTile(
                   Icons.receipt_long_outlined,
                   'Histórico de viagens',
@@ -440,7 +432,7 @@ class _ClientHistoryScreenState extends State<ClientHistoryScreen> {
         child: _loading
             ? const Center(child: ClientListCardSkeletonList(itemCount: 3))
             : _error != null
-            ? Center(child: Text(_error!))
+            ? AppStatusView(icon: Icons.cloud_off_rounded, message: _error!)
             : requests.isEmpty
             ? const Center(child: Text('Você ainda não fez viagens.'))
             : ListView.separated(
@@ -478,7 +470,11 @@ class _HistoryTile extends StatelessWidget {
       child: Column(
         children: [
           ListTile(
-            leading: const CircleAvatar(child: Icon(Icons.route_rounded)),
+            leading: const SizedBox(
+              width: 40,
+              height: 40,
+              child: Icon(Icons.route_rounded),
+            ),
             title: Text(
               request.destAddress ?? 'Destino não informado',
               maxLines: 2,

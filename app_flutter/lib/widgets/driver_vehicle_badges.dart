@@ -25,7 +25,7 @@ class DriverVehicleDescription extends StatelessWidget {
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
         color: isWhite ? AppAppearance.paletteWhite : color,
-        fontSize: 12,
+        fontSize: AppAppearance.fontSizeCaption,
       ),
     );
     if (!isWhite) return label;

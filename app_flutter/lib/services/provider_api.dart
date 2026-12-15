@@ -3,6 +3,24 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../constants/api_config.dart';
+import '../modules/media/media_upload_service.dart';
+
+class ProviderApiTransportException implements Exception {
+  const ProviderApiTransportException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class ProviderApiOutcomeUnknownException implements Exception {
+  const ProviderApiOutcomeUnknownException();
+
+  @override
+  String toString() =>
+      'Não foi possível confirmar se a chegada foi registrada. Atualize a viagem antes de tentar novamente.';
+}
 
 class ProviderApi {
   static const Duration _requestTimeout = Duration(seconds: 30);
@@ -45,9 +63,72 @@ class ProviderApi {
       }
       return data;
     } on TimeoutException {
-      throw Exception('O servidor demorou para responder. Tente novamente.');
+      throw const ProviderApiTransportException(
+        'O servidor demorou para responder. Tente novamente.',
+      );
     } on http.ClientException {
-      throw Exception('Sem conexão com o servidor. Verifique sua conexão.');
+      throw const ProviderApiTransportException(
+        'Sem conexão com o servidor. Verifique sua conexão.',
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>> confirmRideArrival(String serviceId) async {
+    final servicePath = '/services/${Uri.encodeComponent(serviceId)}';
+    final statusPath = '$servicePath/status';
+
+    Future<Map<String, dynamic>> submitArrival() async {
+      final response = await request('POST', statusPath, {'status': 'ARRIVED'});
+      if (response is! Map || response['status'] != 'ARRIVED') {
+        throw Exception('O servidor não confirmou a chegada.');
+      }
+      return Map<String, dynamic>.from(response);
+    }
+
+    Future<Map<String, dynamic>> readCurrentService() async {
+      final response = await request('GET', servicePath);
+      if (response is! Map || response['status'] is! String) {
+        throw Exception('Não foi possível verificar o estado da viagem.');
+      }
+      return Map<String, dynamic>.from(response);
+    }
+
+    try {
+      return await submitArrival();
+    } on ProviderApiTransportException {
+      Map<String, dynamic>? current;
+      try {
+        current = await readCurrentService();
+      } on ProviderApiTransportException {
+        // The arrival endpoint is idempotent, so one retry remains safe.
+      }
+      if (current?['status'] == 'ARRIVED') return current!;
+      if (current != null &&
+          !const {'ACCEPTED', 'MISSED_PICKUP'}.contains(current['status'])) {
+        throw Exception(
+          'A viagem mudou de estado. Atualize a viagem antes de continuar.',
+        );
+      }
+
+      try {
+        return await submitArrival();
+      } on ProviderApiTransportException {
+        late final Map<String, dynamic> latest;
+        try {
+          latest = await readCurrentService();
+        } on ProviderApiTransportException {
+          throw const ProviderApiOutcomeUnknownException();
+        }
+        if (latest['status'] == 'ARRIVED') return latest;
+        if (!const {'ACCEPTED', 'MISSED_PICKUP'}.contains(latest['status'])) {
+          throw Exception(
+            'A viagem mudou de estado. Atualize a viagem antes de continuar.',
+          );
+        }
+        throw Exception(
+          'A chegada ainda não foi registrada. Atualize o GPS e tente novamente.',
+        );
+      }
     }
   }
 
@@ -62,19 +143,26 @@ class ProviderApi {
     Uint8List bytes, {
     required String contentType,
   }) async {
-    final req = http.Request('PUT', Uri.parse('${ApiConfig.baseUrl}$path'))
-      ..headers.addAll(_authorizationHeaders())
-      ..headers['Content-Type'] = contentType
-      ..bodyBytes = bytes;
     try {
-      final response = await http.Response.fromStream(
-        await _client.send(req),
-      ).timeout(_requestTimeout);
+      final streamed = await MediaUploadService(_client).upload(
+        url: Uri.parse('${ApiConfig.baseUrl}$path'),
+        file: MediaUploadFile(
+          contentType: contentType,
+          sizeBytes: bytes.length,
+          bytes: Stream.value(bytes),
+        ),
+        policy: MediaUploadPolicy(
+          allowedContentTypes: {contentType},
+          maxBytes: bytes.length,
+        ),
+        headers: _authorizationHeaders(),
+      );
+      final response = await http.Response.fromStream(streamed);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         dynamic data;
         try {
           data = response.body.isEmpty ? null : jsonDecode(response.body);
-        } catch (_) {
+        } on FormatException {
           data = null;
         }
         throw Exception(

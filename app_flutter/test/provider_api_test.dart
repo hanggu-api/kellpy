@@ -25,13 +25,31 @@ class _RecordingClient extends http.BaseClient {
 
   final Future<http.StreamedResponse> Function(http.BaseRequest) onRequest;
   http.BaseRequest? request;
+  List<int> requestBody = const [];
+  final List<String> methods = [];
+  final List<String> paths = [];
 
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) {
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
     this.request = request;
+    methods.add(request.method);
+    paths.add(request.url.path);
+    requestBody = await request.finalize().fold<List<int>>(
+      [],
+      (collected, chunk) => collected..addAll(chunk),
+    );
     return onRequest(request);
   }
 }
+
+http.StreamedResponse _jsonResponse(
+  Map<String, dynamic> body, {
+  int statusCode = 200,
+}) => http.StreamedResponse(
+  Stream.value(utf8.encode(jsonEncode(body))),
+  statusCode,
+  headers: {'content-type': 'application/json'},
+);
 
 void main() {
   test(
@@ -61,14 +79,14 @@ void main() {
       final bytes = Uint8List.fromList([1, 2, 3, 4]);
 
       await api.uploadBytes(
-        '/driver-network/media/test/upload',
+        '/services/test/chat/media/upload',
         bytes,
         contentType: 'audio/mpeg',
       );
 
       expect(client.request?.headers['Authorization'], 'Bearer token-test');
       expect(client.request?.headers['Content-Type'], 'audio/mpeg');
-      expect((client.request as http.Request).bodyBytes, bytes);
+      expect(client.requestBody, bytes);
     },
   );
 
@@ -83,9 +101,96 @@ void main() {
     );
     final api = ProviderApi(token: () => 'token-test', client: client);
 
-    final result = await api.downloadBytes('/driver-network/media/test');
+    final result = await api.downloadBytes('/services/test/chat/media/test');
 
     expect(client.request?.headers['Authorization'], 'Bearer token-test');
     expect(result, bytes);
   });
+
+  test(
+    'reconcilia a chegada já registrada após uma falha de transporte',
+    () async {
+      final client = _RecordingClient((request) async {
+        if (request.method == 'POST') {
+          throw http.ClientException('connection dropped');
+        }
+        return _jsonResponse({'id': 'ride-1', 'status': 'ARRIVED'});
+      });
+      final api = ProviderApi(token: () => 'token-test', client: client);
+
+      final result = await api.confirmRideArrival('ride-1');
+
+      expect(result['status'], 'ARRIVED');
+      expect(client.methods, ['POST', 'GET']);
+      expect(client.paths, [
+        '/api/v1/services/ride-1/status',
+        '/api/v1/services/ride-1',
+      ]);
+    },
+  );
+
+  test(
+    'repete a confirmação uma vez quando a consulta mostra a corrida ativa',
+    () async {
+      var postCount = 0;
+      final client = _RecordingClient((request) async {
+        if (request.method == 'GET') {
+          return _jsonResponse({'id': 'ride-1', 'status': 'ACCEPTED'});
+        }
+        postCount += 1;
+        if (postCount == 1) {
+          throw http.ClientException('connection dropped');
+        }
+        return _jsonResponse({'id': 'ride-1', 'status': 'ARRIVED'});
+      });
+      final api = ProviderApi(token: () => 'token-test', client: client);
+
+      final result = await api.confirmRideArrival('ride-1');
+
+      expect(result['status'], 'ARRIVED');
+      expect(client.methods, ['POST', 'GET', 'POST']);
+    },
+  );
+
+  test(
+    'expõe resultado incerto se a chegada e a reconciliação falharem',
+    () async {
+      final client = _RecordingClient((request) async {
+        throw http.ClientException('connection dropped');
+      });
+      final api = ProviderApi(token: () => 'token-test', client: client);
+
+      await expectLater(
+        api.confirmRideArrival('ride-1'),
+        throwsA(isA<ProviderApiOutcomeUnknownException>()),
+      );
+
+      expect(client.methods, ['POST', 'GET', 'POST', 'GET']);
+    },
+  );
+
+  test(
+    'não repete a chegada quando o servidor rejeita a confirmação',
+    () async {
+      final client = _RecordingClient(
+        (_) async => _jsonResponse({
+          'error': 'Você ainda está distante do ponto de embarque',
+        }, statusCode: 409),
+      );
+      final api = ProviderApi(token: () => 'token-test', client: client);
+
+      await expectLater(
+        api.confirmRideArrival('ride-1'),
+        throwsA(
+          predicate(
+            (error) =>
+                error is Exception &&
+                error.toString().contains('distante do ponto de embarque'),
+          ),
+        ),
+      );
+
+      expect(client.methods, ['POST']);
+    },
+  );
 }

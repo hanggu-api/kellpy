@@ -10,6 +10,28 @@ import 'package:flowai/models/store.dart';
 import 'package:flowai/services/store_service.dart';
 import 'package:flowai/services/maps_service.dart';
 
+class _InterceptingStoreClient extends http.BaseClient {
+  _InterceptingStoreClient(this._handleRequest);
+
+  final Future<http.StreamedResponse> Function(
+    http.BaseRequest request,
+    List<int> body,
+  )
+  _handleRequest;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final body = await request.finalize().fold<List<int>>(
+      [],
+      (bytes, chunk) => bytes..addAll(chunk),
+    );
+    return _handleRequest(request, body);
+  }
+}
+
+http.StreamedResponse _streamedResponse(int statusCode, [String body = '{}']) =>
+    http.StreamedResponse(Stream.value(utf8.encode(body)), statusCode);
+
 void main() {
   test(
     'searches nearby pharmacy products and parses prices and pagination',
@@ -160,6 +182,118 @@ void main() {
     });
     expect(savedAddress.residenceType, 'HOUSE');
     service.dispose();
+  });
+
+  test(
+    'uploads product media in sequential chunks and completes the session',
+    () async {
+      final requests = <http.BaseRequest>[];
+      final ranges = <(int, int)>[];
+      final chunks = <List<int>>[];
+      final service = StoreService(
+        client: _InterceptingStoreClient((request, body) async {
+          requests.add(request);
+          if (request.url.path.endsWith('/media/uploads')) {
+            return _streamedResponse(
+              201,
+              jsonEncode({'sessionId': 'upload-1', 'partSizeBytes': 3}),
+            );
+          }
+          if (request.url.path.contains('/parts/')) {
+            chunks.add(body);
+            return _streamedResponse(200);
+          }
+          if (request.url.path.endsWith('/complete')) {
+            return _streamedResponse(
+              201,
+              jsonEncode({
+                'id': 'media-1',
+                'mediaType': 'VIDEO',
+                'url': 'https://store.example.test/media-1',
+                'contentType': 'video/mp4',
+                'sizeBytes': 5,
+                'durationMs': 12000,
+                'position': 0,
+              }),
+            );
+          }
+          return _streamedResponse(200);
+        }),
+      );
+      addTearDown(service.dispose);
+
+      final media = await service.uploadManagedProductMedia(
+        'store-1',
+        'product-1',
+        mediaType: 'VIDEO',
+        contentType: 'video/mp4',
+        sizeBytes: 5,
+        openRead: (start, end) {
+          ranges.add((start, end));
+          return Stream.value(
+            List.generate(end - start, (index) => start + index),
+          );
+        },
+      );
+
+      expect(ranges, [(0, 3), (3, 5)]);
+      expect(chunks, [
+        [0, 1, 2],
+        [3, 4],
+      ]);
+      expect(requests.map((request) => request.method), [
+        'POST',
+        'PUT',
+        'PUT',
+        'POST',
+      ]);
+      expect(requests[1].url.path, endsWith('/parts/1'));
+      expect(requests[2].url.path, endsWith('/parts/2'));
+      expect(media.mediaType, 'VIDEO');
+      expect(media.durationMs, 12000);
+    },
+  );
+
+  test('cancels a product media upload when a chunk fails', () async {
+    final requests = <http.BaseRequest>[];
+    final service = StoreService(
+      client: _InterceptingStoreClient((request, body) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/media/uploads')) {
+          return _streamedResponse(
+            201,
+            jsonEncode({'sessionId': 'upload-2', 'partSizeBytes': 3}),
+          );
+        }
+        if (request.url.path.contains('/parts/')) {
+          expect(body, [1, 1, 1]);
+          return _streamedResponse(
+            500,
+            jsonEncode({'error': 'Falha ao receber trecho.'}),
+          );
+        }
+        if (request.method == 'DELETE') {
+          return _streamedResponse(200, jsonEncode({'cancelled': true}));
+        }
+        return _streamedResponse(200);
+      }),
+    );
+    addTearDown(service.dispose);
+
+    await expectLater(
+      service.uploadManagedProductMedia(
+        'store-1',
+        'product-1',
+        mediaType: 'IMAGE',
+        contentType: 'image/jpeg',
+        sizeBytes: 4,
+        openRead: (start, end) => Stream.value(List.filled(end - start, 1)),
+      ),
+      throwsA(isA<http.ClientException>()),
+    );
+
+    expect(requests.last.method, 'DELETE');
+    expect(requests.last.url.path, endsWith('/media/uploads/upload-2'));
   });
 
   test('parses a saved promotion artwork design', () {
@@ -344,10 +478,10 @@ void main() {
     expect(jsonDecode(captured!.body), {
       'artworkTemplateId': 'product-first',
       'artworkBackgroundColor': '#EAF6EC',
-      'artworkTextColor': '#241B31',
-      'artworkAccentColor': '#6426D6',
+      'artworkTextColor': '#111111',
+      'artworkAccentColor': '#4B67CA',
       'artworkDiscountColor': '#188038',
-      'artworkButtonColor': '#ED2B5A',
+      'artworkButtonColor': '#FF3D65',
       'artworkOfferColor': '#FFD54F',
     });
     service.dispose();
@@ -395,7 +529,7 @@ void main() {
       'serviceName': 'Corte',
     });
 
-    expect(store.brandColor, '#6426D6');
+    expect(store.brandColor, '#4B67CA');
     expect(service.professional?.name, 'Ana');
     expect(service.professional?.role, 'Cabeleireira');
     expect(slot.professional?.name, 'Ana');
@@ -438,6 +572,83 @@ void main() {
     expect(captured?.contentLength, png.length);
     expect(captured?.bodyBytes, png);
     expect(store.logoImage, contains('/store-images/'));
+  });
+
+  test('updates managed store address and catalog search settings', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'id': 'store-1',
+            'slug': 'smille-foods',
+            'name': 'Smille Foods',
+            'type': 'food',
+            'address': 'Avenida Central, 25',
+            'city': 'Imperatriz',
+            'state': 'MA',
+            'searchHint': 'Buscar no catálogo',
+            'searchFields': ['name', 'category'],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+
+    final store = await service.updateManagedStore('store-1', {
+      'address': 'Avenida Central, 25',
+      'searchHint': 'Buscar no catálogo',
+      'searchFields': ['name', 'category'],
+    });
+
+    expect(captured?.method, 'PATCH');
+    expect(captured?.url.path, '/api/v1/provider/stores/store-1');
+    expect(jsonDecode(captured!.body), {
+      'address': 'Avenida Central, 25',
+      'searchHint': 'Buscar no catálogo',
+      'searchFields': ['name', 'category'],
+    });
+    expect(store.location.address, 'Avenida Central, 25');
+    expect(store.searchHint, 'Buscar no catálogo');
+    expect(store.searchFields, ['name', 'category']);
+  });
+
+  test('uploads a managed product image with its product ID', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'id': 'product-1',
+            'imageUrl':
+                'https://api.example/api/v1/store-images/22222222-2222-4222-8222-222222222222',
+          }),
+          201,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+    final png = <int>[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+    final imageUrl = await service.uploadManagedProductImage(
+      'store-1',
+      'product-1',
+      bytes: png,
+      contentType: 'image/png',
+    );
+
+    expect(captured?.method, 'PUT');
+    expect(
+      captured?.url.path,
+      '/api/v1/provider/stores/store-1/products/product-1/image',
+    );
+    expect(captured?.headers['content-type'], 'image/png');
+    expect(captured?.contentLength, png.length);
+    expect(captured?.bodyBytes, png);
+    expect(imageUrl, contains('/store-images/'));
   });
 
   test(
@@ -591,10 +802,13 @@ void main() {
   test('maps a backend store into a place prediction with its slug', () {
     final store = StoreData.fromJson({
       'id': 'store-123',
+      'placeId': 'place-123',
       'slug': 'smille-foods',
       'name': 'Smille Foods',
       'type': 'food',
       'distanceKm': 2.5,
+      'ratingAvg': 4.8,
+      'openNow': true,
       'deliveryEnabled': true,
       'bookingEnabled': true,
       'heroImage': '/uploads/stores/smille.png',
@@ -612,10 +826,12 @@ void main() {
 
     final prediction = store.toPrediction();
 
-    expect(prediction.placeId, 'store-123');
+    expect(prediction.placeId, 'place-123');
     expect(prediction.mainText, 'Smille Foods');
     expect(prediction.group, PlaceGroup.food);
     expect(prediction.distanceMeters, 2500);
+    expect(prediction.openNow, isTrue);
+    expect(prediction.meta?['rating'], 4.8);
     expect(prediction.location?.lat, -5.52);
     expect(prediction.meta?['storeSlug'], 'smille-foods');
     expect(prediction.meta?['storeImageUrl'], '/uploads/stores/smille.png');
@@ -762,7 +978,14 @@ void main() {
 
     final receipt = await service.createOrder(
       slug: 'smille-foods',
-      items: const [StoreOrderLineInput(productId: 'product-1', quantity: 2)],
+      items: const [
+        StoreOrderLineInput(
+          productId: 'product-1',
+          quantity: 2,
+          optionIds: ['0:0:0:1'],
+          notes: 'Sem cebola',
+        ),
+      ],
       deliveryMethod: 'PICKUP',
       idempotencyKey: 'checkout-12345678',
     );
@@ -774,13 +997,48 @@ void main() {
     expect(captured?.headers['authorization']?.startsWith('Bearer '), isTrue);
     expect(jsonDecode(captured!.body), {
       'items': [
-        {'productId': 'product-1', 'quantity': 2},
+        {
+          'productId': 'product-1',
+          'quantity': 2,
+          'optionIds': ['0:0:0:1'],
+          'notes': 'Sem cebola',
+        },
       ],
       'deliveryMethod': 'PICKUP',
     });
     expect(receipt.id, 'order-1');
     expect(receipt.totalCents, 2500);
     service.dispose();
+  });
+
+  test('preserves the server message when an order is rejected', () async {
+    final service = StoreService(
+      client: MockClient((_) async {
+        return http.Response(
+          jsonEncode({'error': 'Esta loja está fechada. Abre em 2 horas.'}),
+          409,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+
+    await expectLater(
+      service.createOrder(
+        slug: 'smille-foods',
+        items: const [StoreOrderLineInput(productId: 'product-1', quantity: 1)],
+        deliveryMethod: 'PICKUP',
+        idempotencyKey: 'checkout-closed',
+      ),
+      throwsA(
+        isA<StoreApiException>()
+            .having((error) => error.statusCode, 'statusCode', 409)
+            .having(
+              (error) => error.message,
+              'message',
+              'Esta loja está fechada. Abre em 2 horas.',
+            ),
+      ),
+    );
   });
 
   test('checks whether a store has Pix enabled', () async {
@@ -907,12 +1165,16 @@ void main() {
     final quote = await service.createDeliveryQuote(
       slug: 'smille-foods',
       deliveryAddress: ' Rua das Flores, 12 ',
+      latitude: -5.51,
+      longitude: -47.46,
     );
 
     expect(captured?.method, 'POST');
     expect(captured?.url.path, '/api/v1/stores/smille-foods/delivery-quotes');
     expect(jsonDecode(captured!.body), {
       'deliveryAddress': 'Rua das Flores, 12',
+      'deliveryLat': -5.51,
+      'deliveryLng': -47.46,
     });
     expect(quote.id, 'quote-1');
     expect(quote.deliveryFeeCents, 250);
@@ -1080,6 +1342,18 @@ void main() {
                   'lng': -47.485,
                   'locationUpdatedAt': '2026-11-09T12:21:00.000Z',
                 },
+                'chatPreviews': {
+                  'store': {
+                    'body': 'Seu pedido está sendo preparado.',
+                    'senderName': 'Smille Foods',
+                    'createdAt': '2026-11-09T12:20:00.000Z',
+                  },
+                  'courier': {
+                    'body': 'Estou chegando.',
+                    'senderName': 'Entregador Teste',
+                    'createdAt': '2026-11-09T12:21:00.000Z',
+                  },
+                },
               }),
               200,
             );
@@ -1122,9 +1396,84 @@ void main() {
       expect(tracking.items.single.imageUrl, 'https://example.com/burger.jpg');
       expect(tracking.store.imageUrl, 'https://example.com/store.jpg');
       expect(tracking.notes, 'Sem cebola');
+      expect(
+        tracking.storeChatPreview?.body,
+        'Seu pedido está sendo preparado.',
+      );
+      expect(tracking.courierChatPreview?.senderName, 'Entregador Teste');
       service.dispose();
     },
   );
+
+  test('loads and sends store order chat messages', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'GET') {
+          return http.Response(
+            jsonEncode({
+              'canSend': true,
+              'messages': [
+                {
+                  'id': 'message-1',
+                  'channel': 'COURIER',
+                  'senderUserId': 'client-1',
+                  'senderRole': 'CLIENT',
+                  'senderName': 'Cliente',
+                  'body': 'Estou aguardando.',
+                  'createdAt': '2026-11-09T12:21:00.000Z',
+                  'mine': true,
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'message-2',
+            'channel': 'COURIER',
+            'senderUserId': 'courier-1',
+            'senderRole': 'DELIVERY_DRIVER',
+            'senderName': 'Entregador',
+            'body': 'Chegando.',
+            'createdAt': '2026-11-09T12:22:00.000Z',
+            'mine': true,
+          }),
+          201,
+        );
+      }),
+      tokenProvider: () => 'client-token',
+    );
+
+    final conversation = await service.getStoreOrderChatMessages(
+      orderId: 'order-1',
+      channel: 'COURIER',
+    );
+    final sent = await service.sendStoreOrderChatMessage(
+      orderId: 'order-1',
+      channel: 'courier',
+      body: '  Chegando.  ',
+    );
+
+    expect(conversation.canSend, isTrue);
+    expect(conversation.messages.single.body, 'Estou aguardando.');
+    expect(conversation.messages.single.mine, isTrue);
+    expect(
+      requests[0].url.path,
+      '/api/v1/store-orders/order-1/chat/courier/messages',
+    );
+    expect(requests[0].headers['authorization'], 'Bearer client-token');
+    expect(requests[1].method, 'POST');
+    expect(
+      requests[1].url.path,
+      '/api/v1/store-orders/order-1/chat/courier/messages',
+    );
+    expect(jsonDecode(requests[1].body), {'body': 'Chegando.'});
+    expect(sent.senderName, 'Entregador');
+    service.dispose();
+  });
 
   test('requests cancellation for a customer store order', () async {
     final requests = <http.Request>[];
@@ -1132,16 +1481,21 @@ void main() {
       client: MockClient((request) async {
         requests.add(request);
         return http.Response(
-          jsonEncode({'status': 'CANCELLED', 'paymentStatus': 'UNPAID'}),
+          jsonEncode({
+            'status': 'CANCELLATION_PENDING',
+            'cancellationApprovalRequired': true,
+            'paymentStatus': 'UNPAID',
+          }),
           200,
         );
       }),
       tokenProvider: () => 'client-token',
     );
 
-    final status = await service.cancelCustomerStoreOrder('order-1');
+    final result = await service.cancelCustomerStoreOrder('order-1');
 
-    expect(status, 'CANCELLED');
+    expect(result.status, 'CANCELLATION_PENDING');
+    expect(result.storeApprovalRequired, isTrue);
     expect(requests.single.method, 'POST');
     expect(
       requests.single.url.path,
@@ -1215,7 +1569,7 @@ void main() {
             200,
           );
         }
-        if (request.url.path.endsWith('/mercadopago-point/connect')) {
+        if (request.url.path.endsWith('/payment-accounts/me/connect')) {
           return http.Response(
             jsonEncode({
               'authorizationUrl':
@@ -1225,7 +1579,7 @@ void main() {
           );
         }
         if (request.method == 'GET' &&
-            request.url.path.endsWith('/mercadopago-point/devices')) {
+            request.url.path.endsWith('/payment-accounts/me/terminals')) {
           return http.Response(
             jsonEncode({
               'selectedDeviceId': 'device-1',
@@ -1271,6 +1625,7 @@ void main() {
     );
     final payment = await service.requestDeliveryDriverPointPayment(
       'assignment-1',
+      pointTender: 'CREDIT',
     );
 
     expect(status.pointReady, isTrue);
@@ -1283,13 +1638,14 @@ void main() {
       requests.map((request) => request.url.path),
       containsAll([
         '/api/v1/provider/stores/store-1/mercadopago-point',
-        '/api/v1/provider/stores/store-1/mercadopago-point/connect',
-        '/api/v1/provider/stores/store-1/mercadopago-point/devices',
-        '/api/v1/provider/stores/store-1/mercadopago-point/device/selection',
+        '/api/v1/payment-accounts/me/connect',
+        '/api/v1/payment-accounts/me/terminals',
+        '/api/v1/payment-accounts/me/terminals/select',
         '/api/v1/delivery-driver/deliveries/assignment-1/point-payment',
       ]),
     );
     expect(jsonDecode(requests[3].body), {'deviceId': 'device-1'});
+    expect(jsonDecode(requests[4].body), {'pointTender': 'CREDIT'});
     service.dispose();
   });
 
@@ -1351,6 +1707,7 @@ void main() {
                   'id': 'order-12345678',
                   'status': 'PENDING',
                   'totalCents': 3000,
+                  'cancellationApprovalRequired': true,
                   'deliveryMethod': 'PICKUP',
                   'createdAt': '2026-11-07T12:00:00.000Z',
                   'customerName': 'Cliente',
@@ -1383,6 +1740,11 @@ void main() {
         orders.single.id,
         'ACCEPTED',
       );
+      await service.decideManagedOrderCancellation(
+        stores.single.id,
+        orders.single.id,
+        approve: true,
+      );
       await service.confirmManagedOrderPayment(
         stores.single.id,
         orders.single.id,
@@ -1410,11 +1772,13 @@ void main() {
       expect(products.single.trackInventory, isTrue);
       expect(products.single.variants.single.name, 'Grande');
       expect(orders.single.customerName, 'Cliente');
+      expect(orders.single.cancellationApprovalRequired, isTrue);
       expect(orders.single.items.single.variantName, 'Grande');
       expect(requests.map((request) => request.method), [
         'GET',
         'GET',
         'GET',
+        'PATCH',
         'PATCH',
         'PATCH',
         'POST',
@@ -1423,14 +1787,19 @@ void main() {
       ]);
       expect(requests[3].url.path, endsWith('/orders/order-12345678'));
       expect(jsonDecode(requests[3].body), {'status': 'ACCEPTED'});
-      expect(requests[4].url.path, endsWith('/orders/order-12345678/payment'));
-      expect(requests[5].url.path, endsWith('/products/product-1/variants'));
       expect(
-        requests[6].url.path,
+        requests[4].url.path,
+        endsWith('/orders/order-12345678/cancellation'),
+      );
+      expect(jsonDecode(requests[4].body), {'decision': 'APPROVE'});
+      expect(requests[5].url.path, endsWith('/orders/order-12345678/payment'));
+      expect(requests[6].url.path, endsWith('/products/product-1/variants'));
+      expect(
+        requests[7].url.path,
         endsWith('/products/product-1/variants/variant-1'),
       );
       expect(
-        requests[7].url.path,
+        requests[8].url.path,
         endsWith('/products/product-1/variants/variant-1'),
       );
       expect(
@@ -1443,4 +1812,387 @@ void main() {
       service.dispose();
     },
   );
+
+  test('imports a Commons category image by page id', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({'imageUrl': 'https://cdn.example.test/category.webp'}),
+          200,
+        );
+      }),
+    );
+
+    final imageUrl = await service.importManagedCategoryCommonsImage(
+      'store-1',
+      'category-1',
+      pageId: 12345,
+    );
+
+    expect(imageUrl, 'https://cdn.example.test/category.webp');
+    expect(captured?.method, 'POST');
+    expect(
+      captured?.url.path,
+      endsWith('/provider/stores/store-1/categories/category-1/image'),
+    );
+    expect(jsonDecode(captured!.body), {'pageId': 12345});
+    service.dispose();
+  });
+
+  test('supports the merchant onboarding catalog and Mapbox flow', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/catalog')) {
+          return http.Response(
+            jsonEncode({
+              'categories': [
+                {
+                  'id': 'bricklayer',
+                  'name': 'Pedreiro e reformas',
+                  'groupName': 'Serviços residenciais',
+                  'template': {
+                    'capabilities': ['quotes', 'at_home'],
+                    'questions': [],
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/places')) {
+          return http.Response(
+            jsonEncode({
+              'suggestions': [
+                {
+                  'mapboxPlaceId': 'mapbox-place-123',
+                  'name': 'Rua Principal, 10',
+                  'address': 'Rua Principal, 10, Imperatriz - MA',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (request.method == 'POST') {
+          return http.Response(
+            jsonEncode({
+              'id': 'request-1',
+              'storeName': 'Reformas do João',
+              'storeAddress': 'Rua Principal, 10',
+              'storePhone': '999999999',
+              'status': 'PENDING',
+              'requestType': 'CREATE',
+              'createdAt': '2026-11-28T00:00:00.000Z',
+            }),
+            201,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'place': {
+              'mapboxPlaceId': 'mapbox-place-123',
+              'name': 'Rua Principal, 10',
+              'address': 'Rua Principal, 10, Imperatriz - MA',
+              'latitude': -5.52,
+              'longitude': -47.48,
+            },
+            'matches': [],
+          }),
+          200,
+        );
+      }),
+      tokenProvider: () => 'merchant-token',
+    );
+    addTearDown(service.dispose);
+
+    final categories = await service.getStoreOnboardingCatalog();
+    final suggestions = await service.suggestStoreOnboardingPlaces(
+      query: 'Rua Principal',
+      sessionToken: 'session-token-123456',
+    );
+    final selectedPlace = await service.retrieveStoreOnboardingPlace(
+      mapboxPlaceId: 'mapbox-place-123',
+      sessionToken: 'session-token-123456',
+    );
+    final submitted = await service.submitManagedStoreOnboarding(
+      storeName: 'Reformas do João',
+      storeAddress: 'Rua Principal, 10',
+      storePhone: '999999999',
+      mapboxPlaceId: 'mapbox-place-123',
+      latitude: -5.52,
+      longitude: -47.48,
+      businessCategoryId: 'bricklayer',
+      capabilities: const ['quotes', 'at_home'],
+      businessProfile: const {
+        'attendance_modes': ['at_customer'],
+        'service_radius_km': 25,
+      },
+      professionCodes: const [],
+      sourcePlaceId: null,
+      placeCity: 'Imperatriz',
+      placeState: 'MA',
+      placeNeighborhood: null,
+      placePostcode: null,
+      placeCategory: null,
+    );
+
+    expect(categories.single['id'], 'bricklayer');
+    expect(suggestions.single['mapboxPlaceId'], 'mapbox-place-123');
+    expect(selectedPlace['place'], isA<Map<String, dynamic>>());
+    expect(submitted.requestType, 'CREATE');
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/provider/store-onboarding/catalog',
+      '/api/v1/provider/store-onboarding/places',
+      '/api/v1/provider/store-onboarding/places/mapbox-place-123',
+      '/api/v1/provider/store-onboarding/requests',
+    ]);
+    expect(
+      requests[1].url.queryParameters['sessionToken'],
+      'session-token-123456',
+    );
+    expect(jsonDecode(requests.last.body)['businessCategoryId'], 'bricklayer');
+    expect(jsonDecode(requests.last.body)['professionCodes'], isEmpty);
+    expect(
+      requests.every(
+        (request) =>
+            request.headers['authorization'] == 'Bearer merchant-token',
+      ),
+      isTrue,
+    );
+  });
+
+  test('searches the client and provider CBO profession catalogs', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response(
+          jsonEncode({
+            'professions': [
+              {
+                'code': '715210',
+                'title': 'Pedreiro',
+                'familyName': 'Trabalhadores de estruturas de alvenaria',
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+      tokenProvider: () => 'user-token',
+    );
+    addTearDown(service.dispose);
+
+    final clientResults = await service.searchServiceProfessions(
+      'pedreiro',
+      provider: false,
+    );
+    final providerResults = await service.searchServiceProfessions(
+      'pedreiro',
+      provider: true,
+    );
+
+    expect(clientResults.single['code'], '715210');
+    expect(providerResults.single['title'], 'Pedreiro');
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/client/service-professions',
+      '/api/v1/provider/store-onboarding/professions',
+    ]);
+    expect(requests.first.url.queryParameters['q'], 'pedreiro');
+  });
+
+  test('searches service offerings and maps their profession', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response(
+          jsonEncode({
+            'services': [
+              {
+                'id': 'refrigeracao-instalacao-split',
+                'title': 'Instalação de ar-condicionado split',
+                'professionCode': '911205',
+                'professionTitle': 'Mecânico de refrigeração',
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+      tokenProvider: () => 'user-token',
+    );
+    addTearDown(service.dispose);
+
+    final results = await service.searchServiceOfferings(
+      'instalação de ar-condicionado',
+    );
+
+    expect(results.single['id'], 'refrigeracao-instalacao-split');
+    expect(results.single['professionCode'], '911205');
+    expect(requests.single.url.path, '/api/v1/client/service-offerings');
+    expect(
+      requests.single.url.queryParameters['q'],
+      'instalação de ar-condicionado',
+    );
+  });
+
+  test(
+    'sends the selected service offering with a professional request',
+    () async {
+      late http.Request sentRequest;
+      final service = StoreService(
+        client: MockClient((request) async {
+          sentRequest = request;
+          return http.Response(
+            jsonEncode({
+              'id': 'service-request-1',
+              'requestType': 'QUOTE',
+              'status': 'OPEN',
+              'createdAt': '2026-11-28T00:00:00.000Z',
+            }),
+            201,
+          );
+        }),
+        tokenProvider: () => 'client-token',
+      );
+      addTearDown(service.dispose);
+
+      await service.createStoreServiceRequest(
+        requestType: 'QUOTE',
+        businessCategoryId: 'service_professional',
+        professionCode: '911205',
+        serviceOfferingId: 'refrigeracao-instalacao-split',
+        description: 'Preciso instalar um ar-condicionado split.',
+        serviceAddress: 'Rua Principal, 10',
+        serviceCity: 'Imperatriz',
+        latitude: -5.52,
+        longitude: -47.48,
+      );
+
+      expect(
+        jsonDecode(sentRequest.body),
+        containsPair('serviceOfferingId', 'refrigeracao-instalacao-split'),
+      );
+    },
+  );
+
+  test('uses the customer and provider service request API routes', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'POST') {
+          return http.Response(
+            jsonEncode({
+              'id': 'service-request-1',
+              'requestType': 'QUOTE',
+              'status': 'OPEN',
+              'providerCount': 1,
+              'paymentRequired': false,
+              'createdAt': '2026-11-28T00:00:00.000Z',
+            }),
+            201,
+          );
+        }
+        return http.Response(
+          jsonEncode([
+            {
+              'id': 'service-request-1',
+              'requestType': 'QUOTE',
+              'description': 'Consertar a torneira da cozinha.',
+              'serviceAddress': 'Rua Principal, 10',
+              'status': 'QUOTED',
+              'createdAt': '2026-11-28T00:00:00.000Z',
+              'businessCategoryId': 'plumber',
+              'businessCategoryName': 'Encanador',
+              'storeId': 'store-1',
+              'storeName': 'Encanamento João',
+              'quotedAmountCents': 15000,
+              'offers': [
+                {
+                  'storeId': 'store-1',
+                  'storeName': 'Encanamento João',
+                  'status': 'SENT',
+                  'quotedAmountCents': 15000,
+                  'providerMessage': 'Inclui material.',
+                },
+              ],
+            },
+          ]),
+          200,
+        );
+      }),
+      tokenProvider: () => 'client-token',
+    );
+    addTearDown(service.dispose);
+
+    final created = await service.createStoreServiceRequest(
+      requestType: 'QUOTE',
+      businessCategoryId: 'plumber',
+      storeId: 'store-1',
+      description: 'Consertar a torneira da cozinha.',
+      serviceAddress: 'Rua Principal, 10',
+      serviceCity: 'Imperatriz',
+      latitude: -5.52,
+      longitude: -47.48,
+    );
+    final listed = await service.getCustomerStoreServiceRequests();
+    await service.selectCustomerStoreServiceOffer(
+      requestId: created.id,
+      storeId: 'store-1',
+    );
+    await service.getStoreServiceRequestMessages(
+      requestId: created.id,
+      storeId: 'store-1',
+      provider: false,
+    );
+    await service.sendStoreServiceRequestMessage(
+      requestId: created.id,
+      storeId: 'store-1',
+      message: 'Você tem disponibilidade amanhã?',
+      provider: false,
+    );
+    await service.cancelCustomerStoreServiceRequest(created.id);
+    final providerRequests = await service.getManagedStoreServiceRequests(
+      'store-1',
+    );
+    await service.respondToStoreServiceRequest(
+      storeId: 'store-1',
+      requestId: created.id,
+      decision: 'QUOTE',
+      quotedAmountCents: 15000,
+    );
+
+    expect(created.id, 'service-request-1');
+    expect(created.status, 'OPEN');
+    expect(listed.single.quotedAmountCents, 15000);
+    expect(listed.single.offers.single.providerMessage, 'Inclui material.');
+    expect(listed.single.businessCategoryName, 'Encanador');
+    expect(providerRequests.single.id, 'service-request-1');
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/client/store-service-requests',
+      '/api/v1/client/store-service-requests',
+      '/api/v1/client/store-service-requests/service-request-1/offers/store-1/select',
+      '/api/v1/client/store-service-requests/service-request-1/offers/store-1/messages',
+      '/api/v1/client/store-service-requests/service-request-1/offers/store-1/messages',
+      '/api/v1/client/store-service-requests/service-request-1/cancel',
+      '/api/v1/provider/stores/store-1/service-requests',
+      '/api/v1/provider/stores/store-1/service-requests/'
+          'service-request-1/respond',
+    ]);
+    expect(
+      jsonDecode(requests.first.body),
+      containsPair('requestType', 'QUOTE'),
+    );
+    expect(
+      jsonDecode(requests.first.body),
+      containsPair('serviceCity', 'Imperatriz'),
+    );
+  });
 }

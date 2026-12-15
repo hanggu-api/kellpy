@@ -1,13 +1,26 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flowai/constants/api_config.dart';
+import 'package:flowai/screens/client/client_food_social_feed_screen.dart';
 import 'package:flowai/services/maps_service.dart';
 import 'package:flowai/services/search_cache_service.dart';
+import 'package:flowai/theme/app_appearance.dart';
+import 'package:flowai/theme/brand_theme.dart';
 import 'package:flowai/widgets/address_autocomplete_field.dart';
+
+String? _networkImageUrl(ImageProvider<Object> provider) {
+  if (provider is CachedNetworkImageProvider) return provider.url;
+  if (provider is NetworkImage) return provider.url;
+  if (provider is ResizeImage) {
+    return _networkImageUrl(provider.imageProvider);
+  }
+  return null;
+}
 
 const address = 'Avenida Bernardo Sayão, 245, Centro, Imperatriz';
 final fixture = <String, dynamic>{
@@ -115,6 +128,370 @@ void main() {
     );
   });
 
+  testWidgets('exibe mais de cinco sugestões de endereço e POI', (
+    tester,
+  ) async {
+    final predictions = List.generate(
+      6,
+      (index) => {
+        'place_id': 'mapbox:beira-rio-$index',
+        'description': 'Beira Rio $index, Imperatriz',
+        'structured_formatting': {
+          'main_text': 'Beira Rio $index',
+          'secondary_text': 'Imperatriz, MA',
+        },
+        'types': ['poi'],
+        'meta': {
+          'kind': 'address',
+          'sessionToken': '11111111-1111-4111-8111-111111111111',
+        },
+      },
+    );
+
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AddressAutocompleteField(
+                label: 'Destino',
+                addressOnly: true,
+                tokenProvider: () => 'test-token',
+              ),
+            ),
+          ),
+        );
+        await tester.enterText(find.byType(TextField), 'beira rio');
+        await tester.pump(const Duration(milliseconds: 801));
+        await tester.pumpAndSettle();
+
+        for (var index = 0; index < predictions.length; index++) {
+          expect(find.text('Beira Rio $index'), findsOneWidget);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      () => MockClient((request) async {
+        if (request.url.path.endsWith('/autocomplete')) {
+          return http.Response(
+            jsonEncode({'provider': 'mapbox', 'predictions': predictions}),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+  });
+
+  testWidgets('aplica filtros e layout de destino aos resultados', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    PlaceLocation? selectedDestination;
+
+    final predictions = [
+      {
+        'place_id': 'place:restaurant',
+        'description': 'Rua do Sol, 20, Imperatriz',
+        'structured_formatting': {
+          'main_text': 'Restaurante da Sonia',
+          'secondary_text': 'Rua do Sol, 20, Imperatriz',
+        },
+        'types': ['restaurant'],
+        'distance_meters': 5100,
+        'meta': {
+          'kind': 'place',
+          'group': 'food',
+          'openNow': true,
+          'rating': 4.8,
+          'lat': -5.53,
+          'lng': -47.47,
+        },
+      },
+      {
+        'place_id': 'place:market',
+        'description': 'Avenida Beira Rio, 100, Imperatriz',
+        'structured_formatting': {
+          'main_text': 'Mercado Beira Rio',
+          'secondary_text': 'Avenida Beira Rio, 100, Imperatriz',
+        },
+        'types': ['supermarket'],
+        'distance_meters': 2500,
+        'meta': {
+          'kind': 'place',
+          'group': 'generic',
+          'openNow': false,
+          'rating': 4.5,
+          'lat': -5.53,
+          'lng': -47.47,
+        },
+      },
+      {
+        'place_id': 'mapbox:beira-rio',
+        'description': 'Beira Rio, Imperatriz, Maranhão',
+        'structured_formatting': {
+          'main_text': 'Beira Rio',
+          'secondary_text': 'Imperatriz, Maranhão, Brasil',
+        },
+        'types': ['poi'],
+        'meta': {'kind': 'address', 'lat': -5.53, 'lng': -47.47},
+      },
+    ];
+
+    await http.runWithClient(
+      () async {
+        var showSearch = true;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (context, setState) => showSearch
+                    ? AddressAutocompleteField(
+                        label: '',
+                        destinationSearchLayout: true,
+                        expandPlaceResults: true,
+                        tokenProvider: () => 'test-token',
+                        onPlaceSelected: (place) {
+                          selectedDestination = place;
+                          setState(() => showSearch = false);
+                        },
+                      )
+                    : const Text('Destino selecionado'),
+              ),
+            ),
+          ),
+        );
+        await tester.enterText(find.byType(TextField), 'beira rio');
+        await tester.pump(const Duration(milliseconds: 801));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Filtros Rápidos'), findsOneWidget);
+        expect(
+          find.text('Locais e Estabelecimentos na região'),
+          findsOneWidget,
+        );
+        expect(find.text('DESTINOS SUGERIDOS'), findsOneWidget);
+        expect(find.text('Restaurante da Sonia'), findsOneWidget);
+        expect(find.text('Mercado Beira Rio'), findsOneWidget);
+        expect(
+          find.byIcon(Icons.directions_car_filled_rounded),
+          findsNWidgets(2),
+        );
+        expect(find.byIcon(Icons.two_wheeler_rounded), findsNWidgets(2));
+        expect(find.text('Ver detalhes'), findsNothing);
+        expect(tester.takeException(), isNull);
+
+        final restaurantsFilter = find.widgetWithText(
+          ChoiceChip,
+          'Restaurantes',
+        );
+        await tester.ensureVisible(restaurantsFilter);
+        await tester.tap(restaurantsFilter);
+        await tester.pumpAndSettle();
+        expect(find.text('Restaurante da Sonia'), findsOneWidget);
+        expect(find.text('Mercado Beira Rio'), findsNothing);
+        expect(find.text('Abertos agora'), findsNothing);
+
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Todos'));
+        await tester.pumpAndSettle();
+        final marketsFilter = find.widgetWithText(ChoiceChip, 'Mercados');
+        await tester.ensureVisible(marketsFilter);
+        await tester.tap(marketsFilter);
+        await tester.pumpAndSettle();
+        expect(find.text('Mercado Beira Rio'), findsOneWidget);
+        expect(find.text('Restaurante da Sonia'), findsNothing);
+
+        await tester.ensureVisible(find.text('Beira Rio'));
+        await tester.tap(find.text('Beira Rio'));
+        await tester.pumpAndSettle();
+        expect(selectedDestination?.lat, -5.53);
+        expect(selectedDestination?.lng, -47.47);
+        expect(find.text('Destino selecionado'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      () => MockClient((request) async {
+        if (request.url.path.endsWith('/autocomplete')) {
+          return http.Response(jsonEncode({'predictions': predictions}), 200);
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+  });
+
+  testWidgets('seleciona sugestão expandida sem erro ao fechar a busca', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetViewInsets);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    PlaceLocation? selected;
+    var showSearch = true;
+    final prediction = {
+      'place_id': 'mapbox:beira-rio',
+      'description': 'Beira Rio, Imperatriz',
+      'structured_formatting': {
+        'main_text': 'Beira Rio',
+        'secondary_text': 'Imperatriz, Maranhão',
+      },
+      'types': ['poi'],
+      'meta': {'kind': 'address', 'lat': -5.53, 'lng': -47.47},
+    };
+
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (context, setState) => showSearch
+                    ? AddressAutocompleteField(
+                        label: '',
+                        destinationSearchLayout: true,
+                        expandPlaceResults: true,
+                        tokenProvider: () => 'test-token',
+                        onPlaceSelected: (place) {
+                          selected = place;
+                          setState(() => showSearch = false);
+                        },
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ),
+          ),
+        );
+        await tester.enterText(find.byType(TextField), 'Beira Rio');
+        await tester.pump(const Duration(milliseconds: 801));
+        await tester.pumpAndSettle();
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+        await tester.pump();
+        final result = find.descendant(
+          of: find.byType(ListView).last,
+          matching: find.text('Beira Rio'),
+        );
+        expect(result, findsOneWidget);
+        await tester.tap(result);
+        await tester.pumpAndSettle();
+
+        expect(selected?.lat, -5.53);
+        expect(selected?.lng, -47.47);
+        expect(tester.takeException(), isNull);
+      },
+      () => MockClient((request) async {
+        if (request.url.path.endsWith('/autocomplete')) {
+          return http.Response(
+            jsonEncode({
+              'predictions': [prediction],
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+  });
+
+  testWidgets(
+    'mostra erro e permite tentar novamente quando detalhes da sugestão falham',
+    (tester) async {
+      var detailsRequests = 0;
+      PlaceLocation? selected;
+      final prediction = {
+        'place_id': 'mapbox:street-without-coordinates',
+        'description': 'Rua do Sol, Imperatriz',
+        'structured_formatting': {
+          'main_text': 'Rua do Sol',
+          'secondary_text': 'Imperatriz, Maranhão',
+        },
+        'types': ['street_address'],
+        'meta': {
+          'kind': 'address',
+          'sessionToken': '11111111-1111-4111-8111-111111111111',
+        },
+      };
+
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: AddressAutocompleteField(
+                  label: 'Destino',
+                  addressOnly: true,
+                  tokenProvider: () => 'test-token',
+                  onPlaceSelected: (place) => selected = place,
+                ),
+              ),
+            ),
+          );
+          await tester.enterText(find.byType(TextField), 'Rua do Sol');
+          await tester.pump(const Duration(milliseconds: 801));
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.text('Rua do Sol').last);
+          await tester.pumpAndSettle();
+
+          expect(detailsRequests, 1);
+          expect(
+            find.text(
+              'Não foi possível localizar este endereço. Verifique a conexão e tente novamente.',
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const Key('address-autocomplete-selection-retry')),
+            findsOneWidget,
+          );
+          expect(selected, isNull);
+          expect(tester.takeException(), isNull);
+
+          await tester.tap(
+            find.byKey(const Key('address-autocomplete-selection-retry')),
+          );
+          await tester.pumpAndSettle();
+
+          expect(detailsRequests, 2);
+          expect(selected?.lat, -5.53);
+          expect(selected?.lng, -47.47);
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+        () => MockClient((request) async {
+          if (request.url.path.endsWith('/autocomplete')) {
+            return http.Response(
+              jsonEncode({
+                'predictions': [prediction],
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/details')) {
+            detailsRequests++;
+            if (detailsRequests == 1) {
+              return http.Response('{}', 503);
+            }
+            return http.Response(
+              jsonEncode({
+                'lat': -5.53,
+                'lng': -47.47,
+                'address': 'Rua do Sol, Imperatriz',
+              }),
+              200,
+            );
+          }
+          return http.Response('[]', 200);
+        }),
+      );
+    },
+  );
+
   testWidgets(
     'permite adicionar local no mapa junto aos resultados de locais',
     (tester) async {
@@ -200,18 +577,18 @@ void main() {
         await tester.pump(const Duration(milliseconds: 801));
         await tester.pumpAndSettle();
 
+        final expectedImageUrl =
+            '${ApiConfig.edgeApiBaseUrl}/geo/places/menu/photo/smille_foods_profile.png';
         final image = tester.widget<Image>(
           find.byWidgetPredicate(
             (widget) =>
                 widget is Image &&
-                widget.image is ResizeImage &&
-                (widget.image as ResizeImage).imageProvider is NetworkImage,
+                _networkImageUrl(widget.image) == expectedImageUrl,
           ),
         );
-        expect(
-          ((image.image as ResizeImage).imageProvider as NetworkImage).url,
-          '${ApiConfig.edgeApiBaseUrl}/geo/places/menu/photo/smille_foods_profile.png',
-        );
+        expect(_networkImageUrl(image.image), expectedImageUrl);
+        expect(find.text('Saiba mais'), findsOneWidget);
+        expect(find.text('Ver cardápio'), findsNothing);
         await tester.pumpWidget(const SizedBox.shrink());
       },
       () => MockClient((request) async {
@@ -312,18 +689,16 @@ void main() {
         expect(find.text('Hotel Central'), findsOneWidget);
         expect(find.text('Sem entrega'), findsOneWidget);
 
+        final expectedImageUrl =
+            '${Uri.parse(ApiConfig.storeApiBaseUrl).origin}/uploads/oficina.png';
         final image = tester.widget<Image>(
           find.byWidgetPredicate(
             (widget) =>
                 widget is Image &&
-                widget.image is ResizeImage &&
-                (widget.image as ResizeImage).imageProvider is NetworkImage,
+                _networkImageUrl(widget.image) == expectedImageUrl,
           ),
         );
-        expect(
-          ((image.image as ResizeImage).imageProvider as NetworkImage).url,
-          'https://uber-backend.carrobomebarato.workers.dev/uploads/oficina.png',
-        );
+        expect(_networkImageUrl(image.image), expectedImageUrl);
         await tester.pumpWidget(const SizedBox.shrink());
       },
       () => MockClient((request) async {
@@ -371,6 +746,301 @@ void main() {
           );
         }
         return http.Response('{}', 200);
+      }),
+    );
+  });
+
+  testWidgets(
+    'mostra até dois locais cadastrados antes dos resultados TomTom',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const predictions = [
+        {
+          'place_id': 'catalog:place:market-one',
+          'description': 'Mercado do Bairro Um, Imperatriz',
+          'structured_formatting': {
+            'main_text': 'Mercado do Bairro Um',
+            'secondary_text': 'Imperatriz, MA',
+          },
+          'types': ['store'],
+          'meta': {'kind': 'place', 'lat': -5.53, 'lng': -47.47},
+        },
+        {
+          'place_id': 'catalog:place:market-two',
+          'description': 'Mercado do Bairro Dois, Imperatriz',
+          'structured_formatting': {
+            'main_text': 'Mercado do Bairro Dois',
+            'secondary_text': 'Imperatriz, MA',
+          },
+          'types': ['store'],
+          'meta': {'kind': 'place', 'lat': -5.53, 'lng': -47.47},
+        },
+        {
+          'place_id': 'catalog:place:market-three',
+          'description': 'Mercado do Bairro Três, Imperatriz',
+          'structured_formatting': {
+            'main_text': 'Mercado do Bairro Três',
+            'secondary_text': 'Imperatriz, MA',
+          },
+          'types': ['store'],
+          'meta': {'kind': 'place', 'lat': -5.53, 'lng': -47.47},
+        },
+        {
+          'place_id': 'tomtom:market-central',
+          'description': 'Mercado Central, Imperatriz',
+          'structured_formatting': {
+            'main_text': 'Mercado Central',
+            'secondary_text': 'Imperatriz, MA',
+          },
+          'types': ['point_of_interest'],
+          'meta': {'kind': 'place', 'lat': -5.53, 'lng': -47.47},
+        },
+      ];
+
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: AddressAutocompleteField(
+                  label: 'Destino',
+                  tokenProvider: () => 'test-token',
+                  searchBackendStores: true,
+                  destinationSearchLayout: true,
+                ),
+              ),
+            ),
+          );
+          await tester.enterText(find.byType(TextField), 'Mercado');
+          await tester.pump(const Duration(milliseconds: 801));
+          await tester.pumpAndSettle();
+
+          final firstLocal = find.text('Mercado do Bairro Um');
+          final secondLocal = find.text('Mercado do Bairro Dois');
+          final tomtom = find.text('Mercado Central');
+          expect(firstLocal, findsOneWidget);
+          expect(secondLocal, findsOneWidget);
+          expect(find.text('Mercado do Bairro Três'), findsNothing);
+          expect(tomtom, findsOneWidget);
+          expect(
+            tester.getTopLeft(firstLocal).dy,
+            lessThan(tester.getTopLeft(secondLocal).dy),
+          );
+          expect(
+            tester.getTopLeft(secondLocal).dy,
+            lessThan(tester.getTopLeft(tomtom).dy),
+          );
+          expect(find.textContaining('Rua Um'), findsOneWidget);
+          expect(find.text('5,2 km'), findsOneWidget);
+          expect(find.text('~12 min'), findsOneWidget);
+          expect(
+            find.byIcon(Icons.directions_car_filled_rounded),
+            findsNWidgets(3),
+          );
+          expect(find.byIcon(Icons.two_wheeler_rounded), findsNWidgets(3));
+          expect(
+            tester
+                .widget<Icon>(
+                  find.byIcon(Icons.directions_car_filled_rounded).first,
+                )
+                .color,
+            BrandColors.primary,
+          );
+          expect(
+            tester
+                .widget<Icon>(
+                  find.byIcon(Icons.directions_car_filled_rounded).first,
+                )
+                .size,
+            AppAppearance.layoutSize20,
+          );
+          expect(
+            tester
+                .widget<Icon>(find.byIcon(Icons.two_wheeler_rounded).first)
+                .color,
+            BrandColors.positive,
+          );
+          expect(
+            tester
+                .widget<Icon>(find.byIcon(Icons.two_wheeler_rounded).first)
+                .size,
+            AppAppearance.layoutSize20,
+          );
+          final fareLabel = tester.widget<Text>(
+            find
+                .byWidgetPredicate(
+                  (widget) =>
+                      widget is Text && widget.data?.contains('R\$') == true,
+                )
+                .first,
+          );
+          expect(fareLabel.style?.fontSize, AppAppearance.fontSizeBodyLarge);
+          expect(fareLabel.style?.color, BrandColors.ink);
+          final distanceLabel = tester.widget<Text>(find.text('5,2 km'));
+          expect(distanceLabel.style?.fontSize, AppAppearance.fontSizeSmall);
+          final logo = tester.widget<Image>(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is Image &&
+                  _networkImageUrl(widget.image) ==
+                      'https://images.example.test/market-one-logo.png',
+            ),
+          );
+          expect(
+            _networkImageUrl(logo.image),
+            'https://images.example.test/market-one-logo.png',
+          );
+          expect(find.text('Pedir carro'), findsNothing);
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+        () => MockClient((request) async {
+          if (request.url.path.endsWith('/stores/search')) {
+            return http.Response(
+              jsonEncode([
+                {
+                  'id': 'market-one',
+                  'slug': 'mercado-bairro-um',
+                  'name': 'Mercado do Bairro Um',
+                  'type': 'generic',
+                  'distanceKm': 5.2,
+                  'logoImage':
+                      'https://images.example.test/market-one-logo.png',
+                  'heroImage':
+                      'https://images.example.test/market-one-hero.png',
+                  'location': {
+                    'lat': -5.53,
+                    'lng': -47.47,
+                    'address': 'Rua Um, 10',
+                    'city': 'Imperatriz',
+                    'state': 'MA',
+                  },
+                },
+                {
+                  'id': 'market-two',
+                  'slug': 'mercado-bairro-dois',
+                  'name': 'Mercado do Bairro Dois',
+                  'type': 'generic',
+                  'location': {
+                    'lat': -5.53,
+                    'lng': -47.47,
+                    'address': 'Rua Dois, 20',
+                    'city': 'Imperatriz',
+                    'state': 'MA',
+                  },
+                },
+                {
+                  'id': 'market-three',
+                  'slug': 'mercado-bairro-tres',
+                  'name': 'Mercado do Bairro Três',
+                  'type': 'generic',
+                  'location': {
+                    'lat': -5.53,
+                    'lng': -47.47,
+                    'address': 'Rua Três, 30',
+                    'city': 'Imperatriz',
+                    'state': 'MA',
+                  },
+                },
+              ]),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/autocomplete')) {
+            return http.Response(
+              jsonEncode({
+                'provider': 'catalog+tomtom',
+                'predictions': predictions,
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+    },
+  );
+
+  testWidgets('Saiba mais abre o feed social da loja de comida', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    const prediction = {
+      'place_id': 'catalog:place:smille-place-id',
+      'description': 'Restaurante Smille Foods, Imperatriz',
+      'structured_formatting': {
+        'main_text': 'Restaurante Smille Foods',
+        'secondary_text': 'Imperatriz, MA',
+      },
+      'types': ['restaurant'],
+      'meta': {'kind': 'place', 'lat': -5.53, 'lng': -47.47, 'group': 'food'},
+    };
+
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AddressAutocompleteField(
+                label: 'Destino',
+                tokenProvider: () => 'test-token',
+                searchBackendStores: true,
+              ),
+            ),
+          ),
+        );
+        await tester.enterText(find.byType(TextField), 'Smille Foods');
+        await tester.pump(const Duration(milliseconds: 801));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Saiba mais'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const Key('address-autocomplete-place-details')),
+        );
+        await tester.pumpAndSettle();
+
+        final feed = tester.widget<ClientFoodSocialFeedScreen>(
+          find.byType(ClientFoodSocialFeedScreen),
+        );
+        expect(feed.restaurantPlaceId, 'smille-store-id');
+        expect(feed.restaurantName, 'Restaurante Smille Foods');
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      () => MockClient((request) async {
+        if (request.url.path.endsWith('/stores/search')) {
+          return http.Response(
+            jsonEncode([
+              {
+                'id': 'smille-store-id',
+                'slug': 'smille-foods',
+                'name': 'Restaurante Smille Foods',
+                'type': 'food',
+                'location': {
+                  'lat': -5.53,
+                  'lng': -47.47,
+                  'address': 'Rodovia Pedro Neiva de Santana',
+                  'city': 'Imperatriz',
+                  'state': 'MA',
+                },
+              },
+            ]),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/autocomplete')) {
+          return http.Response(
+            jsonEncode({
+              'provider': 'catalog',
+              'predictions': [prediction],
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
       }),
     );
   });
@@ -429,18 +1099,15 @@ void main() {
           expect(find.text('Pedir carro'), findsOneWidget);
           expect(find.byType(FilledButton), findsNothing);
 
+          const expectedImageUrl = 'https://images.example.test/vittajob.jpg';
           final image = tester.widget<Image>(
             find.byWidgetPredicate(
               (widget) =>
                   widget is Image &&
-                  widget.image is ResizeImage &&
-                  (widget.image as ResizeImage).imageProvider is NetworkImage,
+                  _networkImageUrl(widget.image) == expectedImageUrl,
             ),
           );
-          expect(
-            ((image.image as ResizeImage).imageProvider as NetworkImage).url,
-            'https://images.example.test/vittajob.jpg',
-          );
+          expect(_networkImageUrl(image.image), expectedImageUrl);
 
           await tester.tap(
             find.byKey(const Key('address-autocomplete-go-there')),
@@ -673,6 +1340,17 @@ void main() {
             autocompleteRequests.last.url.queryParameters['placeOffset'],
             '20',
           );
+          await tester.scrollUntilVisible(
+            find.text('Lugar 20'),
+            400,
+            scrollable: find
+                .descendant(
+                  of: find.byType(ListView).first,
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+          await tester.pumpAndSettle();
           expect(find.text('Lugar 20'), findsOneWidget);
           await tester.pumpWidget(const SizedBox.shrink());
         },
@@ -685,10 +1363,11 @@ void main() {
           final start = offset;
           return http.Response(
             jsonEncode({
+              'provider': 'tomtom',
               'predictions': List.generate(20, (index) {
                 final placeNumber = start + index;
                 return {
-                  'place_id': 'catalog:place:$placeNumber',
+                  'place_id': 'tomtom:place:$placeNumber',
                   'description': 'Lugar $placeNumber, Imperatriz',
                   'structured_formatting': {
                     'main_text': 'Lugar $placeNumber',

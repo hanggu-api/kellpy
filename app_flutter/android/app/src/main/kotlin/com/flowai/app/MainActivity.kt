@@ -8,6 +8,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.ComposeView
+import io.flutter.plugin.common.EventChannel
 import com.amplifyframework.auth.AWSCredentials
 import com.amplifyframework.auth.AWSCredentialsProvider
 import com.amplifyframework.auth.AuthException
@@ -30,6 +31,136 @@ class MainActivity : FlutterFragmentActivity() {
                 "start" -> startLiveness(call, result)
                 else -> result.notImplemented()
             }
+        }
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.flowai.app/guided_navigation/events",
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                DriverGuidedNavigationEvents.setSink(events)
+            }
+
+            override fun onCancel(arguments: Any?) {
+                DriverGuidedNavigationEvents.setSink(null)
+            }
+        })
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "com.flowai.app/driver_guided_navigation",
+            DriverGuidedNavigationPlatformViewFactory(this),
+        )
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.flowai.app/guided_navigation",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> startGuidedNavigation(call, result)
+                "startSimulation" -> startGuidedNavigationSimulation(call, result)
+                "stopSimulation" -> {
+                    DriverGuidedNavigationSession.stopSimulation()
+                    result.success(null)
+                }
+                "stop" -> {
+                    DriverGuidedNavigationSession.stop()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun startGuidedNavigation(call: MethodCall, result: MethodChannel.Result) {
+        val arguments = call.arguments as? Map<*, *>
+        val tripId = arguments?.get("tripId") as? String
+        val stage = arguments?.get("stage") as? String
+        val accessToken = arguments?.get("accessToken") as? String
+        val originLatitude = (arguments?.get("originLatitude") as? Number)?.toDouble()
+        val originLongitude = (arguments?.get("originLongitude") as? Number)?.toDouble()
+        val destinationLatitude =
+            (arguments?.get("destinationLatitude") as? Number)?.toDouble()
+        val destinationLongitude =
+            (arguments?.get("destinationLongitude") as? Number)?.toDouble()
+
+        if (tripId.isNullOrBlank() ||
+            (stage != "pickup" && stage != "destination") ||
+            accessToken?.startsWith("pk.") != true ||
+            originLatitude == null ||
+            originLongitude == null ||
+            destinationLatitude == null ||
+            destinationLongitude == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "Os dados necessários para iniciar a navegação são inválidos.",
+                null,
+            )
+            return
+        }
+        if (listOf(
+                originLatitude,
+                originLongitude,
+                destinationLatitude,
+                destinationLongitude,
+            ).any { !it.isFinite() }
+        ) {
+            result.error(
+                "invalid_coordinates",
+                "As coordenadas da navegação são inválidas.",
+                null,
+            )
+            return
+        }
+        if (originLatitude !in -90.0..90.0 ||
+            destinationLatitude !in -90.0..90.0 ||
+            originLongitude !in -180.0..180.0 ||
+            destinationLongitude !in -180.0..180.0
+        ) {
+            result.error(
+                "invalid_coordinates",
+                "As coordenadas da navegação são inválidas.",
+                null,
+            )
+            return
+        }
+        val started = DriverGuidedNavigationSession.start(
+            activity = this,
+            newRequest = DriverGuidedNavigationRequest(
+                tripId = tripId,
+                stage = stage,
+                originLatitude = originLatitude,
+                originLongitude = originLongitude,
+                destinationLatitude = destinationLatitude,
+                destinationLongitude = destinationLongitude,
+                accessToken = accessToken,
+            ),
+        )
+        if (started) result.success(true)
+        else result.error(
+            "navigation_busy",
+            "Já existe uma navegação guiada aberta.",
+            null,
+        )
+    }
+
+    private fun startGuidedNavigationSimulation(call: MethodCall, result: MethodChannel.Result) {
+        val speedKmh =
+            ((call.arguments as? Map<*, *>)?.get("speedKmh") as? Number)?.toDouble()
+        if (speedKmh == null || !speedKmh.isFinite() || speedKmh <= 0.0 || speedKmh > 300.0) {
+            result.error(
+                "invalid_simulation_speed",
+                "A velocidade da simulação deve estar entre 0 e 300 km/h.",
+                null,
+            )
+            return
+        }
+
+        if (DriverGuidedNavigationSession.startSimulation(speedKmh)) {
+            result.success(true)
+        } else {
+            result.error(
+                "simulation_not_ready",
+                "A rota do Mapbox ainda não está pronta para simular.",
+                null,
+            )
         }
     }
 
@@ -121,6 +252,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        DriverGuidedNavigationSession.detachActivity(this)
         activeLivenessView?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)
         }
@@ -128,6 +260,11 @@ class MainActivity : FlutterFragmentActivity() {
         activeLivenessResult?.error("cancelled", "Verificacao interrompida", null)
         activeLivenessResult = null
         super.onDestroy()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        DriverGuidedNavigationSession.onLowMemory()
     }
 }
 

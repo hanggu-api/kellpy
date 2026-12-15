@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { VerificationAssetType } from '@prisma/client';
+import { VerificationAssetType } from './legacyEnums';
 
 const connectDocumentsMock = vi.hoisted(() => ({
   config: {

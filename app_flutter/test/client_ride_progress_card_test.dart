@@ -96,6 +96,45 @@ void main() {
     expect(find.textContaining('Etapa '), findsNothing);
   });
 
+  testWidgets('arrival status and PIN share a row with PIN aligned right', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Padding(
+            padding: EdgeInsets.all(16),
+            child: ClientRideArrivalActionRow(startPin: '914'),
+          ),
+        ),
+      ),
+    );
+
+    final status = find.text('Motorista chegou');
+    final pin = find.byKey(const ValueKey('arrival-start-pin-badge'));
+    expect(status, findsOneWidget);
+    expect(pin, findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('client-home-find-driver-ar')),
+      findsNothing,
+    );
+    expect(find.text('Localizar carro'), findsNothing);
+
+    final statusRect = tester.getRect(status);
+    final pinRect = tester.getRect(pin);
+    final rowRect = tester.getRect(
+      find.byKey(const ValueKey('client-ride-arrival-action-row')),
+    );
+    expect((statusRect.center.dy - pinRect.center.dy).abs(), lessThan(2));
+    expect(pinRect.right, closeTo(rowRect.right, 0.01));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('shows completed payment confirmation', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(

@@ -39,7 +39,7 @@ class RideCategorySelector extends StatelessWidget {
       id: 'uberx',
       name: 'Velo Padrão',
       description: 'Carros confortáveis e econômicos',
-      iconAsset: 'assets/map_markers/car.png',
+      iconAsset: 'assets/icon/icone2/car.webp',
       fallbackIcon: Icons.directions_car_rounded,
       priceMultiplier: 1.0,
       etaMinutes: 3,
@@ -48,7 +48,7 @@ class RideCategorySelector extends StatelessWidget {
       id: 'comfort',
       name: 'Velo Comfort',
       description: 'Carros novos com espaço extra',
-      iconAsset: 'assets/map_markers/car.png',
+      iconAsset: 'assets/icon/icone2/car.webp',
       fallbackIcon: Icons.airline_seat_recline_extra_rounded,
       priceMultiplier: 1.25,
       etaMinutes: 5,
@@ -57,7 +57,7 @@ class RideCategorySelector extends StatelessWidget {
       id: 'moto',
       name: 'Velo Moto',
       description: 'Viagens rápidas e super baratas',
-      iconAsset: 'assets/map_markers/motorcycle.png',
+      iconAsset: 'assets/icon/icone2/motorcycle.webp',
       fallbackIcon: Icons.two_wheeler_rounded,
       priceMultiplier: 0.65,
       etaMinutes: 2,
@@ -66,7 +66,7 @@ class RideCategorySelector extends StatelessWidget {
       id: 'flash',
       name: 'Velo Flash',
       description: 'Entrega rápida de objetos e encomendas',
-      iconAsset: 'assets/map_markers/car.png',
+      iconAsset: 'assets/icon/icone2/car.webp',
       fallbackIcon: Icons.local_shipping_rounded,
       priceMultiplier: 0.85,
       etaMinutes: 4,
@@ -86,9 +86,9 @@ class RideCategorySelector extends StatelessWidget {
             child: Text(
               'Escolha a modalidade',
               style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: Colors.black87,
+                fontSize: AppAppearance.fontSizeBodyLarge,
+                fontWeight: AppAppearance.fontWeightBold,
+                color: AppAppearance.paletteBlack87,
               ),
             ),
           ),
@@ -107,8 +107,8 @@ class RideCategorySelector extends StatelessWidget {
 
               return Material(
                 color: isSelected
-                    ? Colors.black.withValues(alpha: 0.08)
-                    : Colors.transparent,
+                    ? AppAppearance.paletteBlack.withValues(alpha: 0.08)
+                    : AppAppearance.paletteTransparent,
                 child: ListTile(
                   onTap: () => onCategorySelected(category),
                   contentPadding: const EdgeInsets.symmetric(
@@ -121,13 +121,15 @@ class RideCategorySelector extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: AppAppearance.neutralSurface,
                       border: Border.all(
-                        color: isSelected ? Colors.black : Colors.transparent,
+                        color: isSelected
+                            ? AppAppearance.paletteBlack
+                            : AppAppearance.paletteTransparent,
                       ),
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
                       category.fallbackIcon,
-                      color: Colors.black87,
+                      color: AppAppearance.paletteBlack87,
                       size: 24,
                     ),
                   ),
@@ -137,10 +139,10 @@ class RideCategorySelector extends StatelessWidget {
                         category.name,
                         style: TextStyle(
                           fontWeight: isSelected
-                              ? FontWeight.w800
-                              : FontWeight.w600,
-                          fontSize: 15,
-                          color: Colors.black,
+                              ? AppAppearance.fontWeightExtraBold
+                              : AppAppearance.fontWeightSemiBold,
+                          fontSize: AppAppearance.fontSizeBodyCompact,
+                          color: AppAppearance.paletteBlack,
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -150,14 +152,16 @@ class RideCategorySelector extends StatelessWidget {
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
-                          color: Colors.grey.shade200,
-                          borderRadius: BorderRadius.circular(10),
+                          color: AppAppearance.paletteGrey.shade200,
+                          borderRadius: BorderRadius.circular(
+                            AppAppearance.radiusSmall,
+                          ),
                         ),
                         child: Text(
                           '${category.etaMinutes} min',
                           style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
+                            fontSize: AppAppearance.fontSizeCaptionSmall,
+                            fontWeight: AppAppearance.fontWeightBold,
                           ),
                         ),
                       ),
@@ -165,14 +169,17 @@ class RideCategorySelector extends StatelessWidget {
                   ),
                   subtitle: Text(
                     category.description,
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                    style: TextStyle(
+                      fontSize: AppAppearance.fontSizeCaption,
+                      color: AppAppearance.paletteGrey.shade600,
+                    ),
                   ),
                   trailing: Text(
                     'R\$ $calculatedPrice',
                     style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.black87,
+                      fontSize: AppAppearance.fontSizeBodyLarge,
+                      fontWeight: AppAppearance.fontWeightBlack,
+                      color: AppAppearance.paletteBlack87,
                     ),
                   ),
                 ),

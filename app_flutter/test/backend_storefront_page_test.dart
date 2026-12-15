@@ -13,10 +13,17 @@ import 'package:flowai/services/store_cart.dart';
 import 'package:flowai/services/store_service.dart';
 import 'package:flowai/theme/app_appearance.dart';
 import 'package:flowai/widgets/backend_storefront_page.dart';
+import 'package:flowai/widgets/storefront_pages.dart' show StoreProductPage;
 import 'package:flowai/widgets/client_section_navigation_bar.dart';
 import 'package:flowai/widgets/fresh_buyer_storefront_widgets.dart';
 import 'package:flowai/widgets/place_group_config.dart';
 import 'package:flowai/widgets/public_place_route.dart';
+
+String? _assetName(ImageProvider<Object> provider) {
+  if (provider is AssetImage) return provider.assetName;
+  if (provider is ResizeImage) return _assetName(provider.imageProvider);
+  return null;
+}
 
 void main() {
   testWidgets('keeps inactive stores viewable without allowing purchases', (
@@ -378,9 +385,7 @@ void main() {
         find.byWidgetPredicate(
           (widget) =>
               widget is Image &&
-              widget.image is AssetImage &&
-              (widget.image as AssetImage).assetName ==
-                  'assets/icon/018-bolsa.png',
+              _assetName(widget.image) == 'assets/icon/icone2/018-bolsa.webp',
         ),
         findsNothing,
       );
@@ -390,13 +395,26 @@ void main() {
       expect(find.byType(NavigationBar), findsOneWidget);
       expect(find.text('Ver sacola · 1 item'), findsNothing);
 
-      expect(
-        find.descendant(
-          of: burgerCategory,
-          matching: find.byKey(const ValueKey('category-fallback-burger')),
-        ),
-        findsOneWidget,
+      final burgerFallback = find.descendant(
+        of: burgerCategory,
+        matching: find.byKey(const ValueKey('category-fallback-burger')),
       );
+      if (burgerFallback.evaluate().isEmpty) {
+        final categoryImage = find.descendant(
+          of: burgerCategory,
+          matching: find.byType(Image),
+        );
+        final errorBuilder = tester.widget<Image>(categoryImage).errorBuilder;
+        expect(errorBuilder, isNotNull);
+        final fallback = errorBuilder!(
+          tester.element(categoryImage),
+          Exception('category photo unavailable'),
+          StackTrace.current,
+        );
+        expect(fallback.key, const ValueKey('category-fallback-burger'));
+      } else {
+        expect(burgerFallback, findsOneWidget);
+      }
       expect(
         find.descendant(of: burgerCategory, matching: find.byType(Icon)),
         findsNothing,
@@ -524,7 +542,8 @@ void main() {
       expect(detailsButton, findsOneWidget);
       await tester.tap(detailsButton);
       await tester.pumpAndSettle();
-      expect(find.text('Detalhes do produto'), findsOneWidget);
+      expect(find.byType(StoreProductPage), findsOneWidget);
+      expect(find.text('Suco natural'), findsWidgets);
       expect(
         requests.any(
           (request) =>
@@ -597,7 +616,7 @@ void main() {
       'id': 'store-1',
       'slug': 'focused-store',
       'name': 'Loja em foco',
-      'type': 'food',
+      'type': 'generic',
       'status': 'active',
       'location': {'address': 'Centro'},
     });

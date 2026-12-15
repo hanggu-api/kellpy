@@ -42,6 +42,114 @@ void main() {
     expect(config['availablePaymentMethods'], ['MERCADOPAGO_CARD', 'CASH']);
   });
 
+  test('loads outstanding ride debts for the authenticated client', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((request) async {
+        expect(request.method, 'GET');
+        expect(request.url.path, endsWith('/ride-debts/me'));
+        expect(request.headers['Authorization'], 'Bearer token');
+        return http.Response(
+          jsonEncode({
+            'debts': [
+              {
+                'creditorProviderId': 'driver-1',
+                'creditorName': 'Motorista',
+                'amountCents': 1250,
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final response = await provider.getRideDebts();
+
+    expect((response['debts'] as List).single['amountCents'], 1250);
+  });
+
+  test(
+    'starts Pix debt payment and accepts an existing pending payment',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((request) async {
+          expect(request.method, 'POST');
+          expect(request.url.path, endsWith('/ride-debts/payments'));
+          expect(request.headers['Authorization'], 'Bearer token');
+          expect(request.headers['Idempotency-Key'], 'ride-debt-client:test');
+          expect(jsonDecode(request.body), {'creditorProviderId': 'driver-1'});
+          return http.Response(
+            jsonEncode({
+              'error': 'Já existe um Pix pendente.',
+              'payment': {'id': 'payment-1', 'status': 'PENDING'},
+            }),
+            409,
+          );
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      final response = await provider.createRideDebtPixPayment(
+        creditorProviderId: 'driver-1',
+        idempotencyKey: 'ride-debt-client:test',
+      );
+
+      expect((response['payment'] as Map)['id'], 'payment-1');
+    },
+  );
+
+  test('starts a driver Pix debt payment with an amount in cents', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((request) async {
+        expect(request.method, 'POST');
+        expect(request.url.path, endsWith('/ride-debts/payments'));
+        expect(request.headers['Idempotency-Key'], 'ride-debt-driver:test');
+        expect(jsonDecode(request.body), {'amountCents': 250});
+        return http.Response(
+          jsonEncode({
+            'payment': {'id': 'payment-driver-1', 'status': 'PENDING'},
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final response = await provider.createRideDebtPixPayment(
+      creditorProviderId: null,
+      amountCents: 250,
+      idempotencyKey: 'ride-debt-driver:test',
+    );
+
+    expect((response['payment'] as Map)['id'], 'payment-driver-1');
+  });
+
+  test('refreshes the status of an authenticated Pix debt payment', () async {
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((request) async {
+        expect(request.method, 'GET');
+        expect(request.url.path, endsWith('/ride-debts/payments/payment%2F1'));
+        expect(request.headers['Authorization'], 'Bearer token');
+        return http.Response(
+          jsonEncode({
+            'payment': {'id': 'payment/1', 'status': 'PAID'},
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(provider.dispose);
+
+    final response = await provider.getRideDebtPayment('payment/1');
+
+    expect((response['payment'] as Map)['status'], 'PAID');
+  });
+
   test(
     'atualiza corrida restaurada que ainda não está na lista local',
     () async {
@@ -117,6 +225,53 @@ void main() {
 
       expect(await provider.retryRideDispatch('ride-1'), isFalse);
       expect(provider.currentRequest?.status, 'PENDING');
+    },
+  );
+
+  test(
+    'responde à solicitação de dinheiro e recarrega o pagamento confirmado',
+    () async {
+      var postSent = false;
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((req) async {
+          if (req.method == 'POST') {
+            postSent = true;
+            expect(
+              req.url.path,
+              endsWith(
+                '/payments/mercadopago-point/rides/ride-1/cash-fallback-response',
+              ),
+            );
+            expect(jsonDecode(req.body), {'accept': true});
+            return http.Response(
+              jsonEncode({
+                'serviceId': 'ride-1',
+                'paymentMethod': 'CASH',
+                'paymentStatus': 'PENDING',
+                'pointCashFallbackStatus': 'ACCEPTED',
+              }),
+              200,
+            );
+          }
+          expect(postSent, isTrue);
+          final updated = ride('IN_PROGRESS')
+            ..['paymentMethod'] = 'CASH'
+            ..['paymentStatus'] = 'PENDING'
+            ..['pointCashFallbackStatus'] = 'ACCEPTED';
+          return http.Response(jsonEncode(updated), 200);
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      final updated = await provider.respondToPointCashFallback(
+        serviceId: 'ride-1',
+        accept: true,
+      );
+
+      expect(updated?.paymentMethod, 'CASH');
+      expect(updated?.paymentStatus, 'PENDING');
+      expect(updated?.pointCashFallbackStatus, 'ACCEPTED');
     },
   );
 
@@ -363,6 +518,91 @@ void main() {
       );
       expect(result.id, 'ride-1');
       expect(provider.loading, isFalse);
+    },
+  );
+
+  test(
+    'identifies ride creation outcomes that may need the same idempotency key',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((_) async {
+          return http.Response(
+            jsonEncode({
+              'code': 'TEMPORARY_FAILURE',
+              'error': 'Falha temporária',
+            }),
+            503,
+          );
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      await expectLater(
+        provider.createService(
+          title: 'Viagem',
+          category: 'carro',
+          originAddress: 'Origem',
+          originLat: -7.1,
+          originLng: -48.2,
+          destAddress: 'Destino',
+          destLat: -7.2,
+          destLng: -48.3,
+          paymentMethod: 'CASH',
+          fareQuoteToken: 'signed-fare-quote',
+          idempotencyKey: 'ride:temporary-failure',
+        ),
+        throwsA(
+          isA<RideCreationApiException>()
+              .having((error) => error.statusCode, 'statusCode', 503)
+              .having(
+                (error) => error.outcomeMayBeUnknown,
+                'outcomeMayBeUnknown',
+                isTrue,
+              ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'treats a definitive ride request rejection as safe to retry with a new key',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((_) async {
+          return http.Response(
+            jsonEncode({'code': 'INVALID_RIDE', 'error': 'Dados inválidos'}),
+            400,
+          );
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      await expectLater(
+        provider.createService(
+          title: 'Viagem',
+          category: 'carro',
+          originAddress: 'Origem',
+          originLat: -7.1,
+          originLng: -48.2,
+          destAddress: 'Destino',
+          destLat: -7.2,
+          destLng: -48.3,
+          paymentMethod: 'CASH',
+          fareQuoteToken: 'signed-fare-quote',
+          idempotencyKey: 'ride:invalid-request',
+        ),
+        throwsA(
+          isA<RideCreationApiException>()
+              .having((error) => error.statusCode, 'statusCode', 400)
+              .having(
+                (error) => error.outcomeMayBeUnknown,
+                'outcomeMayBeUnknown',
+                isFalse,
+              ),
+        ),
+      );
     },
   );
 
@@ -638,6 +878,44 @@ void main() {
       ),
     );
   });
+
+  test(
+    'idempotent ride replay updates one local request instead of duplicating it',
+    () async {
+      var calls = 0;
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((_) async {
+          calls++;
+          return http.Response(
+            jsonEncode(ride('PENDING')),
+            calls == 1 ? 201 : 200,
+          );
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      Future<void> createAgain() => provider.createService(
+        title: 'Viagem',
+        category: 'carro',
+        originAddress: 'Origem',
+        originLat: -7.1,
+        originLng: -48.2,
+        destAddress: 'Destino',
+        destLat: -7.2,
+        destLng: -48.3,
+        paymentMethod: 'CASH',
+        fareQuoteToken: 'signed-fare-quote',
+        idempotencyKey: 'ride:replayed-request',
+      );
+
+      await createAgain();
+      await createAgain();
+
+      expect(provider.requests, hasLength(1));
+      expect(provider.currentRequest?.id, 'ride-1');
+    },
+  );
 
   test('carrega apenas a chave publicável Stripe para o cliente', () async {
     final provider = ServiceProvider(

@@ -56,6 +56,16 @@ router.get('/nearby', asyncHandler(async (req, res) => {
     return;
   }
   const { lat, lng, radiusKm, q, category } = parsed.data;
+  const latitudeDelta = radiusKm / 110.574;
+  const maxAbsLatitude = Math.min(90, Math.abs(lat) + latitudeDelta);
+  const longitudeDelta =
+    maxAbsLatitude >= 90
+      ? 180
+      : Math.min(
+          180,
+          radiusKm /
+            (111.32 * Math.cos((maxAbsLatitude * Math.PI) / 180)),
+        );
   // Termos de tipo (pizza, espetinho, açaí...) apontam para as categorias
   // correspondentes; o nome continua pesquisável em paralelo.
   const categories = q ? categoriesFromQuery(q) : null;
@@ -63,6 +73,14 @@ router.get('/nearby', asyncHandler(async (req, res) => {
     where: {
       active: true,
       city: 'Imperatriz',
+      lat: {
+        gte: Math.max(-90, lat - latitudeDelta),
+        lte: Math.min(90, lat + latitudeDelta),
+      },
+      lng: {
+        gte: Math.max(-180, lng - longitudeDelta),
+        lte: Math.min(180, lng + longitudeDelta),
+      },
       ...(category ? { category } : {}),
       ...(q ? { OR: [
         { name: { contains: q, mode: 'insensitive' as const } },
@@ -70,8 +88,13 @@ router.get('/nearby', asyncHandler(async (req, res) => {
         ...(categories ? [{ category: { in: categories } }] : []),
       ] } : {}),
     },
-    // Aproximação de distância já no banco: menos linhas para reordenar aqui.
-    orderBy: [{ lat: 'asc' }, { lng: 'asc' }],
+    select: {
+      id: true,
+      name: true,
+      category: true,
+      lat: true,
+      lng: true,
+    },
   });
   // Filtrar e ordenar ANTES de arredondar: respeita o raio inclusive nas bordas.
   const result = places.map((place) => ({

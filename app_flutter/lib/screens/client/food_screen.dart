@@ -7,15 +7,19 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/location_provider.dart';
+import '../../models/store.dart';
 import '../../services/food_service.dart';
 import '../../services/maps_service.dart';
 import '../../theme/brand_theme.dart';
-import '../../widgets/food_place_page.dart';
+import '../../utils/infinite_pagination.dart';
+import '../../widgets/place_router.dart';
 import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/fresh_buyer_search_overlay.dart';
 import '../../widgets/place_distance_time_metrics.dart';
 import '../../widgets/screen_layout_body.dart';
+import 'client_explore_screen.dart';
 import '../../widgets/skeleton.dart';
+import '../../widgets/app_ui/app_status_view.dart';
 
 class FoodScreen extends StatefulWidget {
   const FoodScreen({super.key});
@@ -25,7 +29,12 @@ class FoodScreen extends StatefulWidget {
 
 class _FoodScreenState extends State<FoodScreen> {
   final _search = TextEditingController();
-  final _location = LocationProvider();
+  final _placesScrollController = ScrollController();
+  final _searchResultsScrollController = ScrollController();
+  final InfiniteListWindow _placesWindow = InfiniteListWindow();
+  final InfiniteListWindow _searchResultsWindow = InfiniteListWindow();
+  late final LocationProvider _location;
+  late final bool _ownsLocation;
   final Completer<void> _locationReady = Completer<void>();
   late final FoodService _service;
   List<FoodPlace> _places = [];
@@ -39,6 +48,11 @@ class _FoodScreenState extends State<FoodScreen> {
   @override
   void initState() {
     super.initState();
+    final sharedLocation = context.read<LocationProvider?>();
+    _location = sharedLocation ?? LocationProvider();
+    _ownsLocation = sharedLocation == null;
+    _placesScrollController.addListener(_revealMorePlaces);
+    _searchResultsScrollController.addListener(_revealMoreSearchResults);
     _service = FoodService(
       tokenProvider: () => context.read<AuthProvider>().token,
     );
@@ -46,21 +60,29 @@ class _FoodScreenState extends State<FoodScreen> {
   }
 
   Future<void> _locate() async {
-    try {
-      final position = await _location.getCurrentPosition();
-      _lat = position.latitude;
-      _lng = position.longitude;
-    } catch (_) {
-      _fallback = true;
-    }
     _locating = false;
     if (!_locationReady.isCompleted) _locationReady.complete();
     if (mounted) await _load();
+    try {
+      final position = (await _location.getCurrentLocation()).position;
+      if (!mounted) return;
+      final changed =
+          (position.latitude - _lat).abs() > 0.01 ||
+          (position.longitude - _lng).abs() > 0.01;
+      _lat = position.latitude;
+      _lng = position.longitude;
+      _fallback = false;
+      if (changed) await _load();
+    } catch (_) {
+      _fallback = true;
+    }
   }
 
   Future<void> _load() async {
     if (_locating || !mounted) return;
     final request = ++_request;
+    _placesWindow.reset();
+    _searchResultsWindow.reset();
     setState(() {
       _loading = true;
       _error = null;
@@ -85,6 +107,22 @@ class _FoodScreenState extends State<FoodScreen> {
         _loading = false;
       });
     }
+  }
+
+  void _revealMorePlaces() {
+    if (!_placesScrollController.hasClients ||
+        _placesScrollController.position.extentAfter > 300) {
+      return;
+    }
+    if (_placesWindow.revealNext(_places.length)) setState(() {});
+  }
+
+  void _revealMoreSearchResults() {
+    if (!_searchResultsScrollController.hasClients ||
+        _searchResultsScrollController.position.extentAfter > 300) {
+      return;
+    }
+    if (_searchResultsWindow.revealNext(_places.length)) setState(() {});
   }
 
   Future<void> _scheduleSearch(String query) async {
@@ -123,20 +161,11 @@ class _FoodScreenState extends State<FoodScreen> {
       );
     }
     if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(AppAppearance.spacing24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(_error!, textAlign: TextAlign.center),
-              TextButton(
-                onPressed: onRetry,
-                child: const Text('Tentar novamente'),
-              ),
-            ],
-          ),
-        ),
+      return AppStatusView(
+        icon: Icons.cloud_off_rounded,
+        message: _error!,
+        actionLabel: 'Tentar novamente',
+        onAction: onRetry,
       );
     }
     if (_places.isEmpty) {
@@ -154,18 +183,20 @@ class _FoodScreenState extends State<FoodScreen> {
     }
 
     return ListView.separated(
+      controller: _searchResultsScrollController,
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.symmetric(vertical: AppAppearance.spacing8),
-      itemCount: _places.length,
+      itemCount: _searchResultsWindow.countFor(_places.length),
       separatorBuilder: (_, _) =>
           const Divider(height: AppAppearance.layoutSize1, indent: 72),
       itemBuilder: (context, index) {
         final place = _places[index];
         return ListTile(
           minVerticalPadding: 12,
-          leading: CircleAvatar(
-            backgroundColor: AppAppearance.foodPrimarySurface,
-            foregroundColor: AppAppearance.foodPrimary,
-            child: Icon(_icon(place)),
+          leading: SizedBox(
+            width: 40,
+            height: 40,
+            child: Icon(_icon(place), color: AppAppearance.foodPrimary),
           ),
           title: Text(
             place.name,
@@ -187,8 +218,14 @@ class _FoodScreenState extends State<FoodScreen> {
 
   @override
   void dispose() {
+    _placesScrollController
+      ..removeListener(_revealMorePlaces)
+      ..dispose();
+    _searchResultsScrollController
+      ..removeListener(_revealMoreSearchResults)
+      ..dispose();
     _search.dispose();
-    _location.dispose();
+    if (_ownsLocation) _location.dispose();
     _service.dispose();
     super.dispose();
   }
@@ -256,6 +293,7 @@ class _FoodScreenState extends State<FoodScreen> {
       child: RefreshIndicator(
         onRefresh: _load,
         child: CustomScrollView(
+          controller: _placesScrollController,
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverPadding(
@@ -450,7 +488,7 @@ class _FoodScreenState extends State<FoodScreen> {
                   horizontal: AppAppearance.pageGutter(context),
                 ),
                 sliver: SliverList.separated(
-                  itemCount: _places.length,
+                  itemCount: _placesWindow.countFor(_places.length),
                   itemBuilder: (context, index) => _card(_places[index]),
                   separatorBuilder: (_, _) =>
                       const SizedBox(height: AppAppearance.layoutSize10),
@@ -485,116 +523,29 @@ class _FoodScreenState extends State<FoodScreen> {
     final image = imageUrl != null && imageUrl.isNotEmpty
         ? imageUrl
         : place.text('logoUrl')?.trim();
-    return Card(
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
-        side: const BorderSide(color: AppAppearance.borderSoft),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => _openStore(place),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AspectRatio(
-              aspectRatio: 1.8,
-              child: image == null || image.isEmpty
-                  ? _placeImageFallback(place)
-                  : Image.network(
-                      image,
-                      fit: BoxFit.cover,
-                      cacheWidth: 720,
-                      cacheHeight: 400,
-                      errorBuilder: (_, _, _) => _placeImageFallback(place),
-                    ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppAppearance.spacing14,
-                AppAppearance.spacing12,
-                AppAppearance.spacing8,
-                AppAppearance.spacing14,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              place.name,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: AppAppearance.fontSizeBodyLarge,
-                                fontWeight: AppAppearance.fontWeightExtraBold,
-                              ),
-                            ),
-                            const SizedBox(height: AppAppearance.layoutSize4),
-                            Text(
-                              place.category,
-                              style: const TextStyle(
-                                color: AppAppearance.inkDim,
-                                fontSize: AppAppearance.fontSizeSmall,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Informações da loja',
-                        onPressed: () => _details(place),
-                        icon: const Icon(Icons.info_outline_rounded),
-                        color: AppAppearance.inkDim,
-                      ),
-                    ],
-                  ),
-                  if (place.text('neighborhood')?.isNotEmpty == true) ...[
-                    const SizedBox(height: AppAppearance.layoutSize3),
-                    Text(
-                      place.text('neighborhood')!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppAppearance.inkDim,
-                        fontSize: AppAppearance.fontSizeSmall,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: AppAppearance.layoutSize10),
-                  Row(
-                    children: [
-                      PlaceDistanceMetric(
-                        label: place.distanceLabel,
-                        color: AppAppearance.ink,
-                        fontSize: AppAppearance.fontSizeSmall,
-                        iconSize: 18,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
+    final store = StoreData.fromJson({
+      'id': place.id,
+      'slug': 'food-place-${place.id}',
+      'name': place.name,
+      'type': place.categoryKey.isEmpty ? 'food' : place.categoryKey,
+      'categoryName': place.category,
+      'heroImage': image,
+      'distanceKm': place.distanceKm,
+      'location': {
+        'lat': place.lat,
+        'lng': place.lng,
+        'address': place.text('address') ?? '',
+        'neighborhood': place.text('neighborhood'),
+      },
+    });
+    return StoreDiscoveryCard(
+      key: ValueKey('store-discovery-card-${place.id}'),
+      store: store,
+      homeList: true,
+      onDetails: () => _details(place),
+      onRequestRide: (_) => _openStore(place),
     );
   }
-
-  Widget _placeImageFallback(FoodPlace place) => ColoredBox(
-    color: AppAppearance.foodPrimarySurface,
-    child: Center(
-      child: Icon(
-        _icon(place),
-        size: AppAppearance.layoutSize40,
-        color: AppAppearance.foodPrimary,
-      ),
-    ),
-  );
 
   Widget _orderInfoBanner() => Container(
     padding: const EdgeInsets.all(AppAppearance.spacing16),
@@ -668,11 +619,9 @@ class _FoodScreenState extends State<FoodScreen> {
       meta: {'lat': place.lat, 'lng': place.lng},
     );
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => FoodPlacePage(
-          prediction: prediction,
-          tokenProvider: () => context.read<AuthProvider>().token,
-        ),
+      placeGroupRoute(
+        prediction: prediction,
+        tokenProvider: () => context.read<AuthProvider>().token,
       ),
     );
   }
@@ -680,53 +629,123 @@ class _FoodScreenState extends State<FoodScreen> {
   void _details(FoodPlace place) {
     showAppFullScreenBottomSheet<void>(
       context: context,
-      builder: (context) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(AppAppearance.spacing24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(place.name, style: Theme.of(context).textTheme.titleLarge),
-              Row(
-                children: [
-                  Expanded(child: Text(place.category)),
-                  PlaceDistanceMetric(
-                    label: place.distanceLabel,
-                    color: AppAppearance.inkDim,
-                    fontSize: AppAppearance.fontSizeSmall,
+      builder: (context) => _FoodPlaceDetailsSheet(
+        place: place,
+        service: _service,
+        onCopy: _copy,
+      ),
+    );
+  }
+}
+
+const _foodPlaceDetailLabels = {
+  'address': 'Endereço',
+  'neighborhood': 'Bairro',
+  'zipCode': 'CEP',
+  'phone': 'Telefone',
+  'whatsapp': 'WhatsApp',
+  'website': 'Site',
+  'instagram': 'Instagram',
+  'openingHours': 'Horário informado na fonte',
+  'sourceUrl': 'Fonte OpenStreetMap',
+};
+
+class _FoodPlaceDetailsSheet extends StatefulWidget {
+  const _FoodPlaceDetailsSheet({
+    required this.place,
+    required this.service,
+    required this.onCopy,
+  });
+
+  final FoodPlace place;
+  final FoodService service;
+  final ValueChanged<String> onCopy;
+
+  @override
+  State<_FoodPlaceDetailsSheet> createState() => _FoodPlaceDetailsSheetState();
+}
+
+class _FoodPlaceDetailsSheetState extends State<_FoodPlaceDetailsSheet> {
+  late Future<Map<String, dynamic>> _details;
+
+  @override
+  void initState() {
+    super.initState();
+    _details = widget.service.details(widget.place.id);
+  }
+
+  void _retry() {
+    setState(() {
+      _details = widget.service.details(widget.place.id);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: FutureBuilder<Map<String, dynamic>>(
+        future: _details,
+        builder: (context, snapshot) {
+          final metadata = snapshot.data;
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(AppAppearance.spacing24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.place.name,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                Row(
+                  children: [
+                    Expanded(child: Text(widget.place.category)),
+                    PlaceDistanceMetric(
+                      label: widget.place.distanceLabel,
+                      color: AppAppearance.inkDim,
+                      fontSize: AppAppearance.fontSizeSmall,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppAppearance.layoutSize16),
+                if (snapshot.connectionState == ConnectionState.waiting)
+                  const LinearProgressIndicator(),
+                if (snapshot.hasError)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Não foi possível carregar os detalhes. Verifique sua conexão e tente novamente.',
+                      ),
+                      TextButton(
+                        onPressed: _retry,
+                        child: const Text('Tentar novamente'),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              const SizedBox(height: AppAppearance.layoutSize16),
-              for (final entry in const {
-                'address': 'Endereço',
-                'neighborhood': 'Bairro',
-                'zipCode': 'CEP',
-                'phone': 'Telefone',
-                'whatsapp': 'WhatsApp',
-                'website': 'Site',
-                'instagram': 'Instagram',
-                'openingHours': 'Horário informado na fonte',
-                'sourceUrl': 'Fonte OpenStreetMap',
-              }.entries)
-                if (place.text(entry.key)?.isNotEmpty == true)
-                  ListTile(
+                ..._foodPlaceDetailLabels.entries.map((entry) {
+                  final value = metadata?[entry.key];
+                  if (value is! String || value.isEmpty) {
+                    return const SizedBox.shrink();
+                  }
+                  return ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text(entry.value),
-                    subtitle: SelectableText(place.text(entry.key)!),
+                    subtitle: SelectableText(value),
                     trailing: IconButton(
                       tooltip: 'Copiar ${entry.value}',
                       icon: const Icon(Icons.copy),
-                      onPressed: () => _copy(place.text(entry.key)!),
+                      onPressed: () => widget.onCopy(value),
                     ),
-                  ),
-              const Text(
-                'Confirme horários, cardápio, preços e atendimento diretamente com o estabelecimento. '
-                'Os dados públicos podem estar desatualizados.',
-              ),
-            ],
-          ),
-        ),
+                  );
+                }),
+                const Text(
+                  'Confirme horários, cardápio, preços e atendimento diretamente com o estabelecimento. '
+                  'Os dados públicos podem estar desatualizados.',
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

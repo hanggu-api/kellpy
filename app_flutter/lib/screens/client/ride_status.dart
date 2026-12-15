@@ -7,22 +7,28 @@ import 'package:provider/provider.dart';
 import '../../providers/service_provider.dart';
 import '../../models/service_model.dart';
 import '../../services/ws_service.dart';
+import '../../services/ride_safety_service.dart';
 import 'package:go_router/go_router.dart';
 import '../../theme/brand_theme.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/maps_service.dart';
 import '../../widgets/notifying_driver_card.dart';
 import '../../widgets/payment_method_info.dart';
+import '../../widgets/ride_point_passenger_instruction.dart';
+import '../../widgets/passenger_pickup_guidance_map.dart';
 import '../../widgets/skeleton.dart';
 import '../../theme/app_appearance.dart';
 import '../../utils/address_format.dart';
 import '../../utils/avatar_image.dart';
 import '../../utils/geo_distance.dart';
+import '../../utils/perf_monitor.dart';
+import '../../utils/ride_radar_geometry.dart';
 import '../../utils/ride_time_estimate.dart';
 import '../../utils/service_status.dart';
 import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/client_ride_progress_card.dart';
 import '../../widgets/google_street_view_embed.dart';
+import '../../widgets/ride_radar_find_button.dart';
 
 class RideStatusScreen extends StatefulWidget {
   final String serviceId;
@@ -32,7 +38,9 @@ class RideStatusScreen extends StatefulWidget {
   State<RideStatusScreen> createState() => _RideStatusScreenState();
 }
 
-class _RideStatusScreenState extends State<RideStatusScreen> {
+class _RideStatusScreenState extends State<RideStatusScreen>
+    with WidgetsBindingObserver {
+  static const _fallbackPollInterval = Duration(minutes: 1);
   late WsService _ws;
   Timer? _pollTimer;
   late final MapsService _maps;
@@ -50,11 +58,17 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   bool _driverCancellationShown = false;
   String? _driverCancellationReason;
   bool _rideNotFound = false;
+  bool _cancellationProposalBusy = false;
+  String? _cancellationProposalError;
   bool _wsDisposed = false;
+  bool _pickupGuidanceActive = true;
+  bool _sharingRide = false;
+  bool _revokingRideShare = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final auth = context.read<AuthProvider>();
     _maps = MapsService(tokenProvider: () => auth.token);
     _ws = WsService(
@@ -110,10 +124,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
           widget.serviceId,
           (data['lat'] as num).toDouble(),
           (data['lng'] as num).toDouble(),
+          heading: (data['heading'] as num?)?.toDouble(),
           speedKmh: (data['speedKmh'] as num?)?.toDouble(),
-          locationUpdatedAt: DateTime.tryParse(
-            data['updatedAt'] as String? ?? '',
-          ),
+          locationUpdatedAt: parseRideRadarLocationTimestamp(data),
         );
       }
     });
@@ -123,11 +136,36 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     _ws.listen('service:payment-method', (data) {
       if (data['serviceId'] == widget.serviceId && mounted) _refreshRide();
     });
+    _ws.listen('service:payment-cash-fallback', (data) {
+      if (data['serviceId'] == widget.serviceId && mounted) _refreshRide();
+    });
+    _ws.listen('service:cancellation-proposal', (data) {
+      if (data['serviceId'] == widget.serviceId && mounted) _refreshRide();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _refreshRide());
-    _pollTimer = Timer.periodic(
-      const Duration(seconds: 3),
-      (_) => _refreshRide(),
-    );
+    _startPolling();
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(_fallbackPollInterval, (_) {
+      PerfMonitor.countEvent('timer.client.ride_status_tick');
+      _refreshRide();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startPolling();
+      _refreshRide();
+      return;
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    }
   }
 
   Future<void> _refreshRide() async {
@@ -147,7 +185,11 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
         }
         await _refreshDriverRoute(request);
       }
-      if (request?.status == 'COMPLETED') {
+      if (request?.status == 'COMPLETED' &&
+          ![
+            'REQUESTED',
+            'PROCESSING',
+          ].contains(request?.pointCashFallbackStatus)) {
         await _onRideCompleted(request);
       }
     } on ServiceNotFoundException {
@@ -252,6 +294,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   @override
   void dispose() {
     _disposeWs();
+    WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
     _maps.dispose();
     _mapController.dispose();
@@ -264,7 +307,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   /// Devolve o motivo informado (possivelmente vazio) ao confirmar e `null`
   /// quando o passageiro decide manter a viagem.
   Future<void> _showCancelDialog(ServiceRequest request) async {
-    final reason = await showDialog<String>(
+    final reason = await showAppFullscreenModal<String>(
       context: context,
       builder: (_) => _CancelRideDialog(request: request),
     );
@@ -295,11 +338,11 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
       final messages = <String>['Viagem cancelada com sucesso.'];
       if (wasInProgress && rideTotal > 0) {
         messages.add(
-          'Taxa de cancelamento: R\$ ${rideTotal.toStringAsFixed(2)} '
-          '(valor total da viagem).',
+          'A tarifa integral de R\$ ${rideTotal.toStringAsFixed(2)} '
+          'foi mantida. A solicitação de análise de devolução foi enviada ao suporte.',
         );
       }
-      if (compensation > 0) {
+      if (!wasInProgress && compensation > 0) {
         messages.add(
           'O motorista recebeu R\$ ${compensation.toStringAsFixed(2)} '
           'como compensacao.',
@@ -329,7 +372,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   void _showSos() {
     showAppFullScreenBottomSheet(
       context: context,
-      backgroundColor: AppAppearance.appRed,
+      backgroundColor: AppAppearance.background,
       builder: (sheetContext) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -339,22 +382,25 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
               const Icon(
                 Icons.emergency_rounded,
                 size: 48,
-                color: Colors.white,
+                color: AppAppearance.appRed,
               ),
               const SizedBox(height: 12),
               Text(
                 'Botão SOS',
                 style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w900,
+                  color: Theme.of(sheetContext).colorScheme.onSurface,
+                  fontSize: AppAppearance.fontSizeDisplaySmall,
+                  fontWeight: AppAppearance.fontWeightBlack,
                 ),
               ),
               const SizedBox(height: 8),
               Text(
                 'Em caso de emergência, toque para compartilhar sua localização em tempo real com seus contatos de confiança.',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white70, fontSize: 14),
+                style: TextStyle(
+                  color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
+                  fontSize: AppAppearance.fontSizeBody,
+                ),
               ),
               const SizedBox(height: 20),
               ElevatedButton(
@@ -375,28 +421,39 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                       );
                   });
                 },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppAppearance.surface,
-                  foregroundColor: AppAppearance.appRed,
+                style: AppAppearance.elevatedButtonStyle(
+                  backgroundColor: AppAppearance.appRed,
+                  foregroundColor: AppAppearance.paletteWhite,
                   minimumSize: const Size.fromHeight(52),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusButton,
+                    ),
                   ),
                 ),
                 child: const Text(
                   'Compartilhar localização',
-                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+                  style: TextStyle(
+                    fontWeight: AppAppearance.fontWeightBlack,
+                    fontSize: AppAppearance.fontSizeBodyCompact,
+                  ),
                 ),
               ),
               const SizedBox(height: 10),
               OutlinedButton(
                 onPressed: () => Navigator.pop(sheetContext),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white70,
-                  side: const BorderSide(color: Colors.white54),
+                style: AppAppearance.outlinedButtonStyle(
+                  foregroundColor: Theme.of(
+                    sheetContext,
+                  ).colorScheme.onSurfaceVariant,
+                  side: BorderSide(
+                    color: Theme.of(sheetContext).colorScheme.outlineVariant,
+                  ),
                   minimumSize: const Size.fromHeight(48),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusButton,
+                    ),
                   ),
                 ),
                 child: const Text('Cancelar'),
@@ -406,6 +463,68 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _shareRide() async {
+    if (_sharingRide) return;
+    setState(() => _sharingRide = true);
+    try {
+      final url = await RideSafetyService(
+        token: context.read<AuthProvider>().token,
+      ).createShareLink(widget.serviceId);
+      if (!mounted) return;
+      await SharePlus.instance.share(
+        ShareParams(
+          text:
+              'Acompanhe minha viagem em tempo real: $url\nQualquer pessoa com este link poderá ver o trajeto e a localização do motorista até o fim da viagem.',
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Não foi possível compartilhar a viagem: ${error.toString().replaceFirst('Exception: ', '')}',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _sharingRide = false);
+    }
+  }
+
+  Future<void> _revokeRideShare() async {
+    final confirmed = await showAppConfirmationDialog(
+      context: context,
+      title: 'Revogar acompanhamento?',
+      message:
+          'Os links de acompanhamento desta viagem deixarão de funcionar para todas as pessoas que os receberam.',
+      confirmLabel: 'Revogar link',
+      isDestructive: true,
+    );
+    if (confirmed != true || !mounted || _revokingRideShare) return;
+
+    setState(() => _revokingRideShare = true);
+    try {
+      await RideSafetyService(
+        token: context.read<AuthProvider>().token,
+      ).revokeShareLink(widget.serviceId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Links de acompanhamento revogados.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Não foi possível revogar o link: ${error.toString().replaceFirst('Exception: ', '')}',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _revokingRideShare = false);
+    }
   }
 
   @override
@@ -433,8 +552,8 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                       const Text(
                         'Corrida não encontrada',
                         style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
+                          fontSize: AppAppearance.fontSizeHeading,
+                          fontWeight: AppAppearance.fontWeightExtraBold,
                           color: BrandColors.ink,
                         ),
                       ),
@@ -452,7 +571,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                       ),
                     ],
                   )
-                : const ClientListCardSkeletonList(itemCount: 1),
+                : const RideStatusSkeleton(),
           ),
         ),
       );
@@ -461,20 +580,32 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Acompanhamento'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.share_rounded),
-            tooltip: 'Compartilhar viagem',
-            onPressed: () {
-              final driver = request.assignedDriver;
-              String status = _statusLabel(request.status);
-              String shareText = driver != null
-                  ? 'Estou numa viagem do VeloDireto: $status\nVeículo: ${driver.vehicleType == 'moto' ? 'Moto' : 'Carro'} ${driver.vehicleColor ?? ''} ${driver.vehicleModel ?? ''}\nPlaca: ${driver.vehiclePlate ?? 'N/A'}\nDe: ${request.originAddress} até ${request.destAddress ?? 'N/A'}'
-                  : 'Estou numa viagem do VeloDireto: $status\nDe: ${request.originAddress} até ${request.destAddress ?? 'N/A'}';
-              SharePlus.instance.share(ShareParams(text: shareText));
-            },
-          ),
-        ],
+        actions: request.status == 'COMPLETED' || request.status == 'CANCELLED'
+            ? const []
+            : [
+                IconButton(
+                  icon: _sharingRide
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.share_rounded),
+                  tooltip: 'Compartilhar viagem',
+                  onPressed: _sharingRide ? null : _shareRide,
+                ),
+                IconButton(
+                  icon: _revokingRideShare
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.link_off_rounded),
+                  tooltip: 'Revogar links compartilhados',
+                  onPressed: _revokingRideShare ? null : _revokeRideShare,
+                ),
+              ],
       ),
       floatingActionButton:
           request.status != 'COMPLETED' && request.status != 'CANCELLED'
@@ -484,7 +615,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
               onPressed: _showSos,
               child: const Icon(
                 Icons.emergency_rounded,
-                color: Colors.white,
+                color: AppAppearance.paletteWhite,
                 size: 28,
               ),
             )
@@ -503,9 +634,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
             const Text(
               'SUA VIAGEM',
               style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 1.2,
+                fontSize: AppAppearance.fontSizeCaptionSmall,
+                fontWeight: AppAppearance.fontWeightExtraBold,
+                letterSpacing: AppAppearance.letterSpacing1_2,
                 color: BrandColors.primary,
               ),
             ),
@@ -513,10 +644,10 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
             Text(
               request.title,
               style: const TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w900,
+                fontSize: AppAppearance.fontSizeDisplayHeading,
+                fontWeight: AppAppearance.fontWeightBlack,
                 color: BrandColors.ink,
-                letterSpacing: -0.8,
+                letterSpacing: AppAppearance.letterSpacingMinus0_8,
               ),
             ),
             const SizedBox(height: 16),
@@ -532,10 +663,28 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                 children: [
                   _rideSummaryCard(request),
                   const SizedBox(height: 18),
+                  if (request.pointCashFallbackStatus != null) ...[
+                    _pointCashFallbackCard(request),
+                    const SizedBox(height: 14),
+                  ],
+                  if (request.cancellationProposal != null) ...[
+                    _cancellationProposalCard(request),
+                    const SizedBox(height: 14),
+                  ],
                   PaymentMethodInfo(
                     method: request.paymentMethod,
                     pointTender: request.pointTender,
                   ),
+                  if (request.status == 'IN_PROGRESS' &&
+                      request.paymentMethod == 'MERCADOPAGO_POINT' &&
+                      request.paymentStatus != 'PAID') ...[
+                    const SizedBox(height: 12),
+                    RidePointPassengerInstruction(
+                      status: request.status,
+                      paymentMethod: request.paymentMethod,
+                      paymentStatus: request.paymentStatus,
+                    ),
+                  ],
                   if (request.canShowStartPin) ...[
                     const SizedBox(height: 10),
                     _startPinCard(request.startPin!),
@@ -560,10 +709,21 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     request.destAddress,
                     BrandColors.secondary,
                   ),
+                  if (_isAwaitingPickup(request.status)) ...[
+                    const SizedBox(height: 18),
+                    PassengerPickupGuidanceMap(
+                      pickupLat: request.originLat,
+                      pickupLng: request.originLng,
+                      pickupAddress: request.originAddress,
+                      mapsService: _maps,
+                      isActive: _pickupGuidanceActive,
+                    ),
+                  ],
                   if (request.assignedDriver != null) ...[
                     const SizedBox(height: 18),
                     if (request.assignedDriver!.lat != null &&
-                        request.assignedDriver!.lng != null)
+                        request.assignedDriver!.lng != null &&
+                        !_isAwaitingPickup(request.status))
                       _driverMap(request, request.assignedDriver!),
                     const SizedBox(height: 14),
                     _driverCard(request.assignedDriver!),
@@ -585,17 +745,17 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     Text(
                       'Tarifa fixa',
                       style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1,
+                        fontSize: AppAppearance.fontSizeCaptionSmall,
+                        fontWeight: AppAppearance.fontWeightExtraBold,
+                        letterSpacing: AppAppearance.letterSpacing1,
                         color: BrandColors.muted,
                       ),
                     ),
                     Text(
                       'R\$ ${(request.baseFare ?? request.suggestedPrice!).toStringAsFixed(2)}',
                       style: const TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.w900,
+                        fontSize: AppAppearance.fontSizeDisplay,
+                        fontWeight: AppAppearance.fontWeightBlack,
                         color: BrandColors.primary,
                       ),
                     ),
@@ -604,7 +764,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     const SizedBox(height: 12),
                     const Text(
                       'Adicionais',
-                      style: TextStyle(fontWeight: FontWeight.w800),
+                      style: TextStyle(
+                        fontWeight: AppAppearance.fontWeightExtraBold,
+                      ),
                     ),
                     ...request.fareAdjustments.map(
                       (adjustment) => Padding(
@@ -622,15 +784,19 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                       width: double.infinity,
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFFFF4E5),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: const Color(0xFFFFD591)),
+                        color: AppAppearance.warningSurface,
+                        borderRadius: BorderRadius.circular(
+                          AppAppearance.radiusCardSmall,
+                        ),
+                        border: Border.all(
+                          color: AppAppearance.rideWarningBorder,
+                        ),
                       ),
                       child: Text(
                         'O pagamento não foi concluído. Escolha outra forma de pagamento para continuar.',
                         style: TextStyle(
-                          color: Color(0xFF7A4B00),
-                          fontWeight: FontWeight.w600,
+                          color: AppAppearance.rideWarningText,
+                          fontWeight: AppAppearance.fontWeightSemiBold,
                         ),
                       ),
                     ),
@@ -640,8 +806,8 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     Text(
                       'Total final: R\$ ${request.finalAmount.toStringAsFixed(2)}',
                       style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
+                        fontSize: AppAppearance.fontSizeTitle,
+                        fontWeight: AppAppearance.fontWeightBlack,
                         color: BrandColors.primary,
                       ),
                     ),
@@ -652,6 +818,45 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     const SizedBox(height: 12),
                     _waitingPanel(request),
                   ],
+                  if (_shouldOfferRideRadar(request)) ...[
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: () => _openRideRadar(request.id),
+                        icon: const RideRadarLocateIcon(),
+                        label: Text(
+                          'Localizar ${rideRadarFindLabel(category: request.category)}',
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: Colors.transparent,
+                          foregroundColor: BrandColors.primary,
+                          side: const BorderSide(
+                            color: BrandColors.primary,
+                            width: 1.5,
+                          ),
+                          minimumSize: const Size.fromHeight(54),
+                          textStyle: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(
+                              AppAppearance.radiusLarge,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Opcional: a câmera só é ativada quando você abrir este recurso.',
+                      style: TextStyle(
+                        color: BrandColors.muted,
+                        fontSize: AppAppearance.fontSizeCaption,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -661,13 +866,18 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                 onPressed: () => _showCancelDialog(request),
                 icon: const Icon(Icons.cancel_rounded),
                 label: const Text('Cancelar serviço'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  backgroundColor: Colors.black,
+                style: AppAppearance.outlinedButtonStyle(
+                  foregroundColor: AppAppearance.paletteWhite,
+                  backgroundColor: AppAppearance.paletteBlack,
                   minimumSize: const Size.fromHeight(54),
-                  side: const BorderSide(color: Colors.black, width: 1.5),
+                  side: const BorderSide(
+                    color: AppAppearance.paletteBlack,
+                    width: 1.5,
+                  ),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusLarge,
+                    ),
                   ),
                 ),
               ),
@@ -684,12 +894,14 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                       ? Icons.credit_card_rounded
                       : Icons.star_rounded,
                 ),
-                style: FilledButton.styleFrom(
+                style: AppAppearance.filledButtonStyle(
                   backgroundColor: BrandColors.primary,
-                  foregroundColor: Colors.white,
+                  foregroundColor: AppAppearance.paletteWhite,
                   minimumSize: const Size.fromHeight(54),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusLarge,
+                    ),
                   ),
                 ),
                 label: Text(
@@ -705,6 +917,305 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     );
   }
 
+  Future<void> _respondToCancellationProposal(
+    ServiceRequest request, {
+    required bool accept,
+  }) async {
+    final proposal = request.cancellationProposal;
+    if (proposal == null || _cancellationProposalBusy) return;
+    setState(() {
+      _cancellationProposalBusy = true;
+      _cancellationProposalError = null;
+    });
+    try {
+      final updated = await context
+          .read<ServiceProvider>()
+          .decideRideCancellationProposal(
+            serviceId: request.id,
+            proposalId: proposal.id,
+            accept: accept,
+          );
+      if (!mounted) return;
+      if (updated.status == 'CANCELLED') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Cancelamento confirmado e devolução processada.'),
+          ),
+        );
+        context.go('/client/home');
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              accept
+                  ? 'Aceite registrado. A viagem só será encerrada após a devolução ser confirmada.'
+                  : 'Proposta recusada. A viagem continua normalmente.',
+            ),
+          ),
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _cancellationProposalError = error.toString().replaceFirst(
+          'Exception: ',
+          '',
+        );
+      });
+    } finally {
+      if (mounted) setState(() => _cancellationProposalBusy = false);
+    }
+  }
+
+  Future<void> _confirmCancellationCashReceipt(ServiceRequest request) async {
+    final proposal = request.cancellationProposal;
+    if (proposal == null || _cancellationProposalBusy) return;
+    setState(() {
+      _cancellationProposalBusy = true;
+      _cancellationProposalError = null;
+    });
+    try {
+      await context.read<ServiceProvider>().confirmRideCancellationCashReceipt(
+        serviceId: request.id,
+        proposalId: proposal.id,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Recebimento confirmado. A viagem foi encerrada.'),
+        ),
+      );
+      context.go('/client/home');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _cancellationProposalError = error.toString().replaceFirst(
+          'Exception: ',
+          '',
+        );
+      });
+    } finally {
+      if (mounted) setState(() => _cancellationProposalBusy = false);
+    }
+  }
+
+  Widget _cancellationProposalCard(ServiceRequest request) {
+    final proposal = request.cancellationProposal!;
+    final isPending = proposal.status == 'PENDING';
+    final isCashReturnPending = proposal.status == 'CASH_RETURN_PENDING';
+    final isCashReturned = proposal.status == 'CASH_RETURNED';
+    final message = switch (proposal.status) {
+      'ACCEPTING' =>
+        'Estamos confirmando o cancelamento de uma cobrança pendente. A viagem continua ativa até a confirmação.',
+      'REFUND_REQUESTING' =>
+        'Sua aceitação foi registrada. Estamos solicitando a devolução do pagamento.',
+      'REFUND_PENDING' =>
+        'O estorno foi solicitado. A viagem continua ativa até o Mercado Pago confirmar a devolução.',
+      'CASH_RETURN_PENDING' =>
+        'Você aceitou. O motorista precisa devolver o valor em dinheiro e confirmar no aplicativo.',
+      'CASH_RETURNED' =>
+        'O motorista informou que devolveu o dinheiro. Confirme abaixo somente se recebeu o valor.',
+      _ => 'O motorista solicitou o encerramento da viagem.',
+    };
+    final amount = proposal.amountCents > 0
+        ? proposal.amountCents / 100
+        : request.finalAmount;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: BrandColors.surfaceHigh,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+        border: Border.all(color: BrandColors.primary.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(Icons.handshake_outlined, color: BrandColors.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  isPending
+                      ? 'Pedido de cancelamento do motorista'
+                      : 'Cancelamento em andamento',
+                  style: const TextStyle(
+                    fontWeight: AppAppearance.fontWeightExtraBold,
+                    color: BrandColors.ink,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(proposal.reason),
+          if (amount > 0) ...[
+            const SizedBox(height: 6),
+            Text('Valor a devolver: R\$ ${amount.toStringAsFixed(2)}'),
+          ],
+          const SizedBox(height: 8),
+          Text(
+            message,
+            style: const TextStyle(
+              fontSize: AppAppearance.fontSizeSmall,
+              color: BrandColors.ink,
+            ),
+          ),
+          if (_cancellationProposalError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _cancellationProposalError!,
+              style: const TextStyle(color: AppAppearance.appRed),
+            ),
+          ],
+          if (isPending) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _cancellationProposalBusy
+                        ? null
+                        : () => _respondToCancellationProposal(
+                            request,
+                            accept: false,
+                          ),
+                    style: AppAppearance.outlinedButtonStyle(
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    child: const Text('Recusar'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _cancellationProposalBusy
+                        ? null
+                        : () => _respondToCancellationProposal(
+                            request,
+                            accept: true,
+                          ),
+                    style: AppAppearance.filledButtonStyle(
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    child: _cancellationProposalBusy
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text('Aceitar'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (isCashReturned) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _cancellationProposalBusy
+                    ? null
+                    : () => _confirmCancellationCashReceipt(request),
+                style: AppAppearance.filledButtonStyle(
+                  minimumSize: const Size.fromHeight(48),
+                ),
+                icon: const Icon(Icons.check_circle_outline_rounded),
+                label: Text(
+                  _cancellationProposalBusy
+                      ? 'Confirmando...'
+                      : 'Confirmar que recebi',
+                ),
+              ),
+            ),
+          ],
+          if (isCashReturnPending && _cancellationProposalBusy) ...[
+            const SizedBox(height: 12),
+            const Center(child: CircularProgressIndicator()),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _pointCashFallbackCard(ServiceRequest request) {
+    final status = request.pointCashFallbackStatus;
+    final isRequested = status == 'REQUESTED';
+    final isProcessing = status == 'PROCESSING';
+    final isDeclined = status == 'DECLINED';
+    if (!isRequested && !isProcessing && !isDeclined) {
+      return const SizedBox.shrink();
+    }
+
+    final background = isDeclined
+        ? AppAppearance.appearanceColorFFF4F4F4
+        : AppAppearance.colorFFEAF2FF;
+    final border = isDeclined
+        ? AppAppearance.appearanceColorFFD8D8D8
+        : AppAppearance.appearanceColorFFB7D1FF;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                isDeclined
+                    ? Icons.info_outline_rounded
+                    : isProcessing
+                    ? Icons.hourglass_top_rounded
+                    : Icons.swap_horiz_rounded,
+                color: BrandColors.primary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isDeclined
+                          ? 'Pagamento continua pela Point'
+                          : isProcessing
+                          ? 'Atualizando forma de pagamento'
+                          : 'O motorista está alterando o pagamento',
+                      style: const TextStyle(
+                        fontWeight: AppAppearance.fontWeightExtraBold,
+                        color: BrandColors.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      isDeclined
+                          ? 'A troca não foi concluída. Nenhuma alteração foi feita.'
+                          : isProcessing
+                          ? 'Confirmando o cancelamento da cobrança Point antes de concluir a troca.'
+                          : 'O motorista iniciou a troca. Uma cobrança Point pendente será cancelada antes de atualizar o pagamento.',
+                      style: const TextStyle(
+                        fontSize: AppAppearance.fontSizeSmall,
+                        color: BrandColors.ink,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _driverCancelledCard(ServiceRequest request) {
     final reason =
         _driverCancellationReason ??
@@ -713,9 +1224,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF1F1),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFEBC3C3)),
+        color: AppAppearance.ridePaymentFailedSurface,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+        border: Border.all(color: AppAppearance.ridePaymentFailedBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -727,8 +1238,8 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
               Text(
                 'Corrida cancelada pelo motorista',
                 style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w900,
+                  fontSize: AppAppearance.fontSizeLarge,
+                  fontWeight: AppAppearance.fontWeightBlack,
                   color: AppAppearance.appRed,
                 ),
               ),
@@ -738,9 +1249,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
           Text(
             reason,
             style: const TextStyle(
-              fontSize: 14,
-              color: Color(0xFF7A1F1F),
-              fontWeight: FontWeight.w600,
+              fontSize: AppAppearance.fontSizeBody,
+              color: AppAppearance.ridePaymentFailedText,
+              fontWeight: AppAppearance.fontWeightSemiBold,
             ),
           ),
           const SizedBox(height: 16),
@@ -761,12 +1272,14 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                   },
                   icon: const Icon(Icons.refresh_rounded),
                   label: const Text('Buscar outro motorista'),
-                  style: FilledButton.styleFrom(
+                  style: AppAppearance.filledButtonStyle(
                     backgroundColor: BrandColors.primary,
-                    foregroundColor: Colors.white,
+                    foregroundColor: AppAppearance.paletteWhite,
                     minimumSize: const Size.fromHeight(48),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(
+                        AppAppearance.radiusButton,
+                      ),
                     ),
                   ),
                 ),
@@ -780,12 +1293,17 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
               onPressed: () => _showCancelDialog(request),
               icon: const Icon(Icons.cancel_rounded),
               label: const Text('Cancelar viagem'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.black,
-                side: const BorderSide(color: Colors.black, width: 1.2),
+              style: AppAppearance.outlinedButtonStyle(
+                foregroundColor: AppAppearance.paletteBlack,
+                side: const BorderSide(
+                  color: AppAppearance.paletteBlack,
+                  width: 1.2,
+                ),
                 minimumSize: const Size.fromHeight(48),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(
+                    AppAppearance.radiusButton,
+                  ),
                 ),
               ),
             ),
@@ -801,8 +1319,10 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: fee > 0 ? const Color(0xFFFFF4E5) : const Color(0xFFEAF7F0),
-        borderRadius: BorderRadius.circular(14),
+        color: fee > 0
+            ? AppAppearance.warningSurface
+            : AppAppearance.rideWaitingSurface,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusButton),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -811,7 +1331,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
             fee > 0
                 ? 'Motorista aguardando com cobrança'
                 : 'Motorista aguardando',
-            style: const TextStyle(fontWeight: FontWeight.w800),
+            style: const TextStyle(
+              fontWeight: AppAppearance.fontWeightExtraBold,
+            ),
           ),
           const SizedBox(height: 6),
           Text(
@@ -831,7 +1353,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   Widget _pickupPreview(ServiceRequest request) {
     final pickupLocation = request.pickupPhotoLocation;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(AppAppearance.radiusButton),
       child: AspectRatio(
         aspectRatio: 2,
         child: GoogleStreetViewEmbed(
@@ -896,6 +1418,32 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     _ => status,
   };
 
+  bool _isAwaitingPickup(String status) => const {
+    'PENDING',
+    'OFFERED',
+    'ACCEPTED',
+    'MISSED_PICKUP',
+    'ARRIVED',
+  }.contains(status);
+
+  bool _shouldOfferRideRadar(ServiceRequest request) {
+    return canOfferRideRadar(
+      status: request.status,
+      hasAssignedDriver: request.assignedDriver != null,
+    );
+  }
+
+  Future<void> _openRideRadar(String serviceId) async {
+    setState(() => _pickupGuidanceActive = false);
+    try {
+      await context.push(
+        '/client/ride-radar/${Uri.encodeComponent(serviceId)}',
+      );
+    } finally {
+      if (mounted) setState(() => _pickupGuidanceActive = true);
+    }
+  }
+
   Widget _driverCard(AssignedDriver driver) {
     final isMoto = driver.vehicleType == 'moto';
     final color = isMoto ? BrandColors.success : BrandColors.warning;
@@ -910,8 +1458,8 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: AppAppearance.rideSummarySurface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFDCE5F4)),
+        borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
+        border: Border.all(color: AppAppearance.appearanceColorFFDCE5F4),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -940,14 +1488,14 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     Text(
                       driver.name,
                       style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w900,
+                        fontSize: AppAppearance.fontSizeBodyLarge,
+                        fontWeight: AppAppearance.fontWeightBlack,
                       ),
                     ),
                     Text(
                       '$vehicleLabel${vehicleDescription.isEmpty ? '' : ' • $vehicleDescription'}',
                       style: const TextStyle(
-                        fontSize: 13,
+                        fontSize: AppAppearance.fontSizeSmall,
                         color: BrandColors.muted,
                       ),
                     ),
@@ -962,7 +1510,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
             children: [
               const Icon(
                 Icons.star_rounded,
-                color: Color(0xFFF2A900),
+                color: AppAppearance.rideRatingStar,
                 size: 20,
               ),
               const SizedBox(width: 4),
@@ -970,7 +1518,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                 driver.ratingCount > 0
                     ? driver.ratingAvg.toStringAsFixed(1)
                     : 'Novo',
-                style: const TextStyle(fontWeight: FontWeight.w900),
+                style: const TextStyle(
+                  fontWeight: AppAppearance.fontWeightBlack,
+                ),
               ),
               const SizedBox(width: 14),
               const Icon(
@@ -981,7 +1531,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
               const SizedBox(width: 4),
               Text(
                 '${driver.completedTrips} corridas',
-                style: const TextStyle(fontWeight: FontWeight.w700),
+                style: const TextStyle(
+                  fontWeight: AppAppearance.fontWeightBold,
+                ),
               ),
             ],
           ),
@@ -997,15 +1549,18 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                 const SizedBox(width: 8),
                 const Text(
                   'Placa',
-                  style: TextStyle(fontSize: 12, color: BrandColors.muted),
+                  style: TextStyle(
+                    fontSize: AppAppearance.fontSizeCaption,
+                    color: BrandColors.muted,
+                  ),
                 ),
                 const Spacer(),
                 Text(
                   driver.vehiclePlate!,
                   style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1.2,
+                    fontSize: AppAppearance.fontSizeBody,
+                    fontWeight: AppAppearance.fontWeightBlack,
+                    letterSpacing: AppAppearance.letterSpacing1_2,
                   ),
                 ),
               ],
@@ -1020,26 +1575,26 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     width: double.infinity,
     padding: const EdgeInsets.all(14),
     decoration: BoxDecoration(
-      color: const Color(0xFFFFF4D6),
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(color: const Color(0xFFF1C75B)),
+      color: AppAppearance.ridePinSurface,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+      border: Border.all(color: AppAppearance.ridePinBorder),
     ),
     child: Row(
       children: [
-        const Icon(Icons.lock_rounded, color: Color(0xFF9A6A00)),
+        const Icon(Icons.lock_rounded, color: AppAppearance.ridePinLock),
         const SizedBox(width: 10),
         const Expanded(
           child: Text(
             'Informe este código ao motorista antes de entrar',
-            style: TextStyle(fontWeight: FontWeight.w700),
+            style: TextStyle(fontWeight: AppAppearance.fontWeightBold),
           ),
         ),
         Text(
           pin,
           style: const TextStyle(
-            fontSize: 25,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 4,
+            fontSize: AppAppearance.fontSizeHeadingLarge,
+            fontWeight: AppAppearance.fontWeightBlack,
+            letterSpacing: AppAppearance.letterSpacing4,
           ),
         ),
       ],
@@ -1047,7 +1602,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
   );
 
   Widget _driverMap(ServiceRequest request, AssignedDriver driver) {
-    final point = LatLng(driver.lat!, driver.lng!);
+    final rawPoint = LatLng(driver.lat!, driver.lng!);
+    final routeMatch = matchLocationToRoute(rawPoint, _driverRoute);
+    final point = routeMatch?.point ?? rawPoint;
     final passengerPoint = LatLng(request.originLat, request.originLng);
     final distanceMeters = distanceBetweenMeters(point, passengerPoint);
     final isInTrip = request.status == 'IN_PROGRESS';
@@ -1058,11 +1615,13 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
     final isNearTarget =
         request.status == 'ARRIVED' ||
         distanceBetweenMeters(point, targetPoint) <= 200;
-    final fitPoints = _mapUserInteracted
+    final shouldFollowDriver =
+        request.status == 'IN_PROGRESS' && !_mapUserInteracted;
+    final fitPoints = _mapUserInteracted || shouldFollowDriver
         ? const <LatLng>[]
         : [point, targetPoint, if (!isNearTarget) ..._driverRoute];
     return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
       child: SizedBox(
         height: 220,
         child: Stack(
@@ -1072,13 +1631,21 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                 controller: _mapController,
                 initialCenter: point,
                 initialZoom: homeMapZoom,
-                pitch: 22,
+                cameraFollowPosition: shouldFollowDriver ? point : null,
+                cameraFollowHeading: shouldFollowDriver
+                    ? routeMatch?.heading
+                    : null,
+                cameraFollowUpdatedAt: shouldFollowDriver
+                    ? driver.locationUpdatedAt
+                    : null,
+                cameraFollowZoom: rideMapFollowZoom,
+                cameraFollowDuration: mapVehiclePositionAnimationDuration,
+                cameraFollowPadding: const EdgeInsets.all(28),
+                pitch: rideMapFollowPitch,
                 fitPoints: fitPoints,
                 fitPadding: const EdgeInsets.all(28),
                 fitMaxZoom: isNearTarget ? 19 : homeMapFollowZoom,
                 routePoints: _driverRoute,
-                routeColor: const Color(0xFF14532D),
-                routeStrokeWidth: 7,
                 onUserInteraction: () {
                   if (!_mapUserInteracted) {
                     setState(() => _mapUserInteracted = true);
@@ -1088,16 +1655,19 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                   if (request.status == 'IN_PROGRESS' &&
                       request.destLat != null &&
                       request.destLng != null)
-                    homeMapDropoffPin(
+                    homeMapDestinationCard(
                       point: LatLng(request.destLat!, request.destLng!),
                       semanticLabel: 'Destino',
+                      travelTime: null,
+                      fare:
+                          'R\$ ${(request.finalAmount as num).toStringAsFixed(2).replaceAll('.', ',')}',
                     )
                   else
-                    homeMapPickupPin(
+                    homeMapOriginCard(
                       point: passengerPoint,
                       semanticLabel: request.status == 'IN_PROGRESS'
                           ? 'Destino'
-                          : 'Passageiro',
+                          : 'Origem',
                     ),
                 ],
                 vehicleMarkers: [
@@ -1106,6 +1676,10 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     point: point,
                     vehicleType: driver.vehicleType,
                     title: driver.vehicleType == 'moto' ? 'Moto' : 'Carro',
+                    heading: routeMatch?.heading,
+                    positionUpdatedAt: driver.locationUpdatedAt,
+                    keepUpright: true,
+                    routePointsForSnapping: _driverRoute,
                   ),
                 ],
               ),
@@ -1115,7 +1689,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                 top: 10,
                 right: 10,
                 child: IconButton.filled(
-                  tooltip: 'Voltar para a rota',
+                  tooltip: 'Voltar a acompanhar o motorista',
                   onPressed: () => setState(() => _mapUserInteracted = false),
                   icon: const Icon(Icons.my_location_rounded),
                 ),
@@ -1135,14 +1709,10 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     ),
                     decoration: BoxDecoration(
                       color: AppAppearance.surface.withValues(alpha: .96),
-                      borderRadius: BorderRadius.circular(18),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x24000000),
-                          blurRadius: 10,
-                          offset: Offset(0, 3),
-                        ),
-                      ],
+                      borderRadius: BorderRadius.circular(
+                        AppAppearance.radiusLarge,
+                      ),
+                      boxShadow: const [AppAppearance.componentShadow07],
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1150,7 +1720,7 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                         const Icon(
                           Icons.directions_car_rounded,
                           size: 16,
-                          color: Color(0xFF14532D),
+                          color: AppAppearance.rideDriverMapIcon,
                         ),
                         const SizedBox(width: 6),
                         Flexible(
@@ -1159,8 +1729,8 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
+                              fontSize: AppAppearance.fontSizeCaption,
+                              fontWeight: AppAppearance.fontWeightExtraBold,
                             ),
                           ),
                         ),
@@ -1193,9 +1763,9 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
               Text(
                 label,
                 style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1,
+                  fontSize: AppAppearance.fontSizeCaptionSmall,
+                  fontWeight: AppAppearance.fontWeightExtraBold,
+                  letterSpacing: AppAppearance.letterSpacing1,
                   color: BrandColors.muted,
                 ),
               ),
@@ -1207,8 +1777,8 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
                     ? 'Não informado'
                     : normalizeAddressText(address, includePlaceName: false),
                 style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
+                  fontSize: AppAppearance.fontSizeBodyCompact,
+                  fontWeight: AppAppearance.fontWeightBold,
                   color: BrandColors.ink,
                 ),
               ),
@@ -1222,8 +1792,8 @@ class _RideStatusScreenState extends State<RideStatusScreen> {
 
 /// Diálogo de confirmação de cancelamento da viagem.
 ///
-/// Mostra a aviso da taxa conforme a etapa da corrida — em `IN_PROGRESS`
-/// (passageiro embarcado) a taxa é igual ao valor total da viagem.
+/// Mostra o aviso conforme a etapa da corrida — em `IN_PROGRESS`, a tarifa
+/// integral deve estar paga e qualquer devolução será mediada pelo suporte.
 /// Devolve o motivo (possivelmente vazio) ao confirmar e `null` ao manter.
 class _CancelRideDialog extends StatefulWidget {
   final ServiceRequest request;
@@ -1250,8 +1820,8 @@ class _CancelRideDialogState extends State<_CancelRideDialog> {
 
   String get _warning => switch (widget.request.status) {
     'IN_PROGRESS' =>
-      'O passageiro já embarcou. Cancelar agora gera taxa de cancelamento '
-          'igual ao valor total da viagem: R\$ ${_rideTotal.toStringAsFixed(2)}.',
+      'A tarifa integral da viagem é R\$ ${_rideTotal.toStringAsFixed(2)} e precisa estar paga antes do cancelamento. '
+          'Depois, o suporte analisará qualquer pedido de devolução. Se o pagamento ainda estiver pendente, a viagem continuará ativa.',
     'ACCEPTED' || 'MISSED_PICKUP' || 'ARRIVED' =>
       'O motorista já está a caminho. Esta ação pode gerar uma taxa de '
           'cancelamento.',
@@ -1267,7 +1837,10 @@ class _CancelRideDialogState extends State<_CancelRideDialog> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(_warning, style: const TextStyle(fontSize: 14)),
+        Text(
+          _warning,
+          style: const TextStyle(fontSize: AppAppearance.fontSizeBody),
+        ),
         const SizedBox(height: 16),
         TextField(
           controller: _reasonCtrl,
@@ -1287,9 +1860,9 @@ class _CancelRideDialogState extends State<_CancelRideDialog> {
       ),
       FilledButton(
         onPressed: () => Navigator.of(context).pop(_reasonCtrl.text.trim()),
-        style: FilledButton.styleFrom(
+        style: AppAppearance.filledButtonStyle(
           backgroundColor: BrandColors.error,
-          foregroundColor: Colors.white,
+          foregroundColor: AppAppearance.paletteWhite,
         ),
         child: const Text('Cancelar viagem'),
       ),

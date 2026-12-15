@@ -4,6 +4,13 @@ import { containsProhibitedChatContent } from './lib/chatModeration';
 type SocialEnv = { DB: D1Database; ASSETS_BUCKET: R2Bucket };
 type SocialUser = { id: string; role: string };
 type JsonResponder = (body: unknown, status?: number) => Response;
+type GroupMessageNotification = {
+  type: 'DRIVER_GROUP_MESSAGE';
+  title: string;
+  body: string;
+  groupId: string;
+  messageId: string;
+};
 
 const imageLimits: Record<string, number> = {
   'image/jpeg': 10 * 1024 * 1024,
@@ -24,6 +31,12 @@ const mediaLimits: Record<string, Record<string, number>> = {
     'video/mp4': 25 * 1024 * 1024,
     'video/quicktime': 25 * 1024 * 1024,
     'video/webm': 25 * 1024 * 1024,
+  },
+  DOCUMENT: {
+    'application/pdf': 20 * 1024 * 1024,
+    'application/msword': 20 * 1024 * 1024,
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+      20 * 1024 * 1024,
   },
 };
 
@@ -71,7 +84,19 @@ async function ownedReadyMedia(env: SocialEnv, mediaId: unknown, providerId: str
       AND NOT EXISTS (SELECT 1 FROM "DriverMessage" WHERE "mediaId"=?)
       AND NOT EXISTS (SELECT 1 FROM "DriverGroupMessage" WHERE "mediaId"=?)
       AND NOT EXISTS (SELECT 1 FROM "DriverPostPhoto" WHERE "mediaId"=?)
-  `).bind(mediaId, providerId, type ?? null, type ?? null, mediaId, mediaId, mediaId)
+      AND NOT EXISTS (SELECT 1 FROM "DriverPost" WHERE "audioMediaId"=?)
+      AND NOT EXISTS (SELECT 1 FROM "DriverStory" WHERE "mediaId"=?)
+  `).bind(
+    mediaId,
+    providerId,
+    type ?? null,
+    type ?? null,
+    mediaId,
+    mediaId,
+    mediaId,
+    mediaId,
+    mediaId,
+  )
     .first<{ id: string; objectKey: string; contentType: string; mediaType: string; sizeBytes: number }>();
 }
 
@@ -104,17 +129,154 @@ export async function handleDriverSocialRequest(
     event: string,
     data: Record<string, unknown>,
   ) => Promise<void>,
+  notify?: (
+    userId: string,
+    notification: GroupMessageNotification,
+  ) => Promise<void>,
 ): Promise<Response | null> {
   if (!path.startsWith('/driver-network/feed')
+    && !path.startsWith('/driver-network/stories')
     && !path.startsWith('/driver-network/groups')
     && !path.startsWith('/driver-network/media')) return null;
   if (user.role !== 'PROVIDER') return json({ error: 'Acesso permitido somente a motoristas.' }, 403);
   const provider = await approvedProvider(env, user.id);
   if (!provider) return json({ error: 'Perfil de motorista aprovado não encontrado.' }, 403);
 
+  const storyDeleteMatch = path.match(/^\/driver-network\/stories\/([0-9a-f-]+)$/i);
+  if (storyDeleteMatch && request.method === 'DELETE') {
+    const story = await env.DB.prepare(`
+      SELECT s."id",m."id" AS "mediaId",m."objectKey"
+      FROM "DriverStory" s
+      LEFT JOIN "DriverNetworkMedia" m ON m."id"=s."mediaId"
+      WHERE s."id"=? AND s."providerId"=?
+    `).bind(storyDeleteMatch[1], provider.id)
+      .first<{ id: string; mediaId: string | null; objectKey: string | null }>();
+    if (!story) return json({ error: 'Story não encontrado.' }, 404);
+    if (story.mediaId && story.objectKey) {
+      await env.ASSETS_BUCKET.delete(story.objectKey);
+    }
+    await env.DB.prepare('DELETE FROM "DriverStory" WHERE "id"=? AND "providerId"=?')
+      .bind(story.id, provider.id).run();
+    if (story.mediaId) {
+      await env.DB.prepare('DELETE FROM "DriverNetworkMedia" WHERE "id"=?')
+        .bind(story.mediaId).run();
+    }
+    return new Response(null, { status: 204 });
+  }
+
+  const storiesMatch = path.match(/^\/driver-network\/stories(?:\/([0-9a-f-]+))?$/i);
+  if (storiesMatch && request.method === 'GET') {
+    const now = new Date().toISOString();
+    const expiredStories = await env.DB.prepare(`
+      SELECT s."id",m."id" AS "mediaId",m."objectKey"
+      FROM "DriverStory" s
+      LEFT JOIN "DriverNetworkMedia" m ON m."id"=s."mediaId"
+      WHERE s."expiresAt"<=?
+      ORDER BY s."expiresAt" ASC LIMIT 50
+    `).bind(now).all<{ id: string; mediaId: string | null; objectKey: string | null }>();
+    for (const story of expiredStories.results ?? []) {
+      if (story.mediaId && story.objectKey) {
+        await env.ASSETS_BUCKET.delete(story.objectKey);
+      }
+      await env.DB.prepare('DELETE FROM "DriverStory" WHERE "id"=?')
+        .bind(story.id).run();
+      if (story.mediaId) {
+        await env.DB.prepare('DELETE FROM "DriverNetworkMedia" WHERE "id"=?')
+          .bind(story.mediaId).run();
+      }
+    }
+    const stories = await env.DB.prepare(`
+      SELECT s."id",s."providerId",s."type",s."content",s."bgColor",
+        s."createdAt",s."expiresAt",COALESCE(NULLIF(author."displayName",''),u."name") AS "name",
+        u."avatarUrl",m."id" AS "mediaId"
+      FROM "DriverStory" s
+      JOIN "Provider" author ON author."id"=s."providerId" AND author."active"=1
+      JOIN "User" u ON u."id"=author."userId" AND u."active"=1
+      LEFT JOIN "DriverNetworkMedia" m ON m."id"=s."mediaId" AND m."status"='READY'
+      WHERE s."expiresAt">?
+        AND (s."type"='TEXT' OR m."id" IS NOT NULL)
+        AND author."vehicleVerificationStatus"='APPROVED'
+        AND EXISTS (SELECT 1 FROM "VerificationCase" v
+          WHERE v."userId"=u."id" AND v."status"='APPROVED')
+        AND (? IS NULL OR s."providerId"=?)
+      ORDER BY s."createdAt" ASC LIMIT 500
+    `).bind(
+      now,
+      storiesMatch[1] ?? null,
+      storiesMatch[1] ?? null,
+    ).all<Record<string, unknown>>();
+    return json({
+      stories: (stories.results ?? []).map((story) => ({
+        id: story.id,
+        authorId: story.providerId,
+        type: typeof story.type === 'string' ? story.type.toLowerCase() : story.type,
+        content: story.content ?? '',
+        bgColor: story.bgColor,
+        createdAt: story.createdAt,
+        expiresAt: story.expiresAt,
+        mediaUrl: story.mediaId ? `/driver-network/media/${story.mediaId}` : null,
+        author: {
+          id: story.providerId,
+          name: story.name,
+          avatarUrl: story.avatarUrl ?? null,
+        },
+      })),
+    });
+  }
+
+  if (path === '/driver-network/stories' && request.method === 'POST') {
+    const input = await bodyOf(request);
+    const type = input?.type === 'text' ? 'TEXT' : input?.type === 'image' ? 'IMAGE' : null;
+    const content = typeof input?.content === 'string' ? input.content.trim() : '';
+    const color = typeof input?.bgColor === 'string' ? input.bgColor.trim() : '0xFF4B67CA';
+    const mediaId = input?.mediaId;
+    if (!type || content.length > 2000
+      || (type === 'TEXT' && (content.length < 1 || content.length > 280))
+      || !/^#?(?:[0-9a-f]{6}|[0-9a-f]{8})$/i.test(color.replace(/^0x/i, ''))
+      || (type === 'TEXT' && mediaId != null)
+      || (type === 'IMAGE' && mediaId == null)) {
+      return json({ error: 'Informe um story de texto ou imagem válido.' }, 400);
+    }
+    const media = type === 'IMAGE'
+      ? await ownedReadyMedia(env, mediaId, provider.id, 'IMAGE')
+      : null;
+    if (type === 'IMAGE' && !media) {
+      return json({ error: 'A imagem do story não está disponível.' }, 400);
+    }
+    const id = crypto.randomUUID();
+    const createdAt = new Date();
+    const expiresAt = new Date(createdAt.getTime() + 24 * 60 * 60 * 1000);
+    await env.DB.prepare(`
+      INSERT INTO "DriverStory"
+        ("id","providerId","type","content","bgColor","mediaId","createdAt","expiresAt")
+      VALUES (?,?,?,?,?,?,?,?)
+    `).bind(
+      id,
+      provider.id,
+      type,
+      content || null,
+      color,
+      media?.id ?? null,
+      createdAt.toISOString(),
+      expiresAt.toISOString(),
+    ).run();
+    return json({
+      id,
+      authorId: provider.id,
+      type: type.toLowerCase(),
+      content,
+      bgColor: color,
+      createdAt: createdAt.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      mediaUrl: media ? `/driver-network/media/${media.id}` : null,
+    }, 201);
+  }
+
   if (path === '/driver-network/feed' && request.method === 'GET') {
     const rows = await env.DB.prepare(`
-      SELECT p."id",p."text",p."createdAt",p."providerId",u."name",u."avatarUrl",
+      SELECT p."id",p."text",p."createdAt",p."providerId",p."audioMediaId",
+        p."locationLat",p."locationLng",
+        COALESCE(NULLIF(author."displayName",''),u."name") AS "name",u."avatarUrl",
         author."bio",author."vehicleType",author."vehicleModel",author."ratingAvg",
         (SELECT COUNT(*) FROM "User" passenger
           WHERE passenger."favoriteProviderId"=author."id"
@@ -156,6 +318,19 @@ export async function handleDriverSocialRequest(
           id: photo.mediaId,
           url: `/driver-network/media/${photo.mediaId}`,
         })),
+        audio: row.audioMediaId
+          ? {
+            id: row.audioMediaId,
+            url: `/driver-network/media/${row.audioMediaId}`,
+          }
+          : null,
+        location: typeof row.locationLat === 'number'
+            && typeof row.locationLng === 'number'
+          ? {
+            latitude: row.locationLat,
+            longitude: row.locationLng,
+          }
+          : null,
       };
     }));
     return json({ posts });
@@ -165,10 +340,30 @@ export async function handleDriverSocialRequest(
     const input = await bodyOf(request);
     const caption = typeof input?.text === 'string' ? input.text.trim() : '';
     const mediaIds = Array.isArray(input?.photoIds) ? input.photoIds : [];
-    if (caption.length > 2000 || mediaIds.length > 5
-      || (caption.length === 0 && mediaIds.length === 0)
+    const audioId = input?.audioId == null ? null : input.audioId;
+    const latitude = input?.locationLat;
+    const longitude = input?.locationLng;
+    const hasLocation = latitude != null || longitude != null;
+    const validLocation = typeof latitude === 'number'
+      && Number.isFinite(latitude)
+      && latitude >= -90
+      && latitude <= 90
+      && typeof longitude === 'number'
+      && Number.isFinite(longitude)
+      && longitude >= -180
+      && longitude <= 180;
+    if (caption.length > 2000 || mediaIds.length > 10
+      || (caption.length === 0 && mediaIds.length === 0 && audioId === null && !hasLocation)
       || mediaIds.some((id) => !uuid(id))) {
-      return json({ error: 'A publicação deve ter texto de até 2000 caracteres ou até 5 fotos.' }, 400);
+      return json({
+        error: 'A publicação precisa de texto, foto, áudio ou localização.',
+      }, 400);
+    }
+    if (hasLocation && !validLocation) {
+      return json({ error: 'A localização da publicação é inválida.' }, 400);
+    }
+    if (audioId !== null && !uuid(audioId)) {
+      return json({ error: 'O áudio da publicação é inválido.' }, 400);
     }
     const photos = [];
     for (const mediaId of mediaIds) {
@@ -176,11 +371,29 @@ export async function handleDriverSocialRequest(
       if (!media) return json({ error: 'Uma das fotos não está disponível para publicação.' }, 400);
       photos.push(media);
     }
+    const audio = audioId === null
+      ? null
+      : await ownedReadyMedia(env, audioId, provider.id, 'AUDIO');
+    if (audioId !== null && !audio) {
+      return json({ error: 'O áudio não está disponível para publicação.' }, 400);
+    }
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     const statements = [
-      env.DB.prepare('INSERT INTO "DriverPost" ("id","providerId","text","createdAt","updatedAt") VALUES (?,?,?,?,?)')
-        .bind(id, provider.id, caption || null, now, now),
+      env.DB.prepare(`
+        INSERT INTO "DriverPost"
+          ("id","providerId","text","audioMediaId","locationLat","locationLng","createdAt","updatedAt")
+        VALUES (?,?,?,?,?,?,?,?)
+      `).bind(
+        id,
+        provider.id,
+        caption || null,
+        audio?.id ?? null,
+        validLocation ? latitude : null,
+        validLocation ? longitude : null,
+        now,
+        now,
+      ),
       ...photos.map((photo, position) => env.DB.prepare(
         'INSERT INTO "DriverPostPhoto" ("id","postId","mediaId","position") VALUES (?,?,?,?)',
       ).bind(crypto.randomUUID(), id, photo.id, position)),
@@ -192,9 +405,13 @@ export async function handleDriverSocialRequest(
   const postMatch = path.match(/^\/driver-network\/feed\/([0-9a-f-]+)(?:\/(like|comments))?$/i);
   if (postMatch && !postMatch[2] && request.method === 'DELETE') {
     const post = await env.DB.prepare(`
-      SELECT p."id" FROM "DriverPost" p
+      SELECT p."id",m."objectKey" AS "audioObjectKey",
+        p."audioMediaId" AS "audioMediaId"
+      FROM "DriverPost" p
+      LEFT JOIN "DriverNetworkMedia" m ON m."id"=p."audioMediaId"
       WHERE p."id"=? AND p."providerId"=?
-    `).bind(postMatch[1], provider.id).first();
+    `).bind(postMatch[1], provider.id)
+      .first<{ id: string; audioMediaId: string | null; audioObjectKey: string | null }>();
     if (!post) return json({ error: 'Publicação não encontrada.' }, 404);
     const media = await env.DB.prepare(`
       SELECT m."id",m."objectKey" FROM "DriverPostPhoto" photo
@@ -207,6 +424,11 @@ export async function handleDriverSocialRequest(
       await env.ASSETS_BUCKET.delete(item.objectKey);
       await env.DB.prepare('DELETE FROM "DriverNetworkMedia" WHERE "id"=?')
         .bind(item.id).run();
+    }
+    if (post.audioMediaId && post.audioObjectKey) {
+      await env.ASSETS_BUCKET.delete(post.audioObjectKey);
+      await env.DB.prepare('DELETE FROM "DriverNetworkMedia" WHERE "id"=?')
+        .bind(post.audioMediaId).run();
     }
     return new Response(null, { status: 204 });
   }
@@ -249,7 +471,8 @@ export async function handleDriverSocialRequest(
     `).bind(postMatch[1]).first();
     if (!post) return json({ error: 'Publicação não encontrada.' }, 404);
     const comments = await env.DB.prepare(`
-      SELECT c."id",c."body",c."createdAt",c."providerId",u."name",u."avatarUrl"
+      SELECT c."id",c."body",c."createdAt",c."providerId",
+        COALESCE(NULLIF(p."displayName",''),u."name") AS "name",u."avatarUrl"
       FROM "DriverPostComment" c JOIN "Provider" p ON p."id"=c."providerId"
       JOIN "User" u ON u."id"=p."userId"
       WHERE c."postId"=? ORDER BY c."createdAt" ASC LIMIT 100
@@ -284,6 +507,10 @@ export async function handleDriverSocialRequest(
       SELECT g."id",g."name",g."description",g."isPrivate",g."createdAt",g."updatedAt",
         g."ownerProviderId",ownerUser."name" AS "ownerName",
         (SELECT COUNT(*) FROM "DriverGroupMember" m WHERE m."groupId"=g."id") AS "memberCount",
+        (SELECT COUNT(*) FROM "Notification" notification
+          WHERE notification."userId"=? AND notification."type"='DRIVER_GROUP_MESSAGE'
+            AND notification."dedupeKey" LIKE 'DRIVER_GROUP_MESSAGE:'||g."id"||':%'
+            AND notification."readAt" IS NULL) AS "unreadCount",
         (SELECT mineRole."role" FROM "DriverGroupMember" mineRole
           WHERE mineRole."groupId"=g."id" AND mineRole."providerId"=? LIMIT 1) AS "myRole",
         EXISTS (SELECT 1 FROM "DriverGroupMember" mine
@@ -299,7 +526,7 @@ export async function handleDriverSocialRequest(
         OR EXISTS (SELECT 1 FROM "DriverGroupInvite" i
           WHERE i."groupId"=g."id" AND i."providerId"=?)
       ORDER BY g."updatedAt" DESC LIMIT 100
-    `).bind(provider.id, provider.id, provider.id, provider.id, provider.id)
+    `).bind(user.id, provider.id, provider.id, provider.id, provider.id, provider.id)
       .all<Record<string, unknown>>();
     return json({ groups: groups.results ?? [] });
   }
@@ -417,6 +644,15 @@ export async function handleDriverSocialRequest(
     if (!await isGroupMember(env, groupMatch[1], provider.id)) {
       return json({ error: 'Somente membros podem ver as mensagens do grupo.' }, 403);
     }
+    await env.DB.prepare(
+      `UPDATE "Notification" SET "readAt"=?
+       WHERE "userId"=? AND "type"='DRIVER_GROUP_MESSAGE'
+         AND "dedupeKey" LIKE ? AND "readAt" IS NULL`,
+    ).bind(
+      new Date().toISOString(),
+      user.id,
+      `DRIVER_GROUP_MESSAGE:${groupMatch[1]}:%`,
+    ).run();
     const presence = await env.DB.prepare(`
       SELECT COUNT(DISTINCT member."providerId") AS "onlineCount"
       FROM "DriverGroupMember" member
@@ -428,7 +664,8 @@ export async function handleDriverSocialRequest(
     const messages = await env.DB.prepare(`
       SELECT m."id",m."body",m."kind",m."mediaId",media."contentType" AS "mediaContentType",
         m."locationLat",m."locationLng",
-        m."createdAt",m."senderProviderId",u."name"
+        m."createdAt",m."senderProviderId",
+        COALESCE(NULLIF(p."displayName",''),u."name") AS "name"
       FROM "DriverGroupMessage" m JOIN "Provider" p ON p."id"=m."senderProviderId"
       JOIN "User" u ON u."id"=p."userId"
       LEFT JOIN "DriverNetworkMedia" media ON media."id"=m."mediaId"
@@ -454,7 +691,7 @@ export async function handleDriverSocialRequest(
     const message = typeof input?.body === 'string' ? input.body.trim() : '';
     const locationLat = input?.locationLat;
     const locationLng = input?.locationLng;
-    if (!['TEXT', 'IMAGE', 'AUDIO', 'VIDEO', 'LOCATION'].includes(kind)) {
+    if (!['TEXT', 'IMAGE', 'AUDIO', 'VIDEO', 'DOCUMENT', 'LOCATION'].includes(kind)) {
       return json({ error: 'Tipo de mensagem inválido.' }, 400);
     }
     if (kind === 'TEXT' && (message.length < 1 || message.length > 2000)) {
@@ -476,10 +713,10 @@ export async function handleDriverSocialRequest(
       || locationLat < -90 || locationLat > 90 || locationLng < -180 || locationLng > 180)) {
       return json({ error: 'Informe uma localização válida.' }, 400);
     }
-    const media = kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO'
+    const media = kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO' || kind === 'DOCUMENT'
       ? await ownedReadyMedia(env, input?.mediaId, provider.id, kind)
       : null;
-    if ((kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO') && !media) {
+    if ((kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO' || kind === 'DOCUMENT') && !media) {
       return json({ error: 'O arquivo de mídia não está disponível.' }, 400);
     }
     const id = crypto.randomUUID();
@@ -499,12 +736,38 @@ export async function handleDriverSocialRequest(
         FROM "DriverGroupMember" member
         JOIN "Provider" p ON p."id"=member."providerId"
         JOIN "User" u ON u."id"=p."userId"
-        WHERE member."groupId"=?
-      `).bind(groupMatch[1]).all<{ userId: string }>();
-      await Promise.all((recipients.results ?? []).map(({ userId }) =>
-        publish(userId, 'driver-network:updated', {
+        WHERE member."groupId"=? AND member."providerId"<>?
+      `).bind(groupMatch[1], provider.id).all<{ userId: string }>();
+      await Promise.all((recipients.results ?? []).map(async ({ userId }) => {
+        await Promise.all([
+          publish(userId, 'driver-network:updated', {
+            type: 'DRIVER_GROUP_MESSAGE',
+            connectionId: groupMatch[1],
+            messageId: id,
+          }),
+          notify?.(userId, {
+            type: 'DRIVER_GROUP_MESSAGE',
+            title: 'Nova mensagem no grupo',
+            body: storedBody.slice(0, 120),
+            groupId: groupMatch[1],
+            messageId: id,
+          }),
+        ]);
+      }));
+    } else if (notify) {
+      const recipients = await env.DB.prepare(`
+        SELECT u."id" AS "userId"
+        FROM "DriverGroupMember" member
+        JOIN "Provider" p ON p."id"=member."providerId"
+        JOIN "User" u ON u."id"=p."userId"
+        WHERE member."groupId"=? AND member."providerId"<>?
+      `).bind(groupMatch[1], provider.id).all<{ userId: string }>();
+      await Promise.all((recipients.results ?? []).map((recipient) =>
+        notify(recipient.userId, {
           type: 'DRIVER_GROUP_MESSAGE',
-          connectionId: groupMatch[1],
+          title: 'Nova mensagem no grupo',
+          body: storedBody.slice(0, 120),
+          groupId: groupMatch[1],
           messageId: id,
         }),
       ));
@@ -575,7 +838,18 @@ export async function handleDriverSocialRequest(
         AND NOT EXISTS (SELECT 1 FROM "DriverMessage" WHERE "mediaId"=?)
         AND NOT EXISTS (SELECT 1 FROM "DriverGroupMessage" WHERE "mediaId"=?)
         AND NOT EXISTS (SELECT 1 FROM "DriverPostPhoto" WHERE "mediaId"=?)
-    `).bind(mediaMatch[1], provider.id, mediaMatch[1], mediaMatch[1], mediaMatch[1])
+        AND NOT EXISTS (SELECT 1 FROM "DriverPost" WHERE "audioMediaId"=?)
+        AND NOT EXISTS (SELECT 1 FROM "DriverStory" WHERE "mediaId"=? AND "expiresAt">?)
+    `).bind(
+      mediaMatch[1],
+      provider.id,
+      mediaMatch[1],
+      mediaMatch[1],
+      mediaMatch[1],
+      mediaMatch[1],
+      mediaMatch[1],
+      new Date().toISOString(),
+    )
       .first<{ objectKey: string; status: string }>();
     if (!media) return json({ error: 'Arquivo não encontrado ou já utilizado.' }, 404);
     await env.DB.prepare('DELETE FROM "DriverNetworkMedia" WHERE "id"=? AND "uploaderProviderId"=?')
@@ -598,6 +872,13 @@ export async function handleDriverSocialRequest(
               AND author."vehicleVerificationStatus"='APPROVED'
               AND EXISTS (SELECT 1 FROM "VerificationCase" v
                 WHERE v."userId"=authorUser."id" AND v."status"='APPROVED'))
+          OR EXISTS (SELECT 1 FROM "DriverPost" post
+            JOIN "Provider" author ON author."id"=post."providerId"
+            JOIN "User" authorUser ON authorUser."id"=author."userId" AND authorUser."active"=1
+            WHERE post."audioMediaId"=m."id" AND author."active"=1
+              AND author."vehicleVerificationStatus"='APPROVED'
+              AND EXISTS (SELECT 1 FROM "VerificationCase" v
+                WHERE v."userId"=authorUser."id" AND v."status"='APPROVED'))
           OR EXISTS (SELECT 1 FROM "DriverMessage" dm
             JOIN "DriverConversation" c ON c."id"=dm."conversationId"
             JOIN "DriverNetworkConnection" n ON n."firstProviderId"=c."firstProviderId"
@@ -606,14 +887,21 @@ export async function handleDriverSocialRequest(
           OR EXISTS (SELECT 1 FROM "DriverGroupMessage" gm
             JOIN "DriverGroupMember" member ON member."groupId"=gm."groupId"
             WHERE gm."mediaId"=m."id" AND member."providerId"=?)
+          OR EXISTS (SELECT 1 FROM "DriverStory" story
+            JOIN "Provider" author ON author."id"=story."providerId" AND author."active"=1
+            JOIN "User" authorUser ON authorUser."id"=author."userId" AND authorUser."active"=1
+            WHERE story."mediaId"=m."id" AND story."expiresAt">?
+              AND author."vehicleVerificationStatus"='APPROVED'
+              AND EXISTS (SELECT 1 FROM "VerificationCase" v
+                WHERE v."userId"=authorUser."id" AND v."status"='APPROVED'))
         )
       LIMIT 1
-    `).bind(mediaMatch[1], provider.id, provider.id, provider.id)
+    `).bind(mediaMatch[1], provider.id, provider.id, provider.id, new Date().toISOString())
       .first<{ objectKey: string; contentType: string }>();
     if (!media) return json({ error: 'Arquivo não encontrado ou acesso negado.' }, 404);
     const object = await env.ASSETS_BUCKET.get(media.objectKey);
     if (!object) return json({ error: 'Arquivo não encontrado.' }, 404);
-    return new Response(object.body, {
+    return new Response(object.body as ConstructorParameters<typeof Response>[0], {
       headers: corsHeaders(request, media.contentType),
     });
   }

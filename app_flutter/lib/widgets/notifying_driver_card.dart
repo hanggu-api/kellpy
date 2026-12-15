@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/service_model.dart';
 import '../theme/brand_theme.dart';
 import 'remote_asset_image.dart';
+import 'package:flowai/theme/app_appearance.dart';
 
 /// Card exibido ao passageiro enquanto a corrida está sendo notificada.
 ///
@@ -52,7 +53,7 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: AppAppearance.surface,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
         border: Border.all(color: AppAppearance.inputBorder),
       ),
       child: Column(
@@ -63,9 +64,9 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
               const Text(
                 'MOTORISTA NOTIFICADO',
                 style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1,
+                  fontSize: AppAppearance.fontSizeCaptionSmall,
+                  fontWeight: AppAppearance.fontWeightExtraBold,
+                  letterSpacing: AppAppearance.letterSpacing1,
                   color: BrandColors.muted,
                 ),
               ),
@@ -73,8 +74,8 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
               Text(
                 widget.statusLabel,
                 style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
+                  fontSize: AppAppearance.fontSizeCaptionSmall,
+                  fontWeight: AppAppearance.fontWeightExtraBold,
                   color: BrandColors.primary,
                 ),
               ),
@@ -104,12 +105,12 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
             padding: const EdgeInsets.all(5),
             decoration: BoxDecoration(
               color: AppAppearance.surface,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
             ),
             child: RemoteAssetImage(
               assetPath: driver.isMoto
-                  ? 'assets/map_markers/motorcycle.png'
-                  : 'assets/map_markers/car.png',
+                  ? 'assets/icon/icone2/motorcycle.webp'
+                  : 'assets/icon/icone2/car.webp',
               fit: BoxFit.contain,
             ),
           ),
@@ -123,8 +124,8 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w900,
+                    fontSize: AppAppearance.fontSizeBodyCompact,
+                    fontWeight: AppAppearance.fontWeightBlack,
                     color: BrandColors.ink,
                   ),
                 ),
@@ -139,7 +140,7 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 12,
+                    fontSize: AppAppearance.fontSizeCaption,
                     color: BrandColors.muted,
                   ),
                 ),
@@ -177,15 +178,7 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: BrandColors.primary.withValues(alpha: alpha),
-                        boxShadow: [
-                          BoxShadow(
-                            color: BrandColors.primary.withValues(
-                              alpha: (alpha * 0.5).clamp(0.0, 1.0),
-                            ),
-                            blurRadius: 18,
-                            spreadRadius: 4,
-                          ),
-                        ],
+                        boxShadow: [AppAppearance.notifyingDriverGlow(alpha)],
                       ),
                     ),
                   );
@@ -199,8 +192,8 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
           'Notificando o prestador…',
           textAlign: TextAlign.center,
           style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w800,
+            fontSize: AppAppearance.fontSizeSmall,
+            fontWeight: AppAppearance.fontWeightExtraBold,
             color: BrandColors.ink,
           ),
         ),
@@ -208,7 +201,10 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
         const Text(
           'Assim que ele aceitar, o veículo aparece no mapa.',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 11, color: BrandColors.muted),
+          style: TextStyle(
+            fontSize: AppAppearance.fontSizeCaptionSmall,
+            color: BrandColors.muted,
+          ),
         ),
       ],
     );

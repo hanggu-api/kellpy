@@ -1,8 +1,8 @@
 import 'dart:convert';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
@@ -10,15 +10,30 @@ import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flowai/providers/location_provider.dart';
+import 'package:flowai/models/store.dart';
 import 'package:flowai/services/dish_illustration_service.dart';
 import 'package:flowai/services/store_service.dart';
 import 'package:flowai/services/store_cart.dart';
 import 'package:flowai/services/maps_service.dart';
 import 'package:flowai/theme/app_appearance.dart';
+import 'package:flowai/utils/store_order_availability.dart';
 import 'package:flowai/widgets/fresh_buyer_storefront_widgets.dart';
 import 'package:flowai/widgets/remote_asset_image.dart';
 import 'package:flowai/widgets/place_group_config.dart';
 import 'package:flowai/widgets/storefront_pages.dart';
+
+String? _networkImageUrl(ImageProvider<Object> provider) {
+  if (provider is CachedNetworkImageProvider) return provider.url;
+  if (provider is NetworkImage) return provider.url;
+  if (provider is ResizeImage) return _networkImageUrl(provider.imageProvider);
+  return null;
+}
+
+String? _assetName(ImageProvider<Object> provider) {
+  if (provider is AssetImage) return provider.assetName;
+  if (provider is ResizeImage) return _assetName(provider.imageProvider);
+  return null;
+}
 
 StoreCart _cart({
   String? phone = '9999999999',
@@ -47,6 +62,37 @@ StoreCart _cart({
   return cart;
 }
 
+Map<String, dynamic> _storeJson({
+  String slug = 'smille-foods',
+  bool? openNow = true,
+  List<String> openingHours = const ['Mo-Su 09:00-18:00'],
+  bool deliveryEnabled = false,
+  bool pickupEnabled = true,
+}) => {
+  'id': 'store-1',
+  'placeId': 'place-1',
+  'slug': slug,
+  'name': 'Smille Foods',
+  'type': 'food',
+  'status': 'active',
+  'openNow': openNow,
+  'openingHours': openingHours,
+  'deliveryEnabled': deliveryEnabled,
+  'pickupEnabled': pickupEnabled,
+  'location': {
+    'address': 'Centro',
+    'city': 'Imperatriz',
+    'state': 'MA',
+    'whatsapp': '9999999999',
+  },
+};
+
+List<String> _opensTomorrowLate() {
+  const weekdays = ['', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+  final tomorrow = DateTime.now().add(const Duration(days: 1));
+  return ['${weekdays[tomorrow.weekday]} 23:59-24:00'];
+}
+
 class _FakeLocationProvider extends LocationProvider {
   _FakeLocationProvider(this.position);
 
@@ -54,16 +100,43 @@ class _FakeLocationProvider extends LocationProvider {
   final Position? position;
 
   @override
-  Future<Position> getCurrentPosition() async {
+  Future<Position> getCurrentPosition({
+    void Function(Position position)? onRecentCachedPosition,
+    bool allowRecentCachedFix = false,
+  }) async {
     final currentPosition = position;
     if (currentPosition == null) {
       throw Exception('Não foi possível acessar a localização neste teste.');
+    }
+    if (allowRecentCachedFix) {
+      onRecentCachedPosition?.call(currentPosition);
     }
     return currentPosition;
   }
 }
 
 void main() {
+  test(
+    'uses opening hours when open status is missing and fails closed if unknown',
+    () {
+      final scheduledClosed = StoreOrderAvailability.resolve(
+        openNow: null,
+        openingHours: const ['Sa 23:59-24:00'],
+        now: DateTime(2026, 12, 5, 10),
+      );
+      final unknown = StoreOrderAvailability.resolve(
+        openNow: null,
+        openingHours: const [],
+        now: DateTime(2026, 12, 5, 10),
+      );
+
+      expect(scheduledClosed.canOrder, isFalse);
+      expect(scheduledClosed.message, contains('abre em'));
+      expect(unknown.canOrder, isFalse);
+      expect(unknown.message, contains('Horário não confirmado'));
+    },
+  );
+
   testWidgets('styles offer cards with a soft warm-to-lavender gradient', (
     tester,
   ) async {
@@ -137,7 +210,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(Image), findsNothing);
-      expect(find.byType(SvgPicture), findsNWidgets(3));
+      expect(find.byType(RemoteSvgImage), findsNWidgets(3));
       expect(tester.takeException(), isNull);
     },
   );
@@ -235,24 +308,21 @@ void main() {
     image = tester.widget<Image>(
       find.descendant(of: category, matching: find.byType(Image)),
     );
-    final networkImage =
-        (image.image as ResizeImage).imageProvider as NetworkImage;
-    expect(networkImage.url, 'https://images.example.com/valid-drink.jpg');
+    expect(
+      _networkImageUrl(image.image),
+      'https://images.example.com/valid-drink.jpg',
+    );
 
-    image.errorBuilder!(
+    final fallback = image.errorBuilder!(
       tester.element(
         find.descendant(of: category, matching: find.byType(Image)),
       ),
       Exception('second image unavailable'),
       StackTrace.current,
     );
+    expect(fallback.key, const ValueKey('category-fallback-drink'));
     await tester.pump();
     await tester.pump();
-
-    expect(
-      find.byKey(const ValueKey('category-fallback-drink')),
-      findsOneWidget,
-    );
     expect(tester.takeException(), isNull);
   });
 
@@ -300,9 +370,7 @@ void main() {
       final image = tester.widget<Image>(
         find.descendant(of: category, matching: find.byType(Image)),
       );
-      final networkImage =
-          (image.image as ResizeImage).imageProvider as NetworkImage;
-      expect(networkImage.url, entry.value, reason: entry.key);
+      expect(_networkImageUrl(image.image), entry.value, reason: entry.key);
       expect(
         find.descendant(of: category, matching: find.byType(Icon)),
         findsNothing,
@@ -344,7 +412,143 @@ void main() {
     await tester.tap(find.byType(StoreCartFloatingShortcut));
     await tester.pumpAndSettle();
     expect(find.text('Sua sacola'), findsOneWidget);
-    expect(find.text('Confirmar pedido'), findsOneWidget);
+    expect(find.text('Indisponível'), findsOneWidget);
+  });
+
+  testWidgets('uses the immersive food product detail layout', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(393, 852);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: StoreProductPage(
+          product: PlaceCatalogItem(
+            productKey: 'product-1',
+            name: 'Cachorro Quente Completo',
+            description: 'Um lanche completo.',
+            image: '',
+            price: r'R$ 13,90',
+            priceCents: 1390,
+            featured: true,
+            category: 'Lanches',
+          ),
+          storeKey: 'store-1',
+          storeName: 'Restaurante Smille Foods',
+          storePhone: null,
+          storeType: 'food',
+          storeOpenNow: true,
+        ),
+      ),
+    );
+
+    expect(find.text('Detalhes do prato'), findsNothing);
+    expect(find.byTooltip('Voltar'), findsOneWidget);
+    expect(find.byTooltip('Favoritar produto'), findsOneWidget);
+    expect(find.byTooltip('Compartilhar prato'), findsOneWidget);
+    expect(find.byKey(const ValueKey('food-quantity-control')), findsOneWidget);
+    final bagIcon = find.byKey(const ValueKey('food-add-to-cart-bag-icon'));
+    expect(bagIcon, findsOneWidget);
+    expect(
+      find.ancestor(of: bagIcon, matching: find.byType(ClipOval)),
+      findsOneWidget,
+    );
+    expect(tester.widget<Container>(bagIcon).color, AppAppearance.paletteWhite);
+    final bagImage = tester.widget<Image>(
+      find.descendant(of: bagIcon, matching: find.byType(Image)),
+    );
+    expect(bagImage.image, isA<ResizeImage>());
+    expect(
+      _assetName(bagImage.image),
+      'assets/icon/icone2/sacolas-de-compras.webp',
+    );
+
+    final price = find.text(r'R$ 13,90');
+    await tester.ensureVisible(price);
+    await tester.pumpAndSettle();
+    final priceRow = find.byKey(const ValueKey('food-product-price-row'));
+
+    expect(
+      tester.getRect(price).right,
+      closeTo(tester.getRect(priceRow).right, 1),
+    );
+    expect(find.text('Destaque da loja'), findsOneWidget);
+  });
+
+  testWidgets('keeps a closed restaurant menu visible but disables ordering', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StoreProductPage(
+          product: const PlaceCatalogItem(
+            productKey: 'closed-store-product',
+            name: 'Cachorro-quente',
+            description: 'Pão, salsicha e molho.',
+            image: '',
+            price: r'R$ 13,90',
+            priceCents: 1390,
+            category: 'Lanches',
+          ),
+          storeKey: 'store-1',
+          storeName: 'Smille Foods',
+          storePhone: null,
+          storeType: 'food',
+          storeOpenNow: false,
+          storeOpeningHours: _opensTomorrowLate(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Cachorro-quente'), findsWidgets);
+    expect(find.textContaining('Fechado · abre em'), findsOneWidget);
+    expect(
+      tester
+          .widget<ElevatedButton>(
+            find.byKey(const ValueKey('add-to-cart-button')),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('toggles the food product favorite from the hero actions', (
+    tester,
+  ) async {
+    var requestedFavorite = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StoreProductPage(
+          product: const PlaceCatalogItem(
+            productKey: 'favorite-food-product',
+            name: 'Cachorro-quente',
+            description: '',
+            image: '',
+            price: r'R$ 13,90',
+            priceCents: 1390,
+            category: 'Lanches',
+          ),
+          storeKey: 'store-1',
+          storeName: 'Restaurante Smille Foods',
+          storePhone: null,
+          storeType: 'food',
+          storeOpenNow: true,
+          onFavoriteChanged: (productId, favorite) async {
+            expect(productId, 'favorite-food-product');
+            requestedFavorite = favorite;
+            return true;
+          },
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('Favoritar produto'));
+    await tester.pumpAndSettle();
+
+    expect(requestedFavorite, isTrue);
+    expect(find.byTooltip('Remover dos favoritos'), findsOneWidget);
   });
 
   testWidgets('returns to its store when the last cart item is cleared', (
@@ -370,6 +574,7 @@ void main() {
                         builder: (_) => const StoreCartPage(
                           storeSlug: 'smille-foods',
                           deliveryEnabled: false,
+                          pickupEnabled: true,
                           returnToStoreWhenEmpty: true,
                         ),
                       ),
@@ -386,7 +591,7 @@ void main() {
 
     await tester.tap(find.text('Abrir sacola'));
     await tester.pumpAndSettle();
-    expect(find.text('Confirmar pedido'), findsOneWidget);
+    expect(find.text('Indisponível'), findsOneWidget);
 
     cart.clear();
     await cart.flushPendingChanges();
@@ -433,14 +638,13 @@ void main() {
       await tester.tap(find.text('Abrir sacola'));
       await tester.pumpAndSettle();
 
+      expect(find.text('Sua sacola está vazia.'), findsOneWidget);
+      expect(find.text('Confirmar pedido'), findsNothing);
       expect(find.byTooltip('Voltar'), findsOneWidget);
-      final cartIcon = tester.widget<Image>(
+      final cartIcon = tester.widget<RemoteAssetImage>(
         find.byKey(const Key('store-cart-header-icon')),
       );
-      expect(
-        (cartIcon.image as AssetImage).assetName,
-        'assets/icon/remedio.webp',
-      );
+      expect(cartIcon.assetPath, 'assets/icon/icone2/remedio.webp');
 
       await tester.tap(find.byTooltip('Voltar'));
       await tester.pumpAndSettle();
@@ -494,7 +698,7 @@ void main() {
       final bagIcon = find.byWidgetPredicate(
         (widget) =>
             widget is RemoteAssetImage &&
-            widget.assetPath == 'assets/icon/sacola-de-compras.png',
+            widget.assetPath == 'assets/icon/icone2/sacola-de-compras.webp',
       );
       expect(category.left, closeTo(card.left + 10, 1));
       expect(name.left, closeTo(card.left + 10, 1));
@@ -505,7 +709,9 @@ void main() {
       expect(originalPrice.left, greaterThanOrEqualTo(card.left));
       expect(originalPrice.right, lessThanOrEqualTo(card.right));
       expect(tester.getSize(detailsButton), const Size(64, 64));
-      expect(tester.getSize(bagIcon), const Size(56, 56));
+      final bagImage = tester.widget<RemoteAssetImage>(bagIcon);
+      expect(bagImage.width, 56);
+      expect(bagImage.height, 56);
       expect(tester.takeException(), isNull);
     },
   );
@@ -588,7 +794,51 @@ void main() {
     expect(appTheme.colorScheme.primary, isNot(FreshBuyerStorefrontTheme.ink));
   });
 
-  testWidgets('colors the add-to-cart action to match the store category', (
+  testWidgets('lets customers swipe through a product media carousel', (
+    tester,
+  ) async {
+    const product = PlaceCatalogItem(
+      productKey: 'product-media',
+      name: 'Produto com fotos',
+      description: '',
+      image: '',
+      price: 'R\$ 12,00',
+      priceCents: 1200,
+      category: 'Destaques',
+      media: [
+        StoreProductMedia(
+          id: 'media-1',
+          mediaType: 'IMAGE',
+          url: 'https://store.example.test/media-1',
+          position: 0,
+        ),
+        StoreProductMedia(
+          id: 'media-2',
+          mediaType: 'IMAGE',
+          url: 'https://store.example.test/media-2',
+          position: 1,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: StoreProductPage(
+          product: product,
+          storeKey: 'store-1',
+          storeName: 'Loja',
+          storePhone: null,
+        ),
+      ),
+    );
+
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tester.drag(find.byType(PageView).first, const Offset(-700, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+  });
+
+  testWidgets('uses app red for food and category colors for other stores', (
     tester,
   ) async {
     const product = PlaceCatalogItem(
@@ -602,7 +852,7 @@ void main() {
     );
     const categoryColors = {
       'market': Color(0xFF2563EB),
-      'food': AppAppearance.freshBuyerFood,
+      'food': AppAppearance.appRed,
       'pet': AppAppearance.freshBuyerPet,
       'pharmacy': AppAppearance.freshBuyerPharmacy,
       'retail': Color(0xFF059669),
@@ -636,6 +886,25 @@ void main() {
     tester,
   ) async {
     final cart = StoreCart();
+    final service = StoreService(
+      client: MockClient((request) async {
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/stores/test-store')) {
+          return http.Response(
+            jsonEncode(
+              _storeJson(
+                slug: 'test-store',
+                deliveryEnabled: false,
+                pickupEnabled: true,
+              ),
+            ),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+    addTearDown(service.dispose);
     const product = PlaceCatalogItem(
       productKey: 'test-product-1',
       name: 'Produto de teste',
@@ -649,7 +918,7 @@ void main() {
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
         value: cart,
-        child: const MaterialApp(
+        child: MaterialApp(
           home: StoreProductPage(
             product: product,
             storeKey: 'test-store',
@@ -657,7 +926,10 @@ void main() {
             storeName: 'TESTE - Restaurante',
             storePhone: null,
             storeType: 'restaurant',
+            storeOpenNow: true,
             deliveryEnabled: false,
+            pickupEnabled: true,
+            storeService: service,
           ),
         ),
       ),
@@ -676,6 +948,339 @@ void main() {
       findsNothing,
     );
     expect(find.text('Pague ao retirar na loja'), findsOneWidget);
+  });
+
+  testWidgets('shows all menu drinks and sides in horizontal scroll lists', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(393, 852);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    SharedPreferences.setMockInitialValues({});
+    final cart = StoreCart();
+    addTearDown(cart.dispose);
+    http.Request? catalogRequest;
+    final client = MockClient((request) async {
+      catalogRequest = request;
+      if (request.url.path.endsWith('/stores/smille-foods/catalog')) {
+        return http.Response(
+          jsonEncode({
+            'storeId': 'food-store',
+            'slug': 'smille-foods',
+            'name': 'Lanchonete',
+            'categories': [
+              {
+                'id': 'soda',
+                'name': 'Refrigerantes/Água',
+                'slug': 'refrigerantes-agua',
+              },
+              {'id': 'juice', 'name': 'Sucos', 'slug': 'sucos'},
+              {'id': 'beer', 'name': 'Cervejas', 'slug': 'cervejas'},
+              {
+                'id': 'sides',
+                'name': 'Fritas e Entradas',
+                'slug': 'fritas-e-entradas',
+              },
+              {'id': 'burgers', 'name': 'Burgers', 'slug': 'burgers'},
+            ],
+            'products': [
+              {
+                'id': 'beer-bud',
+                'name': 'Budweiser',
+                'description': 'Long neck',
+                'priceCents': 1200,
+                'categoryId': 'beer',
+                'category': 'Cervejas',
+              },
+              {
+                'id': 'water',
+                'name': 'Água mineral',
+                'description': 'Sem gás',
+                'priceCents': 300,
+                'categoryId': 'soda',
+                'category': 'Refrigerantes/Água',
+              },
+              {
+                'id': 'fries',
+                'name': 'Batata frita',
+                'description': 'Porção individual',
+                'priceCents': 800,
+                'categoryId': 'sides',
+                'category': 'Fritas e Entradas',
+              },
+              {
+                'id': 'main-burger',
+                'name': 'Cheeseburguer',
+                'priceCents': 2500,
+                'categoryId': 'burgers',
+                'category': 'Burgers',
+              },
+              {
+                'id': 'drink-cola',
+                'name': 'Coca Cola',
+                'description': 'Lata 350 ml',
+                'priceCents': 500,
+                'categoryId': 'soda',
+                'category': 'Refrigerantes/Água',
+              },
+              {
+                'id': 'juice-orange',
+                'name': 'Suco de laranja',
+                'description': 'Natural',
+                'priceCents': 700,
+                'categoryId': 'juice',
+                'category': 'Sucos',
+              },
+              {
+                'id': 'water-coconut',
+                'name': 'Água de coco',
+                'description': 'Natural',
+                'priceCents': 400,
+                'categoryId': 'soda',
+                'category': 'Refrigerantes/Água',
+              },
+              {
+                'id': 'side-onion',
+                'name': 'Onion Pop',
+                'description': 'Porção individual',
+                'priceCents': 600,
+                'categoryId': 'sides',
+                'category': 'Fritas e Entradas',
+              },
+              {
+                'id': 'dish-burger',
+                'name': 'Hambúrguer artesanal',
+                'priceCents': 2000,
+                'categoryId': 'burgers',
+                'category': 'Burgers',
+              },
+            ],
+            'services': [],
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    addTearDown(client.close);
+    final storeService = StoreService(client: client);
+    addTearDown(storeService.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: cart,
+        child: MaterialApp(
+          home: StoreProductPage(
+            product: const PlaceCatalogItem(
+              productKey: 'dish-burger',
+              name: 'Hambúrguer artesanal',
+              description: 'Pão, carne e queijo',
+              image: '',
+              price: 'R\$ 20,00',
+              priceCents: 2000,
+              category: 'Hambúrgueres',
+            ),
+            storeKey: 'food-store',
+            storeSlug: 'smille-foods',
+            storeName: 'Lanchonete',
+            storePhone: null,
+            storeType: 'food',
+            storeOpenNow: true,
+            pickupEnabled: true,
+            storeService: storeService,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('food-menu-beverage-drink-cola')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(catalogRequest?.url.path, endsWith('/stores/smille-foods/catalog'));
+    expect(
+      find.byKey(const ValueKey('food-recommendations-banner')),
+      findsNothing,
+    );
+    expect(find.text('Complete seu pedido'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('food-menu-beverages-scroll')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('food-menu-accompaniments-scroll')),
+      findsOneWidget,
+    );
+    final beverageList = find.byKey(
+      const ValueKey('food-menu-beverages-scroll'),
+    );
+    final accompanimentList = find.byKey(
+      const ValueKey('food-menu-accompaniments-scroll'),
+    );
+    final beverageCards = find.descendant(
+      of: beverageList,
+      matching: find.byType(InkWell),
+    );
+    final beverageViewport = tester.getRect(beverageList);
+    final fullyVisibleBeverageCards = beverageCards.evaluate().where((element) {
+      final card = tester.getRect(find.byWidget(element.widget));
+      return card.left >= beverageViewport.left &&
+          card.right <= beverageViewport.right;
+    }).length;
+    expect(fullyVisibleBeverageCards, 4);
+    expect(
+      find.descendant(of: accompanimentList, matching: find.byType(InkWell)),
+      findsNWidgets(2),
+    );
+    final sodaX = tester
+        .getTopLeft(find.byKey(const ValueKey('food-menu-beverage-drink-cola')))
+        .dx;
+    final waterX = tester
+        .getTopLeft(find.byKey(const ValueKey('food-menu-beverage-water')))
+        .dx;
+    final juiceX = tester
+        .getTopLeft(
+          find.byKey(const ValueKey('food-menu-beverage-juice-orange')),
+        )
+        .dx;
+    final waterCoconutX = tester
+        .getTopLeft(
+          find.byKey(const ValueKey('food-menu-beverage-water-coconut')),
+        )
+        .dx;
+    expect(sodaX, lessThan(waterX));
+    expect(waterX, lessThan(juiceX));
+    expect(juiceX, lessThan(waterCoconutX));
+    expect(
+      tester
+          .getSize(find.byKey(const ValueKey('food-menu-beverage-drink-cola')))
+          .width,
+      closeTo(393 * 0.2, 0.1),
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('food-menu-beverage-beer-bud')),
+      100,
+      scrollable: find.descendant(
+        of: beverageList,
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final waterCoconutAfterScrollX = tester
+        .getTopLeft(
+          find.byKey(const ValueKey('food-menu-beverage-water-coconut')),
+        )
+        .dx;
+    final beerX = tester
+        .getTopLeft(find.byKey(const ValueKey('food-menu-beverage-beer-bud')))
+        .dx;
+    expect(waterCoconutAfterScrollX, lessThan(beerX));
+    await tester.drag(beverageList, const Offset(500, 0));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('add-to-cart-action')),
+        matching: find.text('Adicionar à sacola • R\$ 20,00'),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('food-menu-beverage-drink-cola')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('food-menu-accompaniment-fries')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Aumentar quantidade'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('add-to-cart-action')),
+        matching: find.text('Adicionar à sacola • R\$ 66,00'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('add-to-cart-button')));
+    await tester.pumpAndSettle();
+
+    expect(cart.lines.map((line) => line.product.productKey), [
+      'dish-burger',
+      'drink-cola',
+      'fries',
+    ]);
+    expect(cart.lines.map((line) => line.quantity), [2, 2, 2]);
+    expect(cart.subtotalCents, 6600);
+  });
+
+  testWidgets('hides menu add-ons when the catalog has no drinks or sides', (
+    tester,
+  ) async {
+    final cart = StoreCart();
+    addTearDown(cart.dispose);
+    final client = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'storeId': 'food-store',
+          'slug': 'smille-foods',
+          'name': 'Restaurante Smille Foods',
+          'categories': [],
+          'products': [],
+          'services': [],
+        }),
+        200,
+      ),
+    );
+    addTearDown(client.close);
+    final storeService = StoreService(client: client);
+    addTearDown(storeService.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: cart,
+        child: MaterialApp(
+          home: StoreProductPage(
+            product: const PlaceCatalogItem(
+              productKey: 'hot-dog',
+              name: 'Cachorro Quente Completo',
+              description: 'Pão, salsicha e molho.',
+              image: '',
+              price: r'R\$ 13,90',
+              priceCents: 1390,
+              category: 'Lanches',
+            ),
+            storeKey: 'food-store',
+            storeSlug: 'smille-foods',
+            storeName: 'Restaurante Smille Foods',
+            storePhone: null,
+            storeType: 'food',
+            storeOpenNow: true,
+            storeService: storeService,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('food-recommendations-banner')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('food-menu-beverages-scroll')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('food-menu-accompaniments-scroll')),
+      findsNothing,
+    );
+    expect(find.text('Complete seu pedido'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('food product supports multiple ingredient removals at no cost', (
@@ -713,6 +1318,7 @@ void main() {
             storeName: 'Lanchonete',
             storePhone: null,
             storeType: 'food',
+            storeOpenNow: true,
           ),
         ),
       ),
@@ -778,10 +1384,18 @@ void main() {
     tester,
   ) async {
     final cart = _cart(productId: 'product-1');
+    addTearDown(cart.dispose);
     final requests = <http.Request>[];
     final service = StoreService(
       client: MockClient((request) async {
         requests.add(request);
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/stores/smille-foods')) {
+          return http.Response(
+            jsonEncode(_storeJson(deliveryEnabled: false, pickupEnabled: true)),
+            200,
+          );
+        }
         if (request.method == 'GET' &&
             request.url.path.endsWith('/payment-options')) {
           return http.Response(jsonEncode({'pixAvailable': true}), 200);
@@ -815,21 +1429,37 @@ void main() {
       }),
       tokenProvider: () => 'current-token',
     );
+    addTearDown(service.dispose);
+    final router = GoRouter(
+      initialLocation: '/cart',
+      routes: [
+        GoRoute(
+          path: '/cart',
+          builder: (context, state) => StoreCartPage(
+            storeSlug: 'smille-foods',
+            deliveryEnabled: false,
+            pickupEnabled: true,
+            storeService: service,
+          ),
+        ),
+        GoRoute(
+          path: '/client/store-orders',
+          builder: (context, state) =>
+              Scaffold(body: Text('Acompanhamento do pedido: ${state.extra}')),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
 
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
         value: cart,
-        child: MaterialApp(
-          home: StoreCartPage(
-            storeSlug: 'smille-foods',
-            deliveryEnabled: false,
-            storeService: service,
-          ),
-        ),
+        child: MaterialApp.router(routerConfig: router),
       ),
     );
 
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
     expect(find.text('Confirmar pedido'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('delivery-method-pickup')));
     await tester.pumpAndSettle();
@@ -892,17 +1522,122 @@ void main() {
       'deliveryMethod': 'PICKUP',
       'paymentMethod': 'PIX',
     });
+
     expect(
       requests.any(
         (request) => request.url.path.endsWith('/orders/order-1/payments/pix'),
       ),
       isTrue,
     );
-    expect(find.text('Pedido registrado'), findsOneWidget);
-    expect(find.text('Pedido enviado para Smille Foods'), findsOneWidget);
-    expect(find.text('Copiar código Pix'), findsOneWidget);
+    expect(find.text('Acompanhamento do pedido: order-1'), findsOneWidget);
     expect(cart.isEmpty, isTrue);
-    service.dispose();
+  });
+
+  testWidgets('hides pickup choice when a store has disabled it', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    final cart = _cart(storeSlug: 'smille-foods');
+    addTearDown(cart.dispose);
+    final service = StoreService(
+      client: MockClient((request) async {
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/stores/smille-foods')) {
+          return http.Response(
+            jsonEncode(_storeJson(deliveryEnabled: true, pickupEnabled: false)),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+    addTearDown(service.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: cart,
+        child: MaterialApp(
+          home: StoreCartPage(
+            storeSlug: 'smille-foods',
+            deliveryEnabled: true,
+            pickupEnabled: false,
+            storeService: service,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('delivery-method-delivery')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('delivery-method-pickup')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('shows a closed-store notice and blocks cart checkout', (
+    tester,
+  ) async {
+    final cart = _cart(storeSlug: 'smille-foods');
+    addTearDown(cart.dispose);
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/stores/smille-foods')) {
+          return http.Response(
+            jsonEncode(
+              _storeJson(
+                openNow: false,
+                openingHours: _opensTomorrowLate(),
+                deliveryEnabled: false,
+              ),
+            ),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/payment-options')) {
+          return http.Response(jsonEncode({'pixAvailable': false}), 200);
+        }
+        return http.Response('{}', 200);
+      }),
+      tokenProvider: () => 'current-token',
+    );
+    addTearDown(service.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: cart,
+        child: MaterialApp(
+          home: StoreCartPage(
+            storeSlug: 'smille-foods',
+            deliveryEnabled: false,
+            pickupEnabled: true,
+            storeService: service,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Fechado · abre em'), findsOneWidget);
+    final checkoutButton = find.widgetWithText(ElevatedButton, 'Indisponível');
+    expect(checkoutButton, findsOneWidget);
+    expect(tester.widget<ElevatedButton>(checkoutButton).onPressed, isNull);
+    expect(
+      requests.any(
+        (request) =>
+            request.method == 'POST' && request.url.path.endsWith('/orders'),
+      ),
+      isFalse,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('includes building complement in Cloudflare order notes', (
@@ -968,6 +1703,13 @@ void main() {
       client: MockClient((request) async {
         requests.add(request);
         if (request.method == 'GET' &&
+            request.url.path.endsWith('/stores/smille-foods')) {
+          return http.Response(
+            jsonEncode(_storeJson(deliveryEnabled: true, pickupEnabled: true)),
+            200,
+          );
+        }
+        if (request.method == 'GET' &&
             request.url.path.endsWith('/payment-options')) {
           return http.Response(jsonEncode({'pixAvailable': false}), 200);
         }
@@ -1009,19 +1751,33 @@ void main() {
       }),
       tokenProvider: () => 'current-token',
     );
-
-    await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: cart,
-        child: MaterialApp(
-          home: StoreCartPage(
+    final router = GoRouter(
+      initialLocation: '/cart',
+      routes: [
+        GoRoute(
+          path: '/cart',
+          builder: (_, _) => StoreCartPage(
             storeSlug: 'smille-foods',
             deliveryEnabled: true,
+            pickupEnabled: true,
             mapsService: mapsService,
             locationProvider: locationProvider,
             storeService: service,
           ),
         ),
+        GoRoute(
+          path: '/client/store-orders',
+          builder: (_, state) =>
+              Scaffold(body: Text('Pedido registrado: ${state.extra}')),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: cart,
+        child: MaterialApp.router(routerConfig: router),
       ),
     );
     await tester.pumpAndSettle();
@@ -1134,11 +1890,14 @@ void main() {
       'Tipo de residência: Apartamento\n'
       'Complemento da entrega: Bloco B, apartamento 12',
     );
-    expect(find.text('Pedido registrado'), findsOneWidget);
+    expect(find.text('Pedido registrado: order-1'), findsOneWidget);
+    expect(router.state.uri.path, '/client/store-orders');
+    expect(router.state.extra, 'order-1');
     service.dispose();
   });
 
   testWidgets('sends the complete order to the store WhatsApp', (tester) async {
+    SharedPreferences.setMockInitialValues({});
     final cart = _cart();
     Uri? openedUri;
     final service = StoreService(
@@ -1156,7 +1915,30 @@ void main() {
       tokenProvider: () => 'current-token',
     );
     final mapsService = MapsService(
-      client: MockClient((_) async => http.Response('{}', 200)),
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/geo/places/autocomplete')) {
+          return http.Response(
+            jsonEncode({
+              'provider': 'osm',
+              'predictions': [
+                {
+                  'place_id': 'osm:street-1',
+                  'description': 'Rua das Flores, 15, Imperatriz',
+                  'structured_formatting': {
+                    'main_text': 'Rua das Flores, 15',
+                    'secondary_text': 'Imperatriz, MA',
+                  },
+                  'types': ['address'],
+                  'meta': {'kind': 'address', 'lat': -5.54, 'lng': -47.46},
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+      tokenProvider: () => 'current-token',
     );
     addTearDown(service.dispose);
     addTearDown(mapsService.dispose);
@@ -1188,25 +1970,22 @@ void main() {
       find.byKey(const Key('delivery-address-field')),
       'Rua das Flores, 15',
     );
-    await tester.scrollUntilVisible(
-      find.text('Escolher outro endereço'),
-      120,
-      scrollable: find.byType(Scrollable).first,
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    final addressSuggestion = find.byKey(
+      const Key('delivery-address-suggestion-0'),
     );
-    await tester.scrollUntilVisible(
-      find.text('Qual é o tipo do endereço?'),
-      120,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('Escolher outro endereço'), findsOneWidget);
-    expect(find.text('Selecionar no mapa'), findsOneWidget);
-    expect(find.text('Qual é o tipo do endereço?'), findsOneWidget);
+    expect(addressSuggestion, findsOneWidget);
+    await tester.tap(addressSuggestion);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('delivery-address-summary')), findsOneWidget);
+    final residenceQuestion = find.text('Qual é o tipo do endereço?');
+    await tester.ensureVisible(residenceQuestion);
+    expect(residenceQuestion, findsOneWidget);
     expect(find.text('Pagamento e taxa confirmados com a loja.'), findsNothing);
     expect(find.text('PIX'), findsNothing);
     expect(find.text('Cartão'), findsNothing);
 
-    await tester.drag(find.byType(ListView), const Offset(0, -1000));
-    await tester.pumpAndSettle();
     final apartment = find.byKey(
       const ValueKey('delivery-residence-apartment'),
     );
@@ -1272,6 +2051,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
 
     final deliveryOption = find.byKey(
       const ValueKey('delivery-method-delivery'),
@@ -1287,7 +2067,7 @@ void main() {
     );
     expect(
       deliveryImage.assetPath,
-      'assets/icon/entrega-de-alimentos (1).webp',
+      'assets/icon/icone2/entrega-de-alimentos.webp',
     );
     expect(deliveryImage.fallbackToLocal, isFalse);
     expect(
@@ -1300,7 +2080,7 @@ void main() {
         matching: find.byType(RemoteAssetImage),
       ),
     );
-    expect(pickupImage.assetPath, 'assets/icon/caixa-de-entrega.webp');
+    expect(pickupImage.assetPath, 'assets/icon/icone2/caixa-de-entrega.webp');
     expect(pickupImage.fallbackToLocal, isFalse);
     expect(
       find.descendant(of: pickupOption, matching: find.byType(Icon)),
@@ -1394,6 +2174,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final cart = _cart();
+    addTearDown(cart.dispose);
     var reverseGeocodeCount = 0;
     final mapService = MapsService(
       client: MockClient((request) async {
@@ -1411,12 +2192,24 @@ void main() {
       tokenProvider: () => 'current-token',
     );
     final locationProvider = _FakeLocationProvider(null);
+    final storeService = StoreService(
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/client/store-delivery-address')) {
+          return http.Response(jsonEncode({'address': null}), 200);
+        }
+        return http.Response('{}', 200);
+      }),
+      tokenProvider: () => 'current-token',
+    );
+    addTearDown(storeService.dispose);
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
         value: cart,
         child: MaterialApp(
           home: StoreCartPage(
             tokenProvider: () => 'current-token',
+            showMapTiles: false,
+            storeService: storeService,
             mapsService: mapService,
             locationProvider: locationProvider,
           ),
@@ -1456,10 +2249,30 @@ void main() {
       find.byKey(const ValueKey('delivery-map-fixed-marker')),
       findsOneWidget,
     );
-    await tester.ensureVisible(find.text('Usar este local'));
-    await tester.tap(find.widgetWithText(FilledButton, 'Usar este local'));
+    final useDeliveryLocation = find.widgetWithText(
+      FilledButton,
+      'Usar este local',
+    );
+    await tester.scrollUntilVisible(
+      useDeliveryLocation,
+      120,
+      scrollable: find
+          .descendant(
+            of: find.byType(Dialog),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(
+      tester.widget<FilledButton>(useDeliveryLocation).onPressed,
+      isNotNull,
+    );
+    await tester.tap(useDeliveryLocation);
     await tester.pumpAndSettle();
-    expect(find.text('Local de entrega'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('delivery-location-picker-map')),
+      findsNothing,
+    );
     expect(find.text('Sua sacola'), findsOneWidget);
     await tester.drag(find.byType(ListView).first, const Offset(0, 600));
     await tester.pumpAndSettle();

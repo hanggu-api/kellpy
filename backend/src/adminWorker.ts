@@ -1,7 +1,20 @@
 import { decodePolylineCoordinates, distanceBetweenCoordinatesMeters, secondsBetween } from './lib/rideTelemetry';
+import {
+  parseRideCancellationPolicy,
+  validateRideCancellationPolicyValues,
+  type RideCancellationPolicy,
+} from './lib/rideCancellationPolicy';
 
 type AdminUser = { id: string; role: string; sessionVersion: number };
 type Row = Record<string, any>;
+type RegionalPriceInput = {
+  serviceOfferingId: string;
+  state: string;
+  city: string | null;
+  multiplier: number;
+  basePriceCents: number;
+  active: boolean;
+};
 type AdminStatement = {
   bind(...values: unknown[]): AdminStatement;
   first<T extends Row>(): Promise<T | null>;
@@ -11,7 +24,9 @@ type AdminStatement = {
 type AdminEnv = {
   DB: {
     prepare(sql: string): AdminStatement;
-    batch(statements: AdminStatement[]): Promise<unknown>;
+    batch(
+      statements: AdminStatement[],
+    ): Promise<Array<{ meta: { changes: number } }>>;
   };
   ASSETS_BUCKET: {
     head(key: string): Promise<unknown>;
@@ -69,6 +84,99 @@ async function audit(
     ip,
     new Date().toISOString(),
   ).run();
+}
+
+async function rideCancellationPolicy(env: AdminEnv): Promise<Response> {
+  const row = await first<Record<string, unknown>>(env, 'SELECT * FROM "RideCancellationPolicy" WHERE "id"=1');
+  if (!row) return error('A política de cancelamento ainda não foi inicializada.', 503);
+  const policy = parseRideCancellationPolicy(row);
+  if (!policy) {
+    console.error('Configuração administrativa da política de cancelamento inválida');
+    return error('A configuração da política está inválida. Revise-a antes de editar.', 503);
+  }
+  const versions = await all<{ version: number; snapshot: string; updatedById: string | null; createdAt: string }>(
+    env,
+    'SELECT "version","snapshot","updatedById","createdAt" FROM "RideCancellationPolicyVersion" ORDER BY "version" DESC LIMIT 20',
+  );
+  return json({
+    policy,
+    versions: versions.map((item) => ({
+      version: Number(item.version),
+      snapshot: parseJson(item.snapshot),
+      updatedById: item.updatedById,
+      createdAt: item.createdAt,
+    })),
+  });
+}
+
+async function updateRideCancellationPolicy(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+): Promise<Response> {
+  const input = await request.json().catch(() => null) as Record<string, unknown> | null;
+  if (!input || Array.isArray(input) || typeof input !== 'object') return error('Envie uma política válida.', 400);
+  const expectedVersion = input.expectedVersion;
+  const values = validateRideCancellationPolicyValues(input);
+  if (!Number.isSafeInteger(expectedVersion) || Number(expectedVersion) < 1 || !values) {
+    return error('A política contém campos inválidos ou fora dos limites permitidos.', 400);
+  }
+  const currentRow = await first<Record<string, unknown>>(env, 'SELECT * FROM "RideCancellationPolicy" WHERE "id"=1');
+  if (!currentRow) return error('A política de cancelamento ainda não foi inicializada.', 503);
+  const current = parseRideCancellationPolicy(currentRow);
+  if (!current) {
+    console.error('Configuração administrativa da política de cancelamento inválida');
+    return error('A configuração da política está inválida. Revise-a antes de editar.', 503);
+  }
+  if (current.version !== expectedVersion) {
+    return json({ error: 'A política foi atualizada por outra pessoa. Recarregue antes de salvar.', currentVersion: current.version }, 409);
+  }
+
+  const version = current.version + 1;
+  const updatedAt = new Date().toISOString();
+  const snapshot: RideCancellationPolicy = { version, ...values };
+  const snapshotJson = JSON.stringify(snapshot);
+  const result = await env.DB.batch([
+    env.DB.prepare(`
+      UPDATE "RideCancellationPolicy" SET
+        "version"=?,"movementThresholdM"=?,"movementFeeCents"=?,"passengerAbsenceRadiusM"=?,
+        "stationaryWaitSeconds"=?,"movingWaitSeconds"=?,"passengerMovementThresholdM"=?,
+        "driverArrivalRadiusM"=?,"gpsFreshnessSeconds"=?,"arrivalFeePercent"=?,
+        "noShowFeePercent"=?,"platformFeeCents"=?,"updatedById"=?,"updatedAt"=?
+      WHERE "id"=1 AND "version"=?
+    `).bind(
+      version,
+      values.movementThresholdM,
+      values.movementFeeCents,
+      values.passengerAbsenceRadiusM,
+      values.stationaryWaitSeconds,
+      values.movingWaitSeconds,
+      values.passengerMovementThresholdM,
+      values.driverArrivalRadiusM,
+      values.gpsFreshnessSeconds,
+      values.arrivalFeePercent,
+      values.noShowFeePercent,
+      values.platformFeeCents,
+      actor.id,
+      updatedAt,
+      expectedVersion,
+    ),
+    env.DB.prepare(`
+      INSERT INTO "RideCancellationPolicyVersion" ("version","snapshot","updatedById","createdAt")
+      SELECT ?,?,?,? WHERE EXISTS (
+        SELECT 1 FROM "RideCancellationPolicy"
+        WHERE "id"=1 AND "version"=? AND "updatedById"=? AND "updatedAt"=?
+      )
+    `).bind(version, snapshotJson, actor.id, updatedAt, version, actor.id, updatedAt),
+  ]);
+  if (result[0]?.meta.changes !== 1 || result[1]?.meta.changes !== 1) {
+    return json({ error: 'A política foi atualizada por outra pessoa. Recarregue antes de salvar.' }, 409);
+  }
+  await audit(env, actor.id, 'RIDE_CANCELLATION_POLICY_UPDATED', 'RideCancellationPolicy', String(version), {
+    previousVersion: current.version,
+    snapshot,
+  }, requestIp(request));
+  return json({ policy: snapshot });
 }
 
 function pageParams(url: URL): { page: number; take: number; skip: number } | null {
@@ -282,7 +390,7 @@ async function users(env: AdminEnv, url: URL): Promise<Response> {
   const q = (url.searchParams.get('q') ?? '').trim();
   const where: string[] = [];
   const values: unknown[] = [];
-  if (['CLIENT', 'PROVIDER', 'ADMIN', 'STORE_ADMIN'].includes(role ?? '')) { where.push('u."role"=?'); values.push(role); }
+  if (['CLIENT', 'PROVIDER', 'ADMIN', 'STORE_ADMIN', 'DELIVERY_DRIVER'].includes(role ?? '')) { where.push('u."role"=?'); values.push(role); }
   if (active === 'true' || active === 'false') { where.push('u."active"=?'); values.push(active === 'true' ? 1 : 0); }
   if (q) {
     where.push('(lower(u."name") LIKE lower(?) OR lower(COALESCE(u."email",\'\')) LIKE lower(?) OR lower(COALESCE(u."phone",\'\')) LIKE lower(?))');
@@ -515,8 +623,15 @@ async function users(env: AdminEnv, url: URL): Promise<Response> {
   const [rows, total] = await Promise.all([
     all<Row>(env, `
       SELECT u."id",u."name",u."email",u."phone",u."role",u."active",u."createdAt",
-        p."available" AS "providerAvailable",p."ratingAvg" AS "providerRatingAvg"
+        p."available" AS "providerAvailable",p."ratingAvg" AS "providerRatingAvg",
+        d."userId" AS "deliveryCourierId",d."available" AS "deliveryCourierAvailable",
+        d."vehicleType" AS "deliveryVehicleType",d."vehicleBrand" AS "deliveryVehicleBrand",
+        d."vehicleModel" AS "deliveryVehicleModel",d."vehicleYear" AS "deliveryVehicleYear",
+        d."vehiclePlate" AS "deliveryVehiclePlate",
+        d."vehicleVerificationStatus" AS "deliveryVehicleVerificationStatus",
+        d."vehicleVerificationRejectionReason" AS "deliveryVehicleVerificationRejectionReason"
       FROM "User" u LEFT JOIN "Provider" p ON p."userId"=u."id"
+      LEFT JOIN "StoreDeliveryCourier" d ON d."userId"=u."id"
       ${clause} ORDER BY u."createdAt" DESC LIMIT ? OFFSET ?
     `, ...values, paging.take, paging.skip),
     first<{ count: number }>(env, `SELECT COUNT(*) AS count FROM "User" u ${clause}`, ...values),
@@ -529,6 +644,16 @@ async function users(env: AdminEnv, url: URL): Promise<Response> {
         available: asBool(row.providerAvailable),
         ratingAvg: row.providerRatingAvg == null ? null : Number(row.providerRatingAvg),
       },
+      deliveryCourier: row.deliveryCourierId == null ? null : {
+        available: asBool(row.deliveryCourierAvailable),
+        vehicleType: row.deliveryVehicleType ?? null,
+        vehicleBrand: row.deliveryVehicleBrand ?? null,
+        vehicleModel: row.deliveryVehicleModel ?? null,
+        vehicleYear: row.deliveryVehicleYear ?? null,
+        vehiclePlate: row.deliveryVehiclePlate ?? null,
+        vehicleVerificationStatus: row.deliveryVehicleVerificationStatus ?? null,
+        vehicleVerificationRejectionReason: row.deliveryVehicleVerificationRejectionReason ?? null,
+      },
     })),
     pagination: pagination(paging.page, paging.take, Number(total?.count ?? 0)),
   });
@@ -539,11 +664,17 @@ async function stores(env: AdminEnv, url: URL, actor: AdminUser): Promise<Respon
   if (!paging) return error('Parâmetros de paginação inválidos', 400);
   const q = (url.searchParams.get('q') ?? '').trim();
   const active = url.searchParams.get('active');
+  const unassigned = url.searchParams.get('unassigned') === 'true';
+  if (unassigned && actor.role !== 'ADMIN') return error('Acesso negado', 403);
   const where: string[] = [];
   const values: unknown[] = [];
   if (actor.role === 'STORE_ADMIN') {
     where.push('EXISTS (SELECT 1 FROM "StoreAdmin" sa WHERE sa."storeId"="ImportedPlace"."id" AND sa."userId"=?)');
     values.push(actor.id);
+  }
+  if (unassigned) {
+    where.push('NOT EXISTS (SELECT 1 FROM "StoreAdmin" sa WHERE sa."storeId"="ImportedPlace"."id")');
+    where.push('EXISTS (SELECT 1 FROM "Store" s WHERE s."placeId"="ImportedPlace"."id")');
   }
   if (active === 'true' || active === 'false') { where.push('"active"=?'); values.push(active === 'true' ? 1 : 0); }
   if (q) {
@@ -556,6 +687,463 @@ async function stores(env: AdminEnv, url: URL, actor: AdminUser): Promise<Respon
     first<{ count: number }>(env, `SELECT COUNT(*) AS count FROM "ImportedPlace" ${clause}`, ...values),
   ]);
   return json({ data: rows.map((row) => ({ ...row, active: asBool(row.active), openNow: row.openNow == null ? null : asBool(row.openNow) })), pagination: pagination(paging.page, paging.take, Number(total?.count ?? 0)) });
+}
+
+async function storeLinkRequests(env: AdminEnv, url: URL): Promise<Response> {
+  const status = url.searchParams.get('status') ?? 'PENDING';
+  if (!['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    return error('Status de solicitação inválido', 400);
+  }
+  const take = boundedInt(url.searchParams.get('take'), 100, 1, 100);
+  const rows = await all<Row>(env, `
+    SELECT r."id",r."userId",u."name" AS "userName",u."email" AS "userEmail",
+      u."phone" AS "userPhone",r."storeName",r."storeAddress",r."storePhone",
+      r."status",r."reviewReason",r."approvedStoreId",r."createdAt",
+      r."reviewedAt",r."reviewedBy",r."requestType",r."sourcePlaceId",
+      r."mapboxPlaceId",r."latitude",r."longitude",r."businessCategoryId",
+      c."name" AS "businessCategoryName",r."capabilitiesJson",
+      t."questionsJson" AS "businessQuestionsJson",
+      r."professionCodesJson",
+      (SELECT group_concat(p."title", ', ')
+       FROM json_each(r."professionCodesJson") selected
+       JOIN "ServiceProfession" p ON p."cboCode"=selected.value
+       WHERE p."active"=1) AS "professionNames",
+      r."businessProfileJson",r."placeCity",r."placeState",
+      r."placeNeighborhood",r."placePostcode",r."placeCategory"
+    FROM "StoreLinkRequest" r
+    JOIN "User" u ON u."id"=r."userId"
+    LEFT JOIN "StoreBusinessCategory" c ON c."id"=r."businessCategoryId"
+    LEFT JOIN "StoreBusinessTemplate" t ON t."id"=c."templateId"
+    WHERE r."status"=?
+    ORDER BY r."createdAt" ASC
+    LIMIT ?
+  `, status, take);
+  return json({ data: rows });
+}
+
+async function approveStoreLinkRequest(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+  requestId: string,
+): Promise<Response> {
+  if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+  let input: Record<string, unknown> | null;
+  try {
+    const body: unknown = await request.json();
+    input =
+      body !== null && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : null;
+  } catch {
+    input = null;
+  }
+  let storeId =
+    typeof input?.storeId === 'string' ? input.storeId.trim() : '';
+  const linkRequest = await first<Row>(
+    env,
+    `SELECT "id","status","userId","requestType","sourcePlaceId",
+            "mapboxPlaceId","latitude","longitude","businessCategoryId",
+            "businessProfileJson","capabilitiesJson","professionCodesJson",
+            "storeName","storeAddress",
+            "storePhone","placeCity","placeState","placeNeighborhood",
+            "placePostcode","placeCategory"
+     FROM "StoreLinkRequest" WHERE "id"=?`,
+    requestId,
+  );
+  if (!linkRequest) return error('Solicitação não encontrada', 404);
+  if (linkRequest.status !== 'PENDING') {
+    return error('Esta solicitação já foi analisada', 409);
+  }
+
+  const requestType = linkRequest.requestType === 'CREATE' ? 'CREATE' : 'LINK';
+  const categoryId =
+    typeof linkRequest.businessCategoryId === 'string'
+      ? linkRequest.businessCategoryId
+      : '';
+  let professionCodes: string[] = [];
+  try {
+    const parsedProfessionCodes: unknown = JSON.parse(
+      String(linkRequest.professionCodesJson ?? '[]'),
+    );
+    if (
+      !Array.isArray(parsedProfessionCodes) ||
+      parsedProfessionCodes.length > 5 ||
+      parsedProfessionCodes.some(
+        (code) => typeof code !== 'string' || !/^\d{6}$/.test(code),
+      ) ||
+      new Set(parsedProfessionCodes).size !== parsedProfessionCodes.length
+    ) {
+      return error('As profissões do cadastro estão inválidas', 409);
+    }
+    professionCodes = parsedProfessionCodes;
+  } catch {
+    return error('As profissões do cadastro estão inválidas', 409);
+  }
+  if (professionCodes.length > 0) {
+    const placeholders = professionCodes.map(() => '?').join(',');
+    const professionRows = await all<Row>(
+      env,
+      `SELECT "cboCode" FROM "ServiceProfession"
+       WHERE "active"=1 AND "cboCode" IN (${placeholders})`,
+      ...professionCodes,
+    );
+    if (professionRows.length !== professionCodes.length) {
+      return error('Uma ou mais profissões não estão mais disponíveis', 409);
+    }
+  }
+  const onboardingCapabilities: string[] = [];
+  let businessCategory: Row | null = null;
+  if (requestType === 'CREATE') {
+    let parsedCapabilities: unknown;
+    try {
+      parsedCapabilities = JSON.parse(
+        String(linkRequest.capabilitiesJson ?? '[]'),
+      );
+    } catch {
+      return error('As capacidades da loja estão inválidas', 409);
+    }
+    if (
+      !Array.isArray(parsedCapabilities) ||
+      parsedCapabilities.length === 0 ||
+      parsedCapabilities.some(
+        (capability) =>
+          typeof capability !== 'string' ||
+          ![
+            'products',
+            'orders',
+            'pickup',
+            'delivery',
+            'appointments',
+            'quotes',
+            'at_home',
+            'emergency',
+          ].includes(capability),
+      ) ||
+      new Set(parsedCapabilities).size !== parsedCapabilities.length
+    ) {
+      return error('As capacidades da loja estão inválidas', 409);
+    }
+    onboardingCapabilities.push(...parsedCapabilities);
+    businessCategory = await first<Row>(
+      env,
+      'SELECT "id","groupName" FROM "StoreBusinessCategory" WHERE "id"=? AND "active"=1',
+      categoryId,
+    );
+    if (!businessCategory) {
+      return error('A categoria do estabelecimento não está disponível', 409);
+    }
+  }
+  let placeId =
+    typeof linkRequest.sourcePlaceId === 'string'
+      ? linkRequest.sourcePlaceId
+      : '';
+  const storeExists = async (id: string) =>
+    first<Row>(
+      env,
+      'SELECT "id" FROM "Store" WHERE "placeId"=?',
+      id,
+    );
+
+  if (requestType === 'CREATE' && !placeId) {
+    const latitude = Number(linkRequest.latitude);
+    const longitude = Number(linkRequest.longitude);
+    const mapboxPlaceId =
+      typeof linkRequest.mapboxPlaceId === 'string'
+        ? linkRequest.mapboxPlaceId
+        : '';
+    if (
+      !mapboxPlaceId ||
+      !Number.isFinite(latitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      !Number.isFinite(longitude) ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      return error('Os dados do endereço não permitem criar a loja', 409);
+    }
+
+    const alreadyImported = await first<Row>(
+      env,
+      'SELECT "id","lat","lng","active" FROM "ImportedPlace" WHERE "mapboxPlaceId"=?',
+      mapboxPlaceId,
+    );
+    if (alreadyImported) {
+      if (
+        alreadyImported.active !== 1 ||
+        Math.abs(Number(alreadyImported.lat) - latitude) > 0.01 ||
+        Math.abs(Number(alreadyImported.lng) - longitude) > 0.01
+      ) {
+        return error('O endereço Mapbox já está associado a outro local', 409);
+      }
+      placeId = String(alreadyImported.id);
+    } else {
+      placeId = crypto.randomUUID();
+    }
+  }
+
+  if (requestType === 'LINK' && !storeId) {
+    storeId = placeId;
+  }
+  if (requestType === 'LINK' && (!storeId || storeId.length > 200)) {
+    return error('Selecione uma loja válida para aprovar o vínculo', 400);
+  }
+  if (requestType === 'CREATE' && !placeId) {
+    return error('Não foi possível identificar o local da nova loja', 409);
+  }
+
+  const effectivePlaceId = requestType === 'CREATE' ? placeId : storeId;
+  const existingPlace = effectivePlaceId
+    ? await first<Row>(
+        env,
+        'SELECT "id","active" FROM "ImportedPlace" WHERE "id"=?',
+        effectivePlaceId,
+      )
+    : null;
+  if (requestType === 'LINK' && !existingPlace) {
+    return error('O estabelecimento selecionado não foi encontrado', 404);
+  }
+  if (existingPlace && existingPlace.active !== 1) {
+    return error('O estabelecimento está inativo', 409);
+  }
+
+  const existingStore = effectivePlaceId
+    ? await storeExists(effectivePlaceId)
+    : null;
+  const statements = [];
+  const now = new Date().toISOString();
+  let createdStoreId: string | null = null;
+  if (requestType === 'CREATE' && !existingPlace) {
+    if (!businessCategory) {
+      return error('A categoria do estabelecimento não está disponível', 409);
+    }
+    const city =
+      typeof linkRequest.placeCity === 'string' && linkRequest.placeCity.trim()
+        ? linkRequest.placeCity.trim()
+        : 'Imperatriz';
+    const state =
+      typeof linkRequest.placeState === 'string' && linkRequest.placeState.trim()
+        ? linkRequest.placeState.trim()
+        : 'MA';
+    const neighborhood =
+      typeof linkRequest.placeNeighborhood === 'string'
+        ? linkRequest.placeNeighborhood
+        : null;
+    const postcode =
+      typeof linkRequest.placePostcode === 'string'
+        ? linkRequest.placePostcode
+        : null;
+    const isProfessionalProvider = categoryId === 'service_professional';
+    statements.push(
+      env.DB.prepare(`
+        INSERT OR IGNORE INTO "ImportedPlace"
+          ("id","mapboxPlaceId","name","address","neighborhood","city","state",
+           "postcode","lat","lng","category","phone","source","cityContext",
+           "active","createdAt","updatedAt")
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)
+      `).bind(
+        placeId,
+        linkRequest.mapboxPlaceId,
+        linkRequest.storeName,
+        isProfessionalProvider
+          ? `${city}, ${state}`
+          : linkRequest.storeAddress,
+        isProfessionalProvider ? null : neighborhood,
+        city,
+        state,
+        postcode,
+        isProfessionalProvider ? 0 : Number(linkRequest.latitude),
+        isProfessionalProvider ? 0 : Number(linkRequest.longitude),
+        linkRequest.placeCategory ?? businessCategory.id,
+        linkRequest.storePhone,
+        'merchant_onboarding',
+        `${city}-${state}`,
+        now,
+        now,
+      ),
+    );
+  }
+
+  if (requestType === 'CREATE' && !existingStore) {
+    const storeIdForCreate = crypto.randomUUID();
+    createdStoreId = storeIdForCreate;
+    const slugBase = String(linkRequest.storeName ?? 'loja')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'loja';
+    const slug = `${slugBase}-${storeIdForCreate.slice(0, 8)}`;
+    const capabilitySet = new Set(onboardingCapabilities);
+    statements.push(
+      env.DB.prepare(`
+        INSERT OR IGNORE INTO "Store"
+          ("id","placeId","slug","type","status","name","whatsapp",
+           "deliveryEnabled","pickupEnabled","bookingEnabled",
+           "businessCategoryId","businessProfileJson","createdAt","updatedAt")
+        VALUES (?,?,?,?,'active',?,?,?,?,?,?,?,?,?)
+      `).bind(
+        storeIdForCreate,
+        placeId,
+        slug,
+        categoryId,
+        linkRequest.storeName,
+        linkRequest.storePhone,
+        Number(capabilitySet.has('delivery')),
+        Number(capabilitySet.has('pickup')),
+        Number(capabilitySet.has('appointments')),
+        categoryId,
+        linkRequest.businessProfileJson,
+        now,
+        now,
+      ),
+    );
+  }
+
+  const onboardingStoreId =
+    createdStoreId ??
+    (existingStore ? String(existingStore.id) : null);
+  if (onboardingStoreId) {
+    if (categoryId === 'service_professional' && existingStore) {
+      statements.push(
+        env.DB.prepare(`
+          UPDATE "Store"
+          SET "businessCategoryId"=?,"updatedAt"=?
+          WHERE "id"=?
+        `).bind(categoryId, now, existingStore.id),
+      );
+    }
+    for (const capability of onboardingCapabilities) {
+      statements.push(
+        env.DB.prepare(`
+          INSERT OR IGNORE INTO "StoreCapability" ("storeId","capabilityKey")
+          VALUES (?,?)
+        `).bind(onboardingStoreId, capability),
+      );
+    }
+    for (const professionCode of professionCodes) {
+      statements.push(
+        env.DB.prepare(`
+          INSERT OR IGNORE INTO "StoreProfession" ("storeId","cboCode")
+          VALUES (?,?)
+        `).bind(onboardingStoreId, professionCode),
+      );
+    }
+  } else if (professionCodes.length > 0) {
+    return error('A loja precisa existir antes de vincular profissões', 409);
+  }
+
+  statements.push(
+    env.DB.prepare(`
+      INSERT OR IGNORE INTO "StoreAdmin" ("id","storeId","userId")
+      SELECT ?,p."id",r."userId"
+      FROM "StoreLinkRequest" r
+      JOIN "ImportedPlace" p ON p."id"=?
+      JOIN "Store" s ON s."placeId"=p."id"
+      WHERE r."id"=? AND r."status"='PENDING' AND p."active"=1
+        AND NOT EXISTS (
+          SELECT 1 FROM "StoreAdmin" sa
+          WHERE sa."storeId"=p."id" OR sa."userId"=r."userId"
+        )
+    `).bind(crypto.randomUUID(), effectivePlaceId, requestId),
+  );
+  statements.push(
+    env.DB.prepare(`
+      UPDATE "StoreLinkRequest"
+      SET "status"='APPROVED',"approvedStoreId"=?,"reviewedBy"=?,
+          "reviewedAt"=?,"updatedAt"=?
+      WHERE "id"=? AND "status"='PENDING'
+        AND EXISTS (
+          SELECT 1 FROM "StoreAdmin" sa
+          WHERE sa."storeId"=? AND sa."userId"="StoreLinkRequest"."userId"
+        )
+    `).bind(effectivePlaceId, actor.id, now, now, requestId, effectivePlaceId),
+  );
+  if (requestType === 'LINK' && !existingStore) {
+    return error('A loja selecionada não possui cadastro público', 409);
+  }
+
+  const results = await env.DB.batch(statements);
+  if (!results.at(-1)?.meta.changes) {
+    return error(
+      'A loja não está disponível para vínculo ou o perfil já administra outra loja.',
+      409,
+    );
+  }
+
+  await audit(
+    env,
+    actor.id,
+    'STORE_LINK_REQUEST_APPROVED',
+    'StoreLinkRequest',
+    requestId,
+    { storeId: effectivePlaceId, requestType },
+    requestIp(request),
+  );
+  return json({
+    id: requestId,
+    status: 'APPROVED',
+    storeId: effectivePlaceId,
+    requestType,
+  });
+}
+
+async function rejectStoreLinkRequest(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+  requestId: string,
+): Promise<Response> {
+  if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+  let input: Record<string, unknown> | null;
+  try {
+    const body: unknown = await request.json();
+    input =
+      body !== null && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : null;
+  } catch {
+    input = null;
+  }
+  const reason = typeof input?.reason === 'string' ? input.reason.trim() : '';
+  if (reason.length < 3 || reason.length > 500) {
+    return error('Informe um motivo de recusa entre 3 e 500 caracteres', 400);
+  }
+
+  const linkRequest = await first<Row>(
+    env,
+    'SELECT "id","status" FROM "StoreLinkRequest" WHERE "id"=?',
+    requestId,
+  );
+  if (!linkRequest) return error('Solicitação não encontrada', 404);
+  if (linkRequest.status !== 'PENDING') {
+    return error('Esta solicitação já foi analisada', 409);
+  }
+
+  const now = new Date().toISOString();
+  const result = await env.DB.prepare(`
+    UPDATE "StoreLinkRequest"
+    SET "status"='REJECTED',"reviewReason"=?,"reviewedBy"=?,
+        "reviewedAt"=?,"updatedAt"=?
+    WHERE "id"=? AND "status"='PENDING'
+  `)
+    .bind(reason, actor.id, now, now, requestId)
+    .run();
+  if (!result.meta.changes) {
+    return error('Esta solicitação já foi analisada', 409);
+  }
+
+  await audit(
+    env,
+    actor.id,
+    'STORE_LINK_REQUEST_REJECTED',
+    'StoreLinkRequest',
+    requestId,
+    { reason },
+    requestIp(request),
+  );
+  return json({ id: requestId, status: 'REJECTED', reviewReason: reason });
 }
 
 function normalizeStoreInput(input: Record<string, unknown> | null, partial: boolean) {
@@ -668,11 +1256,15 @@ async function updateUserStatus(request: Request, env: AdminEnv, actor: AdminUse
   if (typeof input?.active !== 'boolean') return error('Campo active é obrigatório', 400);
   if (!input.active && actor.id === userId) return error('Você não pode suspender a própria conta', 400);
   const now = new Date().toISOString();
-  const result = await env.DB.prepare(input.active
+  const statements = [env.DB.prepare(input.active
     ? `UPDATE "User" SET "active"=1,"updatedAt"=? WHERE "id"=?`
     : `UPDATE "User" SET "active"=0,"sessionVersion"="sessionVersion"+1,"updatedAt"=? WHERE "id"=?`,
-  ).bind(now, userId).run();
-  if (result.meta.changes !== 1) return error('Usuário não encontrado', 404);
+  ).bind(now, userId)];
+  if (!input.active) {
+    statements.push(env.DB.prepare('UPDATE "StoreDeliveryCourier" SET "available"=0 WHERE "userId"=?').bind(userId));
+  }
+  const results = await env.DB.batch(statements);
+  if (results[0]?.meta.changes !== 1) return error('Usuário não encontrado', 404);
   await audit(env, actor.id, input.active ? 'USER_ACTIVATED' : 'USER_DEACTIVATED', 'User', userId, { active: input.active }, requestIp(request));
   return json({ id: userId, active: input.active });
 }
@@ -724,6 +1316,44 @@ async function providers(env: AdminEnv, url: URL): Promise<Response> {
       },
     })),
     pagination: pagination(paging.page, paging.take, Number(total?.count ?? 0)),
+  });
+}
+
+async function liveDeliveries(env: AdminEnv): Promise<Response> {
+  const rows = await all<Row>(env, `
+    SELECT a."id",a."orderId",a."storeId",s."name" AS "storeName",
+      a."courierId",u."name" AS "courierName",a."status" AS "assignmentStatus",
+      o."status" AS "orderStatus",a."updatedAt" AS "assignmentUpdatedAt",
+      loc."lat",loc."lng",loc."updatedAt" AS "locationUpdatedAt",
+      o."deliveryDestinationLat" AS "destinationLat",
+      o."deliveryDestinationLng" AS "destinationLng"
+    FROM "StoreDeliveryAssignment" a
+    JOIN "StoreOrder" o ON o."id"=a."orderId" AND o."storeId"=a."storeId"
+    JOIN "Store" s ON s."id"=a."storeId"
+    JOIN "User" u ON u."id"=a."courierId"
+    LEFT JOIN "StoreDeliveryCourierLocation" loc ON loc."courierId"=a."courierId"
+    WHERE a."status" IN ('ASSIGNED','PICKED_UP')
+    ORDER BY CASE a."status" WHEN 'PICKED_UP' THEN 0 ELSE 1 END,
+      a."updatedAt" DESC
+    LIMIT 100
+  `);
+  return json({
+    data: rows.map((row) => ({
+      id: row.id,
+      orderId: row.orderId,
+      storeId: row.storeId,
+      storeName: row.storeName,
+      courierId: row.courierId,
+      courierName: row.courierName,
+      assignmentStatus: row.assignmentStatus,
+      orderStatus: row.orderStatus,
+      assignmentUpdatedAt: row.assignmentUpdatedAt,
+      lat: row.lat == null ? null : Number(row.lat),
+      lng: row.lng == null ? null : Number(row.lng),
+      locationUpdatedAt: row.locationUpdatedAt ?? null,
+      destinationLat: row.destinationLat == null ? null : Number(row.destinationLat),
+      destinationLng: row.destinationLng == null ? null : Number(row.destinationLng),
+    })),
   });
 }
 
@@ -797,6 +1427,7 @@ async function services(env: AdminEnv, url: URL): Promise<Response> {
   const q = (url.searchParams.get('q') ?? '').trim();
   const where: string[] = [];
   const values: unknown[] = [];
+  if (url.searchParams.get('includeArchived') !== 'true') where.push('s."archivedAt" IS NULL');
   if (SERVICE_STATUSES.includes(status ?? '')) { where.push('s."status"=?'); values.push(status); }
   if (PAYMENT_STATUSES.includes(paymentStatus ?? '')) { where.push('s."paymentStatus"=?'); values.push(paymentStatus); }
   if (q) {
@@ -807,7 +1438,7 @@ async function services(env: AdminEnv, url: URL): Promise<Response> {
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const [rows, total] = await Promise.all([
     all<Row>(env, `
-      SELECT s."id",s."title",s."status",s."suggestedPrice",s."originAddress",s."destAddress",s."createdAt",
+      SELECT s."id",s."title",s."status",s."suggestedPrice",s."originAddress",s."destAddress",s."createdAt","archivedAt",
         c."id" AS "clientId",c."name" AS "clientName",c."phone" AS "clientPhone",
         p."id" AS "providerId",p."available",p."ratingAvg",p."ratingCount",p."vehiclePlate",p."vehicleModel",
         d."id" AS "providerUserId",d."name" AS "providerName",d."phone" AS "providerPhone"
@@ -827,6 +1458,7 @@ async function services(env: AdminEnv, url: URL): Promise<Response> {
     data: rows.map((row) => ({
       id: row.id, title: row.title, status: row.status, suggestedPrice: row.suggestedPrice,
       originAddress: row.originAddress, destAddress: row.destAddress, createdAt: row.createdAt,
+      archivedAt: row.archivedAt,
       client: { id: row.clientId, name: row.clientName, phone: row.clientPhone },
       provider: row.providerId ? {
         id: row.providerId, available: asBool(row.available), ratingAvg: Number(row.ratingAvg ?? 0),
@@ -1035,32 +1667,34 @@ async function reviewIncident(request: Request, env: AdminEnv, actor: AdminUser,
   return json({ ...incident, status, reviewedAt: now, reviewedById: actor.id, reviewNote: note });
 }
 
-async function deleteService(env: AdminEnv, actor: AdminUser, serviceId: string): Promise<Response> {
-  const service = await first<{ id: string; clientId: string; providerId: string | null }>(
-    env, `SELECT "id","clientId","providerId" FROM "ServiceRequest" WHERE "id"=?`, serviceId,
+async function archiveService(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+  serviceId: string,
+): Promise<Response> {
+  const input = await request.json().catch(() => null) as Record<string, unknown> | null;
+  const reason = typeof input?.reason === 'string' ? input.reason.trim() : '';
+  if (reason.length < 3 || reason.length > 500) {
+    return error('Informe o motivo do arquivamento (3 a 500 caracteres)', 400);
+  }
+  const service = await first<{ id: string; status: string; archivedAt: string | null }>(
+    env, `SELECT "id","status","archivedAt" FROM "ServiceRequest" WHERE "id"=?`, serviceId,
   );
   if (!service) return error('Viagem não encontrada', 404);
-  const offers = await all<{ id: string }>(env, `SELECT "id" FROM "ServiceOffer" WHERE "serviceRequestId"=?`, serviceId);
-  const statements = [
-    env.DB.prepare(`DELETE FROM "Notification" WHERE "serviceId"=?`).bind(serviceId),
-    env.DB.prepare(`
-      DELETE FROM "AuditLog" WHERE ("entityType"='ServiceRequest' AND "entityId"=?)
-        OR ("entityType"='ServiceOffer' AND "entityId" IN (${offers.length ? offers.map(() => '?').join(',') : "''"}))
-    `).bind(serviceId, ...offers.map((offer) => offer.id)),
-    env.DB.prepare(`UPDATE "User" SET "pendingCancellationFee"=0,"pendingCardFareBalance"=0 WHERE "id"=?`).bind(service.clientId),
-    env.DB.prepare(`DELETE FROM "ServiceRequest" WHERE "id"=?`).bind(serviceId),
-  ];
-  if (service.providerId) {
-    statements.push(env.DB.prepare(`
-      UPDATE "Provider" SET "ratingAvg"=COALESCE((
-        SELECT ROUND(AVG("rating"),1) FROM "Review" WHERE "providerId"=?
-      ),0),"ratingCount"=(
-        SELECT COUNT(*) FROM "Review" WHERE "providerId"=?
-      ) WHERE "id"=?
-    `).bind(service.providerId, service.providerId, service.providerId));
+  if (service.archivedAt) return error('A viagem já está arquivada', 409);
+  if (!['COMPLETED', 'CANCELLED'].includes(service.status)) {
+    return error('Conclua ou cancele a viagem antes de arquivá-la', 409);
   }
-  await env.DB.batch(statements);
-  return json({ deleted: true });
+  const archivedAt = new Date().toISOString();
+  const updated = await env.DB.prepare(`
+    UPDATE "ServiceRequest"
+    SET "archivedAt"=?,"archivedById"=?,"archiveReason"=?,"updatedAt"=?
+    WHERE "id"=? AND "archivedAt" IS NULL AND "status" IN ('COMPLETED','CANCELLED')
+  `).bind(archivedAt, actor.id, reason, archivedAt, serviceId).run();
+  if (updated.meta.changes !== 1) return error('A viagem mudou de estado; atualize e tente novamente', 409);
+  await audit(env, actor.id, 'SERVICE_ARCHIVED', 'ServiceRequest', serviceId, { reason }, requestIp(request));
+  return json({ id: serviceId, archived: true, archivedAt });
 }
 
 async function verificationCases(env: AdminEnv, url: URL): Promise<Response> {
@@ -1097,15 +1731,22 @@ async function verificationCases(env: AdminEnv, url: URL): Promise<Response> {
   if (!cases.length) return json([]);
   const ids = cases.map((row) => String(row.id));
   const assets = await all<Row>(env, `
-    SELECT "caseId","type","contentType","sizeBytes","createdAt" FROM "VerificationAsset"
+    SELECT "id","caseId","type","contentType","sizeBytes","createdAt",
+      "reviewStatus","reviewReason","reviewedAt"
+    FROM "VerificationAsset"
     WHERE "caseId" IN (${ids.map(() => '?').join(',')})
+      AND "replacesAssetId" IS NULL AND "supersededByAssetId" IS NULL
+      AND "reviewStatus"<>'SUPERSEDED'
   `, ...ids);
   const byCase = new Map<string, Row[]>();
   for (const asset of assets) {
     const group = byCase.get(asset.caseId) ?? [];
     group.push({
+      id: asset.id,
       type: asset.type, contentType: asset.contentType,
       sizeBytes: asset.sizeBytes, createdAt: asset.createdAt,
+      reviewStatus: asset.reviewStatus, reviewReason: asset.reviewReason,
+      reviewedAt: asset.reviewedAt,
     });
     byCase.set(asset.caseId, group);
   }
@@ -1154,23 +1795,31 @@ async function signedToken(env: AdminEnv, actor: AdminUser): Promise<string> {
   return `${header}.${payload}.${base64url(new Uint8Array(signature))}`;
 }
 
-async function verificationAssetUrl(request: Request, env: AdminEnv, actor: AdminUser, caseId: string, type: string): Promise<Response> {
+async function verificationAssetUrl(request: Request, env: AdminEnv, actor: AdminUser, caseId: string, assetId: string): Promise<Response> {
   const asset = await first<{ s3Key: string }>(env, `
-    SELECT "s3Key" FROM "VerificationAsset" WHERE "caseId"=? AND "type"=?
-  `, caseId, type);
+    SELECT "s3Key" FROM "VerificationAsset"
+    WHERE "caseId"=? AND ("id"=? OR "type"=?)
+      AND "replacesAssetId" IS NULL AND "supersededByAssetId" IS NULL
+      AND "reviewStatus"<>'SUPERSEDED'
+    ORDER BY "createdAt" DESC LIMIT 1
+  `, caseId, assetId, assetId);
   if (!asset) return error('Arquivo de verificação não encontrado', 404);
   const object = await env.ASSETS_BUCKET.head(asset.s3Key);
   if (!object) return error('Arquivo ainda não está disponível no armazenamento', 404);
   const url = new URL(request.url);
-  url.pathname = `/api/v1/admin/verification/assets/${encodeURIComponent(caseId)}/${encodeURIComponent(type)}/download`;
+  url.pathname = `/api/v1/admin/verification/assets/${encodeURIComponent(caseId)}/${encodeURIComponent(assetId)}/download`;
   url.search = new URLSearchParams({ token: await signedToken(env, actor) }).toString();
   return json({ url: url.toString(), expiresIn: 60 });
 }
 
-async function downloadVerificationAsset(env: AdminEnv, caseId: string, type: string): Promise<Response> {
+async function downloadVerificationAsset(env: AdminEnv, caseId: string, assetId: string): Promise<Response> {
   const asset = await first<{ s3Key: string; contentType: string }>(env, `
-    SELECT "s3Key","contentType" FROM "VerificationAsset" WHERE "caseId"=? AND "type"=?
-  `, caseId, type);
+    SELECT "s3Key","contentType" FROM "VerificationAsset"
+    WHERE "caseId"=? AND ("id"=? OR "type"=?)
+      AND "replacesAssetId" IS NULL AND "supersededByAssetId" IS NULL
+      AND "reviewStatus"<>'SUPERSEDED'
+    ORDER BY "createdAt" DESC LIMIT 1
+  `, caseId, assetId, assetId);
   if (!asset) return error('Arquivo de verificação não encontrado', 404);
   const object = await env.ASSETS_BUCKET.get(asset.s3Key);
   if (!object) return error('Arquivo ainda não está disponível no armazenamento', 404);
@@ -1183,6 +1832,133 @@ async function downloadVerificationAsset(env: AdminEnv, caseId: string, type: st
       'X-Content-Type-Options': 'nosniff',
     },
   });
+}
+
+async function reviewVerificationAsset(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+  caseId: string,
+  assetId: string,
+  approve: boolean,
+): Promise<Response> {
+  const input = await request.json().catch(() => null) as Record<string, unknown> | null;
+  const reason = typeof input?.reason === 'string' ? input.reason.trim() : '';
+  if (!approve && (reason.length < 3 || reason.length > 500)) {
+    return error('Informe um motivo da recusa entre 3 e 500 caracteres', 400);
+  }
+  const verification = await first<Row>(env, `
+    SELECT v."id",u."role",p."id" AS "providerId",
+      d."userId" AS "courierProfileId"
+    FROM "VerificationCase" v JOIN "User" u ON u."id"=v."userId"
+    LEFT JOIN "Provider" p ON p."userId"=u."id"
+    LEFT JOIN "StoreDeliveryCourier" d ON d."userId"=u."id"
+    WHERE v."id"=?
+  `, caseId);
+  if (!verification) return error('Caso de verificação não encontrado', 404);
+  const profileId = verification.role === 'DELIVERY_DRIVER'
+    ? verification.courierProfileId
+    : verification.providerId;
+  if (!profileId) return error('O caso não pertence a um prestador ou entregador', 409);
+
+  const assets = await all<{
+    id: string;
+    type: string;
+    reviewStatus: string;
+    reviewReason: string | null;
+    s3Key: string;
+  }>(env, `
+    SELECT "id","type","reviewStatus","reviewReason","s3Key"
+    FROM "VerificationAsset"
+    WHERE "caseId"=? AND "replacesAssetId" IS NULL AND "supersededByAssetId" IS NULL
+      AND "reviewStatus"<>'SUPERSEDED'
+  `, caseId);
+  const currentAsset = assets.find((asset) => asset.id === assetId);
+  if (!currentAsset) return error('Arquivo de verificação não encontrado', 404);
+  if (!['ID_FRONT', 'ID_BACK', 'VEHICLE_DOCUMENT', 'VEHICLE_PHOTO', 'VEHICLE_VIDEO'].includes(currentAsset.type)) {
+    return error('Tipo de arquivo não permitido para revisão', 409);
+  }
+  if (verification.role === 'DELIVERY_DRIVER' && currentAsset.type === 'VEHICLE_DOCUMENT') {
+    return error('Este tipo de arquivo não é exigido para entregadores', 409);
+  }
+  if (!['PENDING', 'IN_REVIEW'].includes(currentAsset.reviewStatus)) {
+    return error('Este arquivo já foi analisado', 409);
+  }
+  if (approve && !(await env.ASSETS_BUCKET.head(currentAsset.s3Key))) {
+    return error('O arquivo não está disponível no armazenamento privado', 409);
+  }
+
+  const now = new Date().toISOString();
+  const reviewStatus = approve ? 'APPROVED' : 'REJECTED';
+  const updatedAssets = assets.map((asset) => asset.id === assetId
+    ? { ...asset, reviewStatus, reviewReason: approve ? null : reason }
+    : asset);
+  const identity = currentAsset.type.startsWith('ID_');
+  const requiredTypes = identity
+    ? ['ID_FRONT', 'ID_BACK']
+    : verification.role === 'DELIVERY_DRIVER'
+      ? ['VEHICLE_PHOTO', 'VEHICLE_VIDEO']
+      : ['VEHICLE_DOCUMENT', 'VEHICLE_PHOTO', 'VEHICLE_VIDEO'];
+  const groupAssets = updatedAssets.filter((asset) => (
+    identity ? asset.type.startsWith('ID_') : !asset.type.startsWith('ID_')
+  ));
+  const groupStatus = groupAssets.some((asset) => asset.reviewStatus === 'REJECTED')
+    ? 'REJECTED'
+    : requiredTypes.some((type) => !groupAssets.some((asset) => asset.type === type))
+      ? 'PENDING'
+      : groupAssets.every((asset) => asset.reviewStatus === 'APPROVED')
+        ? 'APPROVED'
+        : 'IN_REVIEW';
+  const groupReason = groupStatus === 'REJECTED'
+    ? groupAssets.find((asset) => asset.reviewStatus === 'REJECTED')?.reviewReason ?? reason
+    : null;
+  const reviewedAt = groupStatus === 'APPROVED' || groupStatus === 'REJECTED' ? now : null;
+  const statements = [
+    env.DB.prepare(`
+      UPDATE "VerificationAsset" SET "reviewStatus"=?,"reviewReason"=?,"reviewedAt"=?,"updatedAt"=?
+      WHERE "id"=? AND "caseId"=? AND "reviewStatus" IN ('PENDING','IN_REVIEW')
+        AND "replacesAssetId" IS NULL AND "supersededByAssetId" IS NULL
+    `).bind(reviewStatus, approve ? null : reason, now, now, assetId, caseId),
+  ];
+  if (identity) {
+    statements.push(env.DB.prepare(`
+      UPDATE "VerificationCase" SET "status"=?,"reviewedAt"=?,"rejectionReason"=?,"updatedAt"=?
+      WHERE "id"=?
+    `).bind(groupStatus, reviewedAt, groupReason, now, caseId));
+    if (groupStatus === 'REJECTED') {
+      statements.push(verification.role === 'DELIVERY_DRIVER'
+        ? env.DB.prepare('UPDATE "StoreDeliveryCourier" SET "available"=0 WHERE "userId"=?').bind(profileId)
+        : env.DB.prepare('UPDATE "Provider" SET "available"=0,"updatedAt"=? WHERE "id"=?').bind(now, profileId));
+    }
+  } else {
+    statements.push(verification.role === 'DELIVERY_DRIVER'
+      ? env.DB.prepare(`
+          UPDATE "StoreDeliveryCourier" SET
+            "available"=CASE WHEN ?='REJECTED' THEN 0 ELSE "available" END,
+            "vehicleVerificationStatus"=?,"vehicleVerificationReviewedAt"=?,
+            "vehicleVerificationRejectionReason"=? WHERE "userId"=?
+        `).bind(groupStatus, groupStatus, reviewedAt, groupReason, profileId)
+      : env.DB.prepare(`
+          UPDATE "Provider" SET
+            "available"=CASE WHEN ?='REJECTED' THEN 0 ELSE "available" END,
+            "vehicleVerificationStatus"=?,"vehicleVerificationReviewedAt"=?,
+            "vehicleVerificationRejectionReason"=?,"updatedAt"=? WHERE "id"=?
+        `).bind(groupStatus, groupStatus, reviewedAt, groupReason, now, profileId));
+  }
+  statements.push(env.DB.prepare(`
+    INSERT INTO "AuditLog" ("id","actorId","action","entityType","entityId","metadata","ip","createdAt")
+    VALUES (?,?,?,?,?,?,?,?)
+  `).bind(
+    crypto.randomUUID(), actor.id, `VERIFICATION_ASSET_${reviewStatus}`,
+    'VerificationAsset', assetId,
+    JSON.stringify({ caseId, type: currentAsset.type, ...(approve ? {} : { reason }) }),
+    requestIp(request), now,
+  ));
+  const results = await env.DB.batch(statements);
+  if (results[0]?.meta.changes !== 1) {
+    return error('O arquivo foi atualizado por outra pessoa. Recarregue a fila.', 409);
+  }
+  return json({ id: assetId, status: reviewStatus, reason: approve ? null : reason, reviewedAt: now });
 }
 
 async function reviewVerification(
@@ -1221,10 +1997,16 @@ async function reviewVerification(
   if (!['PENDING', 'IN_REVIEW'].includes(String(currentStatus))) {
     return error(approve ? 'Envie os documentos para análise antes de aprovar' : 'Envie os documentos para análise antes de recusar', 409);
   }
-  const requiredTypes = scope === 'identity' ? ['ID_FRONT', 'ID_BACK'] : ['VEHICLE_PHOTO', 'VEHICLE_VIDEO'];
+  const requiredTypes = scope === 'identity'
+    ? ['ID_FRONT', 'ID_BACK']
+    : isCourier
+      ? ['VEHICLE_PHOTO', 'VEHICLE_VIDEO']
+      : ['VEHICLE_DOCUMENT', 'VEHICLE_PHOTO', 'VEHICLE_VIDEO'];
   const assets = await all<{ type: string; s3Key: string }>(env, `
     SELECT "type","s3Key" FROM "VerificationAsset"
     WHERE "caseId"=? AND "type" IN (${requiredTypes.map(() => '?').join(',')})
+      AND "replacesAssetId" IS NULL AND "supersededByAssetId" IS NULL
+      AND "reviewStatus"<>'SUPERSEDED'
   `, caseId, ...requiredTypes);
   if (requiredTypes.some((type) => !assets.some((asset) => asset.type === type))) {
     return error(approve ? 'Faltam arquivos obrigatórios para esta aprovação' : 'Faltam arquivos obrigatórios para revisar esta documentação', 409);
@@ -1235,21 +2017,28 @@ async function reviewVerification(
   }
   const now = new Date().toISOString();
   const status = approve ? 'APPROVED' : 'REJECTED';
-  const statements = scope === 'identity'
-    ? [env.DB.prepare(`
-        UPDATE "VerificationCase" SET "status"=?,"reviewedAt"=?,"rejectionReason"=?,"updatedAt"=? WHERE "id"=?
-      `).bind(status, now, approve ? null : reason, now, caseId)]
-    : isCourier
+  const statements = [
+    env.DB.prepare(`
+      UPDATE "VerificationAsset" SET "reviewStatus"=?,"reviewReason"=?,"reviewedAt"=?,"updatedAt"=?
+      WHERE "caseId"=? AND "type" IN (${requiredTypes.map(() => '?').join(',')})
+        AND "replacesAssetId" IS NULL AND "supersededByAssetId" IS NULL
+    `).bind(status, approve ? null : reason, now, now, caseId, ...requiredTypes),
+    ...(scope === 'identity'
       ? [env.DB.prepare(`
-          UPDATE "StoreDeliveryCourier" SET "available"=CASE WHEN ?='REJECTED' THEN 0 ELSE "available" END,
-            "vehicleVerificationStatus"=?,"vehicleVerificationReviewedAt"=?,
-            "vehicleVerificationRejectionReason"=? WHERE "userId"=?
-        `).bind(status, status, now, approve ? null : reason, profileId)]
-      : [env.DB.prepare(`
-        UPDATE "Provider" SET "available"=CASE WHEN ?='REJECTED' THEN 0 ELSE "available" END,
-          "vehicleVerificationStatus"=?,"vehicleVerificationReviewedAt"=?,
-          "vehicleVerificationRejectionReason"=?,"updatedAt"=? WHERE "id"=?
-      `).bind(status, status, now, approve ? null : reason, now, profileId)];
+          UPDATE "VerificationCase" SET "status"=?,"reviewedAt"=?,"rejectionReason"=?,"updatedAt"=? WHERE "id"=?
+        `).bind(status, now, approve ? null : reason, now, caseId)]
+      : isCourier
+        ? [env.DB.prepare(`
+            UPDATE "StoreDeliveryCourier" SET "available"=CASE WHEN ?='REJECTED' THEN 0 ELSE "available" END,
+              "vehicleVerificationStatus"=?,"vehicleVerificationReviewedAt"=?,
+              "vehicleVerificationRejectionReason"=? WHERE "userId"=?
+          `).bind(status, status, now, approve ? null : reason, profileId)]
+        : [env.DB.prepare(`
+            UPDATE "Provider" SET "available"=CASE WHEN ?='REJECTED' THEN 0 ELSE "available" END,
+              "vehicleVerificationStatus"=?,"vehicleVerificationReviewedAt"=?,
+              "vehicleVerificationRejectionReason"=?,"updatedAt"=? WHERE "id"=?
+          `).bind(status, status, now, approve ? null : reason, now, profileId)]),
+  ];
   if (scope === 'identity' && !approve) {
     statements.push(isCourier
       ? env.DB.prepare(`
@@ -1310,6 +2099,129 @@ async function assignStoreAdminRoute(request: Request, env: AdminEnv, actor: Adm
   return json({ storeId, userId });
 }
 
+function parseRegionalPriceInput(input: Record<string, unknown> | null): RegionalPriceInput | Response {
+  if (!input) return error('Corpo da solicitação inválido', 400);
+  const serviceOfferingId = typeof input.serviceOfferingId === 'string' ? input.serviceOfferingId.trim() : '';
+  const state = typeof input.state === 'string' ? input.state.trim().toUpperCase() : '';
+  const city = input.city == null ? null : typeof input.city === 'string' ? input.city.trim() || null : '';
+  const multiplier = Number(input.multiplier);
+  const basePriceCents = Number(input.basePriceCents);
+
+  if (!serviceOfferingId || serviceOfferingId.length > 200) return error('Selecione um serviço válido', 400);
+  if (!/^[A-Z]{2}$/.test(state)) return error('Informe a sigla do estado com duas letras', 400);
+  if (city === '' || typeof city === 'string' && city.length > 120) return error('Cidade inválida', 400);
+  if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 2) {
+    return error('O multiplicador deve ser maior que zero e no máximo 2', 400);
+  }
+  if (!Number.isSafeInteger(basePriceCents) || basePriceCents < 0 || basePriceCents > 10_000_000) {
+    return error('O preço base deve estar entre R$ 0,00 e R$ 100.000,00', 400);
+  }
+  if (typeof input.active !== 'boolean') return error('Informe se a regra regional está ativa', 400);
+  return { serviceOfferingId, state, city, multiplier, basePriceCents, active: input.active };
+}
+
+async function regionalPrices(env: AdminEnv): Promise<Response> {
+  const [offerings, rows] = await Promise.all([
+    all<Row>(env, `
+      SELECT "id","professionCode","title"
+      FROM "ServiceOffering" WHERE "active"=1
+      ORDER BY "professionCode","sortOrder","title"
+    `),
+    all<Row>(env, `
+      SELECT rp."id",rp."serviceOfferingId",so."title" AS "serviceTitle",
+        rp."state",rp."city",rp."multiplier",rp."basePriceCents",rp."active",rp."updatedAt"
+      FROM "RegionalPrice" rp
+      JOIN "ServiceOffering" so ON so."id"=rp."serviceOfferingId"
+      ORDER BY rp."state",rp."city",so."title"
+    `),
+  ]);
+  return json({
+    offerings,
+    data: rows.map((row) => ({
+      ...row,
+      multiplier: Number(row.multiplier),
+      basePriceCents: Number(row.basePriceCents),
+      active: asBool(row.active),
+    })),
+  });
+}
+
+async function createRegionalPrice(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+): Promise<Response> {
+  const input = await request.json().catch(() => null) as Record<string, unknown> | null;
+  const parsed = parseRegionalPriceInput(input);
+  if (parsed instanceof Response) return parsed;
+  const offering = await first<Row>(
+    env,
+    'SELECT "id" FROM "ServiceOffering" WHERE "id"=? AND "active"=1',
+    parsed.serviceOfferingId,
+  );
+  if (!offering) return error('Serviço não encontrado ou inativo', 404);
+
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const result = await env.DB.prepare(`
+    INSERT INTO "RegionalPrice"
+      ("id","serviceOfferingId","state","city","multiplier","basePriceCents","active","createdAt","updatedAt")
+    SELECT ?,?,?,?,?,?,?,?,?
+    WHERE NOT EXISTS (
+      SELECT 1 FROM "RegionalPrice"
+      WHERE "serviceOfferingId"=? AND "state"=?
+        AND COALESCE(lower(trim("city")),'')=COALESCE(lower(trim(?)),'')
+    )
+  `).bind(
+    id, parsed.serviceOfferingId, parsed.state, parsed.city, parsed.multiplier,
+    parsed.basePriceCents, parsed.active ? 1 : 0, now, now,
+    parsed.serviceOfferingId, parsed.state, parsed.city,
+  ).run();
+  if (result.meta.changes !== 1) return error('Já existe uma regra para esse serviço e essa região', 409);
+  await audit(env, actor.id, 'REGIONAL_PRICE_CREATED', 'RegionalPrice', id, parsed, requestIp(request));
+  return json({ id, ...parsed, createdAt: now, updatedAt: now }, 201);
+}
+
+async function updateRegionalPrice(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+  priceId: string,
+): Promise<Response> {
+  const input = await request.json().catch(() => null) as Record<string, unknown> | null;
+  const parsed = parseRegionalPriceInput(input);
+  if (parsed instanceof Response) return parsed;
+  const current = await first<Row>(env, 'SELECT * FROM "RegionalPrice" WHERE "id"=?', priceId);
+  if (!current) return error('Regra regional não encontrada', 404);
+  const offering = await first<Row>(
+    env,
+    'SELECT "id" FROM "ServiceOffering" WHERE "id"=? AND "active"=1',
+    parsed.serviceOfferingId,
+  );
+  if (!offering) return error('Serviço não encontrado ou inativo', 404);
+  const now = new Date().toISOString();
+  const updated = await env.DB.prepare(`
+    UPDATE "RegionalPrice" SET
+      "serviceOfferingId"=?,"state"=?,"city"=?,"multiplier"=?,
+      "basePriceCents"=?,"active"=?,"updatedAt"=?
+    WHERE "id"=? AND NOT EXISTS (
+      SELECT 1 FROM "RegionalPrice" other
+      WHERE other."id"<>? AND other."serviceOfferingId"=? AND other."state"=?
+        AND COALESCE(lower(trim(other."city")),'')=COALESCE(lower(trim(?)),'')
+    )
+  `).bind(
+    parsed.serviceOfferingId, parsed.state, parsed.city, parsed.multiplier,
+    parsed.basePriceCents, parsed.active ? 1 : 0, now, priceId,
+    priceId, parsed.serviceOfferingId, parsed.state, parsed.city,
+  ).run();
+  if (updated.meta.changes !== 1) return error('Já existe uma regra para esse serviço e essa região', 409);
+  await audit(env, actor.id, 'REGIONAL_PRICE_UPDATED', 'RegionalPrice', priceId, {
+    before: current,
+    after: parsed,
+  }, requestIp(request));
+  return json({ id: priceId, ...parsed, updatedAt: now });
+}
+
 async function auditLogs(env: AdminEnv, url: URL): Promise<Response> {
   const requested = Number.parseInt(url.searchParams.get('take') ?? '100', 10);
   if (!Number.isInteger(requested) || requested < 1 || requested > 500) return error('Quantidade inválida. Use um número entre 1 e 500.', 400);
@@ -1337,8 +2249,22 @@ export async function handleAdminRequest(
   if (actor.role !== 'ADMIN' && actor.role !== 'STORE_ADMIN') return error('Acesso negado', 403);
   const url = new URL(request.url);
   const method = request.method.toUpperCase();
+  if (
+    actor.role === 'STORE_ADMIN' &&
+    !(method === 'GET' && (
+      path === '/admin/stores' ||
+      /^\/admin\/stores\/[^/]+(?:\/metrics)?$/.test(path)
+    ))
+  ) {
+    return error('Acesso negado', 403);
+  }
   if (path === '/admin/dashboard' && method === 'GET') return dashboard(env);
   if (path === '/admin/metrics' && method === 'GET') return metrics(env, url);
+  if (path === '/admin/ride-cancellation-policy' && method === 'GET') return rideCancellationPolicy(env);
+  if (path === '/admin/ride-cancellation-policy' && method === 'PUT') {
+    if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+    return updateRideCancellationPolicy(request, env, actor);
+  }
   if (path === '/admin/ride-operations' && method === 'GET') return rideOperations(env, url);
   if (path === '/admin/ride-operations/incidents' && method === 'GET') return incidentQueue(env, url);
   if (path === '/admin/users' && method === 'GET') {
@@ -1348,13 +2274,29 @@ export async function handleAdminRequest(
   if (path === '/admin/stores' && method === 'GET') {
     return stores(env, url, actor);
   }
+  if (path === '/admin/store-link-requests' && method === 'GET') {
+    if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+    return storeLinkRequests(env, url);
+  }
   if (path === '/admin/stores' && method === 'POST') {
     if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
     return createStore(request, env, actor);
   }
   if (path === '/admin/providers' && method === 'GET') return providers(env, url);
+  if (path === '/admin/live-deliveries' && method === 'GET') {
+    if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+    return liveDeliveries(env);
+  }
   if (path === '/admin/services' && method === 'GET') return services(env, url);
   if (path === '/admin/audit-logs' && method === 'GET') return auditLogs(env, url);
+  if (path === '/admin/regional-prices' && method === 'GET') {
+    if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+    return regionalPrices(env);
+  }
+  if (path === '/admin/regional-prices' && method === 'POST') {
+    if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+    return createRegionalPrice(request, env, actor);
+  }
 
   let match = path.match(/^\/admin\/users\/([^/]+)$/);
   if (match && method === 'PATCH') {
@@ -1377,6 +2319,19 @@ export async function handleAdminRequest(
   if (match && method === 'GET') return storeMetricsRoute(env, actor, decodeURIComponent(match[1]!), url);
   match = path.match(/^\/admin\/stores\/([^/]+)\/admin$/);
   if (match && method === 'PUT') return assignStoreAdminRoute(request, env, actor, decodeURIComponent(match[1]!));
+  match = path.match(/^\/admin\/regional-prices\/([^/]+)$/);
+  if (match && method === 'PATCH') {
+    if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+    return updateRegionalPrice(request, env, actor, decodeURIComponent(match[1]!));
+  }
+  match = path.match(/^\/admin\/store-link-requests\/([^/]+)\/(approve|reject)$/);
+  if (match && method === 'POST') {
+    if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+    const requestId = decodeURIComponent(match[1]!);
+    return match[2] === 'approve'
+      ? approveStoreLinkRequest(request, env, actor, requestId)
+      : rejectStoreLinkRequest(request, env, actor, requestId);
+  }
   match = path.match(/^\/admin\/providers\/([^/]+)\/status$/);
   if (match && method === 'PATCH') return providerStatus(request, env, actor, decodeURIComponent(match[1]!));
   match = path.match(/^\/admin\/providers\/([^/]+)\/connect-status$/);
@@ -1388,7 +2343,10 @@ export async function handleAdminRequest(
     const id = decodeURIComponent(match[1]!);
     if (method === 'GET') return serviceDetail(env, id);
     if (method === 'PATCH') return updateService(request, env, actor, id);
-    if (method === 'DELETE') return deleteService(env, actor, id);
+  }
+  match = path.match(/^\/admin\/services\/([^/]+)\/archive$/);
+  if (match && method === 'POST') {
+    return archiveService(request, env, actor, decodeURIComponent(match[1]!));
   }
   match = path.match(/^\/admin\/services\/([^/]+)\/incidents\/([^/]+)$/);
   if (match && method === 'PATCH') {
@@ -1398,6 +2356,13 @@ export async function handleAdminRequest(
   match = path.match(/^\/admin\/verification\/cases\/([^/]+)\/assets\/([^/]+)\/url$/);
   if (match && method === 'GET') {
     return verificationAssetUrl(request, env, actor, decodeURIComponent(match[1]!), decodeURIComponent(match[2]!));
+  }
+  match = path.match(/^\/admin\/verification\/cases\/([^/]+)\/assets\/([^/]+)\/(approve|reject)$/);
+  if (match && method === 'POST') {
+    return reviewVerificationAsset(
+      request, env, actor, decodeURIComponent(match[1]!), decodeURIComponent(match[2]!),
+      match[3] === 'approve',
+    );
   }
   match = path.match(/^\/admin\/verification\/assets\/([^/]+)\/([^/]+)\/download$/);
   if (match && method === 'GET') {

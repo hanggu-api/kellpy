@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, logout } from '../api';
 import type { ProviderProfile, Earnings } from '../api';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 
 interface DriverOffer {
   offerId: string;
@@ -88,12 +89,22 @@ export default function ProviderHome() {
       }
     };
     void loadData();
-    const refreshTimer = window.setInterval(() => void loadData(), 10_000);
     return () => {
       active = false;
-      window.clearInterval(refreshTimer);
     };
   }, [refreshVersion]);
+
+  useVisibilityPolling(async () => {
+    const [profileData, requestsData, earningsData] = await Promise.all([
+      api.get<ProviderProfile>('/providers/me'),
+      api.get<DriverOffer[]>('/providers/active-requests'),
+      api.get<Earnings>('/providers/earnings'),
+    ]);
+    setProfile(profileData);
+    setRequests(requestsData);
+    setEarnings(earningsData);
+    setError(null);
+  }, 10_000);
 
   const hasActiveRide = requests.some((offer) => ACTIVE_RIDE_STATUSES.includes(offer.service.status));
 

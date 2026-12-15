@@ -1,9 +1,27 @@
-import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  DurableObjectNamespace,
+  R2Bucket,
+  R2UploadedPart,
+} from '@cloudflare/workers-types';
+import {
+  liveLocationRoomName,
+  parseLiveLocationPoint,
+} from './lib/liveLocation';
+import { handleStoreOrderCancellationDecision } from './storeMercadoPagoWorker';
+import {
+  commonsImages,
+  type CommonsSearchResponse,
+} from './lib/wikimediaCommons';
+import { handleStoreOnboardingRequest } from './storeOnboardingWorker';
+import { handleStoreServiceRequest } from './storeServiceRequestWorker';
 
 type StoreManagementEnvironment = {
   DB: D1Database;
+  RIDE_ROOMS?: DurableObjectNamespace;
   ASSETS_BUCKET?: R2Bucket;
   JWT_SECRET?: string;
+  MAPBOX_ACCESS_TOKEN?: string;
 };
 type StoreManagementUser = { id: string; role: string };
 type JsonResponse = (body: unknown, status?: number) => Response;
@@ -27,14 +45,18 @@ type ManagedStore = {
   slug: string;
   type: string;
   status: string;
+  hasPreparedFoodMenu: number | boolean;
   name: string;
   description: string | null;
   whatsapp: string | null;
   bookingEnabled: number | boolean;
+  pickupEnabled: number | boolean;
   brandColor: string;
   logoImage: string | null;
   heroImage: string | null;
   coverImage: string | null;
+  searchHint: string | null;
+  searchFields: string;
   deliveryEnabled: number | boolean;
   deliveryFeeCents: number;
   deliveryFeeMode: 'FIXED' | 'ABSORB_UP_TO_DISTANCE';
@@ -49,8 +71,10 @@ type ManagedStore = {
 
 const managedStoreSelect = `
   SELECT s."id",s."placeId",s."slug",s."type",s."status",s."name",
-         s."description",s."whatsapp",s."bookingEnabled",s."brandColor",
-         s."logoImage",s."heroImage",s."coverImage",
+         s."hasPreparedFoodMenu",
+         s."description",s."whatsapp",s."bookingEnabled",s."pickupEnabled",s."brandColor",
+  s."logoImage",s."heroImage",s."coverImage",
+  s."searchHint",s."searchFields",
          s."deliveryEnabled",s."deliveryFeeCents",
          s."deliveryFeeMode",s."deliveryFreeDistanceMeters",
          p."address",p."city",p."state",p."website",
@@ -60,10 +84,286 @@ const managedStoreSelect = `
   JOIN "StoreAdmin" sa ON sa."storeId"=s."placeId"
 `;
 
+const STORE_SEARCH_FIELDS = ['name', 'description', 'category'] as const;
+
+function parseStoreSearchFields(value: string | null | undefined): string[] {
+  const fields = (value ?? '')
+    .split(',')
+    .map((field) => field.trim())
+    .filter((field) => STORE_SEARCH_FIELDS.includes(field as typeof STORE_SEARCH_FIELDS[number]));
+  return fields.length > 0 ? [...new Set(fields)] : [...STORE_SEARCH_FIELDS];
+}
+
+function normalizeStoreSearchFields(value: unknown): string[] | null {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.some(
+      (field) =>
+        typeof field !== 'string' ||
+        !STORE_SEARCH_FIELDS.includes(field as typeof STORE_SEARCH_FIELDS[number]),
+    ) ||
+    new Set(value).size !== value.length
+  ) {
+    return null;
+  }
+  return [...value] as string[];
+}
+
+function serializeManagedStore(store: ManagedStore) {
+  return {
+    ...store,
+    searchFields: parseStoreSearchFields(store.searchFields),
+    deliveryEnabled: Number(store.deliveryEnabled) === 1,
+    hasPreparedFoodMenu: Number(store.hasPreparedFoodMenu) === 1,
+    pickupEnabled: Number(store.pickupEnabled) === 1,
+    bookingEnabled: Number(store.bookingEnabled) === 1,
+  };
+}
+
 function response(json: JsonResponse, body: unknown, status = 200): Response {
   const result = json(body, status);
   result.headers.set('Cache-Control', 'private, no-store');
   return result;
+}
+
+type StoreOrderChatChannel = 'STORE' | 'COURIER';
+
+async function handleStoreOrderChatRoute(
+  request: Request,
+  env: StoreManagementEnvironment,
+  path: string,
+  user: StoreManagementUser,
+  json: JsonResponse,
+  notifyUser?: StoreOrderNotificationHandler,
+): Promise<Response | null> {
+  const match = path.match(
+    /^\/store-orders\/([^/]+)\/chat\/(store|courier)\/messages$/,
+  );
+  if (!match) return null;
+
+  let orderId: string;
+  try {
+    orderId = decodeURIComponent(match[1]!);
+  } catch {
+    return response(json, { error: 'Identificador de pedido inválido.' }, 400);
+  }
+  const channel: StoreOrderChatChannel =
+    match[2] === 'store' ? 'STORE' : 'COURIER';
+  const order = await env.DB.prepare(
+    `SELECT o."id",o."userId",o."status",s."placeId" AS "storePlaceId",
+            EXISTS(
+              SELECT 1 FROM "StoreAdmin" sa
+              WHERE sa."storeId"=s."placeId" AND sa."userId"=?
+            ) AS "isStoreAdmin",
+            (SELECT a."courierId" FROM "StoreDeliveryAssignment" a
+             WHERE a."orderId"=o."id" AND a."status" IN ('PICKED_UP','DELIVERED')
+             ORDER BY a."updatedAt" DESC LIMIT 1) AS "courierId",
+            (SELECT a."status" FROM "StoreDeliveryAssignment" a
+             WHERE a."orderId"=o."id" AND a."status" IN ('PICKED_UP','DELIVERED')
+             ORDER BY a."updatedAt" DESC LIMIT 1) AS "courierAssignmentStatus"
+     FROM "StoreOrder" o
+     JOIN "Store" s ON s."id"=o."storeId"
+     WHERE o."id"=? LIMIT 1`,
+  )
+    .bind(user.id, orderId)
+    .first<{
+      id: string;
+      userId: string;
+      status: string;
+      storePlaceId: string;
+      isStoreAdmin: number | boolean;
+      courierId: string | null;
+      courierAssignmentStatus: string | null;
+    }>();
+  if (!order) return response(json, { error: 'Pedido não encontrado.' }, 404);
+
+  const isCustomer = user.role === 'CLIENT' && order.userId === user.id;
+  const isStoreAdmin =
+    ['PROVIDER', 'STORE_OWNER', 'STORE_ADMIN'].includes(user.role) &&
+    Boolean(order.isStoreAdmin);
+  const isAssignedCourier =
+    user.role === 'DELIVERY_DRIVER' && order.courierId === user.id;
+  const isParticipant =
+    channel === 'STORE'
+      ? isCustomer || isStoreAdmin
+      : isCustomer || isAssignedCourier;
+  if (!isParticipant) {
+    return response(
+      json,
+      { error: 'Apenas os participantes deste pedido podem acessar a conversa.' },
+      403,
+    );
+  }
+
+  const courierChatAvailable =
+    order.courierAssignmentStatus !== null &&
+    ['OUT_FOR_DELIVERY', 'COMPLETED'].includes(order.status);
+  if (channel === 'COURIER' && !courierChatAvailable) {
+    return response(
+      json,
+      { error: 'Esta conversa ainda não está disponível para o pedido.' },
+      409,
+    );
+  }
+
+  if (request.method === 'GET') {
+    await env.DB.prepare(
+      `UPDATE "Notification" SET "readAt"=?
+       WHERE "userId"=? AND "type"='STORE_ORDER_CHAT_MESSAGE'
+         AND "dedupeKey" LIKE ? AND "readAt" IS NULL`,
+    )
+      .bind(
+        new Date().toISOString(),
+        user.id,
+        `STORE_ORDER_CHAT_MESSAGE:${orderId}:${channel}:%`,
+      )
+      .run();
+    const result = await env.DB.prepare(
+      `SELECT m."id",m."channel",m."senderUserId",u."name" AS "senderName",
+              u."role" AS "senderRole",m."body",m."createdAt"
+       FROM (
+         SELECT "id","channel","senderUserId","body","createdAt"
+         FROM "StoreOrderChatMessage"
+         WHERE "orderId"=? AND "channel"=?
+         ORDER BY "createdAt" DESC LIMIT 100
+       ) m
+       JOIN "User" u ON u."id"=m."senderUserId"
+       ORDER BY m."createdAt" ASC`,
+    )
+      .bind(orderId, channel)
+      .all<{
+        id: string;
+        channel: StoreOrderChatChannel;
+        senderUserId: string;
+        senderName: string | null;
+        senderRole: string;
+        body: string;
+        createdAt: string;
+      }>();
+    return response(
+      json,
+      {
+        canSend:
+          !['COMPLETED', 'CANCELLED'].includes(order.status) &&
+          (channel === 'STORE' || order.status === 'OUT_FOR_DELIVERY'),
+        messages: (result.results ?? []).map((message) => ({
+          ...message,
+          mine: message.senderUserId === user.id,
+        })),
+      },
+    );
+  }
+
+  if (request.method !== 'POST') {
+    return response(json, { error: 'Método não permitido.' }, 405);
+  }
+  if (
+    ['COMPLETED', 'CANCELLED'].includes(order.status) ||
+    (channel === 'COURIER' && order.status !== 'OUT_FOR_DELIVERY')
+  ) {
+    return response(
+      json,
+      { error: 'Não é possível enviar mensagens nesta etapa do pedido.' },
+      409,
+    );
+  }
+  const input = await readJson(request);
+  const body =
+    typeof input?.body === 'string' ? input.body.trim() : '';
+  if (!body || body.length > 2000) {
+    return response(
+      json,
+      { error: 'A mensagem deve ter entre 1 e 2000 caracteres.' },
+      400,
+    );
+  }
+
+  const id = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  await env.DB.prepare(
+    `INSERT INTO "StoreOrderChatMessage"
+       ("id","orderId","channel","senderUserId","body","createdAt")
+     VALUES (?,?,?,?,?,?)`,
+  )
+    .bind(id, orderId, channel, user.id, body, createdAt)
+    .run();
+  const sender = await env.DB.prepare(
+    `SELECT "name","role" FROM "User" WHERE "id"=? LIMIT 1`,
+  )
+    .bind(user.id)
+    .first<{ name: string | null; role: string }>();
+  const recipientRole =
+    channel === 'STORE'
+      ? user.role === 'CLIENT'
+        ? 'PROVIDER'
+        : 'CLIENT'
+      : user.role === 'CLIENT'
+        ? 'DELIVERY_DRIVER'
+        : 'CLIENT';
+  const recipients =
+    channel === 'STORE' && user.role === 'CLIENT'
+      ? await env.DB.prepare(
+          `SELECT "userId" FROM "StoreAdmin" WHERE "storeId"=? AND "userId"<>?`,
+        )
+          .bind(order.storePlaceId, user.id)
+          .all<{ userId: string }>()
+      : null;
+  const recipientIds =
+    channel === 'STORE' && user.role === 'CLIENT'
+      ? (recipients?.results ?? []).map(({ userId }) => userId)
+      : [
+          user.id === order.userId
+            ? channel === 'STORE'
+              ? null
+              : order.courierId
+            : order.userId,
+        ].filter((recipientId): recipientId is string => recipientId !== null);
+  if (notifyUser) {
+    await Promise.all(
+      recipientIds.map(async (recipientId) => {
+        try {
+          await notifyUser(recipientId, {
+            type: 'STORE_ORDER_CHAT_MESSAGE',
+            title: `${sender?.name?.trim() || 'Participante'} enviou uma mensagem`,
+            body: body.slice(0, 120),
+            serviceId: orderId,
+            dedupeKey: `STORE_ORDER_CHAT_MESSAGE:${orderId}:${channel}:${id}:${recipientId}`,
+            metadata: { orderId, channel, senderUserId: user.id },
+            extraData: {
+              screen: 'store_order_chat',
+              orderId,
+              channel,
+              audience: recipientRole,
+            },
+          });
+        } catch (error) {
+          console.warn('Falha ao notificar mensagem do chat do pedido', {
+            orderId,
+            channel,
+            recipientId,
+            error,
+          });
+        }
+      }),
+    );
+  }
+
+  return response(
+    json,
+    {
+      id,
+      orderId,
+      channel,
+      senderUserId: user.id,
+      senderName: sender?.name ?? null,
+      senderRole: sender?.role ?? user.role,
+      body,
+      createdAt,
+      mine: true,
+    },
+    201,
+  );
 }
 
 async function storePickupPin(secret: string, orderId: string): Promise<string> {
@@ -253,17 +553,17 @@ async function listStores(
 ): Promise<Response> {
   const result = await env.DB.prepare(
     `${managedStoreSelect}
-     WHERE sa."userId"=? ORDER BY s."name" ASC LIMIT 50`,
+     WHERE sa."userId"=?
+     ORDER BY CASE WHEN EXISTS (
+       SELECT 1 FROM "StoreNetworkMember" member
+       WHERE member."storeId"=s."id" AND member."role"='MATRIX'
+     ) THEN 0 ELSE 1 END,s."name" ASC LIMIT 50`,
   )
     .bind(userId)
     .all<ManagedStore>();
   return response(
     json,
-    (result.results ?? []).map((store) => ({
-      ...store,
-      deliveryEnabled: Number(store.deliveryEnabled) === 1,
-      bookingEnabled: Number(store.bookingEnabled) === 1,
-    })),
+    (result.results ?? []).map(serializeManagedStore),
   );
 }
 
@@ -277,15 +577,29 @@ async function updateStore(
   if (!input) return response(json, { error: 'Dados inválidos.' }, 400);
 
   const name = input.name === undefined ? store.name : optionalText(input.name, 120);
+  const address = input.address === undefined
+    ? store.address
+    : input.address === ''
+    ? store.address
+    : optionalText(input.address, 300);
   const description = input.description === undefined
     ? store.description
     : optionalText(input.description, 2000);
+  const searchHint = input.searchHint === undefined
+    ? store.searchHint ?? null
+    : optionalText(input.searchHint, 80);
+  const searchFields = input.searchFields === undefined
+    ? parseStoreSearchFields(store.searchFields)
+    : normalizeStoreSearchFields(input.searchFields);
   const whatsapp = input.whatsapp === undefined
     ? store.whatsapp
     : optionalText(input.whatsapp, 30);
   const bookingEnabled = input.bookingEnabled === undefined
     ? Number(store.bookingEnabled) === 1
     : input.bookingEnabled;
+  const pickupEnabled = input.pickupEnabled === undefined
+    ? Number(store.pickupEnabled) === 1
+    : input.pickupEnabled;
   const brandColor = input.brandColor === undefined
     ? store.brandColor ?? '#4B67CA'
     : input.brandColor;
@@ -301,6 +615,9 @@ async function updateStore(
   const deliveryEnabled = input.deliveryEnabled === undefined
     ? Number(store.deliveryEnabled) === 1
     : input.deliveryEnabled;
+  const hasPreparedFoodMenu = input.hasPreparedFoodMenu === undefined
+    ? Number(store.hasPreparedFoodMenu) === 1
+    : input.hasPreparedFoodMenu;
   const deliveryFeeCents = input.deliveryFeeCents === undefined
     ? store.deliveryFeeCents
     : input.deliveryFeeCents;
@@ -315,14 +632,19 @@ async function updateStore(
     : optionalHttpsUrl(input.website);
   if (
     typeof name !== 'string' || name.trim().length === 0 ||
+    typeof address !== 'string' ||
     description === undefined || whatsapp === undefined ||
+    searchHint === undefined || searchFields === null ||
     typeof bookingEnabled !== 'boolean' ||
+    typeof pickupEnabled !== 'boolean' ||
     typeof brandColor !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(brandColor) ||
     logoImage === undefined || heroImage === undefined || coverImage === undefined ||
     typeof deliveryEnabled !== 'boolean' ||
+    typeof hasPreparedFoodMenu !== 'boolean' ||
     (deliveryFeeMode !== 'FIXED' &&
       deliveryFeeMode !== 'ABSORB_UP_TO_DISTANCE') ||
     !isMoney(deliveryFeeCents) ||
+    typeof deliveryFreeDistanceMeters !== 'number' ||
     !Number.isSafeInteger(deliveryFreeDistanceMeters) ||
     Number(deliveryFreeDistanceMeters) < 0 ||
     Number(deliveryFreeDistanceMeters) > 100_000 ||
@@ -341,20 +663,25 @@ async function updateStore(
   await env.DB.batch([
     env.DB.prepare(
       `UPDATE "Store" SET "name"=?,"description"=?,"whatsapp"=?,
-         "bookingEnabled"=?,"brandColor"=?,"logoImage"=?,
-         "heroImage"=?,"coverImage"=?,
-         "deliveryEnabled"=?,"deliveryFeeCents"=?,"deliveryFeeMode"=?,
+         "bookingEnabled"=?,"pickupEnabled"=?,"brandColor"=?,"logoImage"=?,
+         "heroImage"=?,"coverImage"=?,"searchHint"=?,"searchFields"=?,
+         "deliveryEnabled"=?,"hasPreparedFoodMenu"=?,
+         "deliveryFeeCents"=?,"deliveryFeeMode"=?,
          "deliveryFreeDistanceMeters"=?,"updatedAt"=? WHERE "id"=?`,
     ).bind(
       name.trim(),
       description,
       whatsapp,
       bookingEnabled ? 1 : 0,
+      pickupEnabled ? 1 : 0,
       brandColor.toLowerCase(),
       logoImage,
       heroImage,
       coverImage,
+      searchHint,
+      searchFields.join(','),
       deliveryEnabled ? 1 : 0,
+      hasPreparedFoodMenu ? 1 : 0,
       deliveryEnabled && deliveryFeeMode === 'FIXED' ? deliveryFeeCents : 0,
       deliveryEnabled ? deliveryFeeMode : 'FIXED',
       deliveryEnabled && deliveryFeeMode === 'ABSORB_UP_TO_DISTANCE'
@@ -364,22 +691,27 @@ async function updateStore(
       store.id,
     ),
     env.DB.prepare(
-      `UPDATE "ImportedPlace" SET "name"=?,"whatsapp"=?,"website"=? WHERE "id"=?`,
-    ).bind(name.trim(), whatsapp, website, store.placeId),
+      `UPDATE "ImportedPlace" SET "name"=?,"address"=?,"whatsapp"=?,"website"=? WHERE "id"=?`,
+    ).bind(name.trim(), address.trim(), whatsapp, website, store.placeId),
   ]);
-  return response(json, {
+  return response(json, serializeManagedStore({
     ...store,
     id: store.id,
     slug: store.slug,
     name: name.trim(),
+    address: address.trim(),
     description,
+    searchHint,
+    searchFields: searchFields.join(','),
     whatsapp,
     bookingEnabled,
+    pickupEnabled,
     brandColor: brandColor.toLowerCase(),
     logoImage,
     heroImage,
     coverImage,
     deliveryEnabled,
+    hasPreparedFoodMenu,
     deliveryFeeCents: deliveryEnabled && deliveryFeeMode === 'FIXED'
       ? deliveryFeeCents
       : 0,
@@ -391,7 +723,7 @@ async function updateStore(
     website,
     instagram: null,
     facebook: null,
-  });
+  }));
 }
 
 type ProductInput = {
@@ -524,6 +856,188 @@ async function validateCategory(
   return category !== null;
 }
 
+type StoreNetworkProductPeer = {
+  storeId: string;
+  productId: string;
+  categoryId: string | null;
+};
+
+async function getStoreNetworkRole(
+  env: StoreManagementEnvironment,
+  storeId: string,
+): Promise<'MATRIX' | 'BRANCH' | null> {
+  const member = await env.DB.prepare(
+    `SELECT "role" FROM "StoreNetworkMember" WHERE "storeId"=? LIMIT 1`,
+  )
+    .bind(storeId)
+    .first<{ role: 'MATRIX' | 'BRANCH' }>();
+  return member?.role ?? null;
+}
+
+async function getSharedProductPeers(
+  env: StoreManagementEnvironment,
+  storeId: string,
+  productId: string,
+  categoryId: string | null,
+): Promise<StoreNetworkProductPeer[]> {
+  const result = await env.DB.prepare(
+    `SELECT targetProduct."storeId",targetProduct."productId",
+            targetCategory."categoryId"
+     FROM "StoreNetworkProduct" sourceProduct
+     JOIN "StoreNetworkMember" sourceMember
+       ON sourceMember."networkId"=sourceProduct."networkId"
+       AND sourceMember."storeId"=sourceProduct."storeId"
+       AND sourceMember."role"='MATRIX'
+     JOIN "StoreNetworkProduct" targetProduct
+       ON targetProduct."networkId"=sourceProduct."networkId"
+       AND targetProduct."productKey"=sourceProduct."productKey"
+       AND targetProduct."storeId"<>sourceProduct."storeId"
+     LEFT JOIN "StoreNetworkCategory" sourceCategory
+       ON sourceCategory."networkId"=sourceProduct."networkId"
+       AND sourceCategory."storeId"=sourceProduct."storeId"
+       AND sourceCategory."categoryId"=?
+     LEFT JOIN "StoreNetworkCategory" targetCategory
+       ON targetCategory."networkId"=sourceCategory."networkId"
+       AND targetCategory."categoryKey"=sourceCategory."categoryKey"
+       AND targetCategory."storeId"=targetProduct."storeId"
+     WHERE sourceProduct."storeId"=? AND sourceProduct."productId"=?`,
+  )
+    .bind(categoryId, storeId, productId)
+    .all<StoreNetworkProductPeer>();
+  return result.results ?? [];
+}
+
+async function sharedProductCreationStatements(
+  env: StoreManagementEnvironment,
+  storeId: string,
+  productId: string,
+  product: ProductInput,
+  variants: VariantInput[],
+  variantIds: string[],
+  now: string,
+): Promise<Array<ReturnType<D1Database['prepare']>>> {
+  const network = await env.DB.prepare(
+    `SELECT "networkId" FROM "StoreNetworkMember"
+     WHERE "storeId"=? AND "role"='MATRIX' LIMIT 1`,
+  )
+    .bind(storeId)
+    .first<{ networkId: string }>();
+  if (!network) return [];
+
+  const branchResult = await env.DB.prepare(
+    `SELECT "storeId" FROM "StoreNetworkMember"
+     WHERE "networkId"=? AND "role"='BRANCH'`,
+  )
+    .bind(network.networkId)
+    .all<{ storeId: string }>();
+  const branches = branchResult.results ?? [];
+  if (branches.length === 0) return [];
+
+  const categoryResult = product.categoryId
+    ? await env.DB.prepare(
+      `SELECT targetCategory."storeId",targetCategory."categoryId"
+       FROM "StoreNetworkCategory" sourceCategory
+       JOIN "StoreNetworkCategory" targetCategory
+         ON targetCategory."networkId"=sourceCategory."networkId"
+         AND targetCategory."categoryKey"=sourceCategory."categoryKey"
+       WHERE sourceCategory."networkId"=? AND sourceCategory."storeId"=?
+         AND sourceCategory."categoryId"=?`,
+    )
+      .bind(network.networkId, storeId, product.categoryId)
+      .all<{ storeId: string; categoryId: string }>()
+    : { results: [] };
+  const categoryIds = new Map(
+    (categoryResult.results ?? []).map(({ storeId: branchId, categoryId }) => [
+      branchId,
+      categoryId,
+    ]),
+  );
+  const statements: Array<ReturnType<D1Database['prepare']>> = [
+    env.DB.prepare(
+      `INSERT INTO "StoreNetworkProduct"
+         ("networkId","productKey","storeId","productId")
+       VALUES (?,?,?,?)`,
+    ).bind(network.networkId, productId, storeId, productId),
+    ...variants.map((_, index) =>
+      env.DB.prepare(
+        `INSERT INTO "StoreNetworkVariant"
+           ("networkId","productKey","variantKey","storeId","variantId")
+         VALUES (?,?,?,?,?)`,
+      ).bind(
+        network.networkId,
+        productId,
+        variantIds[index],
+        storeId,
+        variantIds[index],
+      ),
+    ),
+  ];
+
+  for (const branch of branches) {
+    const branchProductId = crypto.randomUUID();
+    const branchVariantIds = variants.map(() => crypto.randomUUID());
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO "StoreProduct"
+           ("id","storeId","categoryId","name","description","priceCents",
+            "imageUrl","featured","active","createdAt","updatedAt",
+            "trackInventory","stockQuantity","compareAtPriceCents")
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).bind(
+        branchProductId,
+        branch.storeId,
+        categoryIds.get(branch.storeId) ?? null,
+        product.name,
+        product.description,
+        product.priceCents,
+        product.imageUrl,
+        product.featured ? 1 : 0,
+        product.active ? 1 : 0,
+        now,
+        now,
+        variants.length > 0 || product.trackInventory ? 1 : 0,
+        product.stockQuantity,
+        product.compareAtPriceCents,
+      ),
+      env.DB.prepare(
+        `INSERT INTO "StoreNetworkProduct"
+           ("networkId","productKey","storeId","productId")
+         VALUES (?,?,?,?)`,
+      ).bind(network.networkId, productId, branch.storeId, branchProductId),
+      ...variants.flatMap((variant, index) => [
+        env.DB.prepare(
+          `INSERT INTO "StoreProductVariant"
+             ("id","storeId","productId","name","sku","priceCents",
+              "stockQuantity","active","createdAt","updatedAt")
+           VALUES (?,?,?,?,?,?,?,1,?,?)`,
+        ).bind(
+          branchVariantIds[index],
+          branch.storeId,
+          branchProductId,
+          variant.name,
+          variant.sku,
+          variant.priceCents,
+          variant.stockQuantity,
+          now,
+          now,
+        ),
+        env.DB.prepare(
+          `INSERT INTO "StoreNetworkVariant"
+             ("networkId","productKey","variantKey","storeId","variantId")
+           VALUES (?,?,?,?,?)`,
+        ).bind(
+          network.networkId,
+          productId,
+          variantIds[index],
+          branch.storeId,
+          branchVariantIds[index],
+        ),
+      ]),
+    );
+  }
+  return statements;
+}
+
 function categorySlug(name: string): string {
   return name
     .normalize('NFD')
@@ -554,6 +1068,130 @@ async function categorySlugForStore(
     slug = `${base.slice(0, 75)}-${suffix}`;
   }
   return `${base.slice(0, 68)}-${crypto.randomUUID().slice(0, 10)}`;
+}
+
+async function syncSharedCategory(
+  env: StoreManagementEnvironment,
+  storeId: string,
+  categoryId: string,
+  detachProducts = false,
+): Promise<void> {
+  const source = await env.DB.prepare(
+    `SELECT "name","slug","order","active","imageUrl","imageCredit",
+            "imageLicense","imageLicenseUrl","imageSourceUrl","imageObjectKey"
+     FROM "StoreCategory" WHERE "id"=? AND "storeId"=? LIMIT 1`,
+  )
+    .bind(categoryId, storeId)
+    .first<Record<string, unknown>>();
+  if (!source || await getStoreNetworkRole(env, storeId) !== 'MATRIX') return;
+
+  const network = await env.DB.prepare(
+    `SELECT "networkId" FROM "StoreNetworkMember"
+     WHERE "storeId"=? AND "role"='MATRIX' LIMIT 1`,
+  )
+    .bind(storeId)
+    .first<{ networkId: string }>();
+  if (!network) return;
+  const branchResult = await env.DB.prepare(
+    `SELECT "storeId" FROM "StoreNetworkMember"
+     WHERE "networkId"=? AND "role"='BRANCH'`,
+  )
+    .bind(network.networkId)
+    .all<{ storeId: string }>();
+
+  const statements = [
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO "StoreNetworkCategory"
+         ("networkId","categoryKey","storeId","categoryId")
+       VALUES (?,?,?,?)`,
+    ).bind(network.networkId, categoryId, storeId, categoryId),
+  ];
+  for (const branch of branchResult.results ?? []) {
+    const mappedCategory = await env.DB.prepare(
+      `SELECT "categoryId" FROM "StoreNetworkCategory"
+       WHERE "networkId"=? AND "categoryKey"=? AND "storeId"=? LIMIT 1`,
+    )
+      .bind(network.networkId, categoryId, branch.storeId)
+      .first<{ categoryId: string }>();
+    const existingCategory = mappedCategory
+      ? null
+      : await env.DB.prepare(
+        `SELECT "id" FROM "StoreCategory"
+         WHERE "storeId"=? AND "slug"=? LIMIT 1`,
+      )
+        .bind(branch.storeId, source.slug)
+        .first<{ id: string }>();
+    const targetCategoryId = mappedCategory?.categoryId ??
+      existingCategory?.id ?? crypto.randomUUID();
+
+    if (mappedCategory || existingCategory) {
+      statements.push(
+        env.DB.prepare(
+          `UPDATE "StoreCategory"
+           SET "name"=?,"slug"=?,"order"=?,"active"=?,"imageUrl"=?,
+               "imageCredit"=?,"imageLicense"=?,"imageLicenseUrl"=?,
+               "imageSourceUrl"=?,"imageObjectKey"=?,"updatedAt"=?
+           WHERE "id"=? AND "storeId"=?`,
+        ).bind(
+          source.name,
+          source.slug,
+          source.order,
+          Number(source.active) === 1 ? 1 : 0,
+          source.imageUrl,
+          source.imageCredit,
+          source.imageLicense,
+          source.imageLicenseUrl,
+          source.imageSourceUrl,
+          source.imageObjectKey,
+          new Date().toISOString(),
+          targetCategoryId,
+          branch.storeId,
+        ),
+      );
+    } else {
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO "StoreCategory"
+             ("id","storeId","name","slug","order","active","imageUrl",
+              "imageCredit","imageLicense","imageLicenseUrl","imageSourceUrl",
+              "imageObjectKey","createdAt","updatedAt")
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ).bind(
+          targetCategoryId,
+          branch.storeId,
+          source.name,
+          source.slug,
+          source.order,
+          Number(source.active) === 1 ? 1 : 0,
+          source.imageUrl,
+          source.imageCredit,
+          source.imageLicense,
+          source.imageLicenseUrl,
+          source.imageSourceUrl,
+          source.imageObjectKey,
+          new Date().toISOString(),
+          new Date().toISOString(),
+        ),
+      );
+    }
+
+    statements.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO "StoreNetworkCategory"
+           ("networkId","categoryKey","storeId","categoryId")
+         VALUES (?,?,?,?)`,
+      ).bind(network.networkId, categoryId, branch.storeId, targetCategoryId),
+    );
+    if (detachProducts) {
+      statements.push(
+        env.DB.prepare(
+          `UPDATE "StoreProduct" SET "categoryId"=NULL,"updatedAt"=?
+           WHERE "storeId"=? AND "categoryId"=?`,
+        ).bind(new Date().toISOString(), branch.storeId, targetCategoryId),
+      );
+    }
+  }
+  await env.DB.batch(statements);
 }
 
 async function listCategories(
@@ -594,6 +1232,11 @@ async function saveCategory(
   categoryId: string | null,
   json: JsonResponse,
 ): Promise<Response> {
+  if (await getStoreNetworkRole(env, store.id) === 'BRANCH') {
+    return response(json, {
+      error: 'Gerencie as categorias compartilhadas pela loja matriz.',
+    }, 409);
+  }
   let existing: Record<string, unknown> | null = null;
   if (categoryId) {
     existing = await env.DB.prepare(
@@ -676,6 +1319,7 @@ async function saveCategory(
         store.id,
       )
       .run();
+    await syncSharedCategory(env, store.id, categoryId);
     if (input.imageUrl !== undefined && oldObjectKey && env.ASSETS_BUCKET) {
       await env.ASSETS_BUCKET.delete(oldObjectKey);
     }
@@ -718,6 +1362,7 @@ async function saveCategory(
       now,
     )
     .run();
+  await syncSharedCategory(env, store.id, id);
   return response(json, {
     id,
     name: name.trim(),
@@ -796,6 +1441,124 @@ async function readImageUpload(
   return { bytes, contentType };
 }
 
+type CategoryImageFile = {
+  bytes: Uint8Array;
+  contentType: string;
+};
+
+type CategoryImageTarget = {
+  imageObjectKey: string | null;
+};
+
+type CategoryImageAttribution = {
+  imageCredit: string | null;
+  imageLicense: string | null;
+  imageLicenseUrl: string | null;
+  imageSourceUrl: string | null;
+};
+
+async function categoryImageTarget(
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  categoryId: string,
+  json: JsonResponse,
+): Promise<CategoryImageTarget | Response> {
+  const category = await env.DB.prepare(
+    `SELECT "imageObjectKey" FROM "StoreCategory"
+     WHERE "id"=? AND "storeId"=? LIMIT 1`,
+  )
+    .bind(categoryId, store.id)
+    .first<CategoryImageTarget>();
+  return category ?? response(json, { error: 'Categoria não encontrada.' }, 404);
+}
+
+async function saveCategoryImage(
+  request: Request,
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  categoryId: string,
+  target: CategoryImageTarget,
+  image: CategoryImageFile,
+  attribution: CategoryImageAttribution,
+  json: JsonResponse,
+): Promise<Response> {
+  if (await getStoreNetworkRole(env, store.id) === 'BRANCH') {
+    return response(json, {
+      error: 'Edite as imagens das categorias compartilhadas pela loja matriz.',
+    }, 409);
+  }
+  const bucket = env.ASSETS_BUCKET;
+  if (!bucket) {
+    return response(json, { error: 'Armazenamento de imagens indisponível.' }, 503);
+  }
+
+  const key = crypto.randomUUID();
+  const objectKey = `store-category-images/${key}`;
+  await bucket.put(objectKey, image.bytes, {
+    httpMetadata: {
+      contentType: image.contentType,
+      cacheControl: 'public, max-age=31536000, immutable',
+    },
+  });
+  let uploaded: Awaited<ReturnType<R2Bucket['head']>>;
+  try {
+    uploaded = await bucket.head(objectKey);
+  } catch (error) {
+    await bucket.delete(objectKey);
+    throw error;
+  }
+  if (
+    !uploaded ||
+    uploaded.size !== image.bytes.length ||
+    uploaded.httpMetadata?.contentType !== image.contentType
+  ) {
+    await bucket.delete(objectKey);
+    return response(json, { error: 'Não foi possível confirmar a imagem enviada.' }, 502);
+  }
+
+  const imageUrl = `${new URL(request.url).origin}/api/v1/store-category-images/${key}`;
+  const now = new Date().toISOString();
+  let updated = false;
+  try {
+    const result = await env.DB.prepare(
+      `UPDATE "StoreCategory"
+       SET "imageUrl"=?,"imageCredit"=?,"imageLicense"=?,
+           "imageLicenseUrl"=?,"imageSourceUrl"=?,"imageObjectKey"=?,
+           "updatedAt"=?
+       WHERE "id"=? AND "storeId"=?`,
+    )
+      .bind(
+        imageUrl,
+        attribution.imageCredit,
+        attribution.imageLicense,
+        attribution.imageLicenseUrl,
+        attribution.imageSourceUrl,
+        objectKey,
+        now,
+        categoryId,
+        store.id,
+      )
+      .run();
+    updated = (result.meta?.changes ?? 0) > 0;
+  } catch (error) {
+    await bucket.delete(objectKey);
+    throw error;
+  }
+  if (!updated) {
+    await bucket.delete(objectKey);
+    return response(json, { error: 'A categoria foi alterada. Atualize e tente novamente.' }, 409);
+  }
+  await syncSharedCategory(env, store.id, categoryId);
+  if (target.imageObjectKey) {
+    await bucket.delete(target.imageObjectKey);
+  }
+  return response(json, {
+    imageUrl,
+    isUploadedImage: true,
+    ...attribution,
+  }, 201);
+}
+
 async function uploadCategoryImage(
   request: Request,
   env: StoreManagementEnvironment,
@@ -803,61 +1566,269 @@ async function uploadCategoryImage(
   categoryId: string,
   json: JsonResponse,
 ): Promise<Response> {
-  if (!env.ASSETS_BUCKET) {
-    return response(json, { error: 'Armazenamento de imagens indisponível.' }, 503);
-  }
-  const category = await env.DB.prepare(
-    `SELECT "imageObjectKey" FROM "StoreCategory"
-     WHERE "id"=? AND "storeId"=? LIMIT 1`,
-  )
-    .bind(categoryId, store.id)
-    .first<{ imageObjectKey: string | null }>();
-  if (!category) {
-    return response(json, { error: 'Categoria não encontrada.' }, 404);
-  }
-
+  const target = await categoryImageTarget(env, store, categoryId, json);
+  if (target instanceof Response) return target;
   const image = await readImageUpload(request, json);
   if (image instanceof Response) return image;
-  const { bytes, contentType } = image;
-  const totalSize = bytes.length;
-
-  const key = crypto.randomUUID();
-  const objectKey = `store-category-images/${key}`;
-  await env.ASSETS_BUCKET.put(objectKey, bytes, {
-    httpMetadata: {
-      contentType,
-      cacheControl: 'public, max-age=31536000, immutable',
+  return saveCategoryImage(
+    request,
+    env,
+    store,
+    categoryId,
+    target,
+    image,
+    {
+      imageCredit: null,
+      imageLicense: null,
+      imageLicenseUrl: null,
+      imageSourceUrl: null,
     },
-  });
-  const uploaded = await env.ASSETS_BUCKET.head(objectKey);
-  if (
-    !uploaded ||
-    uploaded.size !== totalSize ||
-    uploaded.httpMetadata?.contentType !== contentType
-  ) {
-    await env.ASSETS_BUCKET.delete(objectKey);
-    return response(json, { error: 'Não foi possível confirmar a imagem enviada.' }, 502);
+    json,
+  );
+}
+
+async function importCommonsCategoryImage(
+  request: Request,
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  categoryId: string,
+  json: JsonResponse,
+): Promise<Response> {
+  const target = await categoryImageTarget(env, store, categoryId, json);
+  if (target instanceof Response) return target;
+  const input = await readJson(request);
+  const pageId = input?.pageId;
+  if (!Number.isSafeInteger(pageId) || Number(pageId) < 1) {
+    return response(json, { error: 'A imagem selecionada é inválida.' }, 400);
   }
 
-  const imageUrl = `${new URL(request.url).origin}/api/v1/store-category-images/${key}`;
-  const now = new Date().toISOString();
-  const update = await env.DB.prepare(
-    `UPDATE "StoreCategory"
-     SET "imageUrl"=?,"imageCredit"=NULL,"imageLicense"=NULL,
-         "imageLicenseUrl"=NULL,"imageSourceUrl"=NULL,
-         "imageObjectKey"=?,"updatedAt"=?
-     WHERE "id"=? AND "storeId"=?`,
+  const commonsUrl = new URL('https://commons.wikimedia.org/w/api.php');
+  commonsUrl.search = new URLSearchParams({
+    action: 'query',
+    pageids: String(pageId),
+    prop: 'imageinfo',
+    iiprop: 'url|extmetadata',
+    iiurlwidth: '1024',
+    format: 'json',
+    origin: '*',
+  }).toString();
+  let commonsResponse: Response;
+  try {
+    commonsResponse = await fetch(commonsUrl, {
+      headers: {
+        'User-Agent': 'VeloDiretoApp/1.0 (https://velodireto.com.br)',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (error) {
+    console.error('Falha ao consultar a imagem no Wikimedia Commons', error);
+    return response(json, { error: 'Não foi possível verificar a imagem selecionada.' }, 503);
+  }
+  if (!commonsResponse.ok) {
+    console.error('Wikimedia Commons respondeu com erro', commonsResponse.status);
+    return response(json, { error: 'Não foi possível verificar a imagem selecionada.' }, 503);
+  }
+
+  let commonsPayload: CommonsSearchResponse;
+  try {
+    commonsPayload = (await commonsResponse.json()) as CommonsSearchResponse;
+  } catch (error) {
+    console.error('Resposta inválida ao verificar imagem do Commons', error);
+    return response(json, { error: 'Não foi possível verificar a imagem selecionada.' }, 502);
+  }
+  const illustration = commonsImages(commonsPayload).find(
+    (image) => image.pageId === Number(pageId),
+  );
+  if (!illustration) {
+    return response(
+      json,
+      { error: 'A imagem não possui formato ou licença reutilizável.' },
+      422,
+    );
+  }
+
+  let imageResponse: Response;
+  try {
+    imageResponse = await fetch(illustration.imageUrl, {
+      redirect: 'manual',
+      headers: {
+        'User-Agent': 'VeloDiretoApp/1.0 (https://velodireto.com.br)',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (error) {
+    console.error('Falha ao baixar imagem do Wikimedia Commons', error);
+    return response(json, { error: 'Não foi possível baixar a imagem selecionada.' }, 502);
+  }
+  if (!imageResponse.ok) {
+    console.error('Wikimedia Commons respondeu com erro de imagem', imageResponse.status);
+    return response(json, { error: 'Não foi possível baixar a imagem selecionada.' }, 502);
+  }
+
+  const contentType = imageResponse.headers
+    .get('Content-Type')
+    ?.split(';')[0]
+    ?.trim()
+    .toLowerCase();
+  const maxSize = 5 * 1024 * 1024;
+  const declaredSizeHeader = imageResponse.headers.get('Content-Length');
+  const declaredSize = declaredSizeHeader === null
+    ? null
+    : Number(declaredSizeHeader);
+  if (
+    !contentType ||
+    !['image/jpeg', 'image/png', 'image/webp'].includes(contentType)
+  ) {
+    return response(json, { error: 'O formato da imagem selecionada não é suportado.' }, 415);
+  }
+  if (
+    declaredSize !== null &&
+    (!Number.isSafeInteger(declaredSize) || declaredSize < 1 || declaredSize > maxSize)
+  ) {
+    return response(json, { error: 'A imagem selecionada deve ter até 5 MB.' }, 413);
+  }
+  const reader = imageResponse.body?.getReader();
+  if (!reader) {
+    return response(json, { error: 'Não foi possível ler a imagem selecionada.' }, 502);
+  }
+  const chunks: Uint8Array[] = [];
+  let totalSize = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalSize += value.byteLength;
+      if (totalSize > maxSize) {
+        await reader.cancel();
+        return response(json, { error: 'A imagem selecionada deve ter até 5 MB.' }, 413);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    console.error('Falha ao ler imagem do Wikimedia Commons', error);
+    return response(json, { error: 'Não foi possível ler a imagem selecionada.' }, 502);
+  }
+  if (totalSize === 0) {
+    return response(json, { error: 'A imagem selecionada está vazia.' }, 415);
+  }
+  const bytes = new Uint8Array(totalSize);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  if (!matchesImageSignature(bytes, contentType)) {
+    return response(json, { error: 'O conteúdo baixado não é uma imagem válida.' }, 415);
+  }
+
+  return saveCategoryImage(
+    request,
+    env,
+    store,
+    categoryId,
+    target,
+    { bytes, contentType },
+    {
+      imageCredit: illustration.artist || null,
+      imageLicense: illustration.license || null,
+      imageLicenseUrl: illustration.licenseUrl || null,
+      imageSourceUrl: illustration.sourceUrl,
+    },
+    json,
+  );
+}
+
+async function reorderCategories(
+  request: Request,
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  json: JsonResponse,
+): Promise<Response> {
+  const networkRole = await getStoreNetworkRole(env, store.id);
+  if (networkRole === 'BRANCH') {
+    return response(json, {
+      error: 'Gerencie a ordem das categorias compartilhadas pela loja matriz.',
+    }, 409);
+  }
+  const input = await readJson(request);
+  const categoryIds = input?.categoryIds;
+  if (
+    !Array.isArray(categoryIds) ||
+    categoryIds.length === 0 ||
+    categoryIds.length > 500 ||
+    categoryIds.some((id) => typeof id !== 'string' || id.length === 0) ||
+    new Set(categoryIds).size !== categoryIds.length
+  ) {
+    return response(json, { error: 'A ordem das categorias é inválida.' }, 400);
+  }
+
+  const existing = await env.DB.prepare(
+    `SELECT "id" FROM "StoreCategory" WHERE "storeId"=?`,
   )
-    .bind(imageUrl, objectKey, now, categoryId, store.id)
-    .run();
-  if ((update.meta?.changes ?? 0) === 0) {
-    await env.ASSETS_BUCKET.delete(objectKey);
-    return response(json, { error: 'A categoria foi alterada. Atualize e tente novamente.' }, 409);
+    .bind(store.id)
+    .all<{ id: string }>();
+  const existingIds = (existing.results ?? []).map((category) => category.id);
+  const requestedIds = new Set(categoryIds as string[]);
+  if (
+    existingIds.length !== categoryIds.length ||
+    existingIds.some((id) => !requestedIds.has(id))
+  ) {
+    return response(
+      json,
+      { error: 'As categorias foram alteradas. Atualize a lista e tente novamente.' },
+      409,
+    );
   }
-  if (category.imageObjectKey) {
-    await env.ASSETS_BUCKET.delete(category.imageObjectKey);
+
+  const now = new Date().toISOString();
+  const statements = (categoryIds as string[]).map((id, order) =>
+    env.DB.prepare(
+        `UPDATE "StoreCategory" SET "order"=?,"updatedAt"=?
+         WHERE "id"=? AND "storeId"=?`,
+      ).bind(order, now, id, store.id),
+  );
+  if (networkRole === 'MATRIX') {
+    const network = await env.DB.prepare(
+      `SELECT "networkId" FROM "StoreNetworkMember"
+       WHERE "storeId"=? AND "role"='MATRIX' LIMIT 1`,
+    )
+      .bind(store.id)
+      .first<{ networkId: string }>();
+    if (network) {
+      const placeholders = categoryIds.map(() => '?').join(',');
+      const sharedCategories = await env.DB.prepare(
+        `SELECT sourceCategory."categoryId" AS "sourceCategoryId",
+                targetCategory."storeId",targetCategory."categoryId"
+         FROM "StoreNetworkCategory" sourceCategory
+         JOIN "StoreNetworkCategory" targetCategory
+           ON targetCategory."networkId"=sourceCategory."networkId"
+           AND targetCategory."categoryKey"=sourceCategory."categoryKey"
+         WHERE sourceCategory."networkId"=? AND sourceCategory."storeId"=?
+           AND sourceCategory."categoryId" IN (${placeholders})`,
+      )
+        .bind(network.networkId, store.id, ...(categoryIds as string[]))
+        .all<{
+          sourceCategoryId: string;
+          storeId: string;
+          categoryId: string;
+        }>();
+      const orderBySourceCategory = new Map(
+        (categoryIds as string[]).map((id, order) => [id, order]),
+      );
+      for (const category of sharedCategories.results ?? []) {
+        const order = orderBySourceCategory.get(category.sourceCategoryId);
+        if (order === undefined || category.storeId === store.id) continue;
+        statements.push(
+          env.DB.prepare(
+            `UPDATE "StoreCategory" SET "order"=?,"updatedAt"=?
+             WHERE "id"=? AND "storeId"=?`,
+          ).bind(order, now, category.categoryId, category.storeId),
+        );
+      }
+    }
   }
-  return response(json, { imageUrl, isUploadedImage: true }, 201);
+  await env.DB.batch(statements);
+  return response(json, { categoryIds });
 }
 
 function managedStoreImageObjectKey(
@@ -930,12 +1901,736 @@ async function uploadStoreLogoImage(
   return response(json, { ...store, logoImage }, 201);
 }
 
+async function uploadProductImage(
+  request: Request,
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  productId: string,
+  json: JsonResponse,
+): Promise<Response> {
+  if (await getStoreNetworkRole(env, store.id) === 'BRANCH') {
+    return response(json, {
+      error: 'Edite as imagens dos produtos compartilhados pela loja matriz.',
+    }, 409);
+  }
+  if (!env.ASSETS_BUCKET) {
+    return response(json, { error: 'Armazenamento de imagens indisponível.' }, 503);
+  }
+  const product = await env.DB.prepare(
+    `SELECT "id","imageUrl","categoryId" FROM "StoreProduct"
+     WHERE "id"=? AND "storeId"=? LIMIT 1`,
+  )
+    .bind(productId, store.id)
+    .first<{ id: string; imageUrl: string | null; categoryId: string | null }>();
+  if (!product) return response(json, { error: 'Produto não encontrado.' }, 404);
+  const peers = await getSharedProductPeers(
+    env,
+    store.id,
+    productId,
+    product.categoryId,
+  );
+
+  const image = await readImageUpload(request, json);
+  if (image instanceof Response) return image;
+  const origin = new URL(request.url).origin;
+  const previousObjectKey = managedStoreImageObjectKey(product.imageUrl, origin);
+
+  const key = crypto.randomUUID();
+  const objectKey = `store-images/${key}`;
+  await env.ASSETS_BUCKET.put(objectKey, image.bytes, {
+    httpMetadata: {
+      contentType: image.contentType,
+      cacheControl: 'public, max-age=31536000, immutable',
+    },
+  });
+  const uploaded = await env.ASSETS_BUCKET.head(objectKey);
+  if (
+    !uploaded ||
+    uploaded.size !== image.bytes.length ||
+    uploaded.httpMetadata?.contentType !== image.contentType
+  ) {
+    await env.ASSETS_BUCKET.delete(objectKey);
+    return response(json, { error: 'Não foi possível confirmar a imagem enviada.' }, 502);
+  }
+
+  const imageUrl = `${origin}/api/v1/store-images/${key}`;
+  let updated = false;
+  try {
+    const now = new Date().toISOString();
+    const statements = [
+      env.DB.prepare(
+      `UPDATE "StoreProduct" SET "imageUrl"=?,"updatedAt"=?
+       WHERE "id"=? AND "storeId"=? AND "imageUrl" IS ?`,
+      ).bind(imageUrl, now, productId, store.id, product.imageUrl),
+      env.DB.prepare(
+        `UPDATE "StoreProductMedia" SET "url"=?,"objectKey"=?,"updatedAt"=?
+         WHERE "productId"=? AND "mediaType"='IMAGE' AND "position"=0`,
+      ).bind(imageUrl, objectKey, now, productId),
+    ];
+    for (const peer of peers) {
+      statements.push(
+        env.DB.prepare(
+          `UPDATE "StoreProduct" SET "imageUrl"=?,"updatedAt"=?
+           WHERE "id"=? AND "storeId"=? AND "archivedAt" IS NULL`,
+        ).bind(imageUrl, now, peer.productId, peer.storeId),
+        env.DB.prepare(
+          `UPDATE "StoreProductMedia" SET "url"=?,"objectKey"=NULL,
+             "updatedAt"=?
+           WHERE "productId"=? AND "mediaType"='IMAGE' AND "position"=0`,
+        ).bind(imageUrl, now, peer.productId),
+      );
+    }
+    const results = peers.length > 0
+      ? await env.DB.batch(statements)
+      : [await statements[0]!.run()];
+    updated = (results[0]?.meta?.changes ?? 0) > 0;
+  } catch (error) {
+    await env.ASSETS_BUCKET.delete(objectKey);
+    throw error;
+  }
+  if (!updated) {
+    await env.ASSETS_BUCKET.delete(objectKey);
+    return response(json, { error: 'O produto foi alterado. Atualize e tente novamente.' }, 409);
+  }
+
+  if (previousObjectKey) {
+    const references = await env.DB.prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM "Store" WHERE "logoImage"=?) +
+         (SELECT COUNT(*) FROM "StoreProduct" WHERE "imageUrl"=?) AS "referenceCount"`,
+    )
+      .bind(product.imageUrl, product.imageUrl)
+      .first<{ referenceCount: number }>();
+    const previousImageReferences = Number(references?.referenceCount ?? 0);
+    if (previousImageReferences === 0) {
+    try {
+      await env.ASSETS_BUCKET.delete(previousObjectKey);
+    } catch (error) {
+      console.warn('Não foi possível remover a imagem substituída do produto.', {
+        productId,
+        error,
+      });
+    }
+    }
+  }
+  return response(json, { id: productId, imageUrl }, 201);
+}
+
+const PRODUCT_MEDIA_PART_SIZE = 8 * 1024 * 1024;
+const PRODUCT_MEDIA_MAX_ITEMS = 10;
+const PRODUCT_VIDEO_MAX_BYTES = 1024 * 1024 * 1024;
+const PRODUCT_VIDEO_MAX_DURATION_MS = 120_000;
+
+type ProductMediaUpload = {
+  id: string;
+  objectKey: string;
+  uploadId: string;
+  mediaType: 'IMAGE' | 'VIDEO';
+  contentType: string;
+  expectedSizeBytes: number;
+  expiresAt: string;
+};
+
+function isProductMediaContentType(
+  mediaType: unknown,
+  contentType: unknown,
+): mediaType is 'IMAGE' | 'VIDEO' {
+  if (mediaType === 'IMAGE') {
+    return ['image/jpeg', 'image/png', 'image/webp'].includes(
+      String(contentType),
+    );
+  }
+  return mediaType === 'VIDEO' &&
+    ['video/mp4', 'video/quicktime'].includes(String(contentType));
+}
+
+async function createProductMediaUpload(
+  request: Request,
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  productId: string,
+  json: JsonResponse,
+): Promise<Response> {
+  if (!env.ASSETS_BUCKET) {
+    return response(json, { error: 'Armazenamento de mídia indisponível.' }, 503);
+  }
+  const product = await env.DB.prepare(
+    `SELECT "id" FROM "StoreProduct" WHERE "id"=? AND "storeId"=? LIMIT 1`,
+  )
+    .bind(productId, store.id)
+    .first<{ id: string }>();
+  if (!product) return response(json, { error: 'Produto não encontrado.' }, 404);
+
+  const input = await readJson(request);
+  const mediaType = input?.mediaType;
+  const contentType = String(input?.contentType ?? '').toLowerCase();
+  const sizeBytes = Number(input?.sizeBytes);
+  const maxBytes =
+    mediaType === 'VIDEO' ? PRODUCT_VIDEO_MAX_BYTES : 5 * 1024 * 1024;
+  if (
+    !input ||
+    !isProductMediaContentType(mediaType, contentType) ||
+    !Number.isSafeInteger(sizeBytes) ||
+    sizeBytes < 1 ||
+    sizeBytes > maxBytes
+  ) {
+    return response(json, { error: 'Tipo, tamanho ou duração da mídia inválido.' }, 400);
+  }
+
+  const sessionId = crypto.randomUUID();
+  const objectKey = `store-media/${crypto.randomUUID()}`;
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+  const upload = await env.ASSETS_BUCKET.createMultipartUpload(objectKey, {
+    httpMetadata: {
+      contentType,
+      cacheControl: 'public, max-age=31536000, immutable',
+    },
+  });
+  const inserted = await env.DB.prepare(
+    `INSERT INTO "StoreProductMediaUpload"
+       ("id","storeId","productId","objectKey","uploadId","mediaType",
+        "contentType","expectedSizeBytes","durationMs","status","createdAt","expiresAt")
+     SELECT ?,?,?,?,?,?,?,?,NULL,'OPEN',?,?
+     WHERE
+       (SELECT COUNT(*) FROM "StoreProductMedia" WHERE "productId"=?) +
+       (SELECT COUNT(*) FROM "StoreProductMediaUpload"
+        WHERE "productId"=? AND "status"='OPEN' AND "expiresAt">?) < ?`,
+  )
+    .bind(
+      sessionId,
+      store.id,
+      productId,
+      objectKey,
+      upload.uploadId,
+      mediaType,
+      contentType,
+      sizeBytes,
+      now.toISOString(),
+      expiresAt,
+      productId,
+      productId,
+      now.toISOString(),
+      PRODUCT_MEDIA_MAX_ITEMS,
+    )
+    .run();
+  if (!inserted.meta.changes) {
+    await upload.abort();
+    return response(
+      json,
+      { error: 'Um produto pode ter no máximo 10 mídias.' },
+      409,
+    );
+  }
+  return response(
+    json,
+    {
+      sessionId,
+      partSizeBytes: PRODUCT_MEDIA_PART_SIZE,
+      expiresAt,
+    },
+    201,
+  );
+}
+
+async function findProductMediaUpload(
+  env: StoreManagementEnvironment,
+  storeId: string,
+  productId: string,
+  sessionId: string,
+): Promise<ProductMediaUpload | null> {
+  return env.DB.prepare(
+    `SELECT "id","objectKey","uploadId","contentType","expectedSizeBytes",
+          "mediaType","expiresAt"
+     FROM "StoreProductMediaUpload"
+     WHERE "id"=? AND "storeId"=? AND "productId"=? AND "status"='OPEN'
+     LIMIT 1`,
+  )
+    .bind(sessionId, storeId, productId)
+    .first<ProductMediaUpload>();
+}
+
+async function uploadProductMediaPart(
+  request: Request,
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  productId: string,
+  sessionId: string,
+  partNumber: number,
+  json: JsonResponse,
+): Promise<Response> {
+  if (!env.ASSETS_BUCKET || !request.body) {
+    return response(json, { error: 'O envio da mídia não está disponível.' }, 503);
+  }
+  const upload = await findProductMediaUpload(env, store.id, productId, sessionId);
+  if (!upload) return response(json, { error: 'Envio de mídia não encontrado.' }, 404);
+  if (Date.parse(upload.expiresAt) <= Date.now()) {
+    return response(json, { error: 'O envio expirou. Selecione a mídia novamente.' }, 410);
+  }
+
+  const partCount = Math.ceil(upload.expectedSizeBytes / PRODUCT_MEDIA_PART_SIZE);
+  const expectedPartSize =
+    partNumber === partCount
+      ? upload.expectedSizeBytes - PRODUCT_MEDIA_PART_SIZE * (partCount - 1)
+      : PRODUCT_MEDIA_PART_SIZE;
+  const contentLength = Number(request.headers.get('content-length'));
+  if (
+    !Number.isInteger(partNumber) ||
+    partNumber < 1 ||
+    partNumber > partCount ||
+    contentLength !== expectedPartSize
+  ) {
+    return response(json, { error: 'O trecho enviado tem tamanho inválido.' }, 400);
+  }
+
+  const bytes = new Uint8Array(expectedPartSize);
+  const reader = request.body.getReader();
+  let receivedBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value.byteLength > expectedPartSize - receivedBytes) {
+      await reader.cancel();
+      return response(json, { error: 'O trecho enviado tem tamanho inválido.' }, 400);
+    }
+    bytes.set(value, receivedBytes);
+    receivedBytes += value.byteLength;
+  }
+  if (receivedBytes !== expectedPartSize) {
+    return response(json, { error: 'O trecho enviado tem tamanho inválido.' }, 400);
+  }
+
+  const part = await env.ASSETS_BUCKET
+    .resumeMultipartUpload(upload.objectKey, upload.uploadId)
+    .uploadPart(partNumber, bytes);
+  await env.DB.prepare(
+    `INSERT INTO "StoreProductMediaUploadPart"
+       ("uploadSessionId","partNumber","etag","sizeBytes")
+     VALUES (?,?,?,?)
+     ON CONFLICT("uploadSessionId","partNumber")
+     DO UPDATE SET "etag"=excluded."etag","sizeBytes"=excluded."sizeBytes"`,
+  )
+    .bind(sessionId, partNumber, part.etag, expectedPartSize)
+    .run();
+  return response(json, { partNumber, receivedBytes: expectedPartSize });
+}
+
+export function hasExpectedMediaSignature(
+  prefix: Uint8Array,
+  mediaType: string,
+  contentType: string,
+): boolean {
+  if (mediaType === 'IMAGE') return matchesImageSignature(prefix, contentType);
+  return (
+    mediaType === 'VIDEO' &&
+    prefix.length >= 12 &&
+    String.fromCharCode(...prefix.slice(4, 8)) === 'ftyp'
+  );
+}
+
+async function readR2Range(
+  bucket: R2Bucket,
+  key: string,
+  offset: number,
+  length: number,
+): Promise<Uint8Array | null> {
+  const object = await bucket.get(key, { range: { offset, length } });
+  return object ? new Uint8Array(await object.arrayBuffer()) : null;
+}
+
+function readUint32(bytes: Uint8Array, offset: number): number {
+  return new DataView(
+    bytes.buffer,
+    bytes.byteOffset,
+    bytes.byteLength,
+  ).getUint32(offset);
+}
+
+function readUint64(bytes: Uint8Array, offset: number): number | null {
+  const value =
+    (BigInt(readUint32(bytes, offset)) << 32n) |
+    BigInt(readUint32(bytes, offset + 4));
+  return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
+}
+
+export async function readMp4DurationMs(
+  bucket: R2Bucket,
+  key: string,
+  fileSize: number,
+): Promise<number | null> {
+  let atomOffset = 0;
+  for (let scanned = 0; scanned < 256 && atomOffset < fileSize; scanned += 1) {
+    const header = await readR2Range(bucket, key, atomOffset, 16);
+    if (!header || header.length < 8) return null;
+    const size32 = readUint32(header, 0);
+    const type = String.fromCharCode(...header.slice(4, 8));
+    let headerSize = 8;
+    let atomSize = size32;
+    if (size32 === 1) {
+      if (header.length < 16) return null;
+      atomSize = readUint64(header, 8) ?? 0;
+      headerSize = 16;
+    } else if (size32 === 0) {
+      atomSize = fileSize - atomOffset;
+    }
+    if (
+      atomSize < headerSize ||
+      atomOffset + atomSize > fileSize ||
+      atomSize <= 0
+    ) {
+      return null;
+    }
+
+    if (type === 'moov') {
+      const moovEnd = atomOffset + atomSize;
+      let childOffset = atomOffset + headerSize;
+      for (let childCount = 0; childCount < 256 && childOffset < moovEnd; childCount += 1) {
+        const childHeader = await readR2Range(bucket, key, childOffset, 16);
+        if (!childHeader || childHeader.length < 8) return null;
+        const childSize32 = readUint32(childHeader, 0);
+        const childType = String.fromCharCode(...childHeader.slice(4, 8));
+        let childHeaderSize = 8;
+        let childSize = childSize32;
+        if (childSize32 === 1) {
+          if (childHeader.length < 16) return null;
+          childSize = readUint64(childHeader, 8) ?? 0;
+          childHeaderSize = 16;
+        } else if (childSize32 === 0) {
+          childSize = moovEnd - childOffset;
+        }
+        if (
+          childSize < childHeaderSize ||
+          childOffset + childSize > moovEnd ||
+          childSize <= 0
+        ) {
+          return null;
+        }
+        if (childType === 'mvhd') {
+          const payload = await readR2Range(
+            bucket,
+            key,
+            childOffset + childHeaderSize,
+            Math.min(childSize - childHeaderSize, 32),
+          );
+          if (!payload) return null;
+          const version = payload[0];
+          if (version !== 0 && version !== 1) return null;
+          if (payload.length < (version === 1 ? 32 : 20)) return null;
+          const timeScale = readUint32(payload, version === 1 ? 20 : 12);
+          const duration =
+            version === 1
+              ? readUint64(payload, 24)
+              : readUint32(payload, 16);
+          if (!timeScale || duration === null || duration <= 0) return null;
+          return Math.round((duration / timeScale) * 1000);
+        }
+        childOffset += childSize;
+      }
+      return null;
+    }
+    atomOffset += atomSize;
+  }
+  return null;
+}
+
+async function completeProductMediaUpload(
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  productId: string,
+  sessionId: string,
+  request: Request,
+  json: JsonResponse,
+): Promise<Response> {
+  if (!env.ASSETS_BUCKET) {
+    return response(json, { error: 'Armazenamento de mídia indisponível.' }, 503);
+  }
+  const upload = await findProductMediaUpload(env, store.id, productId, sessionId);
+  if (!upload) return response(json, { error: 'Envio de mídia não encontrado.' }, 404);
+  if (Date.parse(upload.expiresAt) <= Date.now()) {
+    return response(json, { error: 'O envio expirou. Selecione a mídia novamente.' }, 410);
+  }
+
+  const partsResult = await env.DB.prepare(
+    `SELECT "partNumber","etag","sizeBytes"
+     FROM "StoreProductMediaUploadPart"
+     WHERE "uploadSessionId"=? ORDER BY "partNumber" ASC`,
+  )
+    .bind(sessionId)
+    .all<{ partNumber: number; etag: string; sizeBytes: number }>();
+  const parts = partsResult.results ?? [];
+  const expectedCount = Math.ceil(upload.expectedSizeBytes / PRODUCT_MEDIA_PART_SIZE);
+  const completeParts: R2UploadedPart[] = [];
+  if (parts.length !== expectedCount) {
+    return response(json, { error: 'Ainda faltam trechos da mídia.' }, 409);
+  }
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!;
+    const expectedSize =
+      index === parts.length - 1
+        ? upload.expectedSizeBytes - PRODUCT_MEDIA_PART_SIZE * index
+        : PRODUCT_MEDIA_PART_SIZE;
+    if (part.partNumber !== index + 1 || part.sizeBytes !== expectedSize) {
+      return response(json, { error: 'A sequência de trechos está inválida.' }, 409);
+    }
+    completeParts.push({ partNumber: part.partNumber, etag: part.etag });
+  }
+
+  const multipart = env.ASSETS_BUCKET.resumeMultipartUpload(
+    upload.objectKey,
+    upload.uploadId,
+  );
+  const object = await multipart.complete(completeParts);
+  if (
+    object.size !== upload.expectedSizeBytes ||
+    object.httpMetadata?.contentType !== upload.contentType
+  ) {
+    await env.ASSETS_BUCKET.delete(upload.objectKey);
+    await env.DB.prepare(
+      `UPDATE "StoreProductMediaUpload" SET "status"='CANCELLED' WHERE "id"=?`,
+    )
+      .bind(sessionId)
+      .run();
+    return response(json, { error: 'O arquivo recebido não corresponde ao tamanho ou tipo informado.' }, 400);
+  }
+
+  const prefixObject = await env.ASSETS_BUCKET.get(upload.objectKey, {
+    range: { offset: 0, length: 16 },
+  });
+  const prefix = prefixObject
+    ? new Uint8Array(await prefixObject.arrayBuffer())
+    : new Uint8Array();
+  const mediaType = upload.mediaType;
+  if (!hasExpectedMediaSignature(prefix, mediaType, upload.contentType)) {
+    await env.ASSETS_BUCKET.delete(upload.objectKey);
+    await env.DB.prepare(
+      `UPDATE "StoreProductMediaUpload" SET "status"='CANCELLED' WHERE "id"=?`,
+    )
+      .bind(sessionId)
+      .run();
+    return response(json, { error: 'O conteúdo do arquivo não corresponde ao formato selecionado.' }, 415);
+  }
+  const durationMs =
+    mediaType === 'VIDEO'
+      ? await readMp4DurationMs(
+          env.ASSETS_BUCKET,
+          upload.objectKey,
+          upload.expectedSizeBytes,
+        )
+      : null;
+  if (
+    mediaType === 'VIDEO' &&
+    (durationMs === null || durationMs > PRODUCT_VIDEO_MAX_DURATION_MS)
+  ) {
+    await env.ASSETS_BUCKET.delete(upload.objectKey);
+    await env.DB.prepare(
+      `UPDATE "StoreProductMediaUpload" SET "status"='CANCELLED' WHERE "id"=?`,
+    )
+      .bind(sessionId)
+      .run();
+    return response(json, { error: 'O vídeo precisa ter até 2 minutos.' }, 422);
+  }
+
+  const mediaId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const url = `${new URL(request.url).origin}/api/v1/store-media/${mediaId}`;
+  const stored = await env.DB.prepare(
+    `INSERT INTO "StoreProductMedia"
+       ("id","storeId","productId","mediaType","url","contentType",
+        "sizeBytes","durationMs","position","objectKey","createdAt","updatedAt")
+     SELECT ?,?,?,?, ?,?,?,?,
+       (SELECT COUNT(*) FROM "StoreProductMedia" WHERE "productId"=?),?,?,?
+     WHERE
+       (SELECT COUNT(*) FROM "StoreProductMedia" WHERE "productId"=?) +
+       (SELECT COUNT(*) FROM "StoreProductMediaUpload"
+        WHERE "productId"=? AND "status"='OPEN' AND "expiresAt">?) <= ?`,
+  )
+    .bind(
+      mediaId,
+      store.id,
+      productId,
+      mediaType,
+      url,
+      upload.contentType,
+      upload.expectedSizeBytes,
+      durationMs,
+      productId,
+      upload.objectKey,
+      now,
+      now,
+      productId,
+      productId,
+      now,
+      PRODUCT_MEDIA_MAX_ITEMS,
+    )
+    .run();
+  if (!stored.meta.changes) {
+    await env.ASSETS_BUCKET.delete(upload.objectKey);
+    await env.DB.prepare(
+      `UPDATE "StoreProductMediaUpload" SET "status"='CANCELLED' WHERE "id"=?`,
+    )
+      .bind(sessionId)
+      .run();
+    return response(json, { error: 'Um produto pode ter no máximo 10 mídias.' }, 409);
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE "StoreProduct" SET "imageUrl"=COALESCE(
+         "imageUrl",
+         (SELECT "url" FROM "StoreProductMedia"
+          WHERE "productId"=? AND "mediaType"='IMAGE'
+          ORDER BY "position" ASC LIMIT 1)
+       ),"updatedAt"=? WHERE "id"=? AND "storeId"=?`,
+    ).bind(productId, now, productId, store.id),
+    env.DB.prepare(
+      `UPDATE "StoreProductMediaUpload" SET "status"='COMPLETED' WHERE "id"=?`,
+    ).bind(sessionId),
+    env.DB.prepare(
+      `DELETE FROM "StoreProductMediaUploadPart" WHERE "uploadSessionId"=?`,
+    ).bind(sessionId),
+  ]);
+  return response(
+    json,
+    {
+      id: mediaId,
+      mediaType,
+      url,
+      contentType: upload.contentType,
+      sizeBytes: upload.expectedSizeBytes,
+      durationMs,
+      position: 0,
+    },
+    201,
+  );
+}
+
+async function cancelProductMediaUpload(
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  productId: string,
+  sessionId: string,
+  json: JsonResponse,
+): Promise<Response> {
+  if (!env.ASSETS_BUCKET) {
+    return response(json, { error: 'Armazenamento de mídia indisponível.' }, 503);
+  }
+  const upload = await env.DB.prepare(
+    `SELECT "id","objectKey","uploadId","status"
+     FROM "StoreProductMediaUpload"
+     WHERE "id"=? AND "storeId"=? AND "productId"=? LIMIT 1`,
+  )
+    .bind(sessionId, store.id, productId)
+    .first<{
+      id: string;
+      objectKey: string;
+      uploadId: string;
+      status: 'OPEN' | 'COMPLETED' | 'CANCELLED';
+    }>();
+  if (!upload) return response(json, { error: 'Envio de mídia não encontrado.' }, 404);
+  if (upload.status !== 'OPEN') {
+    return response(json, { sessionId, cancelled: false });
+  }
+  await env.ASSETS_BUCKET
+    .resumeMultipartUpload(upload.objectKey, upload.uploadId)
+    .abort();
+  await env.DB.prepare(
+    `UPDATE "StoreProductMediaUpload" SET "status"='CANCELLED' WHERE "id"=?`,
+  )
+    .bind(sessionId)
+    .run();
+  return response(json, { sessionId, cancelled: true });
+}
+
+async function reorderProductMedia(
+  request: Request,
+  env: StoreManagementEnvironment,
+  store: ManagedStore,
+  productId: string,
+  json: JsonResponse,
+): Promise<Response> {
+  const product = await env.DB.prepare(
+    `SELECT "id" FROM "StoreProduct" WHERE "id"=? AND "storeId"=? LIMIT 1`,
+  )
+    .bind(productId, store.id)
+    .first<{ id: string }>();
+  if (!product) return response(json, { error: 'Produto não encontrado.' }, 404);
+
+  const input = await readJson(request);
+  const mediaIds = input?.mediaIds;
+  if (
+    !Array.isArray(mediaIds) ||
+    mediaIds.length > PRODUCT_MEDIA_MAX_ITEMS ||
+    mediaIds.some((id) => typeof id !== 'string') ||
+    new Set(mediaIds).size !== mediaIds.length
+  ) {
+    return response(json, { error: 'A ordem das mídias é inválida.' }, 400);
+  }
+
+  const currentResult = await env.DB.prepare(
+    `SELECT "id","url","objectKey","mediaType"
+     FROM "StoreProductMedia"
+     WHERE "storeId"=? AND "productId"=?`,
+  )
+    .bind(store.id, productId)
+    .all<{
+      id: string;
+      url: string;
+      objectKey: string | null;
+      mediaType: 'IMAGE' | 'VIDEO';
+    }>();
+  const current = currentResult.results ?? [];
+  const currentById = new Map(current.map((item) => [item.id, item]));
+  if (mediaIds.some((id) => !currentById.has(id as string))) {
+    return response(json, { error: 'Uma mídia não pertence a este produto.' }, 422);
+  }
+
+  const now = new Date().toISOString();
+  const statements = mediaIds.map((id, position) =>
+    env.DB.prepare(
+      `UPDATE "StoreProductMedia" SET "position"=?,"updatedAt"=?
+       WHERE "id"=? AND "productId"=? AND "storeId"=?`,
+    ).bind(position, now, id, productId, store.id),
+  );
+  const removed = current.filter((item) => !mediaIds.includes(item.id));
+  if (removed.length > 0) {
+    const placeholders = removed.map(() => '?').join(',');
+    statements.push(
+      env.DB.prepare(
+        `DELETE FROM "StoreProductMedia"
+         WHERE "productId"=? AND "storeId"=? AND "id" IN (${placeholders})`,
+      ).bind(productId, store.id, ...removed.map((item) => item.id)),
+    );
+  }
+  statements.push(
+    env.DB.prepare(
+      `UPDATE "StoreProduct" SET "imageUrl"=(
+         SELECT "url" FROM "StoreProductMedia"
+         WHERE "productId"=? AND "mediaType"='IMAGE'
+         ORDER BY "position" ASC LIMIT 1
+       ),"updatedAt"=? WHERE "id"=? AND "storeId"=?`,
+    ).bind(productId, now, productId, store.id),
+  );
+  await env.DB.batch(statements);
+  if (env.ASSETS_BUCKET) {
+    const objectKeys = removed
+      .map((item) => item.objectKey)
+      .filter((key): key is string => key !== null);
+    if (objectKeys.length > 0) await env.ASSETS_BUCKET.delete(objectKeys);
+  }
+  return response(json, { productId, mediaIds });
+}
+
 async function deactivateCategory(
   env: StoreManagementEnvironment,
   storeId: string,
   categoryId: string,
   json: JsonResponse,
 ): Promise<Response> {
+  if (await getStoreNetworkRole(env, storeId) === 'BRANCH') {
+    return response(json, {
+      error: 'Gerencie as categorias compartilhadas pela loja matriz.',
+    }, 409);
+  }
   const now = new Date().toISOString();
   const results = await env.DB.batch([
     env.DB.prepare(
@@ -950,6 +2645,7 @@ async function deactivateCategory(
   if (!results[0]?.meta.changes) {
     return response(json, { error: 'Categoria não encontrada ou já inativa.' }, 404);
   }
+  await syncSharedCategory(env, storeId, categoryId, true);
   return response(json, { id: categoryId, active: false });
 }
 
@@ -959,6 +2655,11 @@ async function createProduct(
   store: ManagedStore,
   json: JsonResponse,
 ): Promise<Response> {
+  if (await getStoreNetworkRole(env, store.id) === 'BRANCH') {
+    return response(json, {
+      error: 'Cadastre novos itens do cardápio pela loja matriz.',
+    }, 409);
+  }
   const input = await readJson(request);
   if (!input) return response(json, { error: 'Dados inválidos.' }, 400);
   const product = parseProductInput(input);
@@ -971,6 +2672,7 @@ async function createProduct(
   }
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
+  const variantIds = variants.map(() => crypto.randomUUID());
   const statements = [
     env.DB.prepare(
       `INSERT INTO "StoreProduct"
@@ -994,14 +2696,14 @@ async function createProduct(
       product.stockQuantity,
       product.compareAtPriceCents,
     ),
-    ...variants.map((variant) =>
+    ...variants.map((variant, index) =>
       env.DB.prepare(
         `INSERT INTO "StoreProductVariant"
           ("id","storeId","productId","name","sku","priceCents",
            "stockQuantity","active","createdAt","updatedAt")
          VALUES (?,?,?,?,?,?,?,1,?,?)`,
       ).bind(
-        crypto.randomUUID(),
+        variantIds[index],
         store.id,
         id,
         variant.name,
@@ -1011,6 +2713,15 @@ async function createProduct(
         now,
         now,
       ),
+    ),
+    ...await sharedProductCreationStatements(
+      env,
+      store.id,
+      id,
+      product,
+      variants,
+      variantIds,
+      now,
     ),
   ];
   await env.DB.batch(statements);
@@ -1032,7 +2743,8 @@ async function updateProduct(
   const existing = await env.DB.prepare(
     `SELECT "id","categoryId","name","description","priceCents","imageUrl",
             "featured","active","trackInventory","stockQuantity","compareAtPriceCents"
-     FROM "StoreProduct" WHERE "id"=? AND "storeId"=? LIMIT 1`,
+     FROM "StoreProduct"
+     WHERE "id"=? AND "storeId"=? AND "archivedAt" IS NULL LIMIT 1`,
   )
     .bind(productId, store.id)
     .first<Record<string, unknown>>();
@@ -1046,15 +2758,35 @@ async function updateProduct(
     trackInventory: Number(existing.trackInventory) === 1,
   });
   if (!product) return response(json, { error: 'Confira os dados do produto.' }, 400);
+  if (
+    await getStoreNetworkRole(env, store.id) === 'BRANCH' &&
+    (
+      product.categoryId !== existing.categoryId ||
+      product.name !== existing.name ||
+      product.description !== existing.description ||
+      product.imageUrl !== existing.imageUrl ||
+      Number(product.featured) !== Number(existing.featured)
+    )
+  ) {
+    return response(json, {
+      error: 'Edite o conteúdo compartilhado do cardápio pela loja matriz.',
+    }, 409);
+  }
   if (!(await validateCategory(env, store.id, product.categoryId))) {
     return response(json, { error: 'A categoria não pertence a esta loja.' }, 422);
   }
   const now = new Date().toISOString();
-  await env.DB.prepare(
+  const peers = await getSharedProductPeers(
+    env,
+    store.id,
+    productId,
+    product.categoryId,
+  );
+  const updateStatement = env.DB.prepare(
     `UPDATE "StoreProduct" SET "categoryId"=?,"name"=?,"description"=?,
        "priceCents"=?,"imageUrl"=?,"featured"=?,"active"=?,"updatedAt"=?,
        "trackInventory"=?,"stockQuantity"=?,"compareAtPriceCents"=?
-     WHERE "id"=? AND "storeId"=?`,
+     WHERE "id"=? AND "storeId"=? AND "archivedAt" IS NULL`,
   )
     .bind(
       product.categoryId,
@@ -1070,8 +2802,42 @@ async function updateProduct(
       product.compareAtPriceCents,
       productId,
       store.id,
-    )
-    .run();
+    );
+  const statements = [updateStatement];
+  for (const peer of peers) {
+    statements.push(
+      env.DB.prepare(
+        `UPDATE "StoreProduct" SET "categoryId"=?,"name"=?,
+           "description"=?,"imageUrl"=?,"featured"=?,"updatedAt"=?
+         WHERE "id"=? AND "storeId"=? AND "archivedAt" IS NULL`,
+      ).bind(
+        peer.categoryId,
+        product.name,
+        product.description,
+        product.imageUrl,
+        product.featured ? 1 : 0,
+        now,
+        peer.productId,
+        peer.storeId,
+      ),
+      product.imageUrl
+        ? env.DB.prepare(
+          `UPDATE "StoreProductMedia" SET "url"=?,"objectKey"=NULL,
+             "updatedAt"=?
+           WHERE "productId"=? AND "mediaType"='IMAGE' AND "position"=0`,
+        ).bind(product.imageUrl, now, peer.productId)
+        : env.DB.prepare(
+          `DELETE FROM "StoreProductMedia"
+           WHERE "productId"=? AND "mediaType"='IMAGE' AND "position"=0`,
+        ).bind(peer.productId),
+    );
+  }
+  const results = peers.length > 0
+    ? await env.DB.batch(statements)
+    : [await updateStatement.run()];
+  if (Number(results[0]?.meta.changes ?? 0) === 0) {
+    return response(json, { error: 'Produto não encontrado.' }, 404);
+  }
   return response(json, { id: productId, ...product });
 }
 
@@ -1081,21 +2847,55 @@ async function removeProduct(
   productId: string,
   json: JsonResponse,
 ): Promise<Response> {
-  const result = await env.DB.prepare(
-    `UPDATE "StoreProduct" SET "active"=0,"updatedAt"=?
-     WHERE "id"=? AND "storeId"=? AND "active"=1`,
+  const now = new Date().toISOString();
+  const product = await env.DB.prepare(
+    `SELECT "categoryId" FROM "StoreProduct"
+     WHERE "id"=? AND "storeId"=? AND "archivedAt" IS NULL LIMIT 1`,
   )
-    .bind(new Date().toISOString(), productId, store.id)
-    .run();
-  if (Number(result.meta.changes ?? 0) === 0) {
-    return response(json, { error: 'Produto não encontrado.' }, 404);
-  }
-  await env.DB.prepare(
+    .bind(productId, store.id)
+    .first<{ categoryId: string | null }>();
+  if (!product) return response(json, { error: 'Produto não encontrado.' }, 404);
+  const peers = await getSharedProductPeers(
+    env,
+    store.id,
+    productId,
+    product.categoryId,
+  );
+  const archiveStatement = env.DB.prepare(
+    `UPDATE "StoreProduct" SET "active"=0,"archivedAt"=?,"updatedAt"=?
+     WHERE "id"=? AND "storeId"=? AND "archivedAt" IS NULL`,
+  ).bind(now, now, productId, store.id);
+  const statements = [
+    archiveStatement,
+    env.DB.prepare(
     `UPDATE "StoreProductVariant" SET "active"=0,"updatedAt"=?
      WHERE "productId"=? AND "storeId"=? AND "active"=1`,
-  )
-    .bind(new Date().toISOString(), productId, store.id)
-    .run();
+    ).bind(now, productId, store.id),
+  ];
+  for (const peer of peers) {
+    statements.push(
+      env.DB.prepare(
+        `UPDATE "StoreProduct" SET "active"=0,"archivedAt"=?,"updatedAt"=?
+         WHERE "id"=? AND "storeId"=? AND "archivedAt" IS NULL`,
+      ).bind(now, now, peer.productId, peer.storeId),
+      env.DB.prepare(
+        `UPDATE "StoreProductVariant" SET "active"=0,"updatedAt"=?
+         WHERE "productId"=? AND "storeId"=? AND "active"=1`,
+      ).bind(now, peer.productId, peer.storeId),
+    );
+  }
+  if (peers.length > 0) {
+    const results = await env.DB.batch(statements);
+    if (Number(results[0]?.meta.changes ?? 0) === 0) {
+      return response(json, { error: 'Produto não encontrado.' }, 404);
+    }
+  } else {
+    const result = await archiveStatement.run();
+    if (Number(result.meta.changes ?? 0) === 0) {
+      return response(json, { error: 'Produto não encontrado.' }, 404);
+    }
+    await statements[1]!.run();
+  }
   return response(json, { deleted: true });
 }
 
@@ -1107,7 +2907,9 @@ async function listProducts(
   const result = await env.DB.prepare(
     `SELECT "id","categoryId","name","description","priceCents","imageUrl",
             "featured","active","trackInventory","stockQuantity","compareAtPriceCents"
-     FROM "StoreProduct" WHERE "storeId"=? ORDER BY "name" ASC LIMIT 500`,
+     FROM "StoreProduct"
+     WHERE "storeId"=? AND "archivedAt" IS NULL
+     ORDER BY "name" ASC LIMIT 500`,
   )
     .bind(storeId)
     .all<Record<string, unknown>>();
@@ -1133,12 +2935,37 @@ async function listProducts(
     });
     variantsByProduct.set(productId, rows);
   }
+  const mediaResult = await env.DB.prepare(
+    `SELECT "id","productId","mediaType","url","contentType",
+            "sizeBytes","durationMs","position"
+     FROM "StoreProductMedia"
+     WHERE "storeId"=? AND "productId" IN (${placeholders})
+     ORDER BY "productId","position" ASC,"createdAt" ASC`,
+  )
+    .bind(storeId, ...ids)
+    .all<Record<string, unknown>>();
+  const mediaByProduct = new Map<string, Record<string, unknown>[]>();
+  for (const media of mediaResult.results ?? []) {
+    const productId = String(media.productId);
+    const rows = mediaByProduct.get(productId) ?? [];
+    rows.push({
+      id: media.id,
+      mediaType: media.mediaType,
+      url: media.url,
+      contentType: media.contentType,
+      sizeBytes: media.sizeBytes,
+      durationMs: media.durationMs,
+      position: media.position,
+    });
+    mediaByProduct.set(productId, rows);
+  }
   return response(json, products.map((product) => ({
     ...product,
     featured: Number(product.featured) === 1,
     active: Number(product.active) === 1,
     trackInventory: Number(product.trackInventory) === 1,
     variants: variantsByProduct.get(String(product.id)) ?? [],
+    media: mediaByProduct.get(String(product.id)) ?? [],
   })));
 }
 
@@ -1149,6 +2976,11 @@ async function createVariant(
   productId: string,
   json: JsonResponse,
 ): Promise<Response> {
+  if (await getStoreNetworkRole(env, store.id) === 'BRANCH') {
+    return response(json, {
+      error: 'Cadastre novas opções do cardápio pela loja matriz.',
+    }, 409);
+  }
   const product = await env.DB.prepare(
     `SELECT "id" FROM "StoreProduct"
      WHERE "id"=? AND "storeId"=? AND "active"=1 LIMIT 1`,
@@ -1164,7 +2996,7 @@ async function createVariant(
   const variant = variants[0]!;
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  await env.DB.batch([
+  const statements = [
     env.DB.prepare(
       `INSERT INTO "StoreProductVariant"
         ("id","storeId","productId","name","sku","priceCents",
@@ -1178,7 +3010,65 @@ async function createVariant(
       `UPDATE "StoreProduct" SET "trackInventory"=1,"updatedAt"=?
        WHERE "id"=? AND "storeId"=?`,
     ).bind(now, productId, store.id),
-  ]);
+  ];
+  const sharedProduct = await env.DB.prepare(
+    `SELECT "networkId","productKey" FROM "StoreNetworkProduct"
+     WHERE "storeId"=? AND "productId"=? LIMIT 1`,
+  )
+    .bind(store.id, productId)
+    .first<{ networkId: string; productKey: string }>();
+  if (sharedProduct) {
+    const peers = await env.DB.prepare(
+      `SELECT "storeId","productId" FROM "StoreNetworkProduct"
+       WHERE "networkId"=? AND "productKey"=? AND "storeId"<>?`,
+    )
+      .bind(sharedProduct.networkId, sharedProduct.productKey, store.id)
+      .all<{ storeId: string; productId: string }>();
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO "StoreNetworkVariant"
+           ("networkId","productKey","variantKey","storeId","variantId")
+         VALUES (?,?,?,?,?)`,
+      ).bind(sharedProduct.networkId, sharedProduct.productKey, id, store.id, id),
+      ...(peers.results ?? []).flatMap((peer) => {
+        const peerVariantId = crypto.randomUUID();
+        return [
+          env.DB.prepare(
+            `INSERT INTO "StoreProductVariant"
+               ("id","storeId","productId","name","sku","priceCents",
+                "stockQuantity","active","createdAt","updatedAt")
+             VALUES (?,?,?,?,?,?,?,1,?,?)`,
+          ).bind(
+            peerVariantId,
+            peer.storeId,
+            peer.productId,
+            variant.name,
+            variant.sku,
+            variant.priceCents,
+            variant.stockQuantity,
+            now,
+            now,
+          ),
+          env.DB.prepare(
+            `UPDATE "StoreProduct" SET "trackInventory"=1,"updatedAt"=?
+             WHERE "id"=? AND "storeId"=?`,
+          ).bind(now, peer.productId, peer.storeId),
+          env.DB.prepare(
+            `INSERT INTO "StoreNetworkVariant"
+               ("networkId","productKey","variantKey","storeId","variantId")
+             VALUES (?,?,?,?,?)`,
+          ).bind(
+            sharedProduct.networkId,
+            sharedProduct.productKey,
+            id,
+            peer.storeId,
+            peerVariantId,
+          ),
+        ];
+      }),
+    );
+  }
+  await env.DB.batch(statements);
   return response(json, { id, ...variant, active: true }, 201);
 }
 
@@ -1211,16 +3101,67 @@ async function updateVariant(
     return response(json, { error: 'Confira os dados da variante.' }, 400);
   }
   const variant = parsed[0]!;
-  await env.DB.prepare(
+  const networkRole = await getStoreNetworkRole(env, store.id);
+  if (
+    networkRole === 'BRANCH' &&
+    (variant.name !== existing.name || variant.sku !== existing.sku)
+  ) {
+    return response(json, {
+      error: 'Edite o nome e o código das opções pela loja matriz.',
+    }, 409);
+  }
+  const updateStatement = env.DB.prepare(
     `UPDATE "StoreProductVariant" SET "name"=?,"sku"=?,"priceCents"=?,
        "stockQuantity"=?,"updatedAt"=?
      WHERE "id"=? AND "productId"=? AND "storeId"=? AND "active"=1`,
-  )
-    .bind(
-      variant.name, variant.sku, variant.priceCents, variant.stockQuantity,
-      new Date().toISOString(), variantId, productId, store.id,
+  ).bind(
+    variant.name, variant.sku, variant.priceCents, variant.stockQuantity,
+    new Date().toISOString(), variantId, productId, store.id,
+  );
+  const sharedVariant = networkRole === 'MATRIX'
+    ? await env.DB.prepare(
+      `SELECT "networkId","productKey","variantKey"
+       FROM "StoreNetworkVariant"
+       WHERE "storeId"=? AND "variantId"=? LIMIT 1`,
     )
-    .run();
+      .bind(store.id, variantId)
+      .first<{
+        networkId: string;
+        productKey: string;
+        variantKey: string;
+      }>()
+    : null;
+  const peers = sharedVariant
+    ? await env.DB.prepare(
+      `SELECT "storeId","variantId" FROM "StoreNetworkVariant"
+       WHERE "networkId"=? AND "productKey"=? AND "variantKey"=?
+         AND "storeId"<>?`,
+    )
+      .bind(
+        sharedVariant.networkId,
+        sharedVariant.productKey,
+        sharedVariant.variantKey,
+        store.id,
+      )
+      .all<{ storeId: string; variantId: string }>()
+    : { results: [] };
+  const statements = [
+    updateStatement,
+    ...(peers.results ?? []).map((peer) =>
+      env.DB.prepare(
+        `UPDATE "StoreProductVariant" SET "name"=?,"sku"=?,"updatedAt"=?
+         WHERE "id"=? AND "storeId"=? AND "active"=1`,
+      ).bind(
+        variant.name,
+        variant.sku,
+        new Date().toISOString(),
+        peer.variantId,
+        peer.storeId,
+      ),
+    ),
+  ];
+  if (statements.length > 1) await env.DB.batch(statements);
+  else await updateStatement.run();
   return response(json, { id: variantId, ...variant, active: true });
 }
 
@@ -1231,13 +3172,51 @@ async function removeVariant(
   variantId: string,
   json: JsonResponse,
 ): Promise<Response> {
-  const result = await env.DB.prepare(
+  const networkRole = await getStoreNetworkRole(env, store.id);
+  const sharedVariant = networkRole === 'MATRIX'
+    ? await env.DB.prepare(
+      `SELECT "networkId","productKey","variantKey"
+       FROM "StoreNetworkVariant"
+       WHERE "storeId"=? AND "variantId"=? LIMIT 1`,
+    )
+      .bind(store.id, variantId)
+      .first<{
+        networkId: string;
+        productKey: string;
+        variantKey: string;
+      }>()
+    : null;
+  const peers = sharedVariant
+    ? await env.DB.prepare(
+      `SELECT "storeId","variantId" FROM "StoreNetworkVariant"
+       WHERE "networkId"=? AND "productKey"=? AND "variantKey"=?
+         AND "storeId"<>?`,
+    )
+      .bind(
+        sharedVariant.networkId,
+        sharedVariant.productKey,
+        sharedVariant.variantKey,
+        store.id,
+      )
+      .all<{ storeId: string; variantId: string }>()
+    : { results: [] };
+  const updateStatement = env.DB.prepare(
     `UPDATE "StoreProductVariant" SET "active"=0,"updatedAt"=?
      WHERE "id"=? AND "productId"=? AND "storeId"=? AND "active"=1`,
-  )
-    .bind(new Date().toISOString(), variantId, productId, store.id)
-    .run();
-  if (Number(result.meta.changes ?? 0) === 0) {
+  ).bind(new Date().toISOString(), variantId, productId, store.id);
+  const statements = [
+    updateStatement,
+    ...(peers.results ?? []).map((peer) =>
+      env.DB.prepare(
+        `UPDATE "StoreProductVariant" SET "active"=0,"updatedAt"=?
+         WHERE "id"=? AND "storeId"=? AND "active"=1`,
+      ).bind(new Date().toISOString(), peer.variantId, peer.storeId),
+    ),
+  ];
+  const results = statements.length > 1
+    ? await env.DB.batch(statements)
+    : [await updateStatement.run()];
+  if (Number(results[0]?.meta.changes ?? 0) === 0) {
     return response(json, { error: 'Variante não encontrada.' }, 404);
   }
   return response(json, { deleted: true });
@@ -1260,6 +3239,8 @@ async function listOrders(
   const rows = await env.DB.prepare(
     `SELECT o."id",o."userId",o."status",o."totalCents",o."deliveryMethod",
             o."deliveryAddress",o."notes",o."paymentMethod",o."paymentStatus",
+            o."cancellationRequestedFromStatus" IS NOT NULL
+              AS "cancellationApprovalRequired",
             o."courierFeeCents",
             (SELECT a."settlementStatus" FROM "StoreDeliveryAssignment" a
              WHERE a."orderId"=o."id" AND a."status"='DELIVERED'
@@ -1309,6 +3290,8 @@ async function listOrders(
   }
   return response(json, results.map((order) => ({
     ...order,
+    cancellationApprovalRequired:
+      Number(order.cancellationApprovalRequired) === 1,
     items: itemsByOrder.get(String(order.id)) ?? [],
   })));
 }
@@ -2083,40 +4066,110 @@ async function handleDeliveryDriverRoute(
   }
   if (rest === 'location' && request.method === 'POST') {
     const input = await readJson(request);
-    const lat = input?.lat;
-    const lng = input?.lng;
-    if (
-      typeof lat !== 'number' || !Number.isFinite(lat) || Math.abs(lat) > 90 ||
-      typeof lng !== 'number' || !Number.isFinite(lng) || Math.abs(lng) > 180
-    ) {
-      return response(json, { error: 'Coordenadas inválidas.' }, 400);
+    if (!env.RIDE_ROOMS) {
+      return response(json, { error: 'Canal ao vivo de entregas indisponível.' }, 503);
     }
     const now = new Date().toISOString();
-    await env.DB.prepare(
-      `INSERT INTO "StoreDeliveryCourierLocation" ("courierId","lat","lng","updatedAt")
-       VALUES (?,?,?,?) ON CONFLICT("courierId") DO UPDATE SET
-       "lat"=excluded."lat","lng"=excluded."lng","updatedAt"=excluded."updatedAt"`,
-    )
-      .bind(user.id, lat, lng, now)
-      .run();
+    const capturedAt = typeof input?.capturedAt === 'string'
+      ? input.capturedAt
+      : now;
+    const capturedAtMs = Date.parse(capturedAt);
+    const rawSequence = input?.sequence;
+    const sequence = typeof rawSequence === 'number' && Number.isSafeInteger(rawSequence)
+      ? rawSequence
+      : capturedAtMs;
+    const streamId = typeof input?.streamId === 'string'
+      ? input.streamId
+      : `legacy:${user.id}`;
+    const accuracyM = input?.accuracyM == null ? 100 : Number(input.accuracyM);
+    const speedMps = input?.speedMps == null
+      ? input?.speedKmh == null
+        ? undefined
+        : Number(input.speedKmh) / 3.6
+      : Number(input.speedMps);
+    const headingDeg = input?.headingDeg == null
+      ? input?.heading == null
+        ? undefined
+        : Number(input.heading)
+      : Number(input.headingDeg);
+    const locationPoint = parseLiveLocationPoint({
+      scopeType: 'STORE_DELIVERY',
+      trackingId: 'courier-presence',
+      role: 'DELIVERY_DRIVER',
+      streamId,
+      sequence,
+      capturedAt,
+      lat: input?.lat,
+      lng: input?.lng,
+      accuracyM,
+      ...(speedMps === undefined ? {} : { speedMps }),
+      ...(headingDeg === undefined ? {} : { headingDeg }),
+    });
+    if (!locationPoint) {
+      return response(json, { error: 'Coordenadas inválidas.' }, 400);
+    }
     const deliveries = await env.DB.prepare(
-      `SELECT a."id",a."orderId",o."userId",o."deliveryDestinationLat",
-              o."deliveryDestinationLng"
+      `SELECT a."id",a."orderId",a."proximityNotifiedAt",o."userId",
+              o."deliveryDestinationLat",o."deliveryDestinationLng"
        FROM "StoreDeliveryAssignment" a JOIN "StoreOrder" o ON o."id"=a."orderId"
-       WHERE a."courierId"=? AND a."status"='PICKED_UP'
-         AND a."proximityNotifiedAt" IS NULL`,
+       WHERE a."courierId"=? AND a."status"='PICKED_UP'`,
     )
       .bind(user.id)
       .all<{
         id: string;
         orderId: string;
+        proximityNotifiedAt: string | null;
         userId: string;
         deliveryDestinationLat: number | null;
         deliveryDestinationLng: number | null;
       }>();
+    let liveUpdates = 0;
     for (const delivery of deliveries.results ?? []) {
-      if (delivery.deliveryDestinationLat === null || delivery.deliveryDestinationLng === null) continue;
-      if (distanceMeters(lat, lng, delivery.deliveryDestinationLat, delivery.deliveryDestinationLng) > 500) continue;
+      const livePoint = parseLiveLocationPoint({
+        ...locationPoint,
+        trackingId: delivery.orderId,
+      });
+      if (!livePoint) {
+        return response(json, { error: 'Localização da entrega inválida ou expirada.' }, 400);
+      }
+      try {
+        const room = env.RIDE_ROOMS.get(
+          env.RIDE_ROOMS.idFromName(
+            liveLocationRoomName('STORE_DELIVERY', delivery.orderId),
+          ),
+        );
+        const liveResponse = await room.fetch('https://ride-room/location', {
+          method: 'POST',
+          body: JSON.stringify({ ...livePoint, userId: user.id }),
+        });
+        if (!liveResponse.ok) {
+          console.error(
+            'RideRoom rejeitou localização de entrega',
+            delivery.orderId,
+            liveResponse.status,
+            await liveResponse.text(),
+          );
+          return response(json, { error: 'Canal ao vivo rejeitou a localização.' }, 502);
+        }
+        const liveResult = await liveResponse.json() as { accepted?: boolean };
+        if (liveResult.accepted) liveUpdates += 1;
+      } catch (error) {
+        console.error('Falha ao encaminhar localização ao RideRoom de entrega', error);
+        return response(json, { error: 'Canal ao vivo indisponível; tente novamente.' }, 502);
+      }
+      if (
+        delivery.proximityNotifiedAt ||
+        delivery.deliveryDestinationLat === null ||
+        delivery.deliveryDestinationLng === null ||
+        distanceMeters(
+          locationPoint.lat,
+          locationPoint.lng,
+          delivery.deliveryDestinationLat,
+          delivery.deliveryDestinationLng,
+        ) > 500
+      ) {
+        continue;
+      }
       const changed = await env.DB.prepare(
         `UPDATE "StoreDeliveryAssignment" SET "proximityNotifiedAt"=?,"updatedAt"=?
          WHERE "id"=? AND "proximityNotifiedAt" IS NULL AND "status"='PICKED_UP'`,
@@ -2135,7 +4188,14 @@ async function handleDeliveryDriverRoute(
         });
       }
     }
-    return response(json, { ok: true });
+    await env.DB.prepare(
+      `INSERT INTO "StoreDeliveryCourierLocation" ("courierId","lat","lng","updatedAt")
+       VALUES (?,?,?,?) ON CONFLICT("courierId") DO UPDATE SET
+       "lat"=excluded."lat","lng"=excluded."lng","updatedAt"=excluded."updatedAt"`,
+    )
+      .bind(user.id, locationPoint.lat, locationPoint.lng, locationPoint.capturedAt)
+      .run();
+    return response(json, { ok: true, liveUpdates });
   }
   return response(json, { error: 'Rota de entregador não encontrada.' }, 404);
 }
@@ -2148,8 +4208,151 @@ async function handleProviderRoute(
   json: JsonResponse,
   notifyUser?: StoreOrderNotificationHandler,
 ): Promise<Response | null> {
+  const onboardingResponse = await handleStoreOnboardingRequest(
+    request,
+    env,
+    path,
+    user,
+    json,
+  );
+  if (onboardingResponse) return onboardingResponse;
+  const serviceRequestResponse = await handleStoreServiceRequest(
+    request,
+    env,
+    path,
+    user,
+    json,
+    notifyUser,
+  );
+  if (serviceRequestResponse) return serviceRequestResponse;
+
+  if (path === '/provider/store-link-requests') {
+    if (user.role !== 'PROVIDER' && user.role !== 'STORE_OWNER') {
+      return response(json, { error: 'Acesso negado.' }, 403);
+    }
+
+    if (request.method === 'GET') {
+      const linkRequest = await env.DB.prepare(`
+        SELECT "id","storeName","storeAddress","storePhone","status",
+               "requestType","sourcePlaceId","businessCategoryId",
+               "reviewReason","createdAt","reviewedAt"
+        FROM "StoreLinkRequest"
+        WHERE "userId"=?
+        ORDER BY "createdAt" DESC
+        LIMIT 1
+      `)
+        .bind(user.id)
+        .first<Record<string, unknown>>();
+      return response(json, { request: linkRequest });
+    }
+
+    if (request.method === 'POST') {
+      let input: Record<string, unknown> | null;
+      try {
+        const body: unknown = await request.json();
+        input =
+          body !== null && typeof body === 'object' && !Array.isArray(body)
+            ? (body as Record<string, unknown>)
+            : null;
+      } catch {
+        input = null;
+      }
+
+      const storeName =
+        typeof input?.storeName === 'string' ? input.storeName.trim() : '';
+      const storeAddress =
+        typeof input?.storeAddress === 'string'
+          ? input.storeAddress.trim()
+          : '';
+      const storePhone =
+        typeof input?.storePhone === 'string' ? input.storePhone.trim() : '';
+      const phoneDigits = storePhone.replace(/\D/g, '');
+      if (
+        storeName.length < 2 ||
+        storeName.length > 120 ||
+        storeAddress.length < 5 ||
+        storeAddress.length > 240 ||
+        phoneDigits.length < 8 ||
+        phoneDigits.length > 20
+      ) {
+        return response(
+          json,
+          {
+            error:
+              'Informe nome, endereço e telefone válidos da loja para solicitar o vínculo.',
+          },
+          400,
+        );
+      }
+
+      const existingStore = await env.DB.prepare(
+        'SELECT "storeId" FROM "StoreAdmin" WHERE "userId"=? LIMIT 1',
+      )
+        .bind(user.id)
+        .first<{ storeId: string }>();
+      if (existingStore) {
+        return response(
+          json,
+          { error: 'Este perfil já tem uma loja vinculada.' },
+          409,
+        );
+      }
+
+      const existingRequest = await env.DB.prepare(
+        `SELECT "id" FROM "StoreLinkRequest"
+         WHERE "userId"=? AND "status"='PENDING' LIMIT 1`,
+      )
+        .bind(user.id)
+        .first<{ id: string }>();
+      if (existingRequest) {
+        return response(
+          json,
+          { error: 'Você já tem uma solicitação de vínculo em análise.' },
+          409,
+        );
+      }
+
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const result = await env.DB.prepare(`
+        INSERT OR IGNORE INTO "StoreLinkRequest"
+          ("id","userId","storeName","storeAddress","storePhone","status","createdAt","updatedAt")
+        VALUES (?,?,?,?,?,'PENDING',?,?)
+      `)
+        .bind(id, user.id, storeName, storeAddress, storePhone, now, now)
+        .run();
+      if (!result.meta.changes) {
+        return response(
+          json,
+          { error: 'Já existe uma solicitação de vínculo em análise.' },
+          409,
+        );
+      }
+
+      return response(
+        json,
+        {
+          id,
+          storeName,
+          storeAddress,
+          storePhone,
+          status: 'PENDING',
+          reviewReason: null,
+          createdAt: now,
+          reviewedAt: null,
+        },
+        201,
+      );
+    }
+    return response(json, { error: 'Método não permitido.' }, 405);
+  }
+
   if (!path.startsWith('/provider/stores')) return null;
-  if (user.role !== 'PROVIDER' && user.role !== 'STORE_OWNER') {
+  if (
+    user.role !== 'PROVIDER' &&
+    user.role !== 'STORE_OWNER' &&
+    user.role !== 'STORE_ADMIN'
+  ) {
     return response(json, { error: 'Acesso negado.' }, 403);
   }
   if (path === '/provider/stores' && request.method === 'GET') {
@@ -2162,13 +4365,18 @@ async function handleProviderRoute(
   const store = await managedStore(env, user.id, storeId);
   if (!store) return response(json, { error: 'Loja não encontrada.' }, 404);
   const rest = storeMatch[2] ?? '';
+  if (
+    request.method !== 'GET' &&
+    /^products\/[^/]+\/media(?:\/.*)?$/.test(rest) &&
+    await getStoreNetworkRole(env, store.id) === 'BRANCH'
+  ) {
+    return response(json, {
+      error: 'Edite as mídias dos produtos compartilhados pela loja matriz.',
+    }, 409);
+  }
 
   if (!rest && request.method === 'GET') {
-    return response(json, {
-      ...store,
-      deliveryEnabled: Number(store.deliveryEnabled) === 1,
-      bookingEnabled: Number(store.bookingEnabled) === 1,
-    });
+    return response(json, serializeManagedStore(store));
   }
   if (!rest && request.method === 'PATCH') {
     return updateStore(request, env, store, json);
@@ -2179,22 +4387,34 @@ async function handleProviderRoute(
   if (rest === 'categories' && request.method === 'GET') {
     return listCategories(request, env, store.id, json);
   }
+  if (rest === 'categories/order' && request.method === 'PUT') {
+    return reorderCategories(request, env, store, json);
+  }
   if (rest === 'categories' && request.method === 'POST') {
     return saveCategory(request, env, store, null, json);
   }
   const categoryImageMatch = rest.match(/^categories\/([^/]+)\/image$/);
+  if (categoryImageMatch && request.method === 'POST') {
+    return importCommonsCategoryImage(
+      request,
+      env,
+      store,
+      decodeURIComponent(categoryImageMatch[1]!),
+      json,
+    );
+  }
   if (categoryImageMatch && request.method === 'PUT') {
     return uploadCategoryImage(
       request,
       env,
       store,
-      categoryImageMatch[1]!,
+      decodeURIComponent(categoryImageMatch[1]!),
       json,
     );
   }
   const categoryMatch = rest.match(/^categories\/([^/]+)$/);
   if (categoryMatch) {
-    const categoryId = categoryMatch[1]!;
+    const categoryId = decodeURIComponent(categoryMatch[1]!);
     if (request.method === 'PATCH') {
       return saveCategory(request, env, store, categoryId, json);
     }
@@ -2444,6 +4664,17 @@ async function handleProviderRoute(
     }, 201);
   }
   const orderMatch = rest.match(/^orders\/([^/]+)$/);
+  const cancellationMatch = rest.match(/^orders\/([^/]+)\/cancellation$/);
+  if (cancellationMatch && request.method === 'PATCH') {
+    return handleStoreOrderCancellationDecision(
+      request,
+      env,
+      store.id,
+      decodeURIComponent(cancellationMatch[1]!),
+      json,
+      notifyUser,
+    );
+  }
   if (orderMatch && request.method === 'PATCH') {
     return updateOrderStatus(
       request,
@@ -2518,6 +4749,70 @@ async function handleProviderRoute(
       return removeProduct(env, store, productId, json);
     }
   }
+  const productImageMatch = rest.match(/^products\/([^/]+)\/image$/);
+  if (productImageMatch && request.method === 'PUT') {
+    return uploadProductImage(
+      request,
+      env,
+      store,
+      decodeURIComponent(productImageMatch[1]!),
+      json,
+    );
+  }
+  const mediaUploadMatch = rest.match(
+    /^products\/([^/]+)\/media\/uploads(?:\/([^/]+))?(?:\/(parts|complete)(?:\/(\d+))?)?$/,
+  );
+  if (mediaUploadMatch) {
+    const productId = decodeURIComponent(mediaUploadMatch[1]!);
+    const sessionId = mediaUploadMatch[2]
+      ? decodeURIComponent(mediaUploadMatch[2])
+      : null;
+    const action = mediaUploadMatch[3] ?? null;
+    if (!sessionId && !action && request.method === 'POST') {
+      return createProductMediaUpload(request, env, store, productId, json);
+    }
+    if (sessionId && action === 'parts' && request.method === 'PUT') {
+      const partNumber = Number(mediaUploadMatch[4]);
+      return uploadProductMediaPart(
+        request,
+        env,
+        store,
+        productId,
+        sessionId,
+        partNumber,
+        json,
+      );
+    }
+    if (sessionId && action === 'complete' && request.method === 'POST') {
+      return completeProductMediaUpload(
+        env,
+        store,
+        productId,
+        sessionId,
+        request,
+        json,
+      );
+    }
+    if (sessionId && !action && request.method === 'DELETE') {
+      return cancelProductMediaUpload(
+        env,
+        store,
+        productId,
+        sessionId,
+        json,
+      );
+    }
+  }
+  const productMediaMatch = rest.match(/^products\/([^/]+)\/media$/);
+  if (productMediaMatch && request.method === 'PUT') {
+    return reorderProductMedia(
+      request,
+      env,
+      store,
+      decodeURIComponent(productMediaMatch[1]!),
+      json,
+    );
+  }
   const variantMatch = rest.match(
     /^products\/([^/]+)\/variants(?:\/([^/]+))?$/,
   );
@@ -2547,6 +4842,16 @@ export async function handleStoreManagementRequest(
   json: JsonResponse,
   notifyUser?: StoreOrderNotificationHandler,
 ): Promise<Response | null> {
+  const storeOrderChatResponse = await handleStoreOrderChatRoute(
+    request,
+    env,
+    path,
+    user,
+    json,
+    notifyUser,
+  );
+  if (storeOrderChatResponse) return storeOrderChatResponse;
+
   const deliveryDriverResponse = await handleDeliveryDriverRoute(
     request,
     env,

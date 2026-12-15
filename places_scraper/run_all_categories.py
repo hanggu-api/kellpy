@@ -84,14 +84,11 @@ def main():
     ap.add_argument("--yes", action="store_true",
                     help="Pula confirmacao do modo full")
     ap.add_argument("--storage", default=None,
-                    choices=["cloudflare", "postgres", "both"],
-                    help="Destino: cloudflare=D1 remoto, postgres=local, "
-                         "both=os dois (padrao: PLACES_STORAGE do .env)")
+                    choices=["cloudflare"],
+                    help="Armazenamento de destino: Cloudflare D1")
     args = ap.parse_args()
 
     api_key = os.getenv("GOOGLE_PLACES_API_KEY")
-    db_url = os.getenv("DATABASE_URL")
-
     if not api_key:
         logger.error("GOOGLE_PLACES_API_KEY deve estar no .env")
         sys.exit(1)
@@ -100,10 +97,6 @@ def main():
     except ValueError as exc:
         logger.error(str(exc))
         sys.exit(1)
-    if storage in ("postgres", "both") and not db_url and not args.dry_run:
-        logger.error("DATABASE_URL deve estar no .env (ou use --dry-run)")
-        sys.exit(1)
-
     base = os.path.dirname(os.path.abspath(__file__))
     budget = BudgetGuard(os.path.join(base, ".scraper_budget.json"),
                          BudgetConfig.from_env())
@@ -163,7 +156,6 @@ def main():
         try:
             success = scrape_city(
                 api_key=api_key,
-                db_url=db_url or "",
                 city=CITY,
                 state=STATE,
                 category=category,

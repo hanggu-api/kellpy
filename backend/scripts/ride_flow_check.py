@@ -22,7 +22,7 @@ import requests
 
 BASE = os.environ.get(
     "RIDE_FLOW_BASE",
-    "https://api-flowai.101service.com.br/api/v1",
+    "https://uber-backend-staging.carrobomebarato.workers.dev/api/v1",
 ).rstrip("/")
 UA = "Mozilla/5.0 (compatible; flow-check)"
 PASSWORD = os.environ.get("RIDE_FLOW_PASSWORD", "Senha@123")

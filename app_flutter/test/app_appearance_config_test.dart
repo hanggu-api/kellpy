@@ -35,8 +35,19 @@ void main() {
     expect(client.surface, const Color(0xFFFFFFFF));
     expect(client.border, const Color(0xFFFFFFFF));
     expect(theme.colorScheme.primary, const Color(0xFF4B67CA));
-    expect(provider.primary, Colors.black);
-    expect(provider.background, const Color(0xFFFFFFFF));
+    expect(provider.primary, AppAppearance.providerPrimary);
+    expect(provider.background, const Color(0xFFF5F7FD));
+    expect(provider.surface, const Color(0xFFFFFFFF));
+    expect(provider.muted, const Color(0xFF6B6B6B));
+    expect(provider.border, AppAppearance.providerBorder);
+    final providerTheme = AppAppearance.buildTheme(appearance: provider);
+    expect(providerTheme.colorScheme.primary, AppAppearance.providerPrimary);
+    expect(providerTheme.colorScheme.primaryContainer, provider.surface);
+    expect(
+      AppAppearance.buildTheme(appearance: provider).cardTheme.elevation,
+      1.5,
+    );
+    expect(theme.cardTheme.elevation, 0);
   });
 
   test('parses published settings and applies them to the shared theme', () {
@@ -69,7 +80,10 @@ void main() {
         AppAppearance.buildTheme(appearance: config),
       );
 
-      expect(theme.colorScheme.primary, const Color(0xFF292929));
+      expect(theme.colorScheme.primary, AppAppearance.providerPrimary);
+      expect(theme.scaffoldBackgroundColor, AppAppearance.providerBackground);
+      expect(theme.colorScheme.primaryContainer, AppAppearance.surface);
+      expect(theme.navigationBarTheme.indicatorColor, Colors.transparent);
       expect(
         theme.extension<AppAppearanceTokens>()?.appearance.audience,
         'PROVIDER',

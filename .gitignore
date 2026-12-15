@@ -6,6 +6,7 @@ build/
 .env
 .env.local
 .env.*.local
+**/.dev.vars
 **/local.properties
 **/key.properties
 **/*.jks
@@ -48,7 +49,5 @@ places_scraper/.rg_geocode_cache.json
 places_scraper/backup_importedplace_*.json
 
 # Segredo Firebase (conta de serviço com private_key — NUNCA versionar).
-# Na VPS fica em deploy/vps/secrets/ (montado em /run/secrets no container).
-deploy/vps/secrets/
 **/firebase-service-account.json
 **/*firebase-adminsdk*.json

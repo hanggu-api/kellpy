@@ -2,16 +2,19 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import '../../theme/app_appearance.dart';
-import 'package:flutter_svg/flutter_svg.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/provider_api.dart';
+import '../../services/navigation_service.dart';
+import '../../constants/api_config.dart';
 import '../../theme/provider_theme.dart';
 import '../../models/home_layout.dart';
+import '../../modules/media/media_selection_service.dart';
+import '../../modules/media/in_app_camera_page.dart';
 import '../../widgets/block_renderer.dart';
 import '../../widgets/account_deletion_button.dart';
 import '../../widgets/app_ui/app_dialog.dart';
@@ -19,18 +22,25 @@ import '../../widgets/screen_layout_body.dart';
 import '../../widgets/payment_method_info.dart';
 import '../../widgets/vehicle_form_fields.dart';
 import '../../widgets/driver_profile_header.dart';
+import '../../widgets/driver_navigation_app_picker.dart';
 import '../../data/vehicle_catalog.dart';
 import '../../utils/avatar_image.dart';
+import '../../widgets/remote_asset_image.dart';
+import 'provider_home_bottom_nav.dart';
 
 class ProviderProfileScreen extends StatefulWidget {
   final ProviderApi? api;
   final http.Client? layoutClient;
   final bool pointOnly;
+  final bool openAvatarEditor;
+  final bool vehicleReplacementOnly;
   const ProviderProfileScreen({
     super.key,
     this.api,
     this.layoutClient,
     this.pointOnly = false,
+    this.openAvatarEditor = false,
+    this.vehicleReplacementOnly = false,
   });
   @override
   State<ProviderProfileScreen> createState() => _ProviderProfileScreenState();
@@ -40,16 +50,20 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     with WidgetsBindingObserver {
   final _form = GlobalKey<FormState>();
   final _bio = TextEditingController();
-  final _radius = TextEditingController();
+  final _displayName = TextEditingController();
+  final _phone = TextEditingController();
   final _plate = TextEditingController();
   final _vehicleForm = VehicleFormValues();
   late final ProviderApi _api;
+  late final NavigationService _navigationService;
   String? _error;
-  String _serverTitle = 'Perfil e veículo';
+  String _serverTitle = 'Meu perfil';
+  String? _savedAccountPhone;
   bool _loading = true, _saving = false;
   bool _uploadingAvatar = false;
-  final ImagePicker _avatarPicker = ImagePicker();
+  final _avatarPicker = MediaSelectionService();
   bool _editingVehicle = true;
+  Map<String, dynamic> _savedVehicle = {};
   double _ratingAvg = 0;
   int _ratingCount = 0;
   int _completedTrips = 0;
@@ -66,6 +80,8 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   bool _readinessReady = false;
   String? _readinessError;
   List<Map<String, dynamic>> _readinessChecks = [];
+  NavigationApp? _navigationApp;
+  bool _navigationSaving = false;
 
   @override
   void initState() {
@@ -73,17 +89,23 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     WidgetsBinding.instance.addObserver(this);
     final auth = context.read<AuthProvider>();
     _api = widget.api ?? ProviderApi(token: () => auth.token);
+    _navigationService = NavigationService(_api);
     if (widget.pointOnly) {
       _loading = false;
     } else {
-      _load();
+      _load(resetVehicleFields: widget.vehicleReplacementOnly);
     }
-    unawaited(_loadPointSetup());
+    if (widget.openAvatarEditor) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_changeAvatar());
+      });
+    }
+    if (!widget.vehicleReplacementOnly) unawaited(_loadPointSetup());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed && !widget.vehicleReplacementOnly) {
       unawaited(_loadPointSetup());
     }
   }
@@ -117,7 +139,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
       final devicesResponse = accountConnected
           ? await _api.request(
               'GET',
-              '/payments/mercadopago-point/provider/devices',
+              '/payment-accounts/me/terminals?context=driver',
             )
           : null;
       if (!mounted) return;
@@ -142,7 +164,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
         if (onlyDeviceId is String && onlyDeviceId.isNotEmpty) {
           await _api.request(
             'POST',
-            '/payments/mercadopago-point/provider/device/selection',
+            '/payment-accounts/me/terminals/select?context=driver',
             {'deviceId': onlyDeviceId},
           );
           if (!mounted) return;
@@ -250,7 +272,10 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
               padding: EdgeInsets.only(
                 bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
               ),
-              child: _readinessCard(onRefresh: () => unawaited(refresh())),
+              child: _readinessCard(
+                onBack: () => Navigator.of(sheetContext).pop(),
+                onRefresh: () => unawaited(refresh()),
+              ),
             );
           },
         ),
@@ -262,7 +287,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     try {
       final response = await _api.request(
         'POST',
-        '/payments/mercadopago-point/provider/connect',
+        '/payment-accounts/me/connect?context=driver',
       );
       final url = response is Map ? response['authorizationUrl'] : null;
       final uri = url is String ? Uri.tryParse(url) : null;
@@ -284,7 +309,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   }
 
   Future<void> _disconnectPoint({bool reconnect = false}) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
@@ -317,7 +342,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     try {
       await _api.request(
         'POST',
-        '/payments/mercadopago-point/provider/disconnect',
+        '/payment-accounts/me/disconnect?context=driver',
       );
       if (!mounted) return;
       await _loadPointSetup();
@@ -352,7 +377,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     try {
       await _api.request(
         'POST',
-        '/payments/mercadopago-point/provider/device/selection',
+        '/payment-accounts/me/terminals/select?context=driver',
         {'deviceId': deviceId},
       );
       await _loadPointSetup();
@@ -371,7 +396,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
 
   Future<void> _showPointDeviceRestartNotice({required bool activating}) async {
     if (!mounted) return;
-    await showDialog<void>(
+    await showAppFullscreenModal<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Reinicie a maquininha'),
@@ -396,7 +421,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   }
 
   Future<void> _activatePointDevice(String deviceId) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Ativar maquininha Point'),
@@ -420,7 +445,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     try {
       await _api.request(
         'POST',
-        '/payments/mercadopago-point/provider/device',
+        '/payment-accounts/me/terminals/activate?context=driver',
         {'deviceId': deviceId, 'consent': true},
       );
       await _loadPointSetup();
@@ -439,7 +464,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   }
 
   Future<void> _deactivatePointDevice() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Desativar modo PDV?'),
@@ -465,7 +490,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     try {
       await _api.request(
         'POST',
-        '/payments/mercadopago-point/provider/device/deactivate',
+        '/payment-accounts/me/terminals/deactivate?context=driver',
       );
       await _loadPointSetup();
       await _showPointDeviceRestartNotice(activating: false);
@@ -773,7 +798,10 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     );
   }
 
-  Widget _readinessCard({VoidCallback? onRefresh}) {
+  Widget _readinessCard({
+    required VoidCallback onBack,
+    VoidCallback? onRefresh,
+  }) {
     final colors = Theme.of(context).colorScheme;
     return Card(
       margin: const EdgeInsets.only(top: AppAppearance.spacing8),
@@ -784,6 +812,13 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
           children: [
             Row(
               children: [
+                IconButton(
+                  key: const ValueKey('provider-readiness-back'),
+                  tooltip: 'Voltar',
+                  onPressed: onBack,
+                  icon: const Icon(Icons.arrow_back_rounded),
+                ),
+                const SizedBox(width: AppAppearance.layoutSize4),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -918,12 +953,12 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
           child: TextButton.icon(
             onPressed: _saving
                 ? null
-                : () => setState(() => _editingVehicle = true),
+                : () => context.push('/provider/vehicle-replacement'),
             icon: const Icon(
               Icons.edit_rounded,
               size: AppAppearance.layoutSize18,
             ),
-            label: const Text('Editar veículo'),
+            label: const Text('Trocar veículo'),
           ),
         );
       };
@@ -1011,8 +1046,10 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     switch (name) {
       case 'bio':
         return _bio;
-      case 'radius':
-        return _radius;
+      case 'displayName':
+        return _displayName;
+      case 'phone':
+        return _phone;
       case 'vehiclePlate':
         return _plate;
       default:
@@ -1025,6 +1062,15 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   String? Function(String?) _validatorFor(String name) => (value) {
     final text = value?.trim() ?? '';
     switch (name) {
+      case 'displayName':
+        return text.length >= 2 && text.length <= 120
+            ? null
+            : 'Informe um nome entre 2 e 120 caracteres';
+      case 'phone':
+        final digits = text.replaceAll(RegExp(r'\D'), '');
+        return digits.length >= 8 && digits.length <= 20
+            ? null
+            : 'Informe um telefone válido';
       case 'vehicleModel':
       case 'vehicleColor':
         return text.length < 2 ? 'Campo obrigatório' : null;
@@ -1032,17 +1078,12 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
         return RegExp(r'^[A-Za-z0-9-]{4,10}$').hasMatch(text)
             ? null
             : 'Placa inválida';
-      case 'radius':
-        final n = double.tryParse(text.replaceAll(',', '.'));
-        return n == null || !n.isFinite || n < 1 || n > 500
-            ? 'Informe um raio entre 1 e 500 km'
-            : null;
       default:
         return null;
     }
   };
 
-  Future<void> _load() async {
+  Future<void> _load({bool resetVehicleFields = false}) async {
     setState(() {
       _loading = true;
       _error = null;
@@ -1050,24 +1091,55 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     try {
       final profile = await _api.request('GET', '/providers/me') as Map;
       if (!mounted) return;
+      _navigationApp = NavigationService.parsePreference(
+        profile['navigationApp'],
+      );
       _bio.text = profile['bio'] as String? ?? '';
-      _radius.text = '${profile['serviceAreaRadiusKm'] ?? 20}';
+      final authUser = context.read<AuthProvider>().user;
+      _displayName.text =
+          (profile['displayName'] as String?)?.trim().isNotEmpty == true
+          ? (profile['displayName'] as String).trim()
+          : authUser?.name ?? '';
+      _phone.text = (profile['phone'] as String?) ?? authUser?.phone ?? '';
+      _savedAccountPhone = _phone.text.trim().isEmpty
+          ? null
+          : _phone.text.trim();
       String? asString(Object? v) => v is String && v.isNotEmpty ? v : null;
-      final type = asString(profile['vehicleType']);
+      final savedVehicleType = asString(profile['vehicleType']);
+      final savedVehicleBrand = asString(profile['vehicleBrand']);
+      final savedVehicleModel = asString(profile['vehicleModel']);
+      final savedVehicleColor = asString(profile['vehicleColor']);
+      final savedVehicleYear = asString(profile['vehicleYear']);
+      final savedVehiclePlate = asString(profile['vehiclePlate']);
+      final normalizedVehicleType =
+          savedVehicleType != null &&
+              ['carro', 'moto'].contains(savedVehicleType)
+          ? savedVehicleType
+          : null;
+      _savedVehicle = {
+        'vehicleType': normalizedVehicleType,
+        'vehicleBrand': savedVehicleBrand,
+        'vehicleModel': savedVehicleModel,
+        'vehicleColor': savedVehicleColor,
+        'vehicleYear': savedVehicleYear,
+        'vehiclePlate': savedVehiclePlate,
+      };
+      final clearVehicleFields =
+          resetVehicleFields && widget.vehicleReplacementOnly;
       _vehicleForm
-        ..type = ['carro', 'moto'].contains(type) ? type : null
-        ..brand = asString(profile['vehicleBrand'])
-        ..model = asString(profile['vehicleModel'])
-        ..color = asString(profile['vehicleColor'])
-        ..year = asString(profile['vehicleYear'])
-        ..plate = asString(profile['vehiclePlate']);
-      _plate.text = _vehicleForm.plate ?? '';
+        ..type = clearVehicleFields ? null : normalizedVehicleType
+        ..brand = clearVehicleFields ? null : savedVehicleBrand
+        ..model = clearVehicleFields ? null : savedVehicleModel
+        ..color = clearVehicleFields ? null : savedVehicleColor
+        ..year = clearVehicleFields ? null : savedVehicleYear
+        ..plate = clearVehicleFields ? null : savedVehiclePlate;
+      _plate.text = clearVehicleFields ? '' : _vehicleForm.plate ?? '';
       _ratingAvg = _asDouble(profile['ratingAvg']);
       _ratingCount = _asInt(profile['ratingCount']);
       _completedTrips = _asInt(profile['completedTrips']);
       // Se já existe veículo salvo, mostra o card estilo Uber em vez do form.
       _editingVehicle = !_hasSavedVehicle;
-      unawaited(_loadEarnings());
+      if (!widget.vehicleReplacementOnly) unawaited(_loadEarnings());
     } catch (e) {
       if (mounted) _error = e.toString().replaceFirst('Exception: ', '');
     } finally {
@@ -1083,6 +1155,50 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   int _asInt(Object? value) {
     if (value is num) return value.toInt();
     return int.tryParse('${value ?? ''}') ?? 0;
+  }
+
+  Future<void> _editNavigationPreference() async {
+    if (_navigationSaving) return;
+    setState(() => _navigationSaving = true);
+    try {
+      final apps = await _navigationService.availableApps(
+        includeInApp: ApiConfig.hasMapboxToken,
+      );
+      if (!mounted) return;
+      final choice = await showDriverNavigationAppPicker(
+        context: context,
+        apps: apps,
+        preferredApp: _navigationApp,
+        unavailableApp: _navigationApp != null && !apps.contains(_navigationApp)
+            ? _navigationApp
+            : null,
+        showSaveAsDefault: false,
+        allowAskEveryTime: true,
+      );
+      if (!mounted || choice == null) return;
+      await _navigationService.savePreference(choice.app);
+      if (!mounted) return;
+      setState(() => _navigationApp = choice.app);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            choice.app == null
+                ? 'O app será escolhido a cada navegação.'
+                : '${choice.app!.label} salvo como padrão.',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _navigationSaving = false);
+    }
   }
 
   bool get _hasSavedVehicle =>
@@ -1115,12 +1231,39 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   Future<void> _changeAvatar() async {
     final auth = context.read<AuthProvider>();
     final hasPhoto = avatarImageProvider(auth.user?.avatarUrl) != null;
-    final action = await showAppFullScreenBottomSheet<String>(
+    final action = await showModalBottomSheet<String>(
       context: context,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
       builder: (sheetContext) => SafeArea(
+        top: false,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Theme.of(sheetContext).colorScheme.outlineVariant,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Foto do perfil',
+                  style: Theme.of(sheetContext).textTheme.titleMedium,
+                ),
+              ),
+            ),
             ListTile(
               leading: const Icon(Icons.photo_camera_outlined),
               title: const Text('Tirar foto'),
@@ -1137,6 +1280,7 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                 title: const Text('Remover foto'),
                 onTap: () => Navigator.of(sheetContext).pop('remove'),
               ),
+            const SizedBox(height: 8),
           ],
         ),
       ),
@@ -1146,12 +1290,19 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
       await _saveAvatar('');
       return;
     }
-    final XFile? file = await _avatarPicker.pickImage(
-      source: action == 'camera' ? ImageSource.camera : ImageSource.gallery,
-      imageQuality: 60,
-      maxWidth: 512,
-      maxHeight: 512,
-    );
+    final file = action == 'camera'
+        ? await InAppCameraPage.capture(
+            context,
+            allowedModes: const {CameraCaptureMode.photo},
+            imageQuality: 60,
+            maxWidth: 512,
+            maxHeight: 512,
+          )
+        : await _avatarPicker.pickImage(
+            imageQuality: 60,
+            maxWidth: 512,
+            maxHeight: 512,
+          );
     if (file == null || !mounted) return;
     final bytes = await file.readAsBytes();
     if (bytes.isEmpty) return;
@@ -1186,19 +1337,69 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     bool validate = true,
     Map<String, dynamic>? values,
   }) async {
-    if (_saving || (validate && !_form.currentState!.validate())) return;
+    if (_saving || (validate && _form.currentState?.validate() == false)) {
+      return;
+    }
     setState(() => _saving = true);
     try {
-      // Layout server-driven manda `vehicle`/`radius`; o nativo usa controllers.
+      if (!widget.vehicleReplacementOnly) {
+        final displayName =
+            (values?['displayName']?.toString() ?? _displayName.text).trim();
+        final bioText = (values?['bio']?.toString() ?? _bio.text).trim();
+        final accountPhone = (values?['phone']?.toString() ?? _phone.text)
+            .trim();
+
+        await _api.request('PUT', '/providers/me', {
+          'displayName': displayName,
+          'bio': bioText,
+        });
+
+        if (!mounted) return;
+        if (accountPhone != _savedAccountPhone) {
+          final auth = context.read<AuthProvider>();
+          final user = auth.user;
+          if (user == null) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Perfil salvo, mas não foi possível atualizar o telefone da conta. Entre novamente.',
+                ),
+              ),
+            );
+            return;
+          }
+          try {
+            await auth.updateProfile(name: user.name, phone: accountPhone);
+            if (!mounted) return;
+            _savedAccountPhone = accountPhone;
+          } catch (error) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Perfil salvo, mas o telefone da conta não foi atualizado: '
+                  '${error.toString().replaceFirst('Exception: ', '')}',
+                ),
+              ),
+            );
+            return;
+          }
+        }
+
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('Perfil atualizado.')));
+        }
+        return;
+      }
+
+      // Layout server-driven manda `vehicle`; o nativo usa controllers.
       final vehicleType =
           (values?['vehicle'] ?? values?['vehicleType']) as String?;
       if (vehicleType == 'carro' || vehicleType == 'moto') {
         _vehicleForm.type = vehicleType;
       }
-      final radiusText =
-          (values?['radius'] ?? values?['serviceAreaRadiusKm'])?.toString() ??
-          _radius.text;
-      final bioText = (values?['bio'])?.toString() ?? _bio.text.trim();
       final plateText = (values?['vehiclePlate'])?.toString() ?? _plate.text;
       _vehicleForm
         ..brand = (values?['vehicleBrand'])?.toString() ?? _vehicleForm.brand
@@ -1208,9 +1409,50 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
         ..plate = plateText.trim().isEmpty
             ? null
             : plateText.trim().toUpperCase();
+      final previousVehicle = _savedVehicle;
+      final vehicleChanged = {
+        'vehicleType': _vehicleForm.type,
+        'vehicleBrand': _vehicleForm.brand,
+        'vehicleModel': _vehicleForm.model,
+        'vehicleColor': _vehicleForm.color,
+        'vehicleYear': _vehicleForm.year,
+        'vehiclePlate': _vehicleForm.plate,
+      }.entries.any((entry) => entry.value != previousVehicle[entry.key]);
+      final replacingSavedVehicle =
+          previousVehicle['vehicleModel']?.toString().trim().isNotEmpty == true;
+      if (widget.vehicleReplacementOnly && !vehicleChanged) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Altere os dados para solicitar a troca do veículo.'),
+          ),
+        );
+        return;
+      }
+      if (vehicleChanged &&
+          replacingSavedVehicle &&
+          !widget.vehicleReplacementOnly) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Trocar veículo?'),
+            content: const Text(
+              'O veículo atual será substituído. Você ficará indisponível até enviar e obter aprovação dos documentos do novo veículo.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Continuar'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true) return;
+      }
       await _api.request('PUT', '/providers/me', {
-        'bio': bioText,
-        'serviceAreaRadiusKm': double.parse(radiusText.replaceAll(',', '.')),
         'vehicleType': _vehicleForm.type,
         'vehicleBrand': _vehicleForm.brand,
         'vehicleModel': _vehicleForm.model,
@@ -1218,14 +1460,35 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
         'vehicleYear': _vehicleForm.year,
         'vehiclePlate': _vehicleForm.plate,
       });
-      unawaited(_loadReadiness());
+      _savedVehicle = {
+        'vehicleType': _vehicleForm.type,
+        'vehicleBrand': _vehicleForm.brand,
+        'vehicleModel': _vehicleForm.model,
+        'vehicleColor': _vehicleForm.color,
+        'vehicleYear': _vehicleForm.year,
+        'vehiclePlate': _vehicleForm.plate,
+      };
+      if (!widget.vehicleReplacementOnly) unawaited(_loadReadiness());
       _plate.text = _vehicleForm.plate ?? '';
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Perfil e veículo salvos.')),
+          SnackBar(
+            content: Text(
+              vehicleChanged
+                  ? 'Veículo atualizado. Envie os documentos para aprovação.'
+                  : 'Perfil salvo.',
+            ),
+          ),
         );
-        // Após salvar, esconde o formulário e mostra o card estilo Uber.
         setState(() => _editingVehicle = false);
+        if (vehicleChanged) {
+          await context.push(
+            widget.vehicleReplacementOnly
+                ? '/provider/vehicle-replacement/documents'
+                : '/provider/verification',
+          );
+          if (mounted) await _load();
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -1241,20 +1504,65 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    for (final controller in [_bio, _radius, _plate]) {
+    for (final controller in [_bio, _displayName, _phone, _plate]) {
       controller.dispose();
     }
     _api.dispose();
     super.dispose();
   }
 
+  Widget _vehicleReplacementForm() => Form(
+    key: _form,
+    child: SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        AppAppearance.pageGutter(context),
+        AppAppearance.spacing16,
+        AppAppearance.pageGutter(context),
+        AppAppearance.spacing24,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Preencha do zero os dados do novo veículo. Nenhum dado do veículo atual será reutilizado. Você ficará indisponível até a aprovação. Na próxima etapa, envie o CRLV, as fotos e o vídeo.',
+          ),
+          const SizedBox(height: AppAppearance.spacing20),
+          VehicleFormFields(
+            values: _vehicleForm,
+            enabled: !_saving,
+            onChanged: (_) => setState(() {
+              _plate.text = _vehicleForm.plate ?? '';
+            }),
+          ),
+          const SizedBox(height: AppAppearance.spacing20),
+          FilledButton(
+            onPressed: _saving ? null : _save,
+            child: Text(
+              _saving ? 'Salvando veículo…' : 'Salvar novo veículo e continuar',
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
-    final fallbackWidgets = _fixedBody(auth)..removeLast();
+    final fallbackWidgets = widget.vehicleReplacementOnly
+        ? <Widget>[]
+        : List<Widget>.of(_fixedBody(auth));
+    if (fallbackWidgets.isNotEmpty) fallbackWidgets.removeLast();
     return Scaffold(
+      backgroundColor: DriverColors.background,
       appBar: AppBar(
-        title: Text(widget.pointOnly ? 'Maquininha Point' : _serverTitle),
+        title: Text(
+          widget.vehicleReplacementOnly
+              ? 'Adicionar veículo'
+              : widget.pointOnly
+              ? 'Maquininha Point'
+              : _serverTitle,
+        ),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -1265,17 +1573,33 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                 children: [
                   Text(_error!),
                   TextButton(
-                    onPressed: _load,
+                    onPressed: () => _load(
+                      resetVehicleFields: widget.vehicleReplacementOnly,
+                    ),
                     child: const Text('Tentar novamente'),
                   ),
                 ],
               ),
             )
+          : widget.vehicleReplacementOnly
+          ? _vehicleReplacementForm()
           : SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: widget.pointOnly
-                    ? [_mercadoPagoPointCard()]
+                    ? [
+                        ScreenLayoutBody(
+                          screenKey: 'provider_point',
+                          tokenProvider: () =>
+                              context.read<AuthProvider>().token,
+                          client: widget.layoutClient,
+                          useChildWhenUnconfigured: true,
+                          expandNativeContent: false,
+                          renderScreenTitle: false,
+                          loadingWidget: _mercadoPagoPointCard(),
+                          child: _mercadoPagoPointCard(),
+                        ),
+                      ]
                     : [
                         ScreenLayoutBody(
                           screenKey: 'provider_profile',
@@ -1295,17 +1619,16 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                           builders: _builders,
                           actions: {
                             'provider.profile.save': (values) =>
-                                _save(validate: false, values: values),
-                            'save_profile': (values) =>
-                                _save(validate: false, values: values),
+                                _save(values: values),
+                            'save_profile': (values) => _save(values: values),
                           },
                           child: Form(
                             key: _form,
                             child: Padding(
                               padding: EdgeInsets.fromLTRB(
-                                AppAppearance.pageGutter(context),
+                                AppAppearance.spacing16,
                                 AppAppearance.spacing20,
-                                AppAppearance.pageGutter(context),
+                                AppAppearance.spacing16,
                                 AppAppearance.spacing20,
                               ),
                               child: Column(
@@ -1315,10 +1638,19 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                             ),
                           ),
                         ),
-                        _mercadoPagoPointCard(),
                         const AccountDeletionButton(),
                       ],
               ),
+            ),
+      bottomNavigationBar: widget.vehicleReplacementOnly
+          ? null
+          : ProviderHomeBottomNav(
+              selectedTab: 3,
+              pointReady: _pointReady,
+              onHomeTap: () => context.go('/provider/home'),
+              onSocialTap: () => context.go('/provider/social'),
+              onChargeTap: () => context.push('/provider/point-charge'),
+              onProfileTap: () => context.go('/provider/settings'),
             ),
     );
   }
@@ -1402,10 +1734,12 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
                       width: AppAppearance.layoutSize2,
                     ),
                   ),
-                  child: SvgPicture.asset(
-                    'assets/icon/vehicle_car_front.svg',
-                    colorFilter: ColorFilter.mode(onVehicle, BlendMode.srcIn),
-                    semanticsLabel: 'Veículo',
+                  child: RemoteAssetImage(
+                    assetPath: 'assets/icon/icone2/vehicle_car_front.webp',
+                    fit: BoxFit.contain,
+                    color: onVehicle,
+                    colorBlendMode: BlendMode.srcIn,
+                    semanticLabel: 'Veículo',
                   ),
                 ),
               const SizedBox(height: AppAppearance.layoutSize6),
@@ -1487,87 +1821,115 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     );
   }
 
-  /// Cabeçalho do perfil: foto do motorista (toque para trocar), nome e
-  /// contato. A foto é opcional — sem foto mostra um ícone de placeholder.
   Widget _profileHeader(dynamic auth) {
     final avatar = avatarImageProvider(auth.user?.avatarUrl);
     return DriverProfileHeader(
-      name: auth.user?.name ?? 'Motorista',
-      subtitle: auth.user?.phone ?? auth.user?.email ?? '',
+      name: _displayName.text.trim().isEmpty
+          ? auth.user?.name ?? 'Motorista'
+          : _displayName.text.trim(),
+      subtitle: _phone.text.trim().isEmpty
+          ? auth.user?.phone ?? auth.user?.email ?? ''
+          : _phone.text.trim(),
       avatar: avatar,
+      avatarRadius: AppAppearance.layoutSize76,
       uploading: _uploadingAvatar,
       onChangePhoto: _changeAvatar,
     );
   }
 
-  /// Tela em código: usada enquanto o layout não existir no banco.
-  /// Após salvar, o bloco do veículo vira um card estilo Uber (placa em
-  /// destaque + modelo/cor), com botão para editar.
   List<Widget> _fixedBody(dynamic auth) => [
-    _profileHeader(auth),
-    const SizedBox(height: AppAppearance.layoutSize24),
-    const Text('Seu veículo determina quais viagens você recebe.'),
-    const SizedBox(height: AppAppearance.layoutSize16),
-    if (_showVehicleCard) ...[
-      _vehicleCard(auth),
-      const SizedBox(height: AppAppearance.layoutSize12),
-      Align(
-        alignment: Alignment.centerRight,
-        child: TextButton.icon(
-          onPressed: () => setState(() => _editingVehicle = true),
-          icon: const Icon(
-            Icons.edit_rounded,
-            size: AppAppearance.layoutSize18,
+    SoftCard(
+      padding: const EdgeInsets.all(AppAppearance.spacing20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _displayName,
+            builder: (context, _, _) => _profileHeader(auth),
           ),
-          label: const Text('Editar veículo'),
-        ),
+          const SizedBox(height: AppAppearance.spacing24),
+          Text(
+            'Perfil público',
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              fontWeight: AppAppearance.fontWeightBold,
+            ),
+          ),
+          const SizedBox(height: AppAppearance.spacing4),
+
+          const SizedBox(height: AppAppearance.spacing16),
+          TextFormField(
+            controller: _displayName,
+            enabled: !_saving,
+            maxLength: 120,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Nome público',
+              helperText:
+                  'Usado no perfil do motorista, sem alterar o nome da conta.',
+              prefixIcon: Icon(Icons.badge_outlined),
+            ),
+            validator: _validatorFor('displayName'),
+          ),
+          const SizedBox(height: AppAppearance.spacing12),
+          TextFormField(
+            controller: _phone,
+            enabled: !_saving,
+            keyboardType: TextInputType.phone,
+            maxLength: 20,
+            decoration: const InputDecoration(
+              labelText: 'Telefone da conta',
+              helperText:
+                  'A alteração vale para sua conta em todo o aplicativo.',
+              prefixIcon: Icon(Icons.phone_outlined),
+            ),
+            validator: _validatorFor('phone'),
+          ),
+          const SizedBox(height: AppAppearance.spacing12),
+          TextFormField(
+            controller: _bio,
+            enabled: !_saving,
+            maxLength: 500,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'Sobre você',
+              alignLabelWithHint: true,
+              prefixIcon: Icon(Icons.notes_rounded),
+            ),
+          ),
+          const SizedBox(height: AppAppearance.spacing20),
+          SizedBox(
+            height: AppAppearance.buttonHeight,
+            child: FilledButton.icon(
+              onPressed: _saving ? null : _save,
+              icon: _saving
+                  ? const SizedBox.square(
+                      dimension: AppAppearance.layoutSize18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.check_rounded),
+              label: Text(_saving ? 'Salvando…' : 'Salvar alterações'),
+            ),
+          ),
+        ],
       ),
-    ] else ...[
-      VehicleFormFields(
-        values: _vehicleForm,
-        enabled: !_saving,
-        showPlate: false,
-        onChanged: (_) => setState(() {
-          _plate.text = _vehicleForm.plate ?? _plate.text;
-        }),
+    ),
+    const SizedBox(height: AppAppearance.spacing16),
+    SoftCard(
+      padding: EdgeInsets.zero,
+      child: ListTile(
+        leading: const Icon(Icons.navigation_outlined),
+        title: const Text('Navegação'),
+        subtitle: Text(_navigationApp?.label ?? 'Perguntar a cada navegação'),
+        trailing: _navigationSaving
+            ? const SizedBox.square(
+                dimension: AppAppearance.layoutSize20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.chevron_right_rounded),
+        onTap: _navigationSaving ? null : _editNavigationPreference,
       ),
-      // Placa espelha o formulário ligado (mantém controller p/ server-driven).
-      TextFormField(
-        controller: _plate,
-        maxLength: 10,
-        textCapitalization: TextCapitalization.characters,
-        decoration: const InputDecoration(labelText: 'Placa'),
-        validator: (v) =>
-            RegExp(r'^[A-Za-z0-9-]{4,10}$').hasMatch(v?.trim() ?? '')
-            ? null
-            : 'Informe uma placa válida',
-      ),
-    ],
-    const SizedBox(height: AppAppearance.layoutSize8),
-    TextFormField(
-      controller: _radius,
-      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      decoration: const InputDecoration(labelText: 'Raio de atendimento (km)'),
-      validator: (v) {
-        final n = double.tryParse((v ?? '').replaceAll(',', '.'));
-        return n == null || !n.isFinite || n < 1 || n > 500
-            ? 'Informe um raio entre 1 e 500 km'
-            : null;
-      },
     ),
-    const SizedBox(height: AppAppearance.layoutSize16),
-    TextFormField(
-      controller: _bio,
-      maxLength: 500,
-      maxLines: 3,
-      decoration: const InputDecoration(labelText: 'Sobre você'),
-    ),
-    const SizedBox(height: AppAppearance.layoutSize16),
-    FilledButton(
-      onPressed: _saving ? null : _save,
-      child: Text(_saving ? 'Salvando…' : 'Salvar perfil e veículo'),
-    ),
-    const SizedBox(height: AppAppearance.layoutSize24),
+    const SizedBox(height: AppAppearance.spacing16),
     const AccountDeletionButton(),
   ];
 }

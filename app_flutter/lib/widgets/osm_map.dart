@@ -9,8 +9,10 @@ import 'package:latlong2/latlong.dart';
 import '../constants/api_config.dart';
 import '../services/offline_tile_cache.dart';
 import '../theme/app_appearance.dart';
+import '../utils/geo_distance.dart';
 import 'app_ui/app_button.dart';
 import 'mapbox_map_widget_types.dart';
+import 'optimized_network_image.dart';
 import 'remote_asset_image.dart';
 
 export 'package:flutter_map/flutter_map.dart'
@@ -19,11 +21,72 @@ export 'package:latlong2/latlong.dart' show LatLng;
 export 'mapbox_map_widget_types.dart'
     show MapboxMarker, MapboxRouteLine, MapboxVehicleMarker;
 
-const double homeMapZoom = 15;
+const double homeMapZoom = 15.5;
 const double homeMapFollowZoom = 15.5;
-const String homeMapPinAsset = 'assets/icon/pin_user.png';
-const String homeMapPickupPinAsset = 'assets/icon/pickupmarker.webp';
-const String homeMapDropoffPinAsset = 'assets/icon/dropmarker.webp';
+const double homeMapMaxZoom = 19;
+const double standardMapPitch = 30;
+const double rideMapFollowZoom = 17.5;
+const double rideMapFollowPitch = 55;
+const Duration mapVehiclePositionAnimationDuration = Duration(
+  milliseconds: 1100,
+);
+const Duration _minimumGpsInterpolationDuration = Duration(milliseconds: 100);
+const Duration _maximumGpsInterpolationDuration = Duration(seconds: 6);
+const Color standardMapRouteColor = AppAppearance.mapRouteColor;
+const double standardMapRouteWidth = AppAppearance.mapActiveRouteWidth;
+const String homeMapPinAsset = 'assets/icon/icone2/pin_user.webp';
+const String homeMapPickupPinAsset = 'assets/icon/icone2/pickupmarker.webp';
+const String homeMapDropoffPinAsset = 'assets/icon/icone2/dropmarker.webp';
+
+LatLng? rideTrackingCameraFollowPosition({
+  required String status,
+  required LatLng? driverPosition,
+  required LatLng? pickupPosition,
+  required bool manuallyMoved,
+}) {
+  if (manuallyMoved) return null;
+  return status == 'ARRIVED' ? pickupPosition : driverPosition;
+}
+
+double rideTrackingCameraFollowZoom({required String status}) =>
+    status == 'ARRIVED' ? homeMapMaxZoom : rideMapFollowZoom;
+
+EdgeInsets mapCameraFollowPaddingForPanel({
+  required Size mapSize,
+  required double panelHeight,
+  required double panelBottom,
+  double pitch = rideMapFollowPitch,
+  double horizontalPadding = 40,
+}) {
+  final height = mapSize.height;
+  final panelTop = (height - panelBottom - panelHeight)
+      .clamp(0.0, height)
+      .toDouble();
+  final targetY = panelTop * 0.8;
+  final pitchMatrix = mapPitchMatrix(pitch: pitch, height: height);
+  final centeredTargetY = targetY - height / 2;
+  final denominator =
+      centeredTargetY * pitchMatrix.entry(3, 1) - pitchMatrix.entry(1, 1);
+  final sourceY = denominator.abs() < 1e-9
+      ? centeredTargetY + height / 2
+      : (pitchMatrix.entry(1, 3) - centeredTargetY * pitchMatrix.entry(3, 3)) /
+                denominator +
+            height / 2;
+  final verticalOffset = 2 * sourceY - height;
+
+  return EdgeInsets.fromLTRB(
+    horizontalPadding,
+    verticalOffset.clamp(0.0, height).toDouble(),
+    horizontalPadding,
+    (-verticalOffset).clamp(0.0, height).toDouble(),
+  );
+}
+
+double mapRotationForHeading(double heading) =>
+    ((-heading + 180) % 360 + 360) % 360 - 180;
+
+double shortestAngleDeltaDegrees(double from, double to) =>
+    ((to - from + 540) % 360) - 180;
 
 /// Enquadra todos os pontos importantes sem deixar origem ou destino fora da
 /// viewport. O try/catch cobre a primeira montagem, quando o mapa ainda não
@@ -105,6 +168,208 @@ Marker homeMapPin({
   ),
 );
 
+Marker homeMapStoreIdentityCard({
+  required LatLng point,
+  required String storeName,
+  String? imageUrl,
+  double width = 216,
+  double height = 60,
+}) => Marker(
+  point: point,
+  width: width,
+  height: height,
+  alignment: Alignment.center,
+  child: Semantics(
+    key: const ValueKey('map-store-identity-card'),
+    label: 'Loja: $storeName',
+    child: Material(
+      color: AppAppearance.surface,
+      elevation: 5,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          children: [
+            ClipOval(
+              child: SizedBox(
+                width: 40,
+                height: 40,
+                child: imageUrl == null || imageUrl.trim().isEmpty
+                    ? _storeMapIdentityFallback()
+                    : OptimizedNetworkImage.network(
+                        imageUrl,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => _storeMapIdentityFallback(),
+                      ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                storeName,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AppAppearance.ink,
+                  fontSize: AppAppearance.fontSizeCaption,
+                  fontWeight: AppAppearance.fontWeightBold,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  ),
+);
+
+Widget _storeMapIdentityFallback() => ColoredBox(
+  color: AppAppearance.foodPrimarySurface,
+  child: Center(
+    child: Icon(
+      Icons.storefront_rounded,
+      size: 24,
+      color: AppAppearance.origem,
+    ),
+  ),
+);
+
+/// Cartão de origem (Origem) exibido no lugar do pin do mapa.
+Marker homeMapOriginCard({
+  required LatLng point,
+  required String semanticLabel,
+  double width = 110,
+  double height = 34,
+}) => Marker(
+  point: point,
+  width: width,
+  height: height,
+  alignment: Alignment.center,
+  child: Semantics(
+    label: semanticLabel,
+    child: _mapPlaceCard(
+      label: 'Origem',
+      dotColor: AppAppearance.paletteGreen,
+      showBorder: false,
+    ),
+  ),
+);
+
+/// Cartão de destino (Destino) exibido no lugar do pin do mapa.
+Marker homeMapDestinationCard({
+  required LatLng point,
+  required String semanticLabel,
+  double width = 120,
+  double height = 34,
+  String? travelTime, // ex: "12 min"
+  String? fare, // ex: "R$ 12,65"
+}) => Marker(
+  point: point,
+  width: width,
+  height: height,
+  alignment: Alignment.center,
+  child: Semantics(
+    label: semanticLabel,
+    child: _mapPlaceCard(
+      label: 'Destino',
+      dotColor: AppAppearance.appRed,
+      travelTime: travelTime,
+      fare: fare,
+      showBorder: false,
+    ),
+  ),
+);
+
+/// Card flutuante pequeno com texto de origem/destino sobre o mapa.
+///
+/// - [dotColor] cor do ponto ao lado do label (verde = origem, vermelho = destino)
+/// - [travelTime] tempo do percurso (aparece no destino, em preto)
+/// - [fare] valor da corrida (aparece no destino, em verde)
+/// - [showBorder] se exibe borda colorida (sempre false por aqui)
+Widget _mapPlaceCard({
+  required String label,
+  required Color dotColor,
+  String? travelTime,
+  String? fare,
+  bool showBorder = false,
+}) => Container(
+  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+  decoration: BoxDecoration(
+    color: AppAppearance.paletteWhite,
+    borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
+    border: showBorder
+        ? Border.all(color: dotColor.withValues(alpha: 0.5), width: 1.5)
+        : null,
+    boxShadow: [AppAppearance.mapControlShadow],
+  ),
+  child: Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        width: 8,
+        height: 8,
+        decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+      ),
+      const SizedBox(width: 7),
+      if (travelTime == null && fare == null)
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppAppearance.paletteBlack87,
+              fontSize: AppAppearance.fontSizeCaption,
+              fontWeight: AppAppearance.fontWeightBold,
+            ),
+          ),
+        )
+      else ...[
+        Flexible(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AppAppearance.paletteBlack87,
+                  fontSize: AppAppearance.fontSizeCaption,
+                  fontWeight: AppAppearance.fontWeightBold,
+                ),
+              ),
+              if (travelTime != null)
+                Text(
+                  travelTime,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppAppearance.paletteBlack87,
+                    fontSize: AppAppearance.fontSizeCaptionSmall,
+                    fontWeight: AppAppearance.fontWeightNormal,
+                  ),
+                ),
+              if (fare != null)
+                Text(
+                  fare,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppAppearance.paletteGreen,
+                    fontSize: AppAppearance.fontSizeCaptionSmall,
+                    fontWeight: AppAppearance.fontWeightBold,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    ],
+  ),
+);
+
 Marker homeMapPickupPin({
   required LatLng point,
   required String semanticLabel,
@@ -138,8 +403,8 @@ String homeMapVehicleAssetPath(String? vehicleType) {
   return normalized.contains('moto') ||
           normalized.contains('bike') ||
           normalized.contains('bicicleta')
-      ? 'assets/map_markers/motorcycle.png'
-      : 'assets/map_markers/car.png';
+      ? 'assets/icon/icone2/motorcycle.webp'
+      : 'assets/icon/ride_radar_car.png';
 }
 
 MapboxVehicleMarker homeMapVehicleMarker({
@@ -147,16 +412,20 @@ MapboxVehicleMarker homeMapVehicleMarker({
   required LatLng point,
   String? vehicleType,
   double? heading,
+  DateTime? positionUpdatedAt,
   bool pulsing = false,
   bool keepUpright = false,
+  List<LatLng>? routePointsForSnapping,
   String? title,
 }) => MapboxVehicleMarker(
   id: id,
   position: point,
   assetPath: homeMapVehicleAssetPath(vehicleType),
   heading: heading,
+  positionUpdatedAt: positionUpdatedAt,
   pulsing: pulsing,
   keepUpright: keepUpright,
+  routePointsForSnapping: routePointsForSnapping,
   title: title,
 );
 
@@ -164,12 +433,14 @@ Marker homeMapVehiclePin({
   required LatLng point,
   String? vehicleType,
   double? headingDegrees,
+  bool keepUpright = false,
 }) => Marker(
   point: point,
   width: AppAppearance.mapVehiclePinSize,
   height: AppAppearance.mapVehiclePinSize,
+  rotate: keepUpright,
   child: Transform.rotate(
-    angle: (headingDegrees ?? 0) * math.pi / 180,
+    angle: keepUpright ? 0 : (headingDegrees ?? 0) * math.pi / 180,
     child: RemoteAssetImage(
       assetPath: homeMapVehicleAssetPath(vehicleType),
       width: AppAppearance.mapVehicleImageSize,
@@ -199,10 +470,16 @@ class OsmMap extends StatefulWidget {
   final double? myLocationHeading;
   final LatLng? cameraFollowPosition;
   final double? cameraFollowHeading;
+  final bool inferCameraFollowHeadingFromMovement;
+  final DateTime? cameraFollowUpdatedAt;
   final double cameraFollowZoom;
+  final Duration cameraFollowDuration;
+  final EdgeInsets cameraFollowPadding;
   final List<Polyline> extraPolylines;
   final VoidCallback? onUserInteraction;
   final ValueChanged<LatLng>? onCenterChanged;
+  final bool showTiles;
+  final bool showZoomControls;
 
   /// Inclinação da câmera em graus (0 = visão de cima / 2D).
   ///
@@ -225,34 +502,39 @@ class OsmMap extends StatefulWidget {
     this.vehicleMarkers = const [],
     this.routePoints = const [],
     this.extraPolylines = const [],
-    this.routeColor = AppAppearance.origem,
+    this.routeColor = standardMapRouteColor,
     this.routeEndColor,
-    this.routeStrokeWidth = AppAppearance.mapRouteWidth,
+    this.routeStrokeWidth = standardMapRouteWidth,
     this.onTap,
     this.myLocationEnabled = false,
     this.myLocation,
     this.myLocationHeading,
     this.cameraFollowPosition,
     this.cameraFollowHeading,
+    this.inferCameraFollowHeadingFromMovement = true,
+    this.cameraFollowUpdatedAt,
     this.cameraFollowZoom = homeMapFollowZoom,
-    this.pitch = 0.0,
+    this.cameraFollowDuration = const Duration(milliseconds: 1100),
+    this.cameraFollowPadding = EdgeInsets.zero,
+    this.pitch = standardMapPitch,
     this.onUserInteraction,
     this.onCenterChanged,
+    this.showTiles = true,
+    this.showZoomControls = true,
   });
 
   @override
   State<OsmMap> createState() => _OsmMapState();
 }
 
-List<LatLng> rideArrivalGuidanceLine({
+List<LatLng> rideArrivalGuidanceRoute({
   required String status,
-  required LatLng? carStop,
-  required LatLng? passengerPosition,
+  required List<LatLng> walkingRoute,
 }) {
-  if (status != 'ARRIVED' || carStop == null || passengerPosition == null) {
+  if (status != 'ARRIVED' || walkingRoute.length < 2) {
     return const [];
   }
-  return [carStop, passengerPosition];
+  return walkingRoute;
 }
 
 List<Polyline> rideTrackingRoutePolylines({
@@ -261,23 +543,21 @@ List<Polyline> rideTrackingRoutePolylines({
   List<LatLng> arrivalGuidanceLine = const [],
   bool showToPassenger = true,
 }) {
-  Polyline route(List<LatLng> points, Color color) => Polyline(
+  Polyline route(List<LatLng> points) => Polyline(
     points: points,
-    color: color,
+    color: AppAppearance.mapTrackingRouteColor,
     strokeWidth: AppAppearance.mapTrackingRouteWidth,
     borderColor: AppAppearance.mapRouteBorderColor,
     borderStrokeWidth: AppAppearance.mapRouteBorderWidth,
   );
 
   return [
-    if (showToPassenger && toPassenger.length >= 2)
-      route(toPassenger, AppAppearance.mapToPassengerRouteColor),
-    if (passengerTrip.length >= 2)
-      route(passengerTrip, AppAppearance.mapPassengerTripRouteColor),
+    if (showToPassenger && toPassenger.length >= 2) route(toPassenger),
+    if (passengerTrip.length >= 2) route(passengerTrip),
     if (arrivalGuidanceLine.length >= 2)
       Polyline(
         points: arrivalGuidanceLine,
-        color: AppAppearance.mapArrivalGuidanceColor,
+        color: AppAppearance.mapTrackingRouteColor,
         strokeWidth: AppAppearance.mapTrackingRouteWidth,
         pattern: const StrokePattern.dotted(spacingFactor: 2),
         borderColor: AppAppearance.mapRouteBorderColor,
@@ -359,14 +639,17 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
   double _fitCameraTargetZoom = 15;
   double _cameraStartRotation = 0;
   double _cameraRotationDelta = 0;
+  double? _cameraTargetRotation;
+  bool _cameraFollowUpdatePending = false;
   int _cameraFollowGeneration = 0;
   int _fitCameraGeneration = 0;
+  DateTime? _lastCameraFollowUpdateAt;
 
   // Keep options stable: flutter_map notifies its viewer when options change.
   late final MapOptions _mapOptions = MapOptions(
     initialCenter: widget.initialCenter,
     initialZoom: widget.initialZoom,
-    maxZoom: 19,
+    maxZoom: homeMapMaxZoom,
     minZoom: 3,
     onTap: _handleTap,
     onPositionChanged: (camera, hasGesture) {
@@ -383,10 +666,10 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    _cameraFollowAnimation = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1100),
-    )..addListener(_applyCameraFollow);
+    _cameraFollowAnimation =
+        AnimationController(vsync: this, duration: widget.cameraFollowDuration)
+          ..addListener(_applyCameraFollow)
+          ..addStatusListener(_handleCameraFollowStatus);
     _fitCameraAnimation = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 850),
@@ -399,9 +682,16 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(covariant OsmMap oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.cameraFollowDuration != oldWidget.cameraFollowDuration) {
+      _cameraFollowAnimation.duration = widget.cameraFollowDuration;
+    }
     if (widget.cameraFollowPosition != oldWidget.cameraFollowPosition ||
         widget.cameraFollowHeading != oldWidget.cameraFollowHeading ||
-        widget.cameraFollowZoom != oldWidget.cameraFollowZoom) {
+        widget.inferCameraFollowHeadingFromMovement !=
+            oldWidget.inferCameraFollowHeadingFromMovement ||
+        widget.cameraFollowUpdatedAt != oldWidget.cameraFollowUpdatedAt ||
+        widget.cameraFollowZoom != oldWidget.cameraFollowZoom ||
+        widget.cameraFollowPadding != oldWidget.cameraFollowPadding) {
       _scheduleCameraFollow();
     }
     if (!_samePoints(oldWidget.fitPoints, widget.fitPoints) ||
@@ -427,7 +717,7 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
   void _scheduleFitPoints() {
     final generation = ++_fitCameraGeneration;
     _fitCameraAnimation.stop();
-    if (widget.fitPoints.length < 2) return;
+    if (widget.fitPoints.isEmpty) return;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || generation != _fitCameraGeneration) return;
@@ -435,11 +725,18 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
         if (!mounted || generation != _fitCameraGeneration) return;
         try {
           final camera = widget.controller.camera;
-          final target = CameraFit.bounds(
-            bounds: LatLngBounds.fromPoints(widget.fitPoints),
-            padding: widget.fitPadding,
-            maxZoom: widget.fitMaxZoom,
-          ).fit(camera);
+          final target = widget.fitPoints.length == 1
+              ? CameraFit.coordinates(
+                  coordinates: widget.fitPoints,
+                  padding: widget.fitPadding,
+                  minZoom: widget.fitMaxZoom,
+                  maxZoom: widget.fitMaxZoom,
+                ).fit(camera)
+              : CameraFit.bounds(
+                  bounds: LatLngBounds.fromPoints(widget.fitPoints),
+                  padding: widget.fitPadding,
+                  maxZoom: widget.fitMaxZoom,
+                ).fit(camera);
           if (camera.center == target.center && camera.zoom == target.zoom) {
             return;
           }
@@ -462,6 +759,11 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
     final generation = ++_cameraFollowGeneration;
     if (widget.cameraFollowPosition == null) {
       _cameraFollowAnimation.stop();
+      _cameraFollowAnimation.duration = widget.cameraFollowDuration;
+      _lastCameraFollowUpdateAt = null;
+      _previousFollowPosition = null;
+      _cameraTargetRotation = null;
+      _cameraFollowUpdatePending = false;
       return;
     }
 
@@ -471,11 +773,32 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
     });
   }
 
+  void _handleCameraFollowStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed ||
+        !_cameraFollowUpdatePending ||
+        !mounted) {
+      return;
+    }
+    _cameraFollowUpdatePending = false;
+    _startCameraFollow();
+  }
+
   void _startCameraFollow() {
     final targetCenter = widget.cameraFollowPosition;
     if (targetCenter == null) return;
 
     _fitCameraAnimation.stop();
+    final updateAt = widget.cameraFollowUpdatedAt;
+    final previousUpdateAt = _lastCameraFollowUpdateAt;
+    _cameraFollowAnimation.duration =
+        previousUpdateAt != null && updateAt != null
+        ? _gpsInterpolationDuration(
+            previousUpdateAt,
+            updateAt,
+            widget.cameraFollowDuration,
+          )
+        : widget.cameraFollowDuration;
+    _lastCameraFollowUpdateAt = updateAt;
     final camera = widget.controller.camera;
     final previousPosition = _previousFollowPosition;
     final distanceMeters = previousPosition == null
@@ -486,27 +809,60 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
           );
     final heading =
         widget.cameraFollowHeading ??
-        (distanceMeters > 1
+        (widget.inferCameraFollowHeadingFromMovement && distanceMeters > 1
             ? _VehiclePositionAnimation._bearingBetween(
                 previousPosition!,
                 targetCenter,
               )
             : null);
     final targetRotation = heading == null
-        ? camera.rotation
-        : _normalizeSignedDegrees(-heading);
+        ? (_cameraFollowAnimation.isAnimating
+              ? _cameraTargetRotation ?? camera.rotation
+              : camera.rotation)
+        : mapRotationForHeading(heading);
+    final followCamera = camera
+        .withPosition(zoom: widget.cameraFollowZoom)
+        .withRotation(targetRotation);
+    final paddedTargetCenter = widget.cameraFollowPadding == EdgeInsets.zero
+        ? targetCenter
+        : CameraFit.coordinates(
+            coordinates: [targetCenter],
+            padding: widget.cameraFollowPadding,
+            minZoom: widget.cameraFollowZoom,
+            maxZoom: widget.cameraFollowZoom,
+          ).fit(followCamera).center;
 
+    _previousFollowPosition = targetCenter;
+    final previousTargetRotation = _cameraTargetRotation;
+    if (_cameraFollowAnimation.isAnimating &&
+        distanceMeters < 1 &&
+        _cameraTargetZoom == widget.cameraFollowZoom &&
+        previousTargetRotation != null &&
+        shortestAngleDeltaDegrees(
+              previousTargetRotation,
+              targetRotation,
+            ).abs() <
+            0.1) {
+      _cameraFollowUpdatePending = true;
+      return;
+    }
+
+    _cameraFollowUpdatePending = false;
     _cameraStartCenter = camera.center;
-    _cameraTargetCenter = targetCenter;
+    _cameraTargetCenter = paddedTargetCenter;
     _cameraStartZoom = camera.zoom;
     _cameraTargetZoom = widget.cameraFollowZoom;
     _cameraStartRotation = camera.rotation;
-    _cameraRotationDelta = _shortestAngleDelta(camera.rotation, targetRotation);
-    _previousFollowPosition = targetCenter;
+    _cameraTargetRotation = targetRotation;
+    _cameraRotationDelta = shortestAngleDeltaDegrees(
+      camera.rotation,
+      targetRotation,
+    );
 
-    if (camera.center == targetCenter &&
+    if (camera.center == paddedTargetCenter &&
         camera.zoom == widget.cameraFollowZoom &&
         _cameraRotationDelta.abs() < 0.01) {
+      _cameraFollowAnimation.stop();
       return;
     }
     _cameraFollowAnimation.forward(from: 0);
@@ -545,12 +901,6 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
     );
   }
 
-  static double _normalizeSignedDegrees(double degrees) =>
-      ((degrees + 180) % 360 + 360) % 360 - 180;
-
-  static double _shortestAngleDelta(double from, double to) =>
-      ((to - from + 540) % 360) - 180;
-
   String get _tileStyleKey {
     final token = ApiConfig.mapboxPublicToken;
     final useMapbox = ApiConfig.hasMapboxToken && token.length > 30;
@@ -580,8 +930,94 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final map = _buildMap();
-    if (widget.pitch <= 0.5) return map;
-    return _MapPitchView(pitch: widget.pitch, child: map);
+    final pitchedMap = widget.pitch <= 0.5
+        ? map
+        : _MapPitchView(pitch: widget.pitch, child: map);
+    return RepaintBoundary(
+      child: Stack(
+        children: [
+          Positioned.fill(child: pitchedMap),
+          if (widget.showZoomControls)
+            Positioned.fill(child: _buildZoomControls()),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildZoomControls() => LayoutBuilder(
+    builder: (context, constraints) {
+      final compact = constraints.maxHeight < 128;
+      final controls = compact
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _zoomControlButton(
+                  icon: Icons.add_rounded,
+                  tooltip: 'Aumentar zoom',
+                  delta: 1,
+                ),
+                const SizedBox(width: 8),
+                _zoomControlButton(
+                  icon: Icons.remove_rounded,
+                  tooltip: 'Diminuir zoom',
+                  delta: -1,
+                ),
+              ],
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _zoomControlButton(
+                  icon: Icons.add_rounded,
+                  tooltip: 'Aumentar zoom',
+                  delta: 1,
+                ),
+                const SizedBox(height: 8),
+                _zoomControlButton(
+                  icon: Icons.remove_rounded,
+                  tooltip: 'Diminuir zoom',
+                  delta: -1,
+                ),
+              ],
+            );
+      return Align(
+        alignment: Alignment.centerRight,
+        child: Padding(padding: const EdgeInsets.all(8), child: controls),
+      );
+    },
+  );
+
+  Widget _zoomControlButton({
+    required IconData icon,
+    required String tooltip,
+    required double delta,
+  }) => Material(
+    color: AppAppearance.surface.withValues(alpha: .96),
+    borderRadius: BorderRadius.circular(AppAppearance.radiusButton),
+    elevation: 2,
+    child: IconButton(
+      key: ValueKey('osm-map-${delta > 0 ? 'zoom-in' : 'zoom-out'}'),
+      tooltip: tooltip,
+      onPressed: () => _changeZoom(delta),
+      icon: Icon(icon, color: AppAppearance.ink, size: 22),
+      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+      padding: EdgeInsets.zero,
+    ),
+  );
+
+  void _changeZoom(double delta) {
+    try {
+      final camera = widget.controller.camera;
+      final zoom = (camera.zoom + delta).clamp(3.0, homeMapMaxZoom).toDouble();
+      _cameraFollowAnimation.stop();
+      _fitCameraAnimation.stop();
+      _cameraFollowGeneration++;
+      _fitCameraGeneration++;
+      widget.onUserInteraction?.call();
+      widget.controller.moveAndRotate(camera.center, zoom, camera.rotation);
+    } on StateError catch (error) {
+      debugPrint('Não foi possível alterar o zoom do mapa: $error');
+    }
   }
 
   Widget _buildMap() {
@@ -616,7 +1052,7 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
       mapController: widget.controller,
       options: _mapOptions,
       children: [
-        tileLayer,
+        if (widget.showTiles) tileLayer,
 
         // ── Polylines extra (tracking) ──
         if (widget.extraPolylines.isNotEmpty)
@@ -750,10 +1186,15 @@ class _VehicleMarkerLayerState extends State<_VehicleMarkerLayer>
           vsync: this,
           position: position,
           heading: marker.heading,
+          positionUpdatedAt: marker.positionUpdatedAt,
           onTick: _rebuild,
         );
       } else if (animateChanges) {
-        animation.retarget(position, marker.heading);
+        animation.retarget(
+          position,
+          marker.heading,
+          positionUpdatedAt: marker.positionUpdatedAt,
+        );
       }
     }
 
@@ -797,11 +1238,19 @@ class _VehicleMarkerLayerState extends State<_VehicleMarkerLayer>
   ) {
     final id = vehicle.id ?? 'vehicle-$index';
     final animation = _animations[id]!;
+    final animatedPosition = animation.position;
+    final matchedPosition = vehicle.routePointsForSnapping == null
+        ? null
+        : matchLocationToRoute(
+            animatedPosition,
+            vehicle.routePointsForSnapping!,
+          );
+    final markerPosition = matchedPosition?.point ?? animatedPosition;
     final diameter = vehicle.pulsing
         ? AppAppearance.mapPulsingVehicleSize
         : AppAppearance.mapVehiclePinSize;
     final marker = Marker(
-      point: animation.position,
+      point: markerPosition,
       width: diameter,
       height: diameter,
       rotate: vehicle.keepUpright,
@@ -898,14 +1347,16 @@ class _VehiclePositionAnimation {
     required TickerProvider vsync,
     required LatLng position,
     required double? heading,
+    required DateTime? positionUpdatedAt,
     required VoidCallback onTick,
-  }) : _from = position,
+  }) : _lastPositionUpdatedAt = positionUpdatedAt,
+       _from = position,
        _to = position,
        _fromHeading = _normalizeHeading(heading ?? 0),
        _toHeading = _normalizeHeading(heading ?? 0) {
     _controller = AnimationController(
       vsync: vsync,
-      duration: const Duration(milliseconds: 1100),
+      duration: mapVehiclePositionAnimationDuration,
     )..addListener(onTick);
   }
 
@@ -914,6 +1365,7 @@ class _VehiclePositionAnimation {
   LatLng _to;
   double _fromHeading;
   double _toHeading;
+  DateTime? _lastPositionUpdatedAt;
 
   double get _progress => _controller.value;
 
@@ -925,7 +1377,11 @@ class _VehiclePositionAnimation {
   double get headingRadians =>
       (_fromHeading + (_toHeading - _fromHeading) * _progress) * math.pi / 180;
 
-  void retarget(LatLng position, double? heading) {
+  void retarget(
+    LatLng position,
+    double? heading, {
+    required DateTime? positionUpdatedAt,
+  }) {
     final currentPosition = this.position;
     final currentHeading = _normalizeHeading(
       _fromHeading + (_toHeading - _fromHeading) * _progress,
@@ -933,9 +1389,19 @@ class _VehiclePositionAnimation {
     if (position == _to &&
         (heading == null ||
             _normalizeHeading(heading) == _normalizeHeading(_toHeading))) {
+      _lastPositionUpdatedAt = positionUpdatedAt;
       return;
     }
 
+    _controller.duration =
+        positionUpdatedAt != null && _lastPositionUpdatedAt != null
+        ? _gpsInterpolationDuration(
+            _lastPositionUpdatedAt!,
+            positionUpdatedAt,
+            mapVehiclePositionAnimationDuration,
+          )
+        : mapVehiclePositionAnimationDuration;
+    _lastPositionUpdatedAt = positionUpdatedAt;
     _from = currentPosition;
     _to = position;
     _fromHeading = currentHeading;
@@ -976,6 +1442,22 @@ class _VehiclePositionAnimation {
             math.pow(math.sin(longitudeDelta / 2), 2);
     return earthRadiusMeters * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
   }
+}
+
+Duration _gpsInterpolationDuration(
+  DateTime previousUpdateAt,
+  DateTime updateAt,
+  Duration fallback,
+) {
+  if (!updateAt.isAfter(previousUpdateAt)) return fallback;
+  final interval = updateAt.difference(previousUpdateAt);
+  if (interval < _minimumGpsInterpolationDuration) {
+    return _minimumGpsInterpolationDuration;
+  }
+  if (interval >= _maximumGpsInterpolationDuration) {
+    return _maximumGpsInterpolationDuration;
+  }
+  return interval;
 }
 
 class MapRouteEndpointMarker extends StatelessWidget {

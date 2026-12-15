@@ -8,6 +8,12 @@ describe('resolvePlaceGroup (Parte 1)', () => {
     expect(resolvePlaceGroup(['bakery'], '', 'Padaria Pão Quente')).toBe('food');
     expect(resolvePlaceGroup(['cafe'], '', 'Lanchonete do Centro')).toBe('food');
     expect(resolvePlaceGroup(['fast_food'], '', 'Hamburgueria Top')).toBe('food');
+    expect(resolvePlaceGroup(['ice_cream'], '', 'Sorveteria')).toBe('food');
+    expect(resolvePlaceGroup(['tea_house'], '', 'Casa de chá')).toBe('food');
+  });
+
+  it('não classifica barbearia como estabelecimento de comida', () => {
+    expect(resolvePlaceGroup(['barber'], '', 'Barbearia do Centro')).toBe('generic');
   });
 
   it('agrupa farmácia', () => {

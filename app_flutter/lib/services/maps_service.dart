@@ -84,7 +84,7 @@ PlaceGroup placeGroupFromJson(
     case 'hotel':
       return PlaceGroup.hotel;
     case 'generic':
-      return PlaceGroup.generic;
+      break;
     default:
       break;
   }
@@ -112,14 +112,24 @@ PlaceGroup placeGroupFromJson(
       hay.contains('pousada')) {
     return PlaceGroup.hotel;
   }
-  if (hay.contains('restaurant') ||
-      hay.contains('food') ||
-      hay.contains('cafe') ||
-      hay.contains('bakery') ||
-      hay.contains('pizza') ||
-      hay.contains('burger') ||
-      hay.contains('bar') ||
-      hay.contains('meal')) {
+  final foodHay = hay
+      .replaceAll(RegExp(r'[àáâãä]'), 'a')
+      .replaceAll(RegExp(r'[èéêë]'), 'e')
+      .replaceAll(RegExp(r'[ìíîï]'), 'i')
+      .replaceAll(RegExp(r'[òóôõö]'), 'o')
+      .replaceAll(RegExp(r'[ùúûü]'), 'u')
+      .replaceAll('ç', 'c')
+      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ');
+  if (RegExp(
+    r'\brestaurant\b|\bfood\b|\bcafe\b|\bcoffee\b|\bbakery\b|\bpizza\b|'
+    r'\bburger\b|\bsandwich\b|\bsteak\b|\bdessert\b|\bdonut\b|\bbar\b|'
+    r'\btea\s+house\b|\bsnack\s+bar\b|\bjuice\s+bar\b|\bmeal\b|'
+    r'\bfast\s+food\b|\bice\s+cream\b|\bfood\s+court\b|\bbrunch\b|'
+    r'\bbreakfast\b|\bsushi\b|\bseafood\b|'
+    r'\bacai\b|\bespetinho\b|\blanchonete\b|\brestaurante\b|\bpadaria\b|'
+    r'\bcafeteria\b|\bpizzaria\b|\bsorveteria\b|\bchurrascaria\b|'
+    r'\bpastelaria\b|\bmarmitaria\b|\bfood\s+truck\b',
+  ).hasMatch(foodHay)) {
     return PlaceGroup.food;
   }
   return PlaceGroup.generic;
@@ -221,7 +231,9 @@ class PlacePrediction {
       distanceMeters: (json['distance_meters'] as num?)?.round(),
       types: rawTypes,
       kind: kind,
-      group: placeGroupFromJson(metaMap?['group'], types: rawTypes),
+      group: metaMap?['hasPreparedFoodMenu'] == true
+          ? PlaceGroup.food
+          : placeGroupFromJson(metaMap?['group'], types: rawTypes),
       openNow: metaMap?['openNow'] as bool?,
       actions: json['actions'] is Map
           ? PredictionActions.fromJson(
@@ -723,6 +735,18 @@ class MapPoint {
   const MapPoint(this.lat, this.lng);
 }
 
+class MapRouteResult {
+  const MapRouteResult({
+    required this.points,
+    this.distanceMeters,
+    this.durationSeconds,
+  });
+
+  final List<MapPoint> points;
+  final double? distanceMeters;
+  final double? durationSeconds;
+}
+
 class NearbyDriver {
   final String id;
   final String name;
@@ -839,10 +863,12 @@ class PoiResult {
   }
 }
 
-/// Serviço de mapas do Killpy (custo zero por padrão).
+enum MapRouteProfile { driving, walking }
+
+/// Serviço de mapas do Killpy.
 ///
-/// Toda busca passa pelo backend (`/geo/...`), que usa o catálogo local e
-/// Google Places quando configurado, com OpenStreetMap como fallback.
+/// Endereços usam Mapbox Search Box; buscas de estabelecimentos priorizam o
+/// catálogo local e podem usar Google Places, com OpenStreetMap como fallback.
 class MapsService {
   /// Coordenadas do centro de Imperatriz, MA — usadas como fallback
   /// quando a localização real do usuário não está disponível.
@@ -893,8 +919,7 @@ class MapsService {
     _sessionRequests = 0;
   }
 
-  // As buscas de endereco/rota passam pelo backend OSM (custo zero)
-  // e nao exigem chave de servidor no app.
+  // A busca de endereços passa pelo backend Mapbox; a chave não sai do app.
   bool get isConfigured => true;
 
   Future<List<NearbyDriver>> getNearbyDrivers({
@@ -949,8 +974,8 @@ class MapsService {
     }
   }
 
-  /// Autocomplete via backend, com Google Places quando configurado e
-  /// catálogo local/OpenStreetMap como fallback.
+  /// Autocomplete via backend: TomTom como único provedor externo e catálogo
+  /// local para estabelecimentos.
   Future<List<PlacePrediction>> searchPlaces(
     String input, {
     String? language,
@@ -1258,6 +1283,8 @@ class MapsService {
           ? '🌐 GOOGLE PLACES API'
           : provider == 'osm'
           ? '🗺️ OPENSTREETMAP'
+          : provider == 'tomtom'
+          ? '🗺️ TOMTOM'
           : '🗺️ MAPBOX';
 
       // Salva o NLP do backend para o widget exibir chip de intenção
@@ -1333,26 +1360,40 @@ class MapsService {
     final token = tokenProvider?.call();
     if (token?.isEmpty ?? true) return null;
     try {
-      final response = await _client.get(
-        Uri.parse(
-          '${ApiConfig.autocompleteBaseUrl}/geo/places/details',
-        ).replace(
-          queryParameters: {
-            'placeId': placeId,
-            if (sessionToken != null && sessionToken.isNotEmpty)
-              'sessionToken': sessionToken,
-          },
-        ),
-        headers: {'Authorization': 'Bearer $token'},
-      );
-      if (response.statusCode != 200) return null;
+      final response = await _client
+          .get(
+            Uri.parse(
+              '${ApiConfig.autocompleteBaseUrl}/geo/places/details',
+            ).replace(
+              queryParameters: {
+                'placeId': placeId,
+                if (sessionToken != null && sessionToken.isNotEmpty)
+                  'sessionToken': sessionToken,
+              },
+            ),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200) {
+        AppLogger.warn(
+          'MapsService',
+          'Place details HTTP ${response.statusCode}',
+        );
+        return null;
+      }
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       return PlaceLocation(
         lat: (data['lat'] as num).toDouble(),
         lng: (data['lng'] as num).toDouble(),
         formattedAddress: data['address'] as String?,
       );
-    } catch (_) {
+    } catch (error, stack) {
+      AppLogger.warn(
+        'MapsService',
+        'Place details falhou.',
+        error: error,
+        stack: stack,
+      );
       return null;
     }
   }
@@ -1414,9 +1455,27 @@ class MapsService {
     required double originLng,
     required double destLat,
     required double destLng,
+    MapRouteProfile profile = MapRouteProfile.driving,
+  }) async {
+    final route = await getRouteDetails(
+      originLat: originLat,
+      originLng: originLng,
+      destLat: destLat,
+      destLng: destLng,
+      profile: profile,
+    );
+    return route?.points ?? const [];
+  }
+
+  Future<MapRouteResult?> getRouteDetails({
+    required double originLat,
+    required double originLng,
+    required double destLat,
+    required double destLng,
+    MapRouteProfile profile = MapRouteProfile.driving,
   }) async {
     final token = tokenProvider?.call();
-    if (token == null || token.isEmpty) return [];
+    if (token == null || token.isEmpty) return null;
     try {
       final response = await _client.get(
         Uri.parse('${ApiConfig.baseUrl}/geo/directions').replace(
@@ -1425,6 +1484,7 @@ class MapsService {
             'originLng': '$originLng',
             'destLat': '$destLat',
             'destLng': '$destLng',
+            if (profile != MapRouteProfile.driving) 'profile': profile.name,
           },
         ),
         headers: {'Authorization': 'Bearer $token'},
@@ -1434,7 +1494,7 @@ class MapsService {
           'MapsService',
           'Directions HTTP ${response.statusCode}: ${response.body}',
         );
-        return [];
+        return null;
       }
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       final encoded = data['encoded'] as String?;
@@ -1460,9 +1520,24 @@ class MapsService {
           'MapsService',
           'Discarded implausible directions geometry',
         );
-        return [];
+        return null;
       }
-      return points;
+
+      final distanceMeters = _readPositiveRouteMetric(data['distanceM']);
+      final durationSeconds = _readPositiveRouteMetric(data['durationS']);
+      if (data.containsKey('distanceM') && distanceMeters == null ||
+          data.containsKey('durationS') && durationSeconds == null) {
+        AppLogger.warn(
+          'MapsService',
+          'Directions response has invalid metrics',
+        );
+      }
+
+      return MapRouteResult(
+        points: points,
+        distanceMeters: distanceMeters,
+        durationSeconds: durationSeconds,
+      );
     } catch (error, stackTrace) {
       AppLogger.warn(
         'MapsService',
@@ -1470,8 +1545,13 @@ class MapsService {
         error: error,
         stack: stackTrace,
       );
-      return [];
+      return null;
     }
+  }
+
+  double? _readPositiveRouteMetric(dynamic value) {
+    if (value is! num || !value.isFinite || value <= 0) return null;
+    return value.toDouble();
   }
 
   bool _isPlausibleRoute(

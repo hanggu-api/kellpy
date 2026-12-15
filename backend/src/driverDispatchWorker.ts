@@ -18,9 +18,11 @@ export type DriverNotification = {
 };
 
 type Notify = (userId: string, notification: DriverNotification) => Promise<void>;
+type ScheduleTask = (task: Promise<unknown>) => void;
 
 type Ride = {
   id: string;
+  createdAt: string;
   clientId: string;
   clientName: string;
   title: string;
@@ -55,10 +57,11 @@ type Candidate = {
 
 const ACTIVE_RIDE_STATUSES = ['ACCEPTED', 'MISSED_PICKUP', 'ARRIVED', 'IN_PROGRESS'];
 const OFFER_TTL_MS = 45_000;
-const FAVORITE_OFFER_TTL_MS = 10_000;
+const PRIORITY_DISPATCH_WINDOW_MS = 10_000;
 const LOCATION_MAX_AGE_MS = 2 * 60_000;
 const MAX_DISPATCH_DISTANCE_KM = 50;
 const MAX_DISPATCH_BATCH = 30;
+const MAX_NEARBY_DISPATCH_BATCH = 200;
 
 function distanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const radians = (value: number) => value * Math.PI / 180;
@@ -84,6 +87,7 @@ function vehicleAliases(category: string): string[] {
 async function rideForDispatch(env: DispatchEnv, serviceId: string): Promise<Ride | null> {
   return env.DB.prepare(`
     SELECT sr."id",sr."clientId",client."name" AS "clientName",sr."title",sr."category",
+           sr."createdAt",
            sr."originAddress",sr."originLat",sr."originLng",sr."destAddress",
            sr."destLat",sr."destLng",sr."routeDistanceM",
            sr."suggestedPrice",sr."finalAmount",sr."preferredProviderId",sr."status",
@@ -102,7 +106,8 @@ async function candidatesForRide(env: DispatchEnv, ride: Ride): Promise<Candidat
   const now = new Date();
   const freshAfter = new Date(now.getTime() - LOCATION_MAX_AGE_MS).toISOString();
   const rows = await env.DB.prepare(`
-    SELECT p."id",p."userId",u."name",p."vehicleType",p."vehicleModel",p."vehicleColor",
+    SELECT p."id",p."userId",COALESCE(NULLIF(p."displayName",''),u."name") AS "name",
+           p."vehicleType",p."vehicleModel",p."vehicleColor",
            p."serviceAreaRadiusKm",location."lat",location."lng",location."updatedAt"
     FROM "Provider" p
     JOIN "User" u ON u."id"=p."userId"
@@ -224,14 +229,17 @@ async function createOffer(
   candidate: Candidate,
   isFavorite: boolean,
   notify: Notify,
+  keepOpenUntilRequestExpiry = false,
 ): Promise<boolean> {
   const now = new Date();
   const requestExpiry = ride.expiresAt ? Date.parse(ride.expiresAt) : Number.NaN;
-  const ttl = isFavorite ? FAVORITE_OFFER_TTL_MS : OFFER_TTL_MS;
-  const expiresAt = new Date(Math.min(
-    now.getTime() + ttl,
-    Number.isFinite(requestExpiry) ? requestExpiry : Number.POSITIVE_INFINITY,
-  ));
+  const keepOpen = isFavorite || keepOpenUntilRequestExpiry;
+  const expiresAt = new Date(keepOpen && Number.isFinite(requestExpiry)
+    ? requestExpiry
+    : Math.min(
+        now.getTime() + OFFER_TTL_MS,
+        Number.isFinite(requestExpiry) ? requestExpiry : Number.POSITIVE_INFINITY,
+      ));
   if (expiresAt <= now) return false;
   const offerId = crypto.randomUUID();
   const price = Number(ride.suggestedPrice ?? ride.finalAmount ?? 0);
@@ -309,32 +317,61 @@ export async function dispatchRideToDrivers(
   env: DispatchEnv,
   serviceId: string,
   notify: Notify,
-  options: { fallbackOnly?: boolean } = {},
+  options: {
+    fallbackOnly?: boolean;
+    broadcastNearby?: boolean;
+    scheduleBroadcast?: ScheduleTask;
+  } = {},
 ): Promise<number> {
   const ride = await rideForDispatch(env, serviceId);
   if (!ride || !['PENDING', 'OFFERED'].includes(ride.status) || ride.providerId) return 0;
   if (ride.expiresAt && Date.parse(ride.expiresAt) <= Date.now()) return 0;
-  if (await pendingOfferExists(env, ride)) return 0;
+  const broadcastNearby = options.broadcastNearby === true;
+  if (!broadcastNearby && await pendingOfferExists(env, ride)) return 0;
+  if (!broadcastNearby && ride.preferredProviderId && options.scheduleBroadcast) {
+    const requestCreatedAt = Date.parse(ride.createdAt);
+    if (Number.isFinite(requestCreatedAt)) {
+      const delayMs = Math.max(
+        0,
+        requestCreatedAt + PRIORITY_DISPATCH_WINDOW_MS - Date.now(),
+      );
+      const task = new Promise<void>((resolve) => {
+        setTimeout(resolve, delayMs);
+      }).then(() => dispatchRideToDrivers(env, ride.id, notify, { broadcastNearby: true }));
+      options.scheduleBroadcast(task);
+    }
+  }
 
   const candidates = await candidatesForRide(env, ride);
   const alreadyOffered = await priorProviderIds(env, ride.id);
-  const eligible = candidates.filter((candidate) => !alreadyOffered.has(candidate.id));
+  const eligible = candidates.filter((candidate) =>
+    !alreadyOffered.has(candidate.id) &&
+    (broadcastNearby || !options.fallbackOnly || !ride.preferredProviderId || candidate.id !== ride.preferredProviderId),
+  );
 
-  if (!options.fallbackOnly && ride.preferredProviderId) {
+  if (!broadcastNearby && !options.fallbackOnly && ride.preferredProviderId) {
     const favoriteCandidate = eligible.find((candidate) => candidate.id === ride.preferredProviderId);
     if (favoriteCandidate && await createOffer(env, ride, favoriteCandidate, true, notify)) return 1;
     await favoriteInfo(env, ride, notify);
   }
 
   let fallbackCandidates = eligible;
-  if (ride.preferredProviderId) {
+  if (!broadcastNearby && ride.preferredProviderId) {
     const connected = await connectedProviderIds(env, ride.preferredProviderId);
     const networkCandidates = eligible.filter((candidate) => connected.has(candidate.id));
-    if (networkCandidates.length > 0) fallbackCandidates = networkCandidates;
+    if (networkCandidates.length === 0) return 0;
+    fallbackCandidates = networkCandidates;
+  }
+
+  if (ride.preferredProviderId && !broadcastNearby) {
+    const firstEligible = fallbackCandidates[0];
+    if (!firstEligible) return 0;
+    return await createOffer(env, ride, firstEligible, false, notify, true) ? 1 : 0;
   }
 
   let created = 0;
-  for (const candidate of fallbackCandidates.slice(0, MAX_DISPATCH_BATCH)) {
+  const batchSize = broadcastNearby ? MAX_NEARBY_DISPATCH_BATCH : MAX_DISPATCH_BATCH;
+  for (const candidate of fallbackCandidates.slice(0, batchSize)) {
     if (await createOffer(env, ride, candidate, false, notify)) created += 1;
   }
   return created;
@@ -343,8 +380,33 @@ export async function dispatchRideToDrivers(
 export async function processDriverDispatchMaintenance(
   env: DispatchEnv,
   notify: Notify,
+  scheduleBroadcast?: ScheduleTask,
 ): Promise<void> {
   const now = new Date().toISOString();
+  const priorityCutoff = new Date(Date.now() - PRIORITY_DISPATCH_WINDOW_MS).toISOString();
+  const priorityRides = await env.DB.prepare(`
+    SELECT ride."id"
+    FROM "ServiceRequest" ride
+    WHERE ride."preferredProviderId" IS NOT NULL
+      AND ride."createdAt"<=?
+      AND ride."status" IN ('PENDING','OFFERED') AND ride."providerId" IS NULL
+    ORDER BY ride."createdAt" ASC
+    LIMIT 100
+  `).bind(priorityCutoff).all<{ id: string }>();
+
+  for (const ride of priorityRides.results ?? []) {
+    await env.DB.prepare(`
+      UPDATE "ServiceOffer"
+      SET "expiresAt"=(
+        SELECT request."expiresAt" FROM "ServiceRequest" request
+        WHERE request."id"="ServiceOffer"."serviceRequestId"
+      )
+      WHERE "serviceRequestId"=? AND "isFavoriteDriver"=1
+        AND "status"='PENDING' AND "expiresAt"<=?
+    `).bind(ride.id, now).run();
+    await dispatchRideToDrivers(env, ride.id, notify, { broadcastNearby: true });
+  }
+
   const expiredOffers = await env.DB.prepare(`
     SELECT offer."id",offer."serviceRequestId",offer."providerId",provider."userId"
     FROM "ServiceOffer" offer
@@ -356,12 +418,20 @@ export async function processDriverDispatchMaintenance(
     LIMIT 200
   `).bind(now).all<{ id: string; serviceRequestId: string; providerId: string; userId: string }>();
 
-  for (const offer of expiredOffers.results ?? []) {
-    const updated = await env.DB.prepare(`
-      UPDATE "ServiceOffer" SET "status"='WITHDRAWN',"respondedAt"=?
-      WHERE "id"=? AND "status"='PENDING' AND "expiresAt"<=?
-    `).bind(now, offer.id, now).run();
-    if (updated.meta.changes !== 1) continue;
+  const expiredOfferUpdates: Array<typeof expiredOffers.results[number]> = [];
+  const expiredOfferRows = expiredOffers.results ?? [];
+  for (let offset = 0; offset < expiredOfferRows.length; offset += 20) {
+    const batch = await Promise.all(expiredOfferRows.slice(offset, offset + 20).map(async (offer) => {
+      const updated = await env.DB.prepare(`
+        UPDATE "ServiceOffer" SET "status"='WITHDRAWN',"respondedAt"=?
+        WHERE "id"=? AND "status"='PENDING' AND "expiresAt"<=?
+      `).bind(now, offer.id, now).run();
+      return updated.meta.changes === 1 ? offer : null;
+    }));
+    expiredOfferUpdates.push(...batch.filter((offer): offer is typeof expiredOfferRows[number] => offer !== null));
+  }
+
+  for (const offer of expiredOfferUpdates) {
     await publishRideEvent(env.RIDE_ROOMS, `dispatch:${offer.userId}`, 'service:status', {
       serviceId: offer.serviceRequestId,
       status: 'OFFER_EXPIRED',
@@ -387,12 +457,20 @@ export async function processDriverDispatchMaintenance(
     LIMIT 100
   `).bind(now).all<{ id: string; clientId: string; suggestedPrice: number | null; finalAmount: number | null }>();
 
-  for (const ride of expiredRides.results ?? []) {
-    const closed = await env.DB.prepare(`
-      UPDATE "ServiceRequest" SET "status"='CANCELLED',"cancellationReason"='NO_DRIVER_FOUND',"updatedAt"=?
-      WHERE "id"=? AND "status" IN ('PENDING','OFFERED') AND "providerId" IS NULL
-    `).bind(now, ride.id).run();
-    if (closed.meta.changes !== 1) continue;
+  const expiredRideRows = expiredRides.results ?? [];
+  const closedRides: typeof expiredRideRows = [];
+  for (let offset = 0; offset < expiredRideRows.length; offset += 10) {
+    const batch = await Promise.all(expiredRideRows.slice(offset, offset + 10).map(async (ride) => {
+      const closed = await env.DB.prepare(`
+        UPDATE "ServiceRequest" SET "status"='CANCELLED',"cancellationReason"='NO_DRIVER_FOUND',"updatedAt"=?
+        WHERE "id"=? AND "status" IN ('PENDING','OFFERED') AND "providerId" IS NULL
+      `).bind(now, ride.id).run();
+      return closed.meta.changes === 1 ? ride : null;
+    }));
+    closedRides.push(...batch.filter((ride): ride is typeof expiredRideRows[number] => ride !== null));
+  }
+
+  for (const ride of closedRides) {
     const pending = await env.DB.prepare(`
       SELECT offer."id",provider."userId" FROM "ServiceOffer" offer
       JOIN "Provider" provider ON provider."id"=offer."providerId"
@@ -440,6 +518,9 @@ export async function processDriverDispatchMaintenance(
     LIMIT 100
   `).bind(now).all<{ id: string }>();
   for (const ride of openRides.results ?? []) {
-    await dispatchRideToDrivers(env, ride.id, notify, { fallbackOnly: true });
+    await dispatchRideToDrivers(env, ride.id, notify, {
+      fallbackOnly: true,
+      scheduleBroadcast,
+    });
   }
 }

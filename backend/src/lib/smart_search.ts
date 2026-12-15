@@ -4,6 +4,7 @@ import { interpretSearch, intentKey } from './search_intent';
 import { searchCatalog } from './search_catalog';
 import { searchGoogle, SearchUpstreamError, placesConfigured } from './google_search';
 import { osmAutocomplete } from './osm';
+import { searchBoxSuggest } from './mapbox_searchbox';
 import { haversineKm } from './geo';
 import { resolvePlaceGroup } from './place_groups';
 import logger from './logger';
@@ -110,16 +111,57 @@ export async function smartSearch(
   position: SearchPosition,
   userId: string,
   session?: string,
+  forceAddress = false,
 ) {
-  const analysis = await interpretSearch(input);
+  const interpreted = await interpretSearch(input);
+  const analysis = forceAddress && interpreted.kind !== 'address'
+    ? { ...interpreted, kind: 'address' as const }
+    : interpreted;
 
   // 1. Catálogo local (custo zero — banco próprio / dados do scraper)
   let predictions = await searchCatalog(analysis, position);
-  let provider = predictions.length ? 'catalog' : 'google';
+  let provider = predictions.length ? 'catalog' : analysis.kind === 'address' ? 'mapbox' : 'google';
 
-  // 2. Use Google when configured; otherwise use the rate-limited OSM provider.
+  // 2. Addresses use Mapbox Search Box; place searches retain Google enrichment.
   if (!predictions.length) {
-    if (placesConfigured()) {
+    if (analysis.kind === 'address') {
+      try {
+        const searchSession = session ?? randomUUID();
+        const result = await searchBoxSuggest(
+          analysis.searchQuery,
+          searchSession,
+          position.lat,
+          position.lng,
+          'address,street,poi,place,locality,neighborhood,postcode',
+        );
+        predictions = result.predictions.map((prediction) => ({
+          place_id: prediction.place_id,
+          description: prediction.description,
+          structured_formatting: prediction.structured_formatting,
+          distance_meters: prediction.distance_meters ?? null,
+          types: prediction.types,
+          source: 'mapbox' as const,
+          meta: {
+            lat: null,
+            lng: null,
+            kind: 'address' as const,
+            group: 'generic' as const,
+            sessionToken: searchSession,
+            attributions: [{
+              provider: 'Mapbox',
+              providerUri: 'https://www.mapbox.com/about/maps/',
+            }],
+          },
+        }));
+        provider = 'mapbox';
+      } catch (error) {
+        logger.warn('Mapbox Search Box indisponível; usando OpenStreetMap', {
+          error: error instanceof Error ? error.message : 'unknown',
+        });
+        predictions = await searchOpenStreetMap(analysis, position);
+        provider = 'osm';
+      }
+    } else if (placesConfigured()) {
       try {
         predictions = await searchGoogle(analysis, position, session);
         persistGoogleResults(predictions).catch(() =>
@@ -174,13 +216,14 @@ export async function smartSearch(
         })
     : null;
 
-  // 4. Enriquece cada prediction com ações contextuais e sessionToken (endereços)
+  // 4. Enriquece cada prediction com ações contextuais e mantém a sessão Google
+  // nos resultados de endereço; o helper Mapbox já inclui o próprio token.
   const enrichedPredictions = predictions.map(p => ({
     ...p,
     actions: buildActions(p),
     meta: {
       ...p.meta,
-      // sessionToken só vai em resultados de endereço do Google (Places Autocomplete)
+      // Resultados Google não carregam o token no meta; o Mapbox já carrega.
       ...(p.source === 'google' && p.meta.kind === 'address' && session
         ? { sessionToken: session }
         : {}),

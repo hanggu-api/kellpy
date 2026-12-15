@@ -1,0 +1,5 @@
+Nova versão do app Killpy para motoristas.
+
+- Correções de estabilidade
+- Melhorias na rede social do motorista
+- Ajustes na tela de perfil do veículo

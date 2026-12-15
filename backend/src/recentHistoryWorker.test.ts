@@ -127,7 +127,7 @@ describe('handleRecentHistoryRequest', () => {
 
     expect(response?.status).toBe(200);
     expect(await response?.json()).toEqual({ saved: true });
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(2);
     expect(calls[0]?.sql).toContain('INSERT INTO "ClientRecentSearch"');
     expect(calls[0]?.values.slice(0, 4)).toEqual([
       client.id,
@@ -135,16 +135,14 @@ describe('handleRecentHistoryRequest', () => {
       'farmácia',
       'Drogaria Central',
     ]);
-    expect(calls[1]?.sql).toContain('DELETE FROM "ClientRecentSearch"');
-    expect(calls[2]?.sql).toContain('INSERT INTO "ClientRecentStore"');
-    expect(calls[2]?.values.slice(0, 5)).toEqual([
+    expect(calls[1]?.sql).toContain('INSERT INTO "ClientRecentStore"');
+    expect(calls[1]?.values.slice(0, 5)).toEqual([
       client.id,
       'place-1',
       'Drogaria Central',
       'Centro, Imperatriz',
       'pharmacy',
     ]);
-    expect(calls[3]?.sql).toContain('DELETE FROM "ClientRecentStore"');
   });
 
   it('rejects invalid selection metadata before accessing D1', async () => {

@@ -43,6 +43,12 @@ const mediaLimits: Record<string, Record<string, number>> = {
     'video/quicktime': 25 * 1024 * 1024,
     'video/webm': 25 * 1024 * 1024,
   },
+  DOCUMENT: {
+    'application/pdf': 20 * 1024 * 1024,
+    'application/msword': 20 * 1024 * 1024,
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+      20 * 1024 * 1024,
+  },
 };
 
 type RideContext = {
@@ -89,7 +95,7 @@ async function rideContext(
   const service = await env.DB.prepare(`
     SELECT service."id",service."clientId",service."providerId",service."status",
       client."name" AS "clientName",provider."userId" AS "providerUserId",
-      providerUser."name" AS "providerName"
+      COALESCE(NULLIF(provider."displayName",''),providerUser."name") AS "providerName"
     FROM "ServiceRequest" service
     JOIN "User" client ON client."id"=service."clientId"
     LEFT JOIN "Provider" provider ON provider."id"=service."providerId"
@@ -368,7 +374,7 @@ export async function handleRideChatRequest(
     const message = typeof input?.body === 'string' ? input.body.trim() : '';
     const locationLat = input?.locationLat;
     const locationLng = input?.locationLng;
-    if (!['TEXT', 'IMAGE', 'AUDIO', 'VIDEO', 'LOCATION'].includes(kind)) {
+    if (!['TEXT', 'IMAGE', 'AUDIO', 'VIDEO', 'DOCUMENT', 'LOCATION'].includes(kind)) {
       return json({ error: 'Tipo de mensagem inválido.' }, 400);
     }
     if (kind === 'TEXT' && (message.length < 1 || message.length > 2000)) {
@@ -400,7 +406,7 @@ export async function handleRideChatRequest(
       return json({ error: 'Informe uma localização válida.' }, 400);
     }
     if (
-      (kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO') &&
+      (kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO' || kind === 'DOCUMENT') &&
       !isUuid(input?.mediaId)
     ) {
       return json({ error: 'Arquivo de mídia inválido.' }, 400);
@@ -408,7 +414,7 @@ export async function handleRideChatRequest(
 
     let media: { id: string; objectKey: string; contentType: string } | null =
       null;
-    if (kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO') {
+    if (kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO' || kind === 'DOCUMENT') {
       media = await env.DB.prepare(`
         SELECT media."id",media."objectKey",media."contentType"
         FROM "RideChatMedia" media
@@ -732,7 +738,7 @@ export async function handleRideChatRequest(
     const object = await env.ASSETS_BUCKET.get(media.objectKey);
     if (!object) return json({ error: 'Arquivo não encontrado.' }, 404);
     const origin = request.headers.get('Origin');
-    return new Response(object.body, {
+    return new Response(object.body as ConstructorParameters<typeof Response>[0], {
       headers: {
         'Content-Type': media.contentType,
         'Cache-Control': 'private, no-store',

@@ -932,7 +932,11 @@ export async function handleStoreAppointmentsRequest(
 
   const providerMatch = path.match(/^\/provider\/stores\/([^/]+)\/(appointments(?:\/[^/]+)?|services(?:\/[^/]+)?|professionals(?:\/[^/]+)?|availability(?:\/[^/]+)?)$/);
   if (!providerMatch) return null;
-  if (user.role !== 'PROVIDER' && user.role !== 'STORE_OWNER') {
+  if (
+    user.role !== 'PROVIDER' &&
+    user.role !== 'STORE_OWNER' &&
+    user.role !== 'STORE_ADMIN'
+  ) {
     return response(json, { error: 'Acesso negado.' }, 403);
   }
   const storeId = decodedPathPart(providerMatch[1]!);

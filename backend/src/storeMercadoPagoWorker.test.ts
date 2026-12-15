@@ -4,6 +4,7 @@ import {
   handleStoreMercadoPagoCallback,
   handleStoreMercadoPagoManagementRequest,
   handleCustomerStoreOrderCancellation,
+  handleStoreOrderCancellationDecision,
   handleStoreOrderPaymentRequest,
   handleStoreOrderPaymentWebhook,
 } from './storeMercadoPagoWorker';
@@ -68,7 +69,7 @@ function createEnvironment(options: {
               : null;
           }
           if (sql.includes('FROM "StoreOrderPayment"')) return payment;
-          if (sql.includes('FROM "StoreOrder" o')) return options.order ?? null;
+          if (sql.includes('FROM "StoreOrder"')) return options.order ?? null;
           return null;
         },
         async run() {
@@ -219,7 +220,7 @@ afterEach(() => {
 });
 
 describe('Store Mercado Pago Worker', () => {
-  it('cancels a pharmacy order before pickup for the authenticated customer', async () => {
+  it('automatically cancels an unaccepted restaurant order without Pix', async () => {
     const environment = createEnvironment({
       order: {
         id: 'order-1',
@@ -228,7 +229,7 @@ describe('Store Mercado Pago Worker', () => {
         paymentMethod: 'CASH_ON_DELIVERY',
         paymentStatus: 'UNPAID',
         totalCents: 3200,
-        storeType: 'pharmacy',
+        storeType: 'food',
         pickedUp: 0,
       },
     });
@@ -254,7 +255,7 @@ describe('Store Mercado Pago Worker', () => {
     )).toBe(true);
   });
 
-  it('does not allow direct food-order cancellation after restaurant acceptance', async () => {
+  it('requests restaurant approval for accepted orders even after courier pickup', async () => {
     const environment = createEnvironment({
       order: {
         id: 'order-1',
@@ -264,7 +265,7 @@ describe('Store Mercado Pago Worker', () => {
         paymentStatus: 'PAID',
         totalCents: 3200,
         storeType: 'restaurant',
-        pickedUp: 0,
+        pickedUp: 1,
       },
     });
 
@@ -279,8 +280,93 @@ describe('Store Mercado Pago Worker', () => {
       jsonResponse,
     );
 
-    expect(response?.status).toBe(409);
-    expect(environment.statements).toHaveLength(0);
+    expect(response?.status).toBe(202);
+    expect(await response!.json()).toMatchObject({
+      status: 'CANCELLATION_PENDING',
+      cancellationApprovalRequired: true,
+    });
+    expect(environment.statements).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          sql: expect.stringContaining(
+            '"cancellationRequestedFromStatus"=?',
+          ),
+          values: expect.arrayContaining(['ACCEPTED']),
+        }),
+      ]),
+    );
+  });
+
+  it('restores the previous order status when the store rejects a request', async () => {
+    const environment = createEnvironment({
+      order: {
+        id: 'order-1',
+        storeId: 'store-1',
+        userId: 'client-1',
+        status: 'CANCELLATION_PENDING',
+        cancellationRequestedFromStatus: 'PREPARING',
+        paymentMethod: 'CASH_ON_DELIVERY',
+        paymentStatus: 'UNPAID',
+        storeType: 'restaurant',
+        pickedUp: 0,
+      },
+    });
+
+    const response = await handleStoreOrderCancellationDecision(
+      new Request('https://api.example/cancellation', {
+        method: 'PATCH',
+        body: JSON.stringify({ decision: 'REJECT' }),
+      }),
+      environment.env,
+      'store-1',
+      'order-1',
+      jsonResponse,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: 'PREPARING',
+      cancellationDecision: 'REJECTED',
+    });
+    expect(environment.statements.some(({ sql, values }) =>
+      sql.includes(`SET "status"=?`) && values[0] === 'PREPARING',
+    )).toBe(true);
+  });
+
+  it('cancels the order when the store approves a request', async () => {
+    const environment = createEnvironment({
+      order: {
+        id: 'order-1',
+        storeId: 'store-1',
+        userId: 'client-1',
+        status: 'CANCELLATION_PENDING',
+        cancellationRequestedFromStatus: 'OUT_FOR_DELIVERY',
+        paymentMethod: 'CASH_ON_DELIVERY',
+        paymentStatus: 'UNPAID',
+        storeType: 'restaurant',
+        pickedUp: 1,
+      },
+    });
+
+    const response = await handleStoreOrderCancellationDecision(
+      new Request('https://api.example/cancellation', {
+        method: 'PATCH',
+        body: JSON.stringify({ decision: 'APPROVE' }),
+      }),
+      environment.env,
+      'store-1',
+      'order-1',
+      jsonResponse,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: 'CANCELLED',
+      cancellationDecision: 'APPROVED',
+    });
+    expect(environment.statements.some(({ sql }) =>
+      sql.includes(`SET "status"='CANCELLED'`),
+    )).toBe(true);
   });
 
   it('does not race cancellation against an in-progress Pix initialization', async () => {

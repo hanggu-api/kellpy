@@ -26,7 +26,7 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 sys.path.insert(0, BASE_DIR)
 
 from scraper_headless import (  # noqa: E402
-    CityBounds, DatabaseManager, GridGenerator, GooglePlacesClient,
+    CityBounds, GridGenerator, GooglePlacesClient,
     EXCLUDED_NOISE_TYPES,
 )
 from storage import create_store, describe_store, normalize_storage  # noqa: E402
@@ -136,7 +136,7 @@ def parse_args():
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--yes", action="store_true")
     p.add_argument("--storage", default=None,
-                   choices=["cloudflare", "postgres", "both"])
+                   choices=["cloudflare"])
     p.add_argument("--resume", action="store_true",
                    help="Retoma do .bulk_state.json sem repetir celula feita")
     return p.parse_args()
@@ -212,7 +212,7 @@ def main():
         return 1
 
     storage = normalize_storage(args.storage)
-    db = create_store(storage, os.getenv("DATABASE_URL", ""), DatabaseManager)
+    db = create_store(storage)
     if not db.connect():
         logger.error("Falha ao conectar no destino")
         return 1

@@ -39,8 +39,8 @@ class PaymentMethodInfo extends StatelessWidget {
       };
 
   static String iconAssetPathFor(String method) => method == 'CASH'
-      ? 'assets/icon/016-dinheiro.webp'
-      : 'assets/icon/017-pagamento.webp';
+      ? 'assets/icon/icone2/016-dinheiro.webp'
+      : 'assets/icon/icone2/017-pagamento.webp';
 
   String get _label => labelFor(method, pointTender: pointTender);
 
@@ -64,7 +64,7 @@ class PaymentMethodInfo extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: AppAppearance.surface,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
       ),
       child: Row(
         children: [
@@ -77,15 +77,18 @@ class PaymentMethodInfo extends StatelessWidget {
                 Text(
                   _label,
                   style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.black,
+                    fontSize: AppAppearance.fontSizeBody,
+                    fontWeight: AppAppearance.fontWeightExtraBold,
+                    color: AppAppearance.paletteBlack,
                   ),
                 ),
                 if (method == 'MERCADOPAGO_POINT')
                   const Text(
                     'R\$ 0,50 da corrida vão para a plataforma, sem cobrança extra ao passageiro.',
-                    style: TextStyle(fontSize: 12, color: Colors.black54),
+                    style: TextStyle(
+                      fontSize: AppAppearance.fontSizeCaption,
+                      color: AppAppearance.paletteBlack54,
+                    ),
                   ),
               ],
             ),
@@ -110,13 +113,13 @@ class PaymentMachineIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => RemoteAssetImage(
-    assetPath: 'assets/icon/maquina.png',
+    assetPath: 'assets/icon/icone2/maquina.webp',
     key: imageKey ?? const ValueKey('payment-machine-icon'),
     width: size,
     height: size,
     fit: BoxFit.contain,
     color: color,
+    colorBlendMode: BlendMode.srcIn,
     semanticLabel: 'Maquininha de cartão',
-    fallbackToLocal: false,
   );
 }

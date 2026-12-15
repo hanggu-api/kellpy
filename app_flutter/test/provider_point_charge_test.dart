@@ -21,7 +21,7 @@ http.Response? _pointReadyResponse(http.Request request) {
       200,
     );
   }
-  if (request.url.path.endsWith('/provider/devices')) {
+  if (request.url.path.endsWith('/payment-accounts/me/terminals')) {
     return http.Response(
       jsonEncode({
         'selectedDeviceId': 'point-1',
@@ -33,6 +33,13 @@ http.Response? _pointReadyResponse(http.Request request) {
     );
   }
   return null;
+}
+
+Future<void> _submitWithPix(WidgetTester tester) async {
+  await tester.tap(find.text('Enviar cobrança'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Pix').last);
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -81,17 +88,45 @@ void main() {
     final api = ProviderApi(token: () => 'test-token', client: client);
     addTearDown(api.dispose);
 
-    await tester.pumpWidget(
-      MaterialApp(home: ProviderPointChargeScreen(api: api)),
+    final router = GoRouter(
+      initialLocation: '/provider/point-charge',
+      routes: [
+        GoRoute(
+          path: '/provider/point-charge',
+          builder: (_, _) => ProviderPointChargeScreen(api: api),
+        ),
+        GoRoute(
+          path: '/provider/settings',
+          builder: (_, _) => const Scaffold(body: Text('Perfil principal')),
+        ),
+      ],
     );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(MaterialApp.router(routerConfig: router));
     await tester.pumpAndSettle();
+    expect(find.text('Início'), findsOneWidget);
+    expect(find.text('Cobrar'), findsOneWidget);
+    expect(find.text('Rede'), findsOneWidget);
+    expect(
+      tester
+          .widget<Transform>(
+            find.byKey(const ValueKey('driver-navigation-scale-Cobrar')),
+          )
+          .transform
+          .storage[0],
+      1.5,
+    );
     await tester.enterText(find.byType(TextField).first, '2500');
     await tester.enterText(find.byType(TextField).last, 'Venda');
-    await tester.tap(find.text('Enviar cobrança'));
+    await _submitWithPix(tester);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    expect(submittedBody, {'amountCents': 2500, 'description': 'Venda'});
+    expect(submittedBody, {
+      'amountCents': 2500,
+      'description': 'Venda',
+      'pointTender': 'PIX',
+    });
     expect(find.text('R\$ 1,50'), findsOneWidget);
     expect(find.text('Aguardando pagamento na maquininha'), findsOneWidget);
     expect(find.text('Se o cliente desistir'), findsOneWidget);
@@ -108,10 +143,17 @@ void main() {
       find.textContaining('pode recusar o cancelamento na hora'),
       findsOneWidget,
     );
+    expect(
+      tester.widget<Text>(find.text('Cancelar cobrança').last).style?.color,
+      Colors.white,
+    );
     await tester.tap(find.text('Cancelar cobrança').last);
     await tester.pumpAndSettle();
 
     expect(find.text('Cobrança cancelada'), findsOneWidget);
+    await tester.tap(find.text('Perfil'));
+    await tester.pumpAndSettle();
+    expect(find.text('Perfil principal'), findsOneWidget);
   });
 
   testWidgets('restores pending charge after preventing a duplicate charge', (
@@ -178,7 +220,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '2500');
-    await tester.tap(find.text('Enviar cobrança'));
+    await _submitWithPix(tester);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pumpAndSettle();
@@ -239,7 +281,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '2500');
 
-    await tester.tap(find.text('Enviar cobrança'));
+    await _submitWithPix(tester);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(
@@ -247,7 +289,7 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.tap(find.text('Enviar cobrança'));
+    await _submitWithPix(tester);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
@@ -310,7 +352,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, '2500');
-    await tester.tap(find.text('Enviar cobrança'));
+    await _submitWithPix(tester);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(seconds: 4));
@@ -339,7 +381,7 @@ void main() {
           200,
         );
       }
-      if (request.url.path.endsWith('/provider/devices')) {
+      if (request.url.path.endsWith('/payment-accounts/me/terminals')) {
         return http.Response(
           jsonEncode({
             'selectedDeviceId': 'point-1',

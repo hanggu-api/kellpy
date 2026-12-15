@@ -5,6 +5,7 @@ plugins {
     // START: FlutterFire Configuration
     id("com.google.gms.google-services")
     // END: FlutterFire Configuration
+    id("com.google.firebase.appdistribution")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -74,10 +75,16 @@ android {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    implementation("androidx.lifecycle:lifecycle-runtime:2.10.0")
     implementation(platform("androidx.compose:compose-bom:2026.03.00"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     implementation("com.amplifyframework.ui:liveness:1.11.0")
+    implementation("com.mapbox.navigationcore:android-ndk27:3.36.1")
+    implementation("com.mapbox.navigationcore:ui-maps-ndk27:3.36.1")
+    implementation("com.mapbox.navigationcore:voice-ndk27:3.36.1")
+    implementation("com.mapbox.navigationcore:tripdata-ndk27:3.36.1")
+    implementation("com.mapbox.navigationcore:ui-components-ndk27:3.36.1")
 }
 
 kotlin {
@@ -88,4 +95,10 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+firebaseAppDistribution {
+    artifactType = "APK"
+    releaseNotesFile = "../release-notes.txt"
+    testersFile = "../testers.txt"
 }

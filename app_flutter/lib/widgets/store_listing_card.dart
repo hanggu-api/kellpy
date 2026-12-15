@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:flowai/theme/app_appearance.dart';
 import '../constants/api_config.dart';
+import 'optimized_network_image.dart';
 import 'place_distance_time_metrics.dart';
 import 'package:flowai/widgets/skeleton.dart';
 import 'remote_asset_image.dart';
@@ -11,8 +12,8 @@ String? storeListingImageAsset(String name, {String identity = ''}) {
     RegExp(r'[^a-z0-9]+'),
     ' ',
   );
-  if (normalized.contains('smille')) return 'assets/icon/smille';
-  if (normalized.contains('vitta farma')) return 'assets/icon/vittafarma';
+  if (normalized.contains('smille')) return 'assets/icon/icone2/smille.webp';
+  if (normalized.contains('vitta farma')) return 'assets/icon/icone2/vittafarma.webp';
   return null;
 }
 
@@ -87,19 +88,30 @@ class StoreListingCard extends StatelessWidget {
               ),
               const SizedBox(height: AppAppearance.layoutSize4),
               if (category.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppAppearance.spacing4,
-                    vertical: AppAppearance.layoutSize1,
-                  ),
-                  child: Text(
-                    category,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: AppAppearance.colorFF777180,
-                      fontSize: AppAppearance.fontSizeCaption,
-                      fontWeight: AppAppearance.fontWeightSemiBold,
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: AppAppearance.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(
+                        AppAppearance.radiusPill,
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppAppearance.spacing8,
+                        vertical: AppAppearance.layoutSize3,
+                      ),
+                      child: Text(
+                        category,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppAppearance.primary,
+                          fontSize: AppAppearance.fontSizeCaption,
+                          fontWeight: AppAppearance.fontWeightSemiBold,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -224,7 +236,7 @@ class StoreListingCard extends StatelessWidget {
                                       child: Row(
                                         children: [
                                           RemoteAssetImage(
-                                            assetPath: 'assets/icon/carro.png',
+                                            assetPath: 'assets/icon/icone2/carro.webp',
                                             width: AppAppearance.layoutSize32,
                                             height: AppAppearance.layoutSize32,
                                             fit: BoxFit.contain,
@@ -300,7 +312,7 @@ class _StoreListingImage extends StatelessWidget {
         width: AppAppearance.layoutSize68,
         height: AppAppearance.layoutSize68,
         child: resolvedUrl != null
-            ? Image.network(
+            ? OptimizedNetworkImage.network(
                 resolvedUrl,
                 fit: BoxFit.cover,
                 cacheWidth: 240,

@@ -10,13 +10,16 @@ import '../../services/dish_illustration_service.dart';
 import '../../services/store_service.dart';
 import '../../theme/app_appearance.dart';
 import '../../utils/app_logger.dart';
+import '../../utils/food_store_policy.dart';
+import '../../utils/infinite_pagination.dart';
 import '../../utils/store_navigation.dart';
 import '../../widgets/backend_storefront_page.dart';
 import '../../widgets/client_section_navigation_bar.dart';
 import '../../widgets/fresh_buyer_storefront_widgets.dart';
 import '../../widgets/skeleton.dart';
-import '../../widgets/store_directory_card.dart';
+import '../../widgets/store_discovery_list_card.dart';
 import '../../widgets/store_product_search_card.dart';
+import 'client_food_social_feed_screen.dart';
 
 class ClientStoreOrderingCopy {
   const ClientStoreOrderingCopy({
@@ -72,12 +75,14 @@ class ClientStoreOrderingScreen extends StatefulWidget {
     required this.copy,
     this.locationProvider,
     this.illustrationService,
+    this.storeService,
   });
 
   final String storeType;
   final ClientStoreOrderingCopy copy;
   final LocationProvider? locationProvider;
   final DishIllustrationService? illustrationService;
+  final StoreService? storeService;
 
   @override
   State<ClientStoreOrderingScreen> createState() =>
@@ -85,12 +90,13 @@ class ClientStoreOrderingScreen extends StatefulWidget {
 }
 
 class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
-  static const _productPageSize = 30;
-
   final _searchController = TextEditingController();
   final _scrollController = ScrollController();
+  final InfiniteListWindow _storeWindow = InfiniteListWindow();
   late final LocationProvider _location;
+  late final bool _ownsLocation;
   late final StoreService _stores;
+  late final bool _ownsStoreService;
 
   List<StoreData> _storesList = const [];
   List<StoreProductSearchResult> _dishResults = const [];
@@ -110,10 +116,13 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
   @override
   void initState() {
     super.initState();
-    _location = widget.locationProvider ?? LocationProvider();
-    _stores = StoreService(
-      tokenProvider: () => context.read<AuthProvider>().token,
-    );
+    final sharedLocation = context.read<LocationProvider?>();
+    _location = widget.locationProvider ?? sharedLocation ?? LocationProvider();
+    _ownsLocation = widget.locationProvider == null && sharedLocation == null;
+    _ownsStoreService = widget.storeService == null;
+    _stores =
+        widget.storeService ??
+        StoreService(tokenProvider: () => context.read<AuthProvider>().token);
     _scrollController.addListener(_loadMoreDishesWhenNearEnd);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _locationInitialization = _locate();
@@ -128,14 +137,14 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
       ..removeListener(_loadMoreDishesWhenNearEnd)
       ..dispose();
     _searchController.dispose();
-    if (widget.locationProvider == null) _location.dispose();
-    _stores.dispose();
+    if (_ownsLocation) _location.dispose();
+    if (_ownsStoreService) _stores.dispose();
     super.dispose();
   }
 
   Future<void> _locate() async {
     try {
-      final position = await _location.getCurrentPosition();
+      final position = (await _location.getCurrentLocation()).position;
       if (!mounted) return;
       _lat = position.latitude;
       _lng = position.longitude;
@@ -159,6 +168,7 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
 
   Future<void> _load({bool append = false}) async {
     if (!mounted) return;
+    if (!append) _storeWindow.reset();
     final query = _searchController.text.trim();
     if (append &&
         (!_supportsDishSearch ||
@@ -183,7 +193,7 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
             query: query,
             lat: _lat,
             lng: _lng,
-            limit: _productPageSize,
+            limit: InfinitePagination.nextPageSize,
             offset: _nextDishOffset,
           );
           if (!mounted || request != _request) return;
@@ -215,7 +225,7 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
                 query: query,
                 lat: _lat,
                 lng: _lng,
-                limit: _productPageSize,
+                limit: InfinitePagination.initialPageSize,
               )
               .then<void>((result) {
                 page = result;
@@ -281,14 +291,16 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
 
   void _loadMoreDishesWhenNearEnd() {
     if (!_scrollController.hasClients ||
-        !_supportsDishSearch ||
-        _searchController.text.trim().runes.length < 2 ||
-        !_hasMoreDishes ||
-        _loadingMoreDishes ||
-        _loading) {
+        _scrollController.position.extentAfter >= 300) {
       return;
     }
-    if (_scrollController.position.extentAfter < 300) {
+    final stores = _visibleStores;
+    if (_storeWindow.revealNext(stores.length)) setState(() {});
+    if (_supportsDishSearch &&
+        _searchController.text.trim().runes.length >= 2 &&
+        _hasMoreDishes &&
+        !_loadingMoreDishes &&
+        !_loading) {
       unawaited(_load(append: true));
     }
   }
@@ -469,7 +481,7 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
                   AppAppearance.spacing28,
                 ),
                 sliver: SliverList.separated(
-                  itemCount: _visibleStores.length,
+                  itemCount: _storeWindow.countFor(_visibleStores.length),
                   itemBuilder: (context, index) =>
                       _storeTile(_visibleStores[index]),
                   separatorBuilder: (_, _) =>
@@ -486,12 +498,9 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
   );
 
   Widget _storeTile(StoreData store) {
-    return StoreDirectoryCard(
-      key: ValueKey('store-directory-card-${store.id}'),
+    return StoreDiscoveryListCard.fromStore(
+      key: ValueKey('store-discovery-card-${store.id}'),
       store: store,
-      storeService: _stores,
-      originLat: _usingFallbackLocation ? null : _lat,
-      originLng: _usingFallbackLocation ? null : _lng,
       onDetails: () => _openStore(store),
       onRequestCar: () =>
           navigateToStoreDestination(context, store, rideCategory: 'carro'),
@@ -609,7 +618,7 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
             AppAppearance.spacing20,
           ),
           sliver: SliverList.separated(
-            itemCount: stores.length,
+            itemCount: _storeWindow.countFor(stores.length),
             itemBuilder: (context, index) => _storeTile(stores[index]),
             separatorBuilder: (_, _) =>
                 const SizedBox(height: AppAppearance.layoutSize10),
@@ -627,7 +636,7 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
             child: TextButton.icon(
               onPressed: () => unawaited(_load(append: true)),
               icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Tentar carregar mais'),
+              label: const Text('Tentar novamente'),
             ),
           ),
         ),
@@ -661,27 +670,50 @@ class _ClientStoreOrderingScreenState extends State<ClientStoreOrderingScreen> {
   );
 
   void _openDish(StoreProductSearchResult result) {
+    final openFoodFeed =
+        widget.storeType.trim().toLowerCase() == 'food' ||
+        isFoodMenuStore(result.store);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => BackendStorefrontPage(
-          slug: result.store.slug,
-          initialStore: result.store,
-          initialProductId: result.product.id,
-          tokenProvider: () => context.read<AuthProvider>().token,
-          loadingWidget: const ClientScreenSkeleton(itemCount: 3),
-        ),
+        builder: (_) => openFoodFeed
+            ? ClientFoodSocialFeedScreen(
+                restaurantPlaceId: result.store.placeId ?? result.store.id,
+                restaurantName: result.store.name,
+                restaurantStore: result.store,
+                initialProductId: result.product.id,
+                locationProvider: widget.locationProvider,
+                storeService: _stores,
+              )
+            : BackendStorefrontPage(
+                slug: result.store.slug,
+                initialStore: result.store,
+                initialProductId: result.product.id,
+                tokenProvider: () => context.read<AuthProvider>().token,
+                loadingWidget: const ClientScreenSkeleton(itemCount: 3),
+              ),
       ),
     );
   }
 
   void _openStore(StoreData store) {
+    final openFoodFeed =
+        widget.storeType.trim().toLowerCase() == 'food' ||
+        isFoodMenuStore(store);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => BackendStorefrontPage(
-          slug: store.slug,
-          tokenProvider: () => context.read<AuthProvider>().token,
-          loadingWidget: const ClientScreenSkeleton(itemCount: 3),
-        ),
+        builder: (_) => openFoodFeed
+            ? ClientFoodSocialFeedScreen(
+                restaurantPlaceId: store.placeId ?? store.id,
+                restaurantName: store.name,
+                restaurantStore: store,
+                locationProvider: widget.locationProvider,
+                storeService: _stores,
+              )
+            : BackendStorefrontPage(
+                slug: store.slug,
+                tokenProvider: () => context.read<AuthProvider>().token,
+                loadingWidget: const ClientScreenSkeleton(itemCount: 3),
+              ),
       ),
     );
   }

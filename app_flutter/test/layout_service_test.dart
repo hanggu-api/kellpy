@@ -84,6 +84,52 @@ void main() {
   });
 
   test(
+    'loads persisted Home layout before refreshing it from the network',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'sdui.layout.CLIENT': jsonEncode({
+          'key': 'client_home',
+          'title': 'Home em cache',
+          'version': 4,
+          'schemaVersion': HomeLayout.supportedSchemaVersion,
+          'minAppVersion': '999.0.0',
+          'source': 'db',
+          'blocks': [],
+        }),
+      });
+      var requests = 0;
+      final service = LayoutService(
+        MockClient((_) async {
+          requests++;
+          return http.Response(
+            jsonEncode({
+              'key': 'client_home',
+              'title': 'Home atualizada',
+              'version': 5,
+              'schemaVersion': HomeLayout.supportedSchemaVersion,
+              'source': 'db',
+              'blocks': [],
+            }),
+            200,
+          );
+        }),
+        requireDatabaseLayouts: false,
+      );
+      addTearDown(service.dispose);
+
+      final cached = await service.loadCachedHome('CLIENT');
+
+      expect(cached?.version, 4);
+      expect(requests, 0);
+
+      final refreshed = await service.refreshHome('CLIENT');
+
+      expect(refreshed.version, 5);
+      expect(requests, 1);
+    },
+  );
+
+  test(
     'strict screen loads reject server defaults that are not database-backed',
     () async {
       final service = LayoutService(
@@ -126,6 +172,45 @@ void main() {
       expect(layout.blocks, isEmpty);
     },
   );
+
+  test('rejects a remote layout that violates its screen manifest', () async {
+    final service = LayoutService(
+      MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'key': 'client_ride_chat',
+            'title': 'Chat',
+            'version': 1,
+            'schemaVersion': 3,
+            'source': 'db',
+            'blocks': [],
+            'document': {
+              'type': 'native_slot',
+              'props': {'name': 'ride_chat_header'},
+            },
+            'manifest': {
+              'schemaVersion': 3,
+              'key': 'client_ride_chat',
+              'title': 'Chat da corrida',
+              'audience': 'CLIENT',
+              'actions': [],
+              'bindings': [],
+              'nativeSlots': ['ride_chat_header'],
+              'requiredNativeSlots': ['ride_chat_header', 'ride_chat_messages'],
+              'fallbackPolicy': 'local_safe',
+            },
+          }),
+          200,
+        ),
+      ),
+    );
+    addTearDown(service.dispose);
+
+    final layout = await service.loadScreen('client_ride_chat');
+
+    expect(layout.source, 'default');
+    expect(layout.manifest, isNull);
+  });
 
   test(
     'offline provider fallback matches server blocks and offer modal defaults',
@@ -355,6 +440,46 @@ void main() {
     addTearDown(service.dispose);
 
     final layout = await service.loadScreen('client_ride_chat');
+
+    expect(layout.source, 'db');
+    expect(layout.document?.nativeSlots, nativeSlots);
+  });
+
+  test('loads the D1 layout for provider ride chat', () async {
+    const nativeSlots = {
+      'ride_chat_header',
+      'ride_chat_messages',
+      'ride_chat_composer',
+    };
+    final service = LayoutService(
+      MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'key': 'provider_ride_chat',
+            'title': 'Chat da corrida',
+            'version': 1,
+            'schemaVersion': HomeLayout.supportedSchemaVersion,
+            'source': 'db',
+            'blocks': [],
+            'document': {
+              'type': 'column',
+              'children': [
+                for (final name in nativeSlots)
+                  {
+                    'type': 'native_slot',
+                    'props': {'name': name},
+                  },
+              ],
+            },
+          }),
+          200,
+        ),
+      ),
+      requireDatabaseLayouts: false,
+    );
+    addTearDown(service.dispose);
+
+    final layout = await service.loadScreen('provider_ride_chat');
 
     expect(layout.source, 'db');
     expect(layout.document?.nativeSlots, nativeSlots);

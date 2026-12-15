@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../models/store.dart';
 import '../services/maps_service.dart';
 
 /// Config visual por grupo (Parte 2).
@@ -97,9 +98,11 @@ class PlaceCatalogItem {
   final String? promotionId;
   final String category;
   final int? priceCents;
+  final bool featured;
   final double? ratingAvg;
   final int ratingCount;
   final List<PlaceMenuOptionGroupData> optionGroups;
+  final List<StoreProductMedia> media;
 
   const PlaceCatalogItem({
     this.productKey = '',
@@ -111,8 +114,10 @@ class PlaceCatalogItem {
     this.priceOriginal,
     this.promotionId,
     this.priceCents,
+    this.featured = false,
     this.ratingAvg,
     this.ratingCount = 0,
     this.optionGroups = const [],
+    this.media = const [],
   });
 }

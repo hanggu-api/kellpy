@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ServiceStatus } from '@prisma/client';
+import { ServiceStatus } from './legacyEnums';
 import { canTransitionServiceStatus } from './serviceStatus';
 
 describe('service status transitions', () => {

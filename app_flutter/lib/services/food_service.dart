@@ -59,13 +59,34 @@ class FoodService {
     );
     final response = await _client
         .get(uri, headers: {'Authorization': 'Bearer $token'})
-        .timeout(const Duration(seconds: 20));
+        .timeout(const Duration(seconds: 30));
     if (response.statusCode != 200) {
-      throw Exception('Não foi possível carregar os estabelecimentos.');
+      throw Exception(
+        'Não foi possível carregar os estabelecimentos (HTTP ${response.statusCode}).',
+      );
     }
     return (jsonDecode(utf8.decode(response.bodyBytes)) as List)
         .map((e) => FoodPlace.fromJson(e as Map<String, dynamic>))
         .toList();
+  }
+
+  Future<Map<String, dynamic>> details(String id) async {
+    final token = tokenProvider();
+    if (token == null || token.isEmpty) {
+      throw Exception('Entre novamente para consultar.');
+    }
+    final uri = Uri.parse(
+      '${ApiConfig.edgeApiBaseUrl}/food/${Uri.encodeComponent(id)}',
+    );
+    final response = await _client
+        .get(uri, headers: {'Authorization': 'Bearer $token'})
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200) {
+      throw Exception(
+        'Não foi possível carregar os detalhes do estabelecimento.',
+      );
+    }
+    return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
   }
 
   void dispose() => _client.close();

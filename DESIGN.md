@@ -6,6 +6,9 @@ colors:
   primary: "#4B67CA"
   primary-deep: "#7a797a"
   provider-primary: "#4B67CA"
+  provider-background: "#FFFFFF"
+  provider-muted: "#6B6B6B"
+  provider-border: "#FFFFFF"
   ink: "#20243A"
   muted: "#7D8499"
   canvas: "#FFFFFF"
@@ -101,6 +104,13 @@ A vitrine usa uma camada visual monocromática própria: fundo e superfícies br
 ## Client Discovery
 
 A descoberta da Home e da aba Explorar usa azul como acento de marca, com fundo e superfícies brancos, texto escuro e categorias acessíveis.
+
+## Driver App
+
+O app do motorista usa fundo e superfícies brancos. O azul de marca aparece
+apenas em ícones e textos ativos; destinos inativos ficam neutros e sem fundo
+colorido. Avatares e ícones não recebem placas coloridas. Cores semânticas
+continuam reservadas para estados reais, em Android e iOS.
 
 ## Merchant Dashboard
 

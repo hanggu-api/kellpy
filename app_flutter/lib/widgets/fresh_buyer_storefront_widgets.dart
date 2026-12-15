@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/dish_illustration_service.dart';
@@ -9,6 +8,7 @@ import '../theme/app_appearance.dart';
 import '../utils/app_logger.dart';
 import 'app_ui/app_button.dart';
 import 'app_ui/app_dialog.dart';
+import 'optimized_network_image.dart';
 import 'place_group_config.dart';
 import 'remote_asset_image.dart';
 
@@ -59,7 +59,7 @@ class FreshBuyerStoreIdentity extends StatelessWidget {
                       size: AppAppearance.layoutSize28,
                     ),
                   )
-                : Image.network(
+                : OptimizedNetworkImage.network(
                     imageUrl!,
                     fit: BoxFit.cover,
                     cacheWidth: (imageSize * 3).round(),
@@ -480,7 +480,7 @@ class _CategoryPhotoState extends State<_CategoryPhoto> {
   Widget build(BuildContext context) {
     if (_imageIndex >= _validImageUrls.length) return _categoryFallbackImage();
     final attemptedIndex = _imageIndex;
-    return Image.network(
+    return OptimizedNetworkImage.network(
       _validImageUrls[attemptedIndex],
       key: ValueKey('category-network-image-$attemptedIndex'),
       width: widget.width,
@@ -500,8 +500,8 @@ class _CategoryPhotoState extends State<_CategoryPhoto> {
 
   Widget _categoryFallbackImage() {
     final asset = _categoryFallbackAsset(widget.categoryLabel);
-    return SvgPicture.asset(
-      asset,
+    return RemoteSvgImage(
+      assetPath: asset,
       key: ValueKey(
         'category-fallback-${_categoryFallbackKey(widget.categoryLabel)}',
       ),
@@ -599,7 +599,7 @@ class _StorefrontProductImageState extends State<StorefrontProductImage> {
         if (image == null)
           _fallbackImage()
         else
-          Image.network(
+          OptimizedNetworkImage.network(
             image,
             key: ValueKey('product-image-$image'),
             fit: widget.fit,
@@ -662,8 +662,10 @@ class _StorefrontProductImageState extends State<StorefrontProductImage> {
     );
   }
 
-  Widget _fallbackImage() => SvgPicture.asset(
-    _categoryFallbackAsset('${widget.productName} ${widget.category}'),
+  Widget _fallbackImage() => RemoteSvgImage(
+    assetPath: _categoryFallbackAsset(
+      '${widget.productName} ${widget.category}',
+    ),
     key: ValueKey(
       'category-fallback-${_categoryFallbackKey('${widget.productName} ${widget.category}')}',
     ),
@@ -1101,22 +1103,26 @@ class FreshBuyerProductCard extends StatelessWidget {
     super.key,
     required this.product,
     required this.onTap,
+    this.backgroundColor,
     this.supportingText,
     this.imageCategory,
     this.illustrationService,
     this.actionTooltip,
     this.onAction,
     this.isActionLoading = false,
+    this.actionIcon,
   });
 
   final PlaceCatalogItem product;
   final VoidCallback onTap;
+  final Color? backgroundColor;
   final String? supportingText;
   final String? imageCategory;
   final DishIllustrationService? illustrationService;
   final String? actionTooltip;
   final VoidCallback? onAction;
   final bool isActionLoading;
+  final IconData? actionIcon;
 
   @override
   Widget build(BuildContext context) {
@@ -1131,7 +1137,7 @@ class FreshBuyerProductCard extends StatelessWidget {
         originalPrice > currentPrice;
 
     return Material(
-      color: FreshBuyerStorefrontTheme.card,
+      color: backgroundColor ?? FreshBuyerStorefrontTheme.card,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
         side: const BorderSide(
@@ -1332,12 +1338,14 @@ class FreshBuyerProductCard extends StatelessWidget {
                               strokeWidth: AppAppearance.layoutSize2,
                             ),
                           )
-                        : RemoteAssetImage(
-                            assetPath: 'assets/icon/sacola-de-compras.png',
+                        : actionIcon == null
+                        ? RemoteAssetImage(
+                            assetPath: 'assets/icon/icone2/sacola-de-compras.webp',
                             width: AppAppearance.layoutSize56,
                             height: AppAppearance.layoutSize56,
                             fallbackToLocal: false,
-                          ),
+                          )
+                        : Icon(actionIcon, size: AppAppearance.layoutSize28),
                   ),
                 ],
               ),

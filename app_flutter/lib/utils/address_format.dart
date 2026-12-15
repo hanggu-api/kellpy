@@ -1,29 +1,66 @@
 const _stateNames = <String, String>{
-  'acre': 'AC', 'alagoas': 'AL', 'amapa': 'AP', 'amazonas': 'AM', 'bahia': 'BA',
-  'ceara': 'CE', 'distrito federal': 'DF', 'espirito santo': 'ES', 'goias': 'GO',
-  'maranhao': 'MA', 'mato grosso': 'MT', 'mato grosso do sul': 'MS',
-  'minas gerais': 'MG', 'para': 'PA', 'paraiba': 'PB', 'parana': 'PR',
-  'pernambuco': 'PE', 'piaui': 'PI', 'rio de janeiro': 'RJ',
-  'rio grande do sul': 'RS', 'rondonia': 'RO', 'roraima': 'RR',
-  'santa catarina': 'SC', 'sao paulo': 'SP', 'sergipe': 'SE', 'tocantins': 'TO',
+  'acre': 'AC',
+  'alagoas': 'AL',
+  'amapa': 'AP',
+  'amazonas': 'AM',
+  'bahia': 'BA',
+  'ceara': 'CE',
+  'distrito federal': 'DF',
+  'espirito santo': 'ES',
+  'goias': 'GO',
+  'maranhao': 'MA',
+  'mato grosso': 'MT',
+  'mato grosso do sul': 'MS',
+  'minas gerais': 'MG',
+  'para': 'PA',
+  'paraiba': 'PB',
+  'parana': 'PR',
+  'pernambuco': 'PE',
+  'piaui': 'PI',
+  'rio de janeiro': 'RJ',
+  'rio grande do sul': 'RS',
+  'rondonia': 'RO',
+  'roraima': 'RR',
+  'santa catarina': 'SC',
+  'sao paulo': 'SP',
+  'sergipe': 'SE',
+  'tocantins': 'TO',
 };
 
 /// Abreviacoes de via; o ponto e opcional, mas a sigla precisa terminar a
 /// palavra — assim "Avstandards" nao vira "Avenidastandards".
 const _streetAbbreviations = <String, String>{
-  'av': 'Avenida', 'alam': 'Alameda', 'al': 'Alameda', 'r': 'Rua',
-  'tr': 'Travessa', 'tv': 'Travessa', 'pc': 'Praça', 'pr': 'Praça',
-  'praca': 'Praça', 'rod': 'Rodovia', 'est': 'Estrada', 'vl': 'Vila',
-  'beco': 'Beco', 'bc': 'Beco', 'qd': 'Quadra', 'lt': 'Lote', 'cj': 'Conjunto',
-  'cond': 'Condomínio', 'marginal': 'Marginal',
+  'av': 'Avenida',
+  'alam': 'Alameda',
+  'al': 'Alameda',
+  'r': 'Rua',
+  'tr': 'Travessa',
+  'tv': 'Travessa',
+  'pc': 'Praça',
+  'pr': 'Praça',
+  'praca': 'Praça',
+  'rod': 'Rodovia',
+  'est': 'Estrada',
+  'vl': 'Vila',
+  'beco': 'Beco',
+  'bc': 'Beco',
+  'qd': 'Quadra',
+  'lt': 'Lote',
+  'cj': 'Conjunto',
+  'cond': 'Condomínio',
+  'marginal': 'Marginal',
 };
 
 final _streetPattern = RegExp(
   r'(^|[\s,(\[])([A-Za-zçÇ]{1,7})\.?(?=[\s,;)\]]|$)',
 );
 final _cepPattern = RegExp(r'^(\d{5})-?(\d{3})$');
-final _numberPattern = RegExp(r'^(?:n?º?\.?\s*)?(\d{1,5}(?:\s*[-–/,]\s*[A-Za-z0-9]{1,4})?)$');
-final _numberBairroPattern = RegExp(r'^(\d{1,5}(?:\s*[-–/]\s*[A-Za-z0-9]{1,4})?)\s*[-–]\s*(.+)$');
+final _numberPattern = RegExp(
+  r'^(?:n?º?\.?\s*)?(\d{1,5}(?:\s*[-–/,]\s*[A-Za-z0-9]{1,4})?)$',
+);
+final _numberBairroPattern = RegExp(
+  r'^(\d{1,5}(?:\s*[-–/]\s*[A-Za-z0-9]{1,4})?)\s*[-–]\s*(.+)$',
+);
 final _cityStatePattern = RegExp(r'^(.+?)\s*[-–]\s*([A-Za-zÀ-ÿ]{2,})$');
 final _streetNumberSuffixPattern = RegExp(
   r'^(.+?[\p{L}\d])\s+(\d{1,5}\s*(?:[-–/]\s*[A-Za-z0-9]{1,4})?)$',
@@ -35,25 +72,45 @@ final _streetHintPattern = RegExp(
   caseSensitive: false,
 );
 
-String _collapse(String? value) => (value ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+String _collapse(String? value) =>
+    (value ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
 
 /// Remove acentos (Dart nao normaliza para NFD, entao a troca e por tabela).
 String _stripAccents(String value) {
   const table = <String, String>{
-    'á': 'a', 'à': 'a', 'ã': 'a', 'â': 'a', 'ä': 'a',
-    'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e',
-    'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i',
-    'ó': 'o', 'ò': 'o', 'õ': 'o', 'ô': 'o', 'ö': 'o',
-    'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u',
-    'ç': 'c', 'ñ': 'n',
+    'á': 'a',
+    'à': 'a',
+    'ã': 'a',
+    'â': 'a',
+    'ä': 'a',
+    'é': 'e',
+    'è': 'e',
+    'ê': 'e',
+    'ë': 'e',
+    'í': 'i',
+    'ì': 'i',
+    'î': 'i',
+    'ï': 'i',
+    'ó': 'o',
+    'ò': 'o',
+    'õ': 'o',
+    'ô': 'o',
+    'ö': 'o',
+    'ú': 'u',
+    'ù': 'u',
+    'û': 'u',
+    'ü': 'u',
+    'ç': 'c',
+    'ñ': 'n',
   };
   var out = value;
   table.forEach((from, to) => out = out.replaceAll(from, to));
   return out;
 }
 
-String _key(String value) =>
-    _stripAccents(value).toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+String _key(String value) => _stripAccents(
+  value,
+).toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
 
 /// "Maranhão" -> "MA"; "ma" -> "MA".
 String normalizeState(String? value) {
@@ -97,7 +154,8 @@ bool _isSimilar(String a, String b) {
   final right = _key(b).split(' ').where((t) => t.length > 2).toSet();
   if (left.isEmpty || right.isEmpty) return false;
   final shared = left.where(right.contains).length;
-  return shared / (left.length > right.length ? left.length : right.length) >= 0.6;
+  return shared / (left.length > right.length ? left.length : right.length) >=
+      0.6;
 }
 
 /// Formata um endereco em partes no padrao do projeto:
@@ -122,8 +180,12 @@ String formatAddressParts({
   final numberText = _collapse(number);
   final bairroText = _collapse(neighborhood);
   if (streetText.isNotEmpty) {
-    final withNumber = numberText.isNotEmpty ? '$streetText, $numberText' : streetText;
-    chunks.add(bairroText.isNotEmpty ? '$withNumber - $bairroText' : withNumber);
+    final withNumber = numberText.isNotEmpty
+        ? '$streetText, $numberText'
+        : streetText;
+    chunks.add(
+      bairroText.isNotEmpty ? '$withNumber - $bairroText' : withNumber,
+    );
   }
   // Cidade e estado sao aceitos aqui, mas omitidos de proposito: o app
   // atende uma unica cidade e eles so poluem a leitura do endereco.
@@ -143,7 +205,11 @@ String formatAddressParts({
 /// Cidade e estado sao lidos mas NAO exibidos: o app atende uma unica
 /// cidade, entao eles so poluem a leitura. Entradas sem partes reconheciveis
 /// voltam quase como chegaram.
-String normalizeAddressText(String? text, {bool includePlaceName = true}) {
+String normalizeAddressText(
+  String? text, {
+  bool includePlaceName = true,
+  bool includePostalCode = true,
+}) {
   final raw = _collapse(text);
   if (raw.isEmpty) return '';
 
@@ -164,7 +230,8 @@ String normalizeAddressText(String? text, {bool includePlaceName = true}) {
 
   for (var i = 0; i < segments.length; i++) {
     final segment = segments[i];
-    if (postalCode == null && _cepPattern.hasMatch(segment.replaceAll(' ', ''))) {
+    if (postalCode == null &&
+        _cepPattern.hasMatch(segment.replaceAll(' ', ''))) {
       postalCode = segment;
       continue;
     }
@@ -222,13 +289,16 @@ String normalizeAddressText(String? text, {bool includePlaceName = true}) {
       }
     }
     if (streetIndex != null) {
-      final before = seen.where((entry) => entry.index < streetIndex!).firstOrNull;
+      final before = seen
+          .where((entry) => entry.index < streetIndex!)
+          .firstOrNull;
       final after = seen.where((entry) => entry.index > streetIndex!).toList();
       name = before?.text;
       // Depois do logradouro: bairro quando ha mais de um trecho e nenhum
       // bairro ainda ("Rua X, 10, Centro, Imperatriz"); o resto e cidade.
-      if (neighborhood == null && after.length > 1
-          && !RegExp(r'\d').hasMatch(after.last.text)) {
+      if (neighborhood == null &&
+          after.length > 1 &&
+          !RegExp(r'\d').hasMatch(after.last.text)) {
         neighborhood = after.first.text;
       }
     } else {
@@ -241,7 +311,7 @@ String normalizeAddressText(String? text, {bool includePlaceName = true}) {
     street: street,
     number: number,
     neighborhood: neighborhood,
-    postalCode: postalCode,
+    postalCode: includePostalCode ? postalCode : null,
   );
   return formatted.isNotEmpty ? formatted : expandStreetType(raw);
 }

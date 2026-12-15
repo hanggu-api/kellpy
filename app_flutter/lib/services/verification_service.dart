@@ -1,13 +1,128 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
 import '../constants/api_config.dart';
+import '../modules/media/media_upload_service.dart';
 
 typedef TokenProvider = String? Function();
 
+const verificationImageContentTypes = <String>{
+  'image/avif',
+  'image/bmp',
+  'image/gif',
+  'image/heic',
+  'image/heif',
+  'image/jpeg',
+  'image/png',
+  'image/tiff',
+  'image/webp',
+};
+
+const verificationPreviewImageContentTypes = <String>{
+  'image/bmp',
+  'image/gif',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+};
+
+String? detectVerificationAssetContentType(Uint8List bytes) {
+  bool startsWith(List<int> signature) =>
+      bytes.length >= signature.length &&
+      signature.asMap().entries.every(
+        (entry) => bytes[entry.key] == entry.value,
+      );
+
+  String ascii(int offset, int length) =>
+      String.fromCharCodes(bytes.sublist(offset, offset + length));
+
+  if (bytes.length >= 3 &&
+      bytes[0] == 0xff &&
+      bytes[1] == 0xd8 &&
+      bytes[2] == 0xff) {
+    return 'image/jpeg';
+  }
+  if (startsWith(const [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return 'image/png';
+  }
+  if (bytes.length >= 12 && ascii(0, 4) == 'RIFF' && ascii(8, 4) == 'WEBP') {
+    return 'image/webp';
+  }
+  if (bytes.length >= 6 &&
+      (ascii(0, 6) == 'GIF87a' || ascii(0, 6) == 'GIF89a')) {
+    return 'image/gif';
+  }
+  if (bytes.length >= 14 && ascii(0, 2) == 'BM') {
+    return 'image/bmp';
+  }
+  if (bytes.length >= 4 &&
+      ((ascii(0, 2) == 'II' &&
+              (bytes[2] == 0x2a || bytes[2] == 0x2b) &&
+              bytes[3] == 0) ||
+          (ascii(0, 2) == 'MM' &&
+              bytes[2] == 0 &&
+              (bytes[3] == 0x2a || bytes[3] == 0x2b)))) {
+    return 'image/tiff';
+  }
+  if (bytes.length >= 12 && ascii(4, 4) == 'ftyp') {
+    final brands = <String>{
+      for (var offset = 8; offset + 4 <= bytes.length; offset += 4)
+        ascii(offset, 4),
+    };
+    if (brands.any(const {'avif', 'avis'}.contains)) return 'image/avif';
+    if (brands.any(const {'heic', 'heix', 'hevc', 'hevx'}.contains)) {
+      return 'image/heic';
+    }
+    if (brands.any(const {'heif', 'heis', 'mif1', 'msf1'}.contains)) {
+      return 'image/heif';
+    }
+  }
+  if (bytes.length >= 5 && ascii(0, 5) == '%PDF-') {
+    return 'application/pdf';
+  }
+  return null;
+}
+
 /// Status da verificação de identidade/documentos/veículo do usuário.
+
+class VerificationAssetStatus {
+  final String id;
+  final String type;
+  final String? contentType;
+  final String reviewStatus;
+  final String? reviewReason;
+  final DateTime? reviewedAt;
+  final DateTime? createdAt;
+
+  const VerificationAssetStatus({
+    required this.id,
+    required this.type,
+    this.contentType,
+    this.reviewStatus = 'PENDING',
+    this.reviewReason,
+    this.reviewedAt,
+    this.createdAt,
+  });
+
+  factory VerificationAssetStatus.fromJson(Map<String, dynamic> json) {
+    return VerificationAssetStatus(
+      id: json['id'] as String? ?? json['type'] as String,
+      type: json['type'] as String,
+      contentType: json['contentType'] as String?,
+      reviewStatus: json['reviewStatus'] as String? ?? 'PENDING',
+      reviewReason: json['reviewReason'] as String?,
+      reviewedAt: json['reviewedAt'] != null
+          ? DateTime.tryParse(json['reviewedAt'] as String)
+          : null,
+      createdAt: json['createdAt'] != null
+          ? DateTime.tryParse(json['createdAt'] as String)
+          : null,
+    );
+  }
+}
 
 class VerificationStatusInfo {
   final bool configured;
@@ -20,6 +135,8 @@ class VerificationStatusInfo {
   final DateTime? vehicleVerificationReviewedAt;
   final String? vehicleVerificationRejectionReason;
   final List<String> assetTypes; // tipos já enviados
+  final Map<String, String> assetContentTypes;
+  final List<VerificationAssetStatus> assets;
   final List<String> requiredAssets; // tipos obrigatórios para prestador
 
   final Map<String, String>? vehicle;
@@ -34,12 +151,20 @@ class VerificationStatusInfo {
     this.vehicleVerificationReviewedAt,
     this.vehicleVerificationRejectionReason,
     this.assetTypes = const [],
+    this.assetContentTypes = const {},
+    this.assets = const [],
     this.requiredAssets = const [],
     this.vehicle,
   });
 
   factory VerificationStatusInfo.fromJson(Map<String, dynamic> json) {
     final v = json['vehicle'] as Map<String, dynamic>?;
+    final assetRows = (json['assets'] as List? ?? [])
+        .map((asset) => Map<String, dynamic>.from(asset as Map))
+        .toList(growable: false);
+    final parsedAssets = assetRows
+        .map(VerificationAssetStatus.fromJson)
+        .toList(growable: false);
     return VerificationStatusInfo(
       configured: json['configured'] as bool? ?? false,
       status: json['status'] as String?,
@@ -57,9 +182,12 @@ class VerificationStatusInfo {
           : null,
       vehicleVerificationRejectionReason:
           json['vehicleVerificationRejectionReason'] as String?,
-      assetTypes: (json['assets'] as List? ?? [])
-          .map((e) => (e as Map<String, dynamic>)['type'] as String)
-          .toList(),
+      assetTypes: parsedAssets.map((asset) => asset.type).toList(),
+      assetContentTypes: {
+        for (final asset in parsedAssets)
+          if (asset.contentType != null) asset.type: asset.contentType!,
+      },
+      assets: parsedAssets,
       requiredAssets: (json['requiredAssets'] as List? ?? [])
           .map((e) => e as String)
           .toList(),
@@ -231,6 +359,7 @@ class VerificationService {
     required String type,
     required String contentType,
     required int sizeBytes,
+    String? replaceAssetId,
   }) async {
     final resp = await _client.post(
       Uri.parse(
@@ -241,6 +370,7 @@ class VerificationService {
         'type': type,
         'contentType': contentType,
         'sizeBytes': sizeBytes,
+        'replaceAssetId': ?replaceAssetId,
       }),
     );
     if (resp.statusCode != 201) {
@@ -255,10 +385,10 @@ class VerificationService {
   }
 
   /// Prestador: obtém uma URL temporária para consultar somente o próprio arquivo.
-  Future<String> getAssetPreviewUrl(String type) async {
+  Future<String> getAssetPreviewUrl(String assetId) async {
     final resp = await _client.get(
       Uri.parse(
-        '${ApiConfig.baseUrl}/verification/$documentRole/assets/${Uri.encodeComponent(type)}/url',
+        '${ApiConfig.baseUrl}/verification/$documentRole/assets/${Uri.encodeComponent(assetId)}/url',
       ),
       headers: _headers,
     );
@@ -267,6 +397,28 @@ class VerificationService {
     }
     final body = jsonDecode(resp.body) as Map<String, dynamic>;
     return body['url'] as String;
+  }
+
+  /// Loads a private image preview through the authenticated API.
+  Future<Uint8List> getAssetPreviewBytes(String assetId) async {
+    final resp = await _client.get(
+      Uri.parse(
+        '${ApiConfig.baseUrl}/verification/provider/assets/${Uri.encodeComponent(assetId)}/content',
+      ),
+      headers: _headers,
+    );
+    if (resp.statusCode != 200) {
+      throw Exception(_errorBody(resp, 'Falha ao carregar a imagem enviada'));
+    }
+    final contentType = resp.headers['content-type']
+        ?.split(';')
+        .first
+        .trim()
+        .toLowerCase();
+    if (!verificationPreviewImageContentTypes.contains(contentType)) {
+      throw const FormatException('O arquivo enviado não é uma imagem.');
+    }
+    return resp.bodyBytes;
   }
 
   /// Upload direto do arquivo (stream) para a URL pré-assinada do R2 privado.
@@ -278,36 +430,40 @@ class VerificationService {
     required int sizeBytes,
     required Stream<List<int>> bytes,
   }) async {
-    if (sizeBytes <= 0) {
-      throw ArgumentError.value(sizeBytes, 'sizeBytes', 'Must be positive');
-    }
     final uploadUri = Uri.parse(uploadUrl);
-    final request = http.StreamedRequest('PUT', uploadUri);
-    request.contentLength = sizeBytes;
-    request.headers['Content-Type'] = contentType;
     final token = tokenProvider?.call();
-    if (token != null &&
-        token.isNotEmpty &&
-        uploadUri.origin == Uri.parse(ApiConfig.baseUrl).origin) {
-      request.headers['Authorization'] = 'Bearer $token';
-    }
-    final sink = request.sink;
-    final response = _client.send(request);
-    await sink.addStream(bytes);
-    await sink.close();
-    final streamed = await response;
-    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
-      throw Exception(
-        'Falha no upload ao armazenamento privado (${streamed.statusCode})',
-      );
-    }
-    await streamed.stream.drain();
+    final headers = <String, String>{
+      if (token != null &&
+          token.isNotEmpty &&
+          uploadUri.origin == Uri.parse(ApiConfig.baseUrl).origin)
+        'Authorization': 'Bearer $token',
+    };
+    await MediaUploadService(_client).put(
+      url: uploadUri,
+      file: MediaUploadFile(
+        contentType: contentType,
+        sizeBytes: sizeBytes,
+        bytes: bytes,
+      ),
+      policy: MediaUploadPolicy(
+        allowedContentTypes: {contentType},
+        maxBytes: sizeBytes,
+      ),
+      headers: headers,
+    );
   }
 
   /// Prestador: envia os arquivos para análise (entra em IN_REVIEW).
-  Future<String> submitDocuments() async {
+  Future<String> submitDocuments() =>
+      _submitDocuments('/verification/$documentRole/submit');
+
+  /// Envia somente os documentos do veículo após uma troca.
+  Future<String> submitVehicleDocuments() =>
+      _submitDocuments('/verification/provider/vehicle/submit');
+
+  Future<String> _submitDocuments(String path) async {
     final resp = await _client.post(
-      Uri.parse('${ApiConfig.baseUrl}/verification/$documentRole/submit'),
+      Uri.parse('${ApiConfig.baseUrl}$path'),
       headers: _headers,
     );
     if (resp.statusCode != 200) {

@@ -14,7 +14,10 @@ type JsonResponder = (body: unknown, status?: number) => Response;
 type Notify = (userId: string, notification: NetworkNotification) => Promise<void>;
 type Env = { DB: D1Database };
 
-function publicProvider(row: Record<string, unknown>) {
+function publicProvider(
+  row: Record<string, unknown>,
+  includeVehicleRegistration = false,
+) {
   return {
     id: row.id,
     name: row.name,
@@ -22,9 +25,19 @@ function publicProvider(row: Record<string, unknown>) {
     bio: row.bio ?? null,
     vehicleType: row.vehicleType ?? null,
     vehicleModel: row.vehicleModel ?? null,
+    ...(includeVehicleRegistration
+      ? {
+          vehicleBrand: row.vehicleBrand ?? null,
+          vehicleYear: row.vehicleYear ?? null,
+        }
+      : {}),
     ratingAvg: row.ratingAvg ?? 0,
     ratingCount: row.ratingCount ?? 0,
     passengerFavoriteCount: row.passengerFavoriteCount ?? 0,
+    completedTrips: row.completedTrips == null ? null : Number(row.completedTrips),
+    passengerCount: row.passengerCount == null ? null : Number(row.passengerCount),
+    registeredAt: row.registeredAt ?? null,
+    operatingCity: row.operatingCity ?? null,
   };
 }
 
@@ -67,8 +80,19 @@ async function approvedProvider(env: Env, providerId: string) {
 
 async function providerDetails(env: Env, providerId: string) {
   return env.DB.prepare(`
-    SELECT p."id",p."vehicleType",p."vehicleModel",p."ratingAvg",p."ratingCount",p."bio",
-           u."id" AS "userId",u."name",u."avatarUrl",
+    SELECT p."id",p."vehicleType",p."vehicleBrand",p."vehicleModel",p."vehicleYear",
+           p."ratingAvg",p."ratingCount",p."bio",
+           u."id" AS "userId",COALESCE(NULLIF(p."displayName",''),u."name") AS "name",u."avatarUrl",
+           u."createdAt" AS "registeredAt",
+           (SELECT COUNT(*) FROM "ServiceRequest" trip
+            WHERE trip."providerId"=p."id" AND trip."status"='COMPLETED') AS "completedTrips",
+           (SELECT COUNT(DISTINCT trip."clientId") FROM "ServiceRequest" trip
+            WHERE trip."providerId"=p."id" AND trip."status"='COMPLETED') AS "passengerCount",
+           (SELECT MIN(TRIM(trip."city")) FROM "ServiceRequest" trip
+            WHERE trip."providerId"=p."id" AND trip."status"='COMPLETED'
+              AND COALESCE(TRIM(trip."city"),'')<>''
+            GROUP BY lower(TRIM(trip."city"))
+            ORDER BY COUNT(*) DESC,MAX(trip."createdAt") DESC LIMIT 1) AS "operatingCity",
            (SELECT COUNT(*) FROM "User" passenger WHERE passenger."favoriteProviderId"=p."id"
              AND passenger."role"='CLIENT' AND passenger."active"=1) AS "passengerFavoriteCount"
     FROM "Provider" p
@@ -219,21 +243,6 @@ export async function handleDriverNetworkRequest(
     return json({ online: input.online, lastSeenAt: timestamp, typingUntil });
   }
 
-  if (path === '/driver-network/profile' && request.method === 'GET') {
-    if (user.role !== 'PROVIDER') return json({ error: 'Acesso negado' }, 403);
-    const profile = await env.DB.prepare(`
-      SELECT p."id",p."bio",p."vehicleType",p."vehicleModel",p."ratingAvg",p."ratingCount",
-             u."name",u."avatarUrl",
-             (SELECT COUNT(*) FROM "User" passenger
-              WHERE passenger."favoriteProviderId"=p."id"
-                AND passenger."role"='CLIENT' AND passenger."active"=1) AS "passengerFavoriteCount"
-      FROM "Provider" p JOIN "User" u ON u."id"=p."userId"
-      WHERE p."userId"=? AND p."active"=1 LIMIT 1
-    `).bind(user.id).first<Record<string, unknown>>();
-    if (!profile) return json({ error: 'Perfil de motorista não encontrado.' }, 404);
-    return json(profile);
-  }
-
   if (path === '/driver-network/referral/dashboard' && request.method === 'GET') {
     if (user.role !== 'PROVIDER') return json({ error: 'Acesso negado' }, 403);
     const provider = await currentProvider(env, user.id);
@@ -278,7 +287,7 @@ export async function handleDriverNetworkRequest(
     const rows = await env.DB.prepare(`
       SELECT c."id",c."updatedAt",
         p."id" AS "counterpartId",p."vehicleType",p."vehicleModel",p."ratingAvg",p."ratingCount",p."bio",
-        u."name",u."avatarUrl",
+        COALESCE(NULLIF(p."displayName",''),u."name") AS "name",u."avatarUrl",
         (SELECT m."body" FROM "DriverMessage" m WHERE m."conversationId"=c."id"
           ORDER BY m."createdAt" DESC LIMIT 1) AS "lastMessage",
         (SELECT m."createdAt" FROM "DriverMessage" m WHERE m."conversationId"=c."id"
@@ -403,23 +412,35 @@ export async function handleDriverNetworkRequest(
       WHERE c."id"=? LIMIT 1
     `).bind(messagesMatch[1], provider.id, messagesMatch[1])
       .first<{ lastSeenAt: string | null; isOnline: number; isTyping: number }>();
-    await env.DB.prepare(`
-      UPDATE "DriverMessage" SET "readAt"=?
-      WHERE "conversationId"=? AND "senderProviderId"<>? AND "readAt" IS NULL
-    `).bind(new Date().toISOString(), messagesMatch[1], provider.id).run();
-    const result = await env.DB.prepare(`
-      SELECT "id","body","kind","mediaId","locationLat","locationLng","senderProviderId","createdAt",
-        "mediaContentType","readAt"
-      FROM (
-        SELECT message."id",message."body",message."kind",message."mediaId",
-          message."locationLat",message."locationLng",message."senderProviderId",message."createdAt",
-          (SELECT media."contentType" FROM "DriverNetworkMedia" media
-            WHERE media."id"=message."mediaId") AS "mediaContentType",
-          message."readAt"
-        FROM "DriverMessage" message WHERE message."conversationId"=?
-        ORDER BY message."createdAt" DESC LIMIT 100
-      ) ORDER BY "createdAt" ASC
-    `).bind(messagesMatch[1]).all<Record<string, unknown>>();
+    const now = new Date().toISOString();
+    const [result] = await env.DB.batch<Record<string, unknown>>([
+      env.DB.prepare(`
+        SELECT "id","body","kind","mediaId","locationLat","locationLng","senderProviderId","createdAt",
+          "mediaContentType","readAt"
+        FROM (
+          SELECT message."id",message."body",message."kind",message."mediaId",
+            message."locationLat",message."locationLng",message."senderProviderId",message."createdAt",
+            (SELECT media."contentType" FROM "DriverNetworkMedia" media
+              WHERE media."id"=message."mediaId") AS "mediaContentType",
+            message."readAt"
+          FROM "DriverMessage" message WHERE message."conversationId"=?
+          ORDER BY message."createdAt" DESC LIMIT 100
+        ) ORDER BY "createdAt" ASC
+      `).bind(messagesMatch[1]),
+      env.DB.prepare(`
+        UPDATE "DriverMessage" SET "readAt"=?
+        WHERE "conversationId"=? AND "senderProviderId"<>? AND "readAt" IS NULL
+      `).bind(now, messagesMatch[1], provider.id),
+      env.DB.prepare(
+        `UPDATE "Notification" SET "readAt"=?
+         WHERE "userId"=? AND "type"='DRIVER_MESSAGE'
+           AND "dedupeKey" LIKE ? AND "readAt" IS NULL`,
+      ).bind(
+        now,
+        user.id,
+        `DRIVER_MESSAGE:${messagesMatch[1]}:%`,
+      ),
+    ]);
     return json({
       presence: {
         isOnline: Boolean(presence?.isOnline),
@@ -447,7 +468,7 @@ export async function handleDriverNetworkRequest(
     const input = await readBody(request);
     const kind = typeof input?.kind === 'string' ? input.kind : 'TEXT';
     const messageBody = typeof input?.body === 'string' ? input.body.trim() : '';
-    if (!['TEXT', 'IMAGE', 'AUDIO', 'VIDEO', 'LOCATION'].includes(kind)) {
+    if (!['TEXT', 'IMAGE', 'AUDIO', 'VIDEO', 'DOCUMENT', 'LOCATION'].includes(kind)) {
       return json({ error: 'Tipo de mensagem inválido.' }, 400);
     }
     if (kind === 'TEXT' && (messageBody.length < 1 || messageBody.length > 2000)) {
@@ -461,7 +482,7 @@ export async function handleDriverNetworkRequest(
     const provider = await currentProvider(env, user.id);
     if (!provider) return json({ error: 'Perfil de motorista não encontrado.' }, 404);
     let media: { id: string } | null = null;
-    if (kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO') {
+    if (kind === 'IMAGE' || kind === 'AUDIO' || kind === 'VIDEO' || kind === 'DOCUMENT') {
       if (!validProviderId(input?.mediaId)) return json({ error: 'Arquivo de mídia inválido.' }, 400);
       media = await env.DB.prepare(`
         SELECT "id" FROM "DriverNetworkMedia"
@@ -525,7 +546,7 @@ export async function handleDriverNetworkRequest(
     const recipientId = isFirst ? conversation.secondUserId : conversation.firstUserId;
     const senderName = isFirst ? conversation.firstName : conversation.secondName;
     await notify(String(recipientId), {
-      dedupeKey: `DRIVER_MESSAGE:${id}`,
+      dedupeKey: `DRIVER_MESSAGE:${conversation.id}:${id}`,
       type: 'DRIVER_MESSAGE',
       title: `Mensagem de ${String(senderName)}`,
       body: (kind === 'TEXT' ? messageBody : kind === 'LOCATION' ? 'Localização compartilhada' : `Arquivo de ${kind.toLowerCase()}`).slice(0, 120),
@@ -560,8 +581,19 @@ export async function handleDriverNetworkRequest(
     }
     const self = user.role === 'PROVIDER' ? await currentProvider(env, user.id) : null;
     const rows = await env.DB.prepare(`
-      SELECT p."id",p."vehicleType",p."vehicleModel",p."ratingAvg",p."ratingCount",p."bio",
-             u."id" AS "userId",u."name",u."avatarUrl",
+      SELECT p."id",p."vehicleType",p."vehicleBrand",p."vehicleModel",p."vehicleYear",
+             p."ratingAvg",p."ratingCount",p."bio",
+             u."id" AS "userId",COALESCE(NULLIF(p."displayName",''),u."name") AS "name",
+             u."avatarUrl",u."createdAt" AS "registeredAt",
+             (SELECT COUNT(*) FROM "ServiceRequest" trip
+              WHERE trip."providerId"=p."id" AND trip."status"='COMPLETED') AS "completedTrips",
+             (SELECT COUNT(DISTINCT trip."clientId") FROM "ServiceRequest" trip
+              WHERE trip."providerId"=p."id" AND trip."status"='COMPLETED') AS "passengerCount",
+             (SELECT MIN(TRIM(trip."city")) FROM "ServiceRequest" trip
+              WHERE trip."providerId"=p."id" AND trip."status"='COMPLETED'
+                AND COALESCE(TRIM(trip."city"),'')<>''
+              GROUP BY lower(TRIM(trip."city"))
+              ORDER BY COUNT(*) DESC,MAX(trip."createdAt") DESC LIMIT 1) AS "operatingCity",
              (SELECT COUNT(*) FROM "User" passenger
               WHERE passenger."favoriteProviderId"=p."id" AND passenger."role"='CLIENT'
                 AND passenger."active"=1) AS "passengerFavoriteCount"
@@ -573,19 +605,20 @@ export async function handleDriverNetworkRequest(
           SELECT 1 FROM "VerificationCase" verification
           WHERE verification."userId"=u."id" AND verification."status"='APPROVED'
         )
-        AND lower(u."name") LIKE lower(?)
+        AND lower(COALESCE(NULLIF(p."displayName",''),u."name")) LIKE lower(?)
         AND (? IS NULL OR p."id"<>?)
-      ORDER BY u."name" COLLATE NOCASE ASC
+      ORDER BY COALESCE(NULLIF(p."displayName",''),u."name") COLLATE NOCASE ASC
       LIMIT 30
     `).bind(`%${query}%`, self?.id ?? null, self?.id ?? null).all<Record<string, unknown>>();
-    return json((rows.results ?? []).map(publicProvider));
+    return json((rows.results ?? []).map((row) => publicProvider(row, true)));
   }
 
   if (path === '/driver-network/favorite' && request.method === 'GET') {
     if (user.role !== 'CLIENT') return json({ error: 'Acesso negado' }, 403);
     const row = await env.DB.prepare(`
       SELECT p."id",p."vehicleType",p."vehicleModel",p."ratingAvg",p."ratingCount",
-             u."id" AS "userId",u."name",u."avatarUrl"
+             u."id" AS "userId",COALESCE(NULLIF(p."displayName",''),u."name") AS "name",
+             u."avatarUrl"
       FROM "User" client
       LEFT JOIN "Provider" p ON p."id"=client."favoriteProviderId"
       LEFT JOIN "User" u ON u."id"=p."userId"
@@ -630,7 +663,7 @@ export async function handleDriverNetworkRequest(
         status: connection.status,
         createdAt: connection.respondedAt ?? connection.createdAt,
         requestedByMe: connection.requestedByProviderId === provider.id,
-        counterpart: publicProvider(counterpart),
+        counterpart: publicProvider(counterpart, true),
       };
     }));
     const connections = mapped.filter((entry): entry is NonNullable<typeof entry> => entry !== null);

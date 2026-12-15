@@ -3,25 +3,28 @@ import 'package:flowai/constants/api_config.dart';
 
 const _apiBaseUrl = String.fromEnvironment('API_BASE_URL');
 const _wsBaseUrl = String.fromEnvironment('WS_BASE_URL');
+const _edgeApiBaseUrl = String.fromEnvironment('EDGE_API_BASE_URL');
 
 void main() {
-  test('API endpoints use overrides or the configured production Workers', () {
+  test('production endpoints are the default unless explicitly overridden', () {
     expect(
       ApiConfig.baseUrl,
       _apiBaseUrl.isEmpty
-          ? 'https://uber-backend.carrobomebarato.workers.dev/api/v1'
+          ? ApiConfig.productionApiBaseUrl
           : _apiBaseUrl,
     );
     expect(ApiConfig.storeApiBaseUrl, ApiConfig.baseUrl);
     expect(
       ApiConfig.edgeApiBaseUrl,
-      'https://velodireto-store-autocomplete.carrobomebarato.workers.dev/api/v1',
+      _edgeApiBaseUrl.isNotEmpty
+          ? _edgeApiBaseUrl
+          : ApiConfig.productionEdgeApiBaseUrl,
     );
-    expect(ApiConfig.autocompleteBaseUrl, ApiConfig.edgeApiBaseUrl);
+    expect(ApiConfig.autocompleteBaseUrl, ApiConfig.baseUrl);
     expect(
       ApiConfig.wsUrl,
       _wsBaseUrl.isEmpty
-          ? 'wss://uber-backend.carrobomebarato.workers.dev/ws'
+          ? ApiConfig.productionWsUrl
           : _wsBaseUrl,
     );
   });

@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flowai/theme/app_appearance.dart';
 import '../../services/ride_safety_service.dart';
 import '../../theme/brand_theme.dart';
+import '../../utils/avatar_image.dart';
+import '../../utils/geo_distance.dart';
+import '../../utils/ride_time_estimate.dart';
 import '../../widgets/osm_map.dart';
 
 class PublicRideTrackingScreen extends StatefulWidget {
@@ -45,6 +48,42 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
     return LatLng(lat.toDouble(), lng.toDouble());
   }
 
+  LatLng? _driverLocation() {
+    final driver = _ride?['driver'];
+    if (driver is! Map) return null;
+    final lat = driver['currentLat'];
+    final lng = driver['currentLng'];
+    if (lat is! num || lng is! num) return null;
+    return LatLng(lat.toDouble(), lng.toDouble());
+  }
+
+  LatLng? _etaTarget() {
+    final status = _ride?['status'];
+    if (status == 'IN_PROGRESS') {
+      final stops = _ride?['stops'];
+      if (stops is List) {
+        for (final stop in stops) {
+          if (stop is! Map || stop['completed'] == true) continue;
+          final lat = stop['lat'];
+          final lng = stop['lng'];
+          if (lat is num && lng is num) {
+            return LatLng(lat.toDouble(), lng.toDouble());
+          }
+        }
+      }
+      return _location('destLat', 'destLng');
+    }
+    if (status == 'ARRIVED') return null;
+    return _location('originLat', 'originLng');
+  }
+
+  int? _estimatedArrivalMinutes() {
+    final driver = _driverLocation();
+    final target = _etaTarget();
+    if (driver == null || target == null) return null;
+    return estimateRideLegMinutes(distanceBetweenMeters(driver, target) / 1000);
+  }
+
   Future<void> _refresh() async {
     try {
       final ride = await RideSafetyService.loadPublicTracking(widget.token);
@@ -56,13 +95,14 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
       });
     } catch (error) {
       if (!mounted) return;
+      final message = error.toString().replaceFirst('Exception: ', '');
+      final unavailable = message.contains('inválido ou expirado');
       setState(() {
-        _error = error.toString().replaceFirst('Exception: ', '');
+        _error = message;
+        if (unavailable) _ride = null;
         _loading = false;
       });
-      if (_error!.contains('expirado') || _error!.contains('inválido')) {
-        _poll?.cancel();
-      }
+      if (unavailable) _poll?.cancel();
     }
   }
 
@@ -71,11 +111,11 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
     final origin = _location('originLat', 'originLng');
     final destination = _location('destLat', 'destLng');
     if (origin != null) {
-      markers.add(homeMapPickupPin(point: origin, semanticLabel: 'Origem'));
+      markers.add(homeMapOriginCard(point: origin, semanticLabel: 'Origem'));
     }
     if (destination != null) {
       markers.add(
-        homeMapDropoffPin(point: destination, semanticLabel: 'Destino'),
+        homeMapDestinationCard(point: destination, semanticLabel: 'Destino'),
       );
     }
     final stops = _ride?['stops'];
@@ -141,13 +181,13 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
     final center =
         _location('originLat', 'originLng') ?? const LatLng(-23.5505, -46.6333);
     final driver = ride?['driver'];
-    final finished =
-        ride?['status'] == 'COMPLETED' || ride?['status'] == 'CANCELLED';
-    final statusLabel = finished
-        ? (ride?['status'] == 'COMPLETED'
-              ? 'Viagem concluída'
-              : 'Viagem cancelada')
-        : _statusLabel(ride?['status'] as String?);
+    final statusLabel = _statusLabel(ride?['status'] as String?);
+    final etaMinutes = _estimatedArrivalMinutes();
+    final driverName = driver is Map && driver['name'] is String
+        ? (driver['name'] as String).trim()
+        : '';
+    final driverAvatar = driver is Map ? driver['avatarUrl']?.toString() : null;
+    final driverAvatarProvider = avatarImageProvider(driverAvatar);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Viagem compartilhada')),
@@ -192,8 +232,6 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
                     markers: _markers(),
                     vehicleMarkers: _vehicleMarkers(),
                     routePoints: _routePoints(),
-                    routeColor: BrandColors.primary,
-                    routeStrokeWidth: 5,
                   ),
                 ),
                 SafeArea(
@@ -213,13 +251,77 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
                                     fontWeight: AppAppearance.fontWeightBold,
                                   ),
                             ),
-                            if (driver is Map && !finished) ...[
+                            if (ride?['originAddress'] is String) ...[
                               const SizedBox(height: AppAppearance.layoutSize8),
-                              Text(
-                                '${driver['vehicleModel'] ?? 'Veículo'} · ${driver['vehicleColor'] ?? ''} · ${driver['vehiclePlate'] ?? ''}',
+                              Text('Origem: ${ride!['originAddress']}'),
+                            ],
+                            if (ride?['destAddress'] is String) ...[
+                              const SizedBox(height: AppAppearance.layoutSize4),
+                              Text('Destino: ${ride!['destAddress']}'),
+                            ],
+                            if (driver is Map) ...[
+                              const SizedBox(
+                                height: AppAppearance.layoutSize12,
+                              ),
+                              Row(
+                                children: [
+                                  CircleAvatar(
+                                    radius: 22,
+                                    backgroundColor: Theme.of(
+                                      context,
+                                    ).colorScheme.surfaceContainerHighest,
+                                    child: driverAvatarProvider == null
+                                        ? const Icon(Icons.person_rounded)
+                                        : ClipOval(
+                                            child: Image(
+                                              image: driverAvatarProvider,
+                                              width: 44,
+                                              height: 44,
+                                              fit: BoxFit.cover,
+                                              errorBuilder:
+                                                  (
+                                                    context,
+                                                    error,
+                                                    stackTrace,
+                                                  ) => const Icon(
+                                                    Icons.person_rounded,
+                                                  ),
+                                            ),
+                                          ),
+                                  ),
+                                  const SizedBox(
+                                    width: AppAppearance.layoutSize12,
+                                  ),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          driverName.isEmpty
+                                              ? 'Motorista'
+                                              : driverName,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleSmall
+                                              ?.copyWith(
+                                                fontWeight: AppAppearance
+                                                    .fontWeightBold,
+                                              ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
-                            if (_error != null && !finished) ...[
+                            if (etaMinutes != null) ...[
+                              const SizedBox(height: AppAppearance.layoutSize8),
+                              Text(
+                                'Previsão aproximada: cerca de $etaMinutes min',
+                              ),
+                            ],
+                            if (_error != null) ...[
                               const SizedBox(height: AppAppearance.layoutSize8),
                               Text(
                                 _error!,
@@ -228,12 +330,10 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
                                 ),
                               ),
                             ],
-                            if (!finished) ...[
-                              const SizedBox(height: AppAppearance.layoutSize8),
-                              const Text(
-                                'Localização atualizada automaticamente.',
-                              ),
-                            ],
+                            const SizedBox(height: AppAppearance.layoutSize8),
+                            const Text(
+                              'Localização atualizada automaticamente.',
+                            ),
                           ],
                         ),
                       ),

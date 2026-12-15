@@ -12,6 +12,8 @@ class SwipeToConfirmButton extends StatefulWidget {
     this.disabledHint = 'Comando temporariamente bloqueado',
     this.idleTrackColor = AppAppearance.rideStatusWhite,
     this.idleThumbColor,
+    this.selectedTrackColor,
+    this.labelColor,
     super.key,
   });
 
@@ -21,6 +23,8 @@ class SwipeToConfirmButton extends StatefulWidget {
   final String disabledHint;
   final Color idleTrackColor;
   final Color? idleThumbColor;
+  final Color? selectedTrackColor;
+  final Color? labelColor;
 
   @override
   State<SwipeToConfirmButton> createState() => _SwipeToConfirmButtonState();
@@ -66,8 +70,7 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
     _tickHaptics();
   }
 
-  /// Um pulso por trecho (amarelo -> âmbar -> preto), para o dedo "sentir" que
-  /// avançou sem precisar olhar para a tela.
+  /// Um pulso por etapa do gesto para indicar o avanço.
   void _tickHaptics() {
     final step = _progress >= 1 ? 3 : (_progress >= 0.5 ? 2 : 1);
     if (step == _lastStep) return;
@@ -131,20 +134,28 @@ class _SwipeToConfirmButtonState extends State<SwipeToConfirmButton> {
         final travel = (constraints.maxWidth - _thumbSize - _edgePadding * 2)
             .clamp(1.0, double.infinity)
             .toDouble();
-        final accent = AppAppearance.swipeConfirmProgressColor(
-          _progress,
-          providerTokens?.primary ?? _idleColor,
-        );
-        // Parado o trilho fica branco para o texto escuro ler; ao mover, ele
-        // assume a cor do degradê para que o botão "aqueça" junto.
+        final accent =
+            widget.selectedTrackColor ??
+            AppAppearance.swipeConfirmProgressColor(
+              _progress,
+              providerTokens?.primary ?? _idleColor,
+            );
+        // A cor do trilho progride da cor inicial para a cor de seleção.
         final trackColor = enabled
-            ? Color.lerp(widget.idleTrackColor, accent, _progress * 0.92)!
+            ? Color.lerp(
+                widget.idleTrackColor,
+                accent,
+                widget.selectedTrackColor == null
+                    ? _progress * 0.92
+                    : _progress,
+              )!
             : colors.surfaceContainerHighest;
         final thumbColor = enabled
             ? (_progress == 0 ? widget.idleThumbColor ?? accent : accent)
             : colors.outline;
         final labelColor = enabled
-            ? AppAppearance.swipeConfirmLabelColor(trackColor)
+            ? widget.labelColor ??
+                  AppAppearance.swipeConfirmLabelColor(trackColor)
             : colors.onSurfaceVariant;
 
         return Semantics(

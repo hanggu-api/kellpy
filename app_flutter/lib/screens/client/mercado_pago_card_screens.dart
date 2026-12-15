@@ -10,7 +10,10 @@ import '../../providers/auth_provider.dart';
 import '../../providers/service_provider.dart';
 import '../../services/card_flow_navigation.dart';
 import '../../services/mercado_pago_card_service.dart';
+import '../../services/ws_service.dart';
 import '../../theme/brand_theme.dart';
+import '../../utils/perf_monitor.dart';
+import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/mercado_pago_card_fields.dart';
 import '../../widgets/mercado_pago_card_form_html.dart';
 import '../../widgets/screen_layout_body.dart';
@@ -155,7 +158,7 @@ class _MercadoPagoCardManagementScreenState
   }
 
   Future<void> _removeCard() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Remover cartão?'),
@@ -209,7 +212,7 @@ class _MercadoPagoCardManagementScreenState
         ),
       ),
       body: ScreenLayoutBody(
-        screenKey: 'client_card_registration',
+        screenKey: 'client_payment_methods',
         tokenProvider: () => context.read<AuthProvider>().token,
         loadingWidget: const ClientScreenSkeleton(itemCount: 1),
         renderScreenTitle: false,
@@ -317,8 +320,11 @@ class MercadoPagoRidePaymentScreen extends StatefulWidget {
 }
 
 class _MercadoPagoRidePaymentScreenState
-    extends State<MercadoPagoRidePaymentScreen> {
+    extends State<MercadoPagoRidePaymentScreen>
+    with WidgetsBindingObserver {
+  static const _fallbackPollInterval = Duration(seconds: 8);
   late final MercadoPagoCardService _cards;
+  late final WsService _ws;
   Timer? _statusTimer;
   bool _loading = true;
   bool _paying = false;
@@ -338,15 +344,45 @@ class _MercadoPagoRidePaymentScreenState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _cards = MercadoPagoCardService(() => context.read<AuthProvider>().token);
+    _ws = WsService(
+      tokenProvider: () => context.read<AuthProvider>().token,
+      serviceId: widget.serviceId,
+    )..connect();
+    _ws.listen('service:payment', (data) {
+      if (data['serviceId'] == widget.serviceId) {
+        unawaited(_checkPaymentStatus());
+      }
+    });
+    _ws.listen('service:status', (data) {
+      if (data['serviceId'] == widget.serviceId) {
+        unawaited(_checkPaymentStatus());
+      }
+    });
     unawaited(_load());
   }
 
   @override
   void dispose() {
     _statusTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _ws.dispose();
     _cards.close();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startStatusPolling();
+      return;
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _statusTimer?.cancel();
+      _statusTimer = null;
+    }
   }
 
   Future<void> _load() async {
@@ -509,8 +545,9 @@ class _MercadoPagoRidePaymentScreenState
   void _startStatusPolling() {
     _statusTimer?.cancel();
     _statusPollCount = 0;
-    _statusTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _statusTimer = Timer.periodic(_fallbackPollInterval, (_) {
       if (!mounted || !_waitingForStatus) return;
+      PerfMonitor.countEvent('timer.payment.client_point_status_tick');
       _statusPollCount++;
       unawaited(_checkPaymentStatus());
     });

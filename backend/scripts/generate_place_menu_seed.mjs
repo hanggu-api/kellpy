@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const backendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const menusDir = path.join(backendDir, 'prisma/data/menus');
+const menusDir = path.join(backendDir, 'data/menus');
 const outputPath = path.join(
   backendDir,
   'cloudflare_migrations/1012_seed_place_menu_catalogs.sql',

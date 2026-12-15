@@ -104,7 +104,7 @@ async function getRecentHistory(
        FROM "ClientRecentSearch"
        WHERE "userId"=?
        ORDER BY "createdAt" DESC,rowid DESC
-       LIMIT 3`,
+       `,
     )
       .bind(userId)
       .all<{ query: string; selectedName: string }>(),
@@ -113,7 +113,7 @@ async function getRecentHistory(
        FROM "ClientRecentStore"
        WHERE "userId"=?
        ORDER BY "createdAt" DESC,rowid DESC
-       LIMIT 3`,
+       `,
     )
       .bind(userId)
       .all<{
@@ -179,19 +179,6 @@ async function recordSelection(
     )
       .bind(userId, normalizedQuery, input.query, input.name, now)
       .run();
-    await env.DB.prepare(
-      `DELETE FROM "ClientRecentSearch"
-       WHERE "userId"=?
-         AND "normalizedQuery" NOT IN (
-           SELECT "normalizedQuery"
-           FROM "ClientRecentSearch"
-           WHERE "userId"=?
-           ORDER BY "createdAt" DESC,rowid DESC
-           LIMIT 3
-         )`,
-    )
-      .bind(userId, userId)
-      .run();
   }
 
   await env.DB.prepare(
@@ -221,20 +208,6 @@ async function recordSelection(
       now,
     )
     .run();
-  await env.DB.prepare(
-    `DELETE FROM "ClientRecentStore"
-     WHERE "userId"=?
-       AND "placeId" NOT IN (
-         SELECT "placeId"
-         FROM "ClientRecentStore"
-         WHERE "userId"=?
-         ORDER BY "createdAt" DESC,rowid DESC
-         LIMIT 3
-       )`,
-  )
-    .bind(userId, userId)
-    .run();
-
   return jsonResponse(json, { saved: true }, 200);
 }
 

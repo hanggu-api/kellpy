@@ -9,14 +9,11 @@ import sys
 import time
 import math
 import logging
-import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, List, Dict, Any, Tuple
 
 import requests
-import psycopg2
-from psycopg2.extras import RealDictCursor
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -437,113 +434,8 @@ class GridGenerator:
         return cells
 
 
-class DatabaseManager:
-    def __init__(self, dsn: str):
-        self.dsn = dsn
-        self.conn = None
-
-    def connect(self) -> bool:
-        try:
-            self.conn = psycopg2.connect(self.dsn, cursor_factory=RealDictCursor)
-            self.conn.autocommit = False
-            logger.info("Conectado ao PostgreSQL")
-            return True
-        except psycopg2.Error as e:
-            logger.error(f"Erro ao conectar no banco: {e}")
-            return False
-
-    def disconnect(self):
-        if self.conn:
-            self.conn.close()
-            self.conn = None
-
-    def ensure_schema(self):
-        """Cria coluna googlePlaceId (dedup real) se nao existir."""
-        if not self.conn:
-            return
-        try:
-            with self.conn.cursor() as cur:
-                cur.execute(
-                    'ALTER TABLE "ImportedPlace" '
-                    'ADD COLUMN IF NOT EXISTS "googlePlaceId" TEXT'
-                )
-                cur.execute(
-                    'CREATE UNIQUE INDEX IF NOT EXISTS '
-                    '"ImportedPlace_googlePlaceId_uidx" '
-                    'ON "ImportedPlace"("googlePlaceId")'
-                )
-            self.conn.commit()
-        except psycopg2.Error as e:
-            logger.warning("ensure_schema googlePlaceId: %s", e)
-            self.conn.rollback()
-
-    def upsert_place(self, place: PlaceResult, city_context: str) -> str:
-        """Retorna 'saved' | 'duplicate' | 'error'."""
-        if not self.conn:
-            return "error"
-        try:
-            with self.conn.cursor() as cur:
-                city = city_context.split("-")[0] if "-" in city_context else city_context
-                state = city_context.split("-")[1] if "-" in city_context else "MA"
-                cur.execute(
-                    """
-                    INSERT INTO "ImportedPlace" (
-                        id, name, address, neighborhood, city, state, postcode,
-                        lat, lng, category, phone, website, "openingHours",
-                        source, "cityContext", "googlePlaceId",
-                        active, "createdAt", "updatedAt"
-                    ) VALUES (
-                        %(id)s, %(name)s, %(address)s, %(neighborhood)s, %(city)s,
-                        %(state)s, %(postcode)s,
-                        %(lat)s, %(lng)s, %(category)s, %(phone)s, %(website)s,
-                        %(opening_hours)s,
-                        %(source)s, %(city_context)s, %(google_place_id)s,
-                        %(active)s, NOW(), NOW()
-                    )
-                    ON CONFLICT ("googlePlaceId") DO NOTHING
-                    RETURNING id
-                    """,
-                    {
-                        "id": str(uuid.uuid4()),
-                        "name": place.name,
-                        "address": place.address,
-                        "neighborhood": None,
-                        "city": city,
-                        "state": state,
-                        "postcode": None,
-                        "lat": place.lat,
-                        "lng": place.lng,
-                        "category": place.category,
-                        "phone": place.phone,
-                        "website": place.website,
-                        "opening_hours": place.opening_hours,
-                        "source": place.source,
-                        "city_context": city_context,
-                        "google_place_id": place.place_id or None,
-                        "active": True,
-                    },
-                )
-                self.conn.commit()
-                return "saved" if cur.rowcount > 0 else "duplicate"
-        except psycopg2.Error as e:
-            logger.error("Erro ao salvar place %s: %s", place.name, e)
-            self.conn.rollback()
-            return "error"
-
-    def count_places(self, city_context: str) -> int:
-        if not self.conn:
-            return 0
-        try:
-            with self.conn.cursor() as cur:
-                cur.execute('SELECT COUNT(*) as cnt FROM "ImportedPlace" WHERE city_context = %s', (city_context,))
-                return cur.fetchone()["cnt"]
-        except psycopg2.Error:
-            return 0
-
-
 def scrape_city(
     api_key: str,
-    db_url: str,
     city: str,
     state: str,
     category: str = "food",
@@ -632,9 +524,9 @@ def scrape_city(
     logger.info("Pre-flight OK: %d reqs estimadas, ~US$ %.3f | modo=%s",
                 reqs, usd, detail_mode)
 
-    # Conectar destino (Cloudflare D1 remoto e/ou PostgreSQL local)
+    # Conectar ao Cloudflare D1
     try:
-        db = create_store(storage, db_url, DatabaseManager)
+        db = create_store(storage)
     except Exception as exc:
         logger.error("Falha ao preparar o destino de gravacao: %s", exc)
         return False
@@ -768,14 +660,11 @@ if __name__ == "__main__":
     parser.add_argument("--yes", action="store_true",
                         help="Pula confirmacao interativa do pre-flight")
     parser.add_argument("--storage", default=None,
-                        choices=["cloudflare", "postgres", "both"],
-                        help="Destino: cloudflare=D1 remoto, postgres=local, "
-                             "both=os dois (padrao: PLACES_STORAGE do .env)")
+                        choices=["cloudflare"],
+                        help="Armazenamento de destino: Cloudflare D1")
     args = parser.parse_args()
 
     api_key = os.getenv("GOOGLE_PLACES_API_KEY")
-    db_url = os.getenv("DATABASE_URL")
-
     if not api_key:
         logger.error("GOOGLE_PLACES_API_KEY não configurado no .env")
         sys.exit(1)
@@ -784,10 +673,6 @@ if __name__ == "__main__":
     except ValueError as exc:
         logger.error(str(exc))
         sys.exit(1)
-    if storage in ("postgres", "both") and not db_url and not args.dry_run:
-        logger.error("DATABASE_URL não configurado no .env (ou use --dry-run)")
-        sys.exit(1)
-
     from economy import parse_bounds_arg
     bounds_override = parse_bounds_arg(args.bounds) if args.bounds else None
 
@@ -798,7 +683,6 @@ if __name__ == "__main__":
 
     success = scrape_city(
         api_key=api_key,
-        db_url=db_url or "",
         city=args.city,
         state=args.state.upper(),
         category=args.category,

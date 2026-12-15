@@ -82,10 +82,20 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider(
           create: (_) => AuthProvider(),
-          child: const MaterialApp(home: DeliveryDriverHomeScreen()),
+          child: const MaterialApp(
+            home: DeliveryDriverHomeScreen(showMapTiles: false),
+          ),
         ),
       );
       await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Aumentar zoom'), findsOneWidget);
+      await tester.tap(find.byTooltip('Aumentar zoom'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Voltar a acompanhar a entrega'), findsOneWidget);
+      await tester.tap(find.byTooltip('Voltar a acompanhar a entrega'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Voltar a acompanhar a entrega'), findsNothing);
 
       await tester.drag(
         find.byKey(const Key('delivery-sheet-handle')),
@@ -187,7 +197,9 @@ void main() {
         await tester.pumpWidget(
           ChangeNotifierProvider(
             create: (_) => AuthProvider(),
-            child: const MaterialApp(home: DeliveryDriverHomeScreen()),
+            child: const MaterialApp(
+              home: DeliveryDriverHomeScreen(showMapTiles: false),
+            ),
           ),
         );
         await tester.pumpAndSettle();
@@ -207,11 +219,17 @@ void main() {
 
         await tester.tap(find.text('Cobrar na maquininha'));
         await tester.pumpAndSettle();
+        expect(find.text('Como o cliente vai pagar?'), findsOneWidget);
+        await tester.tap(find.text('Pix'));
+        await tester.pumpAndSettle();
         expect(pointPaymentRequests, 1);
         expect(find.text('Consultar maquininha'), findsOneWidget);
         expect(tester.widget<FilledButton>(completeButton).onPressed, isNull);
 
         await tester.tap(find.text('Consultar maquininha'));
+        await tester.pumpAndSettle();
+        expect(find.text('Como o cliente vai pagar?'), findsOneWidget);
+        await tester.tap(find.text('Cartão de crédito'));
         await tester.pumpAndSettle();
         expect(pointPaymentRequests, 2);
         expect(find.text('Pagamento Point: confirmado'), findsOneWidget);
@@ -299,7 +317,9 @@ void main() {
         await tester.pumpWidget(
           ChangeNotifierProvider(
             create: (_) => AuthProvider(),
-            child: const MaterialApp(home: DeliveryDriverHomeScreen()),
+            child: const MaterialApp(
+              home: DeliveryDriverHomeScreen(showMapTiles: false),
+            ),
           ),
         );
         await tester.pumpAndSettle();
@@ -324,8 +344,8 @@ void main() {
         expect(find.text('12,50'), findsOneWidget);
 
         final map = tester.widget<OsmMap>(find.byType(OsmMap));
-        expect(map.initialZoom, 15);
-        expect(map.pitch, 60);
+        expect(map.initialZoom, homeMapZoom);
+        expect(map.pitch, standardMapPitch);
         expect(
           find.byKey(const Key('delivery-store-marker-store-open')),
           findsOneWidget,
@@ -406,7 +426,9 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider(
           create: (_) => AuthProvider(),
-          child: const MaterialApp(home: DeliveryDriverHomeScreen()),
+          child: const MaterialApp(
+            home: DeliveryDriverHomeScreen(showMapTiles: false),
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -494,7 +516,9 @@ void main() {
       await tester.pumpWidget(
         ChangeNotifierProvider(
           create: (_) => AuthProvider(),
-          child: const MaterialApp(home: DeliveryDriverHomeScreen()),
+          child: const MaterialApp(
+            home: DeliveryDriverHomeScreen(showMapTiles: false),
+          ),
         ),
       );
       await tester.pumpAndSettle();

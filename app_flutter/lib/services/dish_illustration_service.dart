@@ -7,6 +7,7 @@ import '../constants/api_config.dart';
 
 class DishIllustrationImage {
   const DishIllustrationImage({
+    this.pageId,
     required this.imageUrl,
     required this.title,
     required this.artist,
@@ -15,6 +16,7 @@ class DishIllustrationImage {
     required this.sourceUrl,
   });
 
+  final int? pageId;
   final String imageUrl;
   final String title;
   final String artist;
@@ -24,6 +26,7 @@ class DishIllustrationImage {
 
   factory DishIllustrationImage.fromJson(Map<String, dynamic> json) =>
       DishIllustrationImage(
+        pageId: _optionalPositiveInteger(json['pageId']),
         imageUrl: _requiredHttpUrl(json['imageUrl'], 'imageUrl'),
         title: _optionalString(json['title']),
         artist: _optionalString(json['artist']),
@@ -155,3 +158,14 @@ String _requiredHttpUrl(Object? value, String field) {
 }
 
 String _optionalString(Object? value) => value is String ? value.trim() : '';
+
+int? _optionalPositiveInteger(Object? value) {
+  if (value == null) return null;
+  if (value is num &&
+      value.isFinite &&
+      value > 0 &&
+      value == value.roundToDouble()) {
+    return value.toInt();
+  }
+  throw const FormatException('Identificador inválido para imagem do Commons.');
+}

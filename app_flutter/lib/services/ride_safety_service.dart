@@ -62,7 +62,9 @@ class RideSafetyService {
 
   Future<String> createShareLink(String serviceId) async {
     final response = await _client.post(
-      Uri.parse('${ApiConfig.baseUrl}/services/$serviceId/share-link'),
+      Uri.parse(
+        '${ApiConfig.baseUrl}/services/${Uri.encodeComponent(serviceId)}/share-link',
+      ),
       headers: _headers,
     );
     final body = _decode(response.body);
@@ -72,6 +74,23 @@ class RideSafetyService {
       );
     }
     return body['url'] as String;
+  }
+
+  Future<void> revokeShareLink(String serviceId) async {
+    final response = await _client.delete(
+      Uri.parse(
+        '${ApiConfig.baseUrl}/services/${Uri.encodeComponent(serviceId)}/share-link',
+      ),
+      headers: _headers,
+    );
+    if (response.statusCode != 204) {
+      throw Exception(
+        _error(
+          _decode(response.body),
+          'Não foi possível revogar o link de acompanhamento.',
+        ),
+      );
+    }
   }
 
   Future<Map<String, dynamic>> sendSos(String serviceId) async {
@@ -87,13 +106,23 @@ class RideSafetyService {
   }
 
   static Future<Map<String, dynamic>> loadPublicTracking(String token) async {
+    if (!RegExp(r'^[a-f0-9]{64}$', caseSensitive: false).hasMatch(token)) {
+      throw Exception('Link de acompanhamento inválido ou expirado.');
+    }
     final response = await http
-        .get(Uri.parse('${ApiConfig.baseUrl}/public/track/$token'))
+        .get(
+          Uri.parse(
+            '${ApiConfig.baseUrl}/public/track/${Uri.encodeComponent(token)}',
+          ),
+        )
         .timeout(const Duration(seconds: 10));
     final body = _decode(response.body);
+    if (response.statusCode == 404) {
+      throw Exception('Link de acompanhamento inválido ou expirado.');
+    }
     if (response.statusCode != 200 || body is! Map) {
       throw Exception(
-        _error(body, 'Link de acompanhamento inválido ou expirado.'),
+        _error(body, 'Não foi possível carregar o acompanhamento.'),
       );
     }
     return Map<String, dynamic>.from(body);

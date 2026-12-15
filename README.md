@@ -8,7 +8,7 @@ OpenStreetMap via `flutter_map` (custo zero, sem chave), backend próprio em
 
 ```
 /home/irismar/uber/
-├── backend/          # API Node.js/TypeScript
+├── backend/          # Cloudflare Worker API (TypeScript)
 ├── frontend/         # React/TypeScript (web)
 ├── app_flutter/      # Flutter app principal (cliente e prestador)
 ├── mobile_app/       # Esqueleto experimental, não usado no fluxo atual
@@ -19,25 +19,26 @@ OpenStreetMap via `flutter_map` (custo zero, sem chave), backend próprio em
 ## Como rodar
 
 ```bash
-# Backend local para desenvolvimento do backend (o Flutter usa produção)
+# Cloudflare Worker local para desenvolvimento do backend
 cd backend && npm install && npm run dev
 
 # Frontend
 cd frontend && npm install && npm run dev
 
-# Flutter Web sempre usando a API de produção
+# Flutter Web em debug usa staging por padrão
 cd app_flutter && flutter run -d chrome
 
-# Android físico via USB ou emulador, sempre usando a API de produção.
-# Login, cadastros e viagens gravam no banco de produção;
-# pagamentos disponíveis dependem da configuração do backend.
+# Android físico via USB ou emulador, usando staging em debug.
 cd app_flutter && flutter run -d android
 
-# Atalho para iniciar no primeiro aparelho conectado via USB, também em produção.
+# Atalho para iniciar no primeiro aparelho conectado via USB, também em staging.
 ./tools/run_flutter_local.sh -d android
 
-# Web de produção, com a mesma API usada no Android e no debug.
+# Build Web de produção (valida os manifests e assets antes de publicar).
 ./tools/build_flutter_web.sh
+
+# Build Web de staging, isolado em app_flutter/build/web-staging.
+./tools/build_flutter_web.sh staging
 ```
 
 ## Build de loja (Android)

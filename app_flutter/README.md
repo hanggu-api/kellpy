@@ -4,46 +4,76 @@ Aplicativo Flutter de mobilidade local para passageiros e prestadores.
 
 ## Cloudflare e layouts remotos
 
-O app usa os layouts publicados no Cloudflare Worker com dados do D1. As URLs
-de produção permanecem como padrão; para validar no Worker de staging, passe
-as URLs em tempo de compilação:
+O app usa os layouts publicados no Cloudflare Worker com dados do D1. Sem URLs
+informadas explicitamente, builds debug e release usam produção. Para executar
+em staging:
 
 ```sh
 flutter run \
   --dart-define=API_BASE_URL=https://uber-backend-staging.carrobomebarato.workers.dev/api/v1 \
-  --dart-define=WS_BASE_URL=wss://uber-backend-staging.carrobomebarato.workers.dev/ws
+  --dart-define=WS_BASE_URL=wss://uber-backend-staging.carrobomebarato.workers.dev/ws \
+  --dart-define=EDGE_API_BASE_URL=https://uber-backend-staging.carrobomebarato.workers.dev/api/v1
 ```
+
+`bash tools/build_flutter_web.sh staging` cria um build separado em
+`build/web-staging`. O build de produção usa `build/web` e verifica a presença
+dos manifests Flutter e do asset do splash antes de considerar a saída válida.
 
 O Flutter valida o schema do layout e mantém o último documento compatível em
 cache. A árvore JSON só posiciona componentes registrados; conteúdo e operações
 sensíveis continuam nativos no app.
 
-## Imagens raster no Cloudflare R2
+## Localização ao vivo
 
-Imagens raster usadas durante a execução são convertidas para WebP por
-`tool/optimize_assets.py` e servidas do prefixo privado
-`uber-assets/app-assets/v1/` pela função Pages `functions/app-assets/[[path]].ts`.
-O endpoint expõe somente objetos WebP desse prefixo; não torne o bucket público.
-`RemoteAssetImage` usa o WebP empacotado como fallback quando a rede falha.
-Ícones raster de `assets/icon` usam somente a URL remota; seus chamadores mantêm
-um placeholder quando necessário, sem tentar carregar outra cópia local.
-Para servir imagens remotas, publique a função Pages e mantenha os objetos
-correspondentes no R2; uma resposta `200 text/html` indica que a rota da função
-não está ativa.
-Ícones do launcher, splash, AVIF e SVGs permanecem no pacote.
+Corridas e entregas usam o contrato compartilhado `LiveLocationSession` no app
+e `liveLocation.ts` no Worker. Cada amostra contém coordenadas, precisão,
+horário de captura, identificador do fluxo e sequência. Durante uma corrida ou
+uma entrega em andamento, motorista, passageiro e entregador enviam GPS somente
+por WebSocket autenticado. O `RideRoom` valida e ordena as amostras, distribui
+`location:update`, envia `location:snapshot` ao conectar e mantém apenas a
+posição mais recente por participante. O histórico das corridas é persistido
+separadamente no D1 com amostragem mínima de cinco segundos. Na reconexão, o app
+mantém somente a amostra mais recente ainda válida; não há fallback HTTP para
+envio de GPS ativo. A disponibilidade do motorista e do entregador fora do
+rastreamento ativo continua usando HTTP. Em pedidos de entrega, somente o
+entregador transmite GPS; o cliente compartilha apenas o endereço fixo de
+destino. Consultas REST de estado da corrida continuam independentes do canal
+de localização.
 
-Para regenerar as imagens, execute `python3 tool/optimize_assets.py` a partir de
-`app_flutter`. Ao publicar uma nova coleção, use uma nova versão do prefixo e
-atualize `remoteAppAssetUrl` junto com `ASSET_PREFIX` para invalidar o cache
-imutável com segurança. Para publicar um único ícone já otimizado:
+Antes de confirmar a chegada, o motorista espera o ACK do WebSocket indicando
+que a posição atual foi gravada no servidor; sem essa confirmação, a chegada
+não avança. Enquanto o estado for `ARRIVED`, o motorista só publica uma nova
+posição quando o deslocamento superar o limite mínimo de 5 m, ajustado pela
+precisão reportada pelo GPS. O passageiro usa o snapshot salvo e recebe novas
+posições por WebSocket, sem buscar coordenadas por polling HTTP.
+
+## Imagens remotas no Cloudflare R2
+
+Os arquivos de `assets/` são publicados no bucket privado `uber-assets` e
+indexados pela tabela D1 `AppAsset`. A função Pages
+`functions/app-assets/[[path]].ts` serve somente formatos de imagem registrados
+no D1. Não torne o bucket público.
+
+Ao sincronizar `assets/`, PNG/JPEG/JPG são convertidos para WebP antes do envio;
+WebP, SVG, GIF e AVIF mantêm o formato. O D1 indexa a chave local, o tipo servido
+e o objeto no R2. `RemoteAssetImage` e `RemoteSvgImage` carregam pelo Worker e
+mantêm o arquivo local como fallback. O splash e os ícones do launcher
+permanecem locais para abrir sem rede e atender aos requisitos do sistema
+operacional. Arquivos extraídos de páginas externas não são sincronizados.
+
+Administradores podem substituir ou remover imagens na página **Imagens do app**
+do painel. Imagens de lojas, produtos e categorias do comerciante continuam nos
+fluxos próprios de mídia da loja, vinculados ao responsável.
+
+Para conferir a coleção antes do envio, execute na raiz do repositório:
 
 ```bash
-wrangler r2 object put uber-assets/app-assets/v1/icon/carro.webp \
-  --file assets/icon/carro.webp \
-  --remote \
-  --content-type image/webp \
-  --cache-control "public, max-age=31536000, immutable"
+node tools/migrate_app_assets.mjs --env production --dry-run
 ```
+
+O envio real sobrescreve os objetos correspondentes e atualiza os metadados no
+D1. A função Pages aplica cache de cinco minutos, portanto substituições ficam
+disponíveis sem publicar uma nova versão do app.
 
 ## Aparência Flutter
 

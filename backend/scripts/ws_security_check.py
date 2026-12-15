@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verificacao de seguranca do WebSocket da API Express.
+"""Verificacao de seguranca do WebSocket da API Worker.
 
 O script cria uma corrida na API configurada, faz o aceite e confirma que
 
@@ -11,7 +11,7 @@ O script cria uma corrida na API configurada, faz o aceite e confirma que
 Requer `websockets` (pip install websockets).
 
     npm run test:ws
-WS_CHECK_BASE_URL=https://api-flowai.101service.com.br/api/v1 npm run test:ws
+WS_CHECK_BASE_URL=https://uber-backend-staging.carrobomebarato.workers.dev/api/v1 npm run test:ws
 """
 import asyncio
 import json
@@ -26,7 +26,7 @@ import websockets
 
 BASE = os.environ.get(
     "WS_CHECK_BASE_URL",
-    "https://api-flowai.101service.com.br/api/v1",
+    "https://uber-backend-staging.carrobomebarato.workers.dev/api/v1",
 )
 UA = "Mozilla/5.0 (compatible; ws-security-check)"
 WS = BASE.replace("https://", "wss://").replace("http://", "ws://").removesuffix("/api/v1") + "/ws"

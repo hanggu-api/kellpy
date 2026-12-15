@@ -1,29 +1,118 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter/rendering.dart' show RenderBox, ScrollCacheExtent;
 import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
-import 'package:provider/provider.dart';
 
 import 'package:flowai/theme/app_appearance.dart';
 import '../../constants/api_config.dart';
+import '../../blocs/client_store_discovery/client_store_discovery_bloc.dart';
+import '../../blocs/client_store_discovery/client_store_discovery_event.dart';
+import '../../blocs/client_store_discovery/client_store_discovery_state.dart';
+import '../../blocs/food_discovery/food_discovery_bloc.dart';
+import '../../blocs/food_discovery/food_discovery_event.dart';
+import '../../blocs/food_discovery/food_discovery_state.dart';
 import '../../models/store.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/location_provider.dart';
+import '../../services/store_cart.dart';
 import '../../services/store_service.dart';
 import '../../utils/app_logger.dart';
+import '../../utils/perf_monitor.dart';
+import '../../utils/food_store_policy.dart';
+import '../../utils/infinite_pagination.dart';
+import '../../utils/place_category_translation.dart';
 import '../../utils/store_navigation.dart';
+import '../../utils/store_category_images.dart';
+import '../../utils/store_image_helpers.dart';
 import '../../widgets/client_section_navigation_bar.dart';
+import '../../widgets/app_ui/app_dialog.dart';
+import '../../widgets/backend_storefront_page.dart';
 import '../../widgets/osm_map.dart';
+import '../../widgets/optimized_network_image.dart';
 import '../../widgets/remote_asset_image.dart';
 import '../../widgets/store_directory_card.dart';
+import '../../widgets/store_category_photo.dart';
+import '../../widgets/store_product_search_card.dart';
+import '../../widgets/place_group_config.dart';
+import '../../widgets/hours_section.dart';
 
 import 'package:flowai/widgets/skeleton.dart';
 
+import 'client_food_social_feed_screen.dart';
+import 'client_service_professionals_screen.dart';
+
+class ClientUniversalSearchField extends StatelessWidget {
+  const ClientUniversalSearchField({
+    super.key,
+    this.controller,
+    this.autofocus = false,
+    this.readOnly = false,
+    this.onTap,
+    this.onChanged,
+    this.onSubmitted,
+    this.onClose,
+  });
+
+  final TextEditingController? controller;
+  final bool autofocus;
+  final bool readOnly;
+  final VoidCallback? onTap;
+  final ValueChanged<String>? onChanged;
+  final ValueChanged<String>? onSubmitted;
+  final VoidCallback? onClose;
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: controller,
+    autofocus: autofocus,
+    readOnly: readOnly,
+    showCursor: !readOnly,
+    enableInteractiveSelection: !readOnly,
+    textInputAction: TextInputAction.search,
+    onTap: onTap,
+    onChanged: onChanged,
+    onSubmitted: onSubmitted,
+    decoration: InputDecoration(
+      isDense: true,
+      hintText: 'Lojas, serviços, produtos ou endereços',
+      prefixIcon: const Icon(Icons.search_rounded),
+      suffixIcon: onClose == null
+          ? null
+          : IconButton(
+              key: const ValueKey('client-explore-close-search'),
+              onPressed: onClose,
+              tooltip: 'Fechar busca',
+              icon: const Icon(Icons.close_rounded),
+            ),
+      filled: true,
+      fillColor: AppAppearance.surface,
+      contentPadding: const EdgeInsets.symmetric(
+        vertical: AppAppearance.spacing10,
+      ),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
+        borderSide: const BorderSide(color: _DiscoveryColors.border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
+        borderSide: const BorderSide(color: _DiscoveryColors.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
+        borderSide: const BorderSide(color: _DiscoveryColors.primary),
+      ),
+    ),
+  );
+}
+
 class ClientExploreScreen extends StatefulWidget {
-  const ClientExploreScreen({super.key, this.storeService});
+  const ClientExploreScreen({super.key, this.storeService, this.onlyStoreType});
 
   final StoreService? storeService;
+  final String? onlyStoreType;
 
   @override
   State<ClientExploreScreen> createState() => _ClientExploreScreenState();
@@ -31,6 +120,8 @@ class ClientExploreScreen extends StatefulWidget {
 
 class _ClientExploreScreenState extends State<ClientExploreScreen> {
   late final LocationProvider _location;
+  bool _locationLoading = true;
+  String? _locationFailureMessage;
 
   @override
   void initState() {
@@ -44,15 +135,72 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
   Future<void> _ensureCurrentLocation() async {
     if (!mounted) return;
 
+    String? failureMessage;
     try {
-      await _location.startMonitoring();
+      await PerfMonitor.measure(
+        'location_start_monitoring',
+        () => _location.startMonitoring(),
+        category: PerfCategory.location,
+      );
     } catch (error, stack) {
       AppLogger.warn(
         'ClientExploreScreen',
-        'Não foi possível obter a localização para ordenar as lojas próximas.',
+        'Não foi possível obter a localização para centralizar o mapa e cotar corridas.',
         error: error,
         stack: stack,
       );
+      failureMessage = widget.onlyStoreType == 'food'
+          ? 'Ative a localização para encontrar restaurantes próximos.'
+          : 'Ative a localização para centralizar o mapa e carregar os preços das corridas.';
+    }
+    if (!mounted) return;
+    setState(() {
+      _locationLoading = false;
+      _locationFailureMessage = failureMessage;
+    });
+  }
+
+  Future<void> _retryCurrentLocation() async {
+    if (!mounted) return;
+    setState(() {
+      _locationLoading = true;
+      _locationFailureMessage = null;
+    });
+
+    try {
+      final permission = await _location.gpsService.checkPermission();
+      if (permission == LocationPermission.deniedForever) {
+        if (!await Geolocator.openAppSettings()) {
+          throw StateError('Não foi possível abrir as configurações do app.');
+        }
+        return;
+      }
+      if (!await _location.gpsService.isLocationServiceEnabled()) {
+        if (!await Geolocator.openLocationSettings()) {
+          throw StateError(
+            'Não foi possível abrir as configurações de localização.',
+          );
+        }
+        return;
+      }
+      await _ensureCurrentLocation();
+    } catch (error, stack) {
+      AppLogger.warn(
+        'ClientExploreScreen',
+        'Não foi possível reativar a localização.',
+        error: error,
+        stack: stack,
+      );
+      if (!mounted) return;
+      setState(() {
+        _locationLoading = false;
+        _locationFailureMessage =
+            'Não foi possível acessar a localização. Tente novamente.';
+      });
+    } finally {
+      if (mounted && _locationLoading) {
+        setState(() => _locationLoading = false);
+      }
     }
   }
 
@@ -79,16 +227,28 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
           AppAppearance.pageGutter(context),
           AppAppearance.spacing16,
         ),
-        child: ClientStoreDiscoverySection(
-          lat: position?.latitude,
-          lng: position?.longitude,
-          expanded: true,
-          includeAllPlaces: true,
-          storeService: widget.storeService,
-          onRequestRide: _requestRideToStore,
+        child: Column(
+          children: [
+            if (position == null) ...[
+              _locationPrompt(),
+              const SizedBox(height: AppAppearance.spacing8),
+            ],
+            Expanded(
+              child: ClientStoreDiscoverySection(
+                lat: position?.latitude,
+                lng: position?.longitude,
+                expanded: true,
+                includeAllPlaces: true,
+                onlyStoreType: widget.onlyStoreType,
+                storeService: widget.storeService,
+                onRequestRide: _requestRideToStore,
+              ),
+            ),
+          ],
         ),
       ),
       bottomNavigationBar: SafeArea(
+        key: const ValueKey('client-explore-bottom-nav-visible'),
         top: false,
         child: ClientSectionNavigationBar(currentLocation: currentLocation),
       ),
@@ -98,6 +258,46 @@ class _ClientExploreScreenState extends State<ClientExploreScreen> {
   void _requestRideToStore(StoreData store) {
     navigateToStoreDestination(context, store, rideCategory: 'carro');
   }
+
+  Widget _locationPrompt() => Container(
+    padding: const EdgeInsets.symmetric(
+      horizontal: AppAppearance.spacing12,
+      vertical: AppAppearance.spacing8,
+    ),
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surface,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+      border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+    ),
+    child: Row(
+      children: [
+        Icon(
+          _locationLoading
+              ? Icons.location_searching_rounded
+              : Icons.location_off_outlined,
+          color: Theme.of(context).colorScheme.primary,
+        ),
+        const SizedBox(width: AppAppearance.spacing8),
+        Expanded(
+          child: Text(
+            _locationLoading
+                ? widget.onlyStoreType == 'food'
+                      ? 'Buscando restaurantes perto de você...'
+                      : 'Buscando sua localização para atualizar o mapa e os preços...'
+                : _locationFailureMessage ??
+                      (widget.onlyStoreType == 'food'
+                          ? 'Ative a localização para mostrar restaurantes próximos.'
+                          : 'Ative a localização para mostrar o mapa e os preços corretos.'),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+        TextButton(
+          onPressed: _locationLoading ? null : _retryCurrentLocation,
+          child: Text(_locationLoading ? 'Buscando...' : 'Tentar'),
+        ),
+      ],
+    ),
+  );
 }
 
 class ClientStoreDiscoverySection extends StatefulWidget {
@@ -107,16 +307,28 @@ class ClientStoreDiscoverySection extends StatefulWidget {
     this.lng,
     this.expanded = false,
     this.includeAllPlaces = false,
+    this.onlyStoreType,
     this.storeService,
     this.onRequestRide,
+    this.afterCategoryCards,
+    this.homeScrollController,
+    this.searchOnly = false,
+    this.onSearchClosed,
+    this.onUniversalSearchRequested,
   });
 
   final double? lat;
   final double? lng;
   final bool expanded;
   final bool includeAllPlaces;
+  final String? onlyStoreType;
   final StoreService? storeService;
   final ValueChanged<StoreData>? onRequestRide;
+  final Widget? afterCategoryCards;
+  final ScrollController? homeScrollController;
+  final bool searchOnly;
+  final VoidCallback? onSearchClosed;
+  final VoidCallback? onUniversalSearchRequested;
 
   @override
   State<ClientStoreDiscoverySection> createState() =>
@@ -125,6 +337,8 @@ class ClientStoreDiscoverySection extends StatefulWidget {
 
 class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
   static const _locationRefreshThresholdMeters = 500.0;
+  static const _initialHomeDiscoveryPageSize = 12;
+  static const _storePageSize = 12;
 
   static const _categories = [
     _StoreCategory(label: 'Todos', icon: Icons.grid_view_rounded),
@@ -168,35 +382,104 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
 
   late final StoreService _storeService;
   late final bool _ownsStoreService;
+  late final ClientStoreDiscoveryBloc _discoveryBloc;
+  late final FoodDiscoveryBloc _foodDiscoveryBloc;
+  final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounce;
   List<StoreData> _stores = const [];
+  List<Map<String, dynamic>> _professionals = const [];
+  List<StoreProductSearchResult> _foodProductResults = const [];
+  List<StoreProductSearchResult> _pharmacyProductResults = const [];
   String? _selectedType;
+  String? _searchQuery;
+  String? _suggestedSearchQuery;
   String? _error;
+  String? _foodProductSearchError;
   bool _loading = true;
   bool _isStale = false;
+  bool _isSearchOpen = false;
   bool _loadingMore = false;
+  bool _loadingMoreFoodProducts = false;
+  bool _foodProductSearchNeedsLocation = false;
+  bool _isExpandedListScrolled = false;
+  bool _isHomeCategoryMenuPinned = false;
+  bool _homeCategoryMenuUpdateQueued = false;
   bool _hasMore = false;
+  bool _hasMoreFoodProducts = false;
   int _nextOffset = 0;
+  int _nextFoodProductOffset = 0;
   int _storeRequestGeneration = 0;
+  String? _addingProductId;
+  bool _hasCenteredOnCurrentLocation = false;
+  final Map<String, GlobalKey> _storeCardKeys = {};
+  ({String id, double top})? _pendingStoreAnchor;
   ({double latitude, double longitude})? _lastSearchCenter;
   final ScrollController _scrollController = ScrollController();
+  final InfiniteListWindow _storeWindow = InfiniteListWindow(
+    initialCount: _storePageSize,
+    pageSize: _storePageSize,
+  );
   final MapController _mapController = MapController();
+  final OverlayPortalController _homeCategoryPortalController =
+      OverlayPortalController();
+  final GlobalKey _homeCategoryMenuKey = GlobalKey();
+  final GlobalKey _homeSectionKey = GlobalKey();
+
+  bool get _supportsFoodProductSearch =>
+      widget.expanded && _selectedType == 'food';
+
+  bool get _isFoodProductSearch =>
+      _supportsFoodProductSearch && (_searchQuery?.runes.length ?? 0) >= 2;
 
   @override
   void initState() {
     super.initState();
+    _selectedType = widget.onlyStoreType;
+    _hasCenteredOnCurrentLocation = _currentSearchCenter != null;
     _ownsStoreService = widget.storeService == null;
     _storeService =
         widget.storeService ??
         StoreService(tokenProvider: () => context.read<AuthProvider>().token);
+    _discoveryBloc = ClientStoreDiscoveryBloc(storeService: _storeService);
+    _foodDiscoveryBloc = FoodDiscoveryBloc(storeService: _storeService);
     _scrollController.addListener(_loadMoreWhenNearEnd);
-    unawaited(_loadStores());
+    widget.homeScrollController?.addListener(_onHomeScroll);
+    if (widget.searchOnly) {
+      _isSearchOpen = true;
+      _loading = false;
+    } else {
+      unawaited(_loadStores());
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduleHomeCategoryMenuUpdate();
+    });
   }
 
   @override
   void didUpdateWidget(covariant ClientStoreDiscoverySection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.lat == widget.lat && oldWidget.lng == widget.lng) return;
+    if (oldWidget.homeScrollController != widget.homeScrollController) {
+      oldWidget.homeScrollController?.removeListener(_onHomeScroll);
+      widget.homeScrollController?.addListener(_onHomeScroll);
+      _scheduleHomeCategoryMenuUpdate();
+    }
+    if (widget.expanded || widget.homeScrollController == null) {
+      _setHomeCategoryMenuPinned(false);
+    }
     final currentCenter = _currentSearchCenter;
+    if (widget.expanded &&
+        !_hasCenteredOnCurrentLocation &&
+        currentCenter != null) {
+      _hasCenteredOnCurrentLocation = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _mapController.move(
+          LatLng(currentCenter.latitude, currentCenter.longitude),
+          homeMapZoom,
+        );
+      });
+    }
+    if (oldWidget.lat == widget.lat && oldWidget.lng == widget.lng) return;
     if (currentCenter == null) return;
     final previousCenter = _lastSearchCenter;
     if (previousCenter != null &&
@@ -211,33 +494,155 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
     }
 
     _lastSearchCenter = currentCenter;
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
     unawaited(_loadStores(quiet: _stores.isNotEmpty));
   }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _scrollController
       ..removeListener(_loadMoreWhenNearEnd)
       ..dispose();
+    _searchController.dispose();
+    widget.homeScrollController?.removeListener(_onHomeScroll);
     _mapController.dispose();
+    _discoveryBloc.close();
+    _foodDiscoveryBloc.close();
     if (_ownsStoreService) _storeService.dispose();
     super.dispose();
   }
 
   void _loadMoreWhenNearEnd() {
-    if (!_scrollController.hasClients ||
-        _scrollController.position.extentAfter > 500 ||
-        !_hasMore ||
-        _loading ||
-        _loadingMore) {
+    final localScrollPosition = _scrollController.hasClients
+        ? _scrollController.position
+        : null;
+    final localScrollAtEnd =
+        localScrollPosition != null &&
+        localScrollPosition.extentAfter <=
+            localScrollPosition.viewportDimension * 0.75;
+    final homeScrollController = widget.homeScrollController;
+    final homeScrollPosition = homeScrollController?.hasClients == true
+        ? homeScrollController!.position
+        : null;
+    final homeScrollAtEnd =
+        !widget.expanded &&
+        homeScrollPosition != null &&
+        homeScrollPosition.extentAfter <=
+            homeScrollPosition.viewportDimension * 0.75;
+    if (!localScrollAtEnd && !homeScrollAtEnd) return;
+    if (_isFoodProductSearch && _hasMoreFoodProducts) {
+      unawaited(_loadMoreFoodProducts());
       return;
     }
+    final visibleStores = _stores;
+    if (_hasMore &&
+        _storeWindow.countFor(visibleStores.length) >= visibleStores.length) {
+      _loadNextPage();
+    } else if (_storeWindow.revealNext(visibleStores.length)) {
+      setState(() {});
+    }
+  }
+
+  void _onHomeScroll() {
+    _loadMoreWhenNearEnd();
+    _scheduleHomeCategoryMenuUpdate();
+  }
+
+  void _scheduleHomeCategoryMenuUpdate() {
+    if (widget.expanded ||
+        widget.homeScrollController == null ||
+        _homeCategoryMenuUpdateQueued) {
+      return;
+    }
+    final scrollController = widget.homeScrollController!;
+    _homeCategoryMenuUpdateQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _homeCategoryMenuUpdateQueued = false;
+      if (!mounted || !scrollController.hasClients) return;
+      final menuObject = _homeCategoryMenuKey.currentContext
+          ?.findRenderObject();
+      final sectionObject = _homeSectionKey.currentContext?.findRenderObject();
+      if (menuObject is! RenderBox ||
+          sectionObject is! RenderBox ||
+          !menuObject.hasSize ||
+          !sectionObject.hasSize) {
+        return;
+      }
+
+      final menuTop = menuObject.localToGlobal(Offset.zero).dy;
+      final sectionBottom = sectionObject
+          .localToGlobal(Offset(0, sectionObject.size.height))
+          .dy;
+      final stickyTop = MediaQuery.paddingOf(context).top;
+      final shouldPin =
+          scrollController.offset > 8 &&
+          menuTop <= stickyTop &&
+          sectionBottom > stickyTop;
+      _setHomeCategoryMenuPinned(shouldPin);
+    });
+  }
+
+  void _setHomeCategoryMenuPinned(bool pinned) {
+    if (_isHomeCategoryMenuPinned == pinned) return;
+    setState(() => _isHomeCategoryMenuPinned = pinned);
+    if (pinned) {
+      _homeCategoryPortalController.show();
+    } else {
+      _homeCategoryPortalController.hide();
+    }
+  }
+
+  void _updateExpandedListScrolled(bool isScrolled) {
+    if (_isExpandedListScrolled == isScrolled) return;
+    setState(() => _isExpandedListScrolled = isScrolled);
+  }
+
+  void _loadNextPage() {
+    if (!_hasMore || _loading || _loadingMore) return;
     unawaited(_loadStores(loadMore: true));
   }
 
   Future<void> _loadStores({bool quiet = false, bool loadMore = false}) async {
     if (loadMore && (!_hasMore || _loadingMore)) return;
-    if (!loadMore) _lastSearchCenter = _currentSearchCenter;
+    final searchQuery = _searchQuery?.trim() ?? '';
+    if (widget.includeAllPlaces && searchQuery.isEmpty && !loadMore) {
+      _discoveryBloc.add(
+        LoadClientStores(
+          latitude: widget.lat,
+          longitude: widget.lng,
+          type: _selectedType,
+          refresh: quiet,
+        ),
+      );
+      return;
+    }
+    final usesFoodProductSearch =
+        _supportsFoodProductSearch &&
+        searchQuery.runes.length >= 2 &&
+        _currentSearchCenter != null;
+    if (!loadMore && searchQuery.isNotEmpty && !usesFoodProductSearch) {
+      final center = _currentSearchCenter;
+      unawaited(_searchStoresAndProfessionals(searchQuery, center));
+      return;
+    }
+    if (!loadMore && usesFoodProductSearch) {
+      final center = _currentSearchCenter!;
+      _foodDiscoveryBloc.add(
+        SearchFoodDiscovery(
+          query: searchQuery,
+          latitude: center.latitude,
+          longitude: center.longitude,
+          type: _selectedType,
+        ),
+      );
+      return;
+    }
+    if (!loadMore) {
+      _lastSearchCenter = _currentSearchCenter;
+      if (!quiet) _storeWindow.reset();
+    }
     final requestGeneration = ++_storeRequestGeneration;
     if (mounted && loadMore) {
       setState(() => _loadingMore = true);
@@ -248,16 +653,141 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
       });
     }
     try {
-      if (widget.includeAllPlaces) {
-        final page = await _storeService.searchExplorePlaces(
+      if (searchQuery.isNotEmpty) {
+        final searchCenter = _currentSearchCenter;
+        if (_supportsFoodProductSearch &&
+            searchQuery.runes.length >= 2 &&
+            searchCenter != null) {
+          late final List<StoreData> stores;
+          StoreProductSearchPage? foodProductPage;
+          Object? foodProductError;
+          await PerfMonitor.measure(
+            'search_stores_and_products',
+            () => Future.wait<void>([
+              _storeService
+                  .searchStores(
+                    query: searchQuery,
+                    lat: widget.lat,
+                    lng: widget.lng,
+                    type: _selectedType,
+                    limit: 50,
+                  )
+                  .then<void>((result) {
+                    stores = result;
+                  }),
+              _storeService
+                  .searchFoodProducts(
+                    query: searchQuery,
+                    lat: searchCenter.latitude,
+                    lng: searchCenter.longitude,
+                    limit: InfinitePagination.initialPageSize,
+                  )
+                  .then<void>((result) {
+                    foodProductPage = result;
+                  })
+                  .catchError((Object error, StackTrace stack) {
+                    foodProductError = error;
+                    AppLogger.warn(
+                      'ClientStoreDiscovery',
+                      'Não foi possível buscar pratos e bebidas.',
+                      error: error,
+                      stack: stack,
+                    );
+                  }),
+            ]),
+            category: PerfCategory.api,
+          );
+          if (!mounted || requestGeneration != _storeRequestGeneration) return;
+          final uniqueStores = _uniqueStoresById(stores);
+          setState(() {
+            _stores = uniqueStores;
+            _foodProductResults = foodProductPage?.products ?? const [];
+            _suggestedSearchQuery = _searchSuggestionFor(
+              searchQuery,
+              uniqueStores,
+              foodProductPage?.products ?? const [],
+              foodProductPage?.suggestedQuery,
+            );
+            _hasMoreFoodProducts = foodProductPage?.hasMore ?? false;
+            _nextFoodProductOffset = foodProductPage?.nextOffset ?? 0;
+            _foodProductSearchError = foodProductError == null
+                ? null
+                : 'Não foi possível buscar pratos e bebidas. Tente novamente.';
+            _foodProductSearchNeedsLocation = false;
+            _hasMore = false;
+            _nextOffset = 0;
+            _loading = false;
+            _loadingMore = false;
+            _loadingMoreFoodProducts = false;
+            _isStale = false;
+            _error = null;
+          });
+          _restorePendingStoreAnchor();
+          return;
+        }
+
+        final stores = await _storeService.searchStores(
+          query: searchQuery,
           lat: widget.lat,
           lng: widget.lng,
           type: _selectedType,
-          offset: loadMore ? _nextOffset : 0,
+          limit: 50,
         );
         if (!mounted || requestGeneration != _storeRequestGeneration) return;
+        final uniqueStores = _uniqueStoresById(stores);
         setState(() {
-          _stores = loadMore ? [..._stores, ...page.stores] : page.stores;
+          _stores = uniqueStores;
+          _suggestedSearchQuery = _searchSuggestionFor(
+            searchQuery,
+            uniqueStores,
+            const [],
+            null,
+          );
+          _foodProductResults = const [];
+          _hasMoreFoodProducts = false;
+          _nextFoodProductOffset = 0;
+          _loadingMoreFoodProducts = false;
+          _foodProductSearchError = null;
+          _foodProductSearchNeedsLocation =
+              _supportsFoodProductSearch &&
+              searchQuery.runes.length >= 2 &&
+              searchCenter == null;
+          _hasMore = false;
+          _nextOffset = 0;
+          _loading = false;
+          _loadingMore = false;
+          _isStale = false;
+          _error = null;
+        });
+        _restorePendingStoreAnchor();
+        return;
+      }
+
+      if (widget.includeAllPlaces) {
+        final page = await PerfMonitor.measure(
+          'search_explore_places',
+          () => _storeService.searchExplorePlaces(
+            lat: widget.lat,
+            lng: widget.lng,
+            type: _selectedType,
+            limit: loadMore
+                ? _storePageSize
+                : _selectedType == null
+                ? _initialHomeDiscoveryPageSize
+                : _storePageSize,
+            offset: loadMore ? _nextOffset : 0,
+          ),
+          category: PerfCategory.api,
+        );
+        if (!mounted || requestGeneration != _storeRequestGeneration) return;
+        final stores = _uniqueStoresById(
+          loadMore ? [..._stores, ...page.stores] : page.stores,
+        );
+        setState(() {
+          _stores = stores;
+          if (loadMore || _selectedType == null) {
+            _storeWindow.revealNext(_stores.length);
+          }
           _hasMore = page.hasMore;
           _nextOffset = page.nextOffset;
           _loading = false;
@@ -265,23 +795,29 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
           _isStale = false;
           _error = null;
         });
+        _restorePendingStoreAnchor();
         return;
       }
 
-      final snapshot = await _storeService.searchNearbyStores(
-        lat: widget.lat,
-        lng: widget.lng,
-        type: _selectedType,
-        limit: 50,
+      final snapshot = await PerfMonitor.measure(
+        'search_nearby_stores',
+        () => _storeService.searchNearbyStores(
+          lat: widget.lat,
+          lng: widget.lng,
+          type: _selectedType,
+          limit: 50,
+        ),
+        category: PerfCategory.api,
       );
       if (!mounted || requestGeneration != _storeRequestGeneration) return;
       setState(() {
-        _stores = snapshot.stores;
+        _stores = _uniqueStoresById(snapshot.stores);
         _isStale = snapshot.isStale;
         _loading = false;
         _loadingMore = false;
         _error = null;
       });
+      _restorePendingStoreAnchor();
     } catch (error, stack) {
       AppLogger.warn(
         'ClientStoreDiscovery',
@@ -294,6 +830,158 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
         _loading = false;
         _loadingMore = false;
         _error = 'Não foi possível carregar os estabelecimentos.';
+      });
+      _pendingStoreAnchor = null;
+    }
+  }
+
+  Future<void> _searchStoresAndProfessionals(
+    String query,
+    ({double latitude, double longitude})? center,
+  ) async {
+    final searchCenter =
+        center ??
+        (widget.lat != null && widget.lng != null
+            ? (latitude: widget.lat!, longitude: widget.lng!)
+            : null);
+    final generation = ++_storeRequestGeneration;
+    try {
+      final results = await Future.wait<Object>([
+        _storeService.searchStores(
+          query: query,
+          lat: widget.lat,
+          lng: widget.lng,
+          type: _selectedType,
+          limit: 50,
+        ),
+        if (searchCenter != null)
+          _storeService.discoverNearbyProfessionals(
+            latitude: searchCenter.latitude,
+            longitude: searchCenter.longitude,
+            radiusKm: 50,
+          )
+        else
+          Future.value(const <Map<String, dynamic>>[]),
+        if (searchCenter != null)
+          _storeService.searchFoodProducts(
+            query: query,
+            lat: searchCenter.latitude,
+            lng: searchCenter.longitude,
+            limit: 20,
+          )
+        else
+          Future.value(
+            const StoreProductSearchPage(
+              products: [],
+              hasMore: false,
+              nextOffset: 0,
+            ),
+          ),
+        if (searchCenter != null)
+          _storeService.searchPharmacyProducts(
+            query: query,
+            lat: searchCenter.latitude,
+            lng: searchCenter.longitude,
+            limit: 20,
+          )
+        else
+          Future.value(
+            const StoreProductSearchPage(
+              products: [],
+              hasMore: false,
+              nextOffset: 0,
+            ),
+          ),
+      ]);
+      if (!mounted || generation != _storeRequestGeneration) return;
+      final stores = _uniqueStoresById(results[0] as List<StoreData>);
+      setState(() {
+        _stores = stores;
+        _professionals = (results[1] as List<Map<String, dynamic>>)
+            .where((item) => _matchesProfessionalQuery(item, query))
+            .toList(growable: false);
+        _foodProductResults = (results[2] as StoreProductSearchPage).products;
+        _pharmacyProductResults =
+            (results[3] as StoreProductSearchPage).products;
+        _loading = false;
+        _loadingMore = false;
+        _error = null;
+        _hasMore = false;
+      });
+    } catch (error, stack) {
+      AppLogger.warn(
+        'ClientStoreDiscovery',
+        'Não foi possível buscar estabelecimentos e profissionais.',
+        error: error,
+        stack: stack,
+      );
+      if (!mounted || generation != _storeRequestGeneration) return;
+      setState(() {
+        _stores = const [];
+        _professionals = const [];
+        _loading = false;
+        _error = 'Não foi possível carregar os resultados.';
+      });
+    }
+  }
+
+  bool _matchesProfessionalQuery(Map<String, dynamic> item, String query) {
+    final normalizedQuery = query.toLowerCase().trim();
+    final searchable = [
+      item['name'],
+      item['profession'],
+      item['professionTitle'],
+      item['serviceName'],
+      item['bio'],
+    ].whereType<String>().join(' ').toLowerCase();
+    return searchable.contains(normalizedQuery) ||
+        normalizedQuery.split(RegExp(r'\s+')).every(searchable.contains);
+  }
+
+  Future<void> _loadMoreFoodProducts() async {
+    if (_isFoodProductSearch) {
+      _foodDiscoveryBloc.add(const LoadMoreFoodProducts());
+      return;
+    }
+    final searchQuery = _searchQuery?.trim() ?? '';
+    final searchCenter = _currentSearchCenter;
+    if (!_isFoodProductSearch ||
+        !_hasMoreFoodProducts ||
+        _loadingMoreFoodProducts ||
+        searchCenter == null) {
+      return;
+    }
+
+    final requestGeneration = _storeRequestGeneration;
+    setState(() => _loadingMoreFoodProducts = true);
+    try {
+      final page = await _storeService.searchFoodProducts(
+        query: searchQuery,
+        lat: searchCenter.latitude,
+        lng: searchCenter.longitude,
+        limit: InfinitePagination.nextPageSize,
+        offset: _nextFoodProductOffset,
+      );
+      if (!mounted || requestGeneration != _storeRequestGeneration) return;
+      setState(() {
+        _foodProductResults = [..._foodProductResults, ...page.products];
+        _hasMoreFoodProducts = page.hasMore;
+        _nextFoodProductOffset = page.nextOffset;
+        _loadingMoreFoodProducts = false;
+        _foodProductSearchError = null;
+      });
+    } catch (error, stack) {
+      AppLogger.warn(
+        'ClientStoreDiscovery',
+        'Não foi possível carregar mais pratos e bebidas.',
+        error: error,
+        stack: stack,
+      );
+      if (!mounted || requestGeneration != _storeRequestGeneration) return;
+      setState(() {
+        _loadingMoreFoodProducts = false;
+        _foodProductSearchError =
+            'Não foi possível carregar mais pratos e bebidas. Tente novamente.';
       });
     }
   }
@@ -315,87 +1003,626 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
   }
 
   void _selectCategory(_StoreCategory category) {
-    if (_selectedType == category.type) return;
+    if (widget.onlyStoreType != null) return;
+    final selectedType = _selectedType == category.type ? null : category.type;
+    if (_selectedType == selectedType) return;
+    _pendingStoreAnchor = _captureVisibleStoreAnchor();
     setState(() {
-      _selectedType = category.type;
-      _loading = true;
+      _selectedType = selectedType;
       _loadingMore = false;
-      _stores = const [];
       _hasMore = false;
       _nextOffset = 0;
       _isStale = false;
       _error = null;
     });
-    unawaited(_loadStores());
+    unawaited(_loadStores(quiet: true));
   }
 
+  ({String id, double top})? _captureVisibleStoreAnchor() {
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final top = MediaQuery.paddingOf(context).top;
+    final bottom = screenHeight - MediaQuery.paddingOf(context).bottom;
+    for (final store in _stores) {
+      final storeId = store.id.trim();
+      if (storeId.isEmpty) continue;
+      final renderObject = _storeCardKeys[storeId]?.currentContext
+          ?.findRenderObject();
+      if (renderObject is! RenderBox || !renderObject.hasSize) continue;
+      final cardTop = renderObject.localToGlobal(Offset.zero).dy;
+      final cardBottom = cardTop + renderObject.size.height;
+      if (cardBottom > top && cardTop < bottom) {
+        return (id: storeId, top: cardTop);
+      }
+    }
+    return null;
+  }
+
+  void _restorePendingStoreAnchor() {
+    final anchor = _pendingStoreAnchor;
+    if (anchor == null) return;
+    _pendingStoreAnchor = null;
+    final anchorIndex = _stores.indexWhere(
+      (store) => store.id.trim() == anchor.id,
+    );
+    if (anchorIndex < 0) return;
+
+    var windowChanged = false;
+    while (_storeWindow.countFor(_stores.length) <= anchorIndex &&
+        _storeWindow.revealNext(_stores.length)) {
+      windowChanged = true;
+    }
+    if (windowChanged) setState(() {});
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final anchorContext = _storeCardKeys[anchor.id]?.currentContext;
+      if (anchorContext == null) return;
+      final renderObject = anchorContext.findRenderObject();
+      final controller = widget.homeScrollController;
+      if (renderObject is RenderBox &&
+          renderObject.hasSize &&
+          controller?.hasClients == true) {
+        final delta = renderObject.localToGlobal(Offset.zero).dy - anchor.top;
+        final position = controller!.position;
+        final target = (position.pixels + delta)
+            .clamp(position.minScrollExtent, position.maxScrollExtent)
+            .toDouble();
+        if ((target - position.pixels).abs() >= 0.5) {
+          controller.jumpTo(target);
+        }
+        return;
+      }
+      unawaited(
+        Scrollable.ensureVisible(anchorContext, duration: Duration.zero),
+      );
+    });
+  }
+
+  List<StoreData> _uniqueStoresById(Iterable<StoreData> stores) {
+    final seenIds = <String>{};
+    return [
+      for (final store in stores)
+        if (store.id.trim().isEmpty || seenIds.add(store.id.trim())) store,
+    ];
+  }
+
+  Key _storeCardKey(StoreData store, int index) {
+    final storeId = store.id.trim();
+    if (storeId.isEmpty) {
+      return ValueKey('store-discovery-card-without-id-$index');
+    }
+    return _storeCardKeys.putIfAbsent(storeId, GlobalKey.new);
+  }
+
+  void _openStoreSearch() {
+    final onUniversalSearchRequested = widget.onUniversalSearchRequested;
+    if (onUniversalSearchRequested != null) {
+      onUniversalSearchRequested();
+      return;
+    }
+    setState(() {
+      _isSearchOpen = true;
+      _searchController.text = _searchQuery ?? '';
+      _searchController.selection = TextSelection.collapsed(
+        offset: _searchController.text.length,
+      );
+    });
+  }
+
+  void _onStoreSearchChanged(String value) {
+    final query = value.trim();
+    final currentQuery = _searchQuery?.trim() ?? '';
+    if (query == currentQuery && (_searchDebounce?.isActive ?? false)) {
+      return;
+    }
+
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
+    if (query == currentQuery) return;
+
+    setState(() {
+      _searchQuery = query.isEmpty ? null : query;
+      _suggestedSearchQuery = null;
+      _storeRequestGeneration++;
+      _stores = const [];
+      _professionals = const [];
+      _pharmacyProductResults = const [];
+      _foodProductResults = const [];
+      _loading = true;
+      _loadingMore = false;
+      _loadingMoreFoodProducts = false;
+      _hasMoreFoodProducts = false;
+      _nextFoodProductOffset = 0;
+      _foodProductSearchError = null;
+      _foodProductSearchNeedsLocation = false;
+      _hasMore = false;
+      _nextOffset = 0;
+      _isStale = false;
+      _error = null;
+    });
+
+    if (query.isEmpty) {
+      unawaited(_loadStores());
+      return;
+    }
+
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+      _searchDebounce = null;
+      if (mounted) unawaited(_loadStores());
+    });
+  }
+
+  Future<void> _submitStoreSearch(String query) async {
+    final searchWasDebounced = _searchDebounce?.isActive ?? false;
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
+
+    final normalizedQuery = query.trim();
+    final currentQuery = _searchQuery?.trim() ?? '';
+    if (normalizedQuery == currentQuery &&
+        _error == null &&
+        !searchWasDebounced) {
+      return;
+    }
+
+    setState(() {
+      _searchQuery = normalizedQuery.isEmpty ? null : normalizedQuery;
+      _suggestedSearchQuery = null;
+      _stores = const [];
+      _professionals = const [];
+      _pharmacyProductResults = const [];
+      _foodProductResults = const [];
+      _loading = true;
+      _loadingMore = false;
+      _loadingMoreFoodProducts = false;
+      _hasMoreFoodProducts = false;
+      _nextFoodProductOffset = 0;
+      _foodProductSearchError = null;
+      _foodProductSearchNeedsLocation = false;
+      _hasMore = false;
+      _nextOffset = 0;
+      _error = null;
+    });
+    await _loadStores();
+  }
+
+  void _closeStoreSearch() {
+    if (widget.searchOnly) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      widget.onSearchClosed?.call();
+      return;
+    }
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
+    final shouldReload = _searchQuery != null;
+    setState(() {
+      _isSearchOpen = false;
+      _searchQuery = null;
+      _suggestedSearchQuery = null;
+      _searchController.clear();
+      if (shouldReload) {
+        _stores = const [];
+        _professionals = const [];
+        _pharmacyProductResults = const [];
+        _foodProductResults = const [];
+        _loading = true;
+        _loadingMore = false;
+        _loadingMoreFoodProducts = false;
+        _hasMoreFoodProducts = false;
+        _nextFoodProductOffset = 0;
+        _foodProductSearchError = null;
+        _foodProductSearchNeedsLocation = false;
+        _hasMore = false;
+        _nextOffset = 0;
+        _error = null;
+      }
+    });
+    if (shouldReload) unawaited(_loadStores());
+  }
+
+  Widget _storeSearchField() => ClientUniversalSearchField(
+    key: ValueKey(
+      widget.searchOnly
+          ? 'client-home-universal-search-field'
+          : 'client-explore-search-field',
+    ),
+    controller: _searchController,
+    autofocus: true,
+    onChanged: _onStoreSearchChanged,
+    onSubmitted: (query) => unawaited(_submitStoreSearch(query)),
+    onClose: _closeStoreSearch,
+  );
+
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) {
+    if (widget.searchOnly) {
+      return _withDiscoveryProviders(_buildSearchOnlySection());
+    }
+    final section = Column(
+      key: _homeSectionKey,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: widget.expanded ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        if (widget.expanded) ...[
+          _sectionHeading(context),
+          const SizedBox(height: AppAppearance.layoutSize12),
+          SizedBox(
+            height: AppAppearance.layoutSize48,
+            key: const ValueKey('client-explore-category-menu'),
+            child: Row(
+              children: [
+                if (_isSearchOpen)
+                  Expanded(child: _storeSearchField())
+                else if (widget.onlyStoreType != null)
+                  Expanded(
+                    child: SizedBox(
+                      key: const ValueKey('client-explore-search-button'),
+                      height: AppAppearance.layoutSize48,
+                      child: OutlinedButton.icon(
+                        onPressed: _openStoreSearch,
+                        icon: const Icon(
+                          Icons.search_rounded,
+                          size: AppAppearance.layoutSize18,
+                        ),
+                        label: const Text(
+                          'Lojas, serviços, produtos ou endereços',
+                        ),
+                        style: AppAppearance.outlinedButtonStyle(
+                          foregroundColor: _DiscoveryColors.ink,
+                          backgroundColor: AppAppearance.surface,
+                          side: const BorderSide(
+                            color: _DiscoveryColors.border,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppAppearance.spacing6,
+                          ),
+                          shape: const StadiumBorder(),
+                          textStyle: const TextStyle(
+                            fontWeight: AppAppearance.fontWeightSemiBold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  Expanded(child: _categoryFilterBar()),
+              ],
+            ),
+          ),
+        ] else ...[
+          Visibility(
+            visible: !_isHomeCategoryMenuPinned,
+            maintainAnimation: true,
+            maintainSize: true,
+            maintainState: true,
+            child: Column(
+              key: _homeCategoryMenuKey,
+              children: [
+                _homeCategoriesHeading(context),
+                const SizedBox(height: AppAppearance.layoutSize10),
+                _homeCategoryCards(),
+              ],
+            ),
+          ),
+          if (_selectedType == null) ...[
+            if (widget.afterCategoryCards != null) ...[
+              const SizedBox(height: AppAppearance.layoutSize12),
+              widget.afterCategoryCards!,
+            ],
+            const SizedBox(height: AppAppearance.layoutSize18),
+            _homeDiscoveryHeading(context),
+          ],
+        ],
+        if (_isStale) ...[
+          const SizedBox(height: AppAppearance.layoutSize10),
+          const _OfflineStoresNotice(),
+        ],
+        if (widget.expanded) ...[
+          const SizedBox(height: AppAppearance.layoutSize12),
+          Expanded(child: _expandedResults()),
+        ] else ...[
+          const SizedBox(height: AppAppearance.layoutSize10),
+          _selectedType == null
+              ? _homeDiscoveryResults()
+              : _homeCategoryResults(),
+        ],
+      ],
+    );
+    final child = !widget.expanded && Scrollable.maybeOf(context) == null
+        ? SingleChildScrollView(child: section)
+        : section;
+    return _withDiscoveryProviders(child);
+  }
+
+  Widget _withDiscoveryProviders(Widget child) => BlocProvider.value(
+    value: _discoveryBloc,
+    child: BlocProvider.value(
+      value: _foodDiscoveryBloc,
+      child: BlocListener<FoodDiscoveryBloc, FoodDiscoveryState>(
+        listener: _onFoodDiscoveryStateChanged,
+        child:
+            BlocListener<ClientStoreDiscoveryBloc, ClientStoreDiscoveryState>(
+              listener: _onDiscoveryStateChanged,
+              child: OverlayPortal(
+                controller: _homeCategoryPortalController,
+                overlayChildBuilder: _buildPinnedHomeCategoryMenu,
+                child: child,
+              ),
+            ),
+      ),
+    ),
+  );
+
+  Widget _buildSearchOnlySection() => Column(
+    key: const ValueKey('client-home-universal-search-panel'),
     crossAxisAlignment: CrossAxisAlignment.stretch,
-    mainAxisSize: widget.expanded ? MainAxisSize.max : MainAxisSize.min,
     children: [
-      if (widget.expanded) ...[
-        _sectionHeading(context),
-        const SizedBox(height: AppAppearance.layoutSize12),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(
+          0,
+          AppAppearance.spacing12,
+          0,
+          AppAppearance.spacing8,
+        ),
+        child: SizedBox(
+          height: AppAppearance.layoutSize60,
+          child: _storeSearchField(),
+        ),
+      ),
+      Expanded(
+        child: ColoredBox(
+          color: AppAppearance.surface,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
+              AppAppearance.spacing8,
+              AppAppearance.pageGutter(context),
+              AppAppearance.spacing8,
+            ),
+            child: (_searchQuery?.trim().isEmpty ?? true)
+                ? const Center(
+                    child: Text(
+                      'Busque lojas, serviços, produtos ou endereços.',
+                      textAlign: TextAlign.center,
+                    ),
+                  )
+                : _expandedResults(),
+          ),
+        ),
+      ),
+    ],
+  );
+
+  void _onFoodDiscoveryStateChanged(
+    BuildContext context,
+    FoodDiscoveryState state,
+  ) {
+    if (!mounted) return;
+    if (state is FoodDiscoveryLoading) {
+      setState(() {
+        _loading = true;
+        _loadingMore = false;
+        _error = null;
+      });
+      return;
+    }
+    if (state is FoodDiscoveryFailure) {
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _foodProductSearchError = state.error;
+        _error = null;
+      });
+      return;
+    }
+    if (state is FoodDiscoveryLoadingMore) {
+      setState(() => _loadingMoreFoodProducts = true);
+      return;
+    }
+    if (state is FoodDiscoveryLoaded) {
+      setState(() {
+        _stores = _uniqueStoresById(state.stores);
+        _foodProductResults = state.products;
+        _suggestedSearchQuery = state.suggestedQuery;
+        _hasMoreFoodProducts = state.hasMoreProducts;
+        _nextFoodProductOffset = state.nextProductOffset;
+        _foodProductSearchError = state.error;
+        _foodProductSearchNeedsLocation = false;
+        _loading = false;
+        _loadingMore = false;
+        _loadingMoreFoodProducts = false;
+        _hasMore = false;
+        _nextOffset = 0;
+        _error = null;
+      });
+      _restorePendingStoreAnchor();
+    }
+  }
+
+  void _onDiscoveryStateChanged(
+    BuildContext context,
+    ClientStoreDiscoveryState state,
+  ) {
+    if (!mounted) return;
+    if (state is ClientStoreDiscoveryLoading) {
+      setState(() {
+        _loading = true;
+        _loadingMore = false;
+        _error = null;
+        _stores = state.stores;
+      });
+      return;
+    }
+    if (state is ClientStoreDiscoveryLoadingMore) {
+      setState(() => _loadingMore = true);
+      return;
+    }
+    if (state is ClientStoreDiscoveryFailure) {
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _error = state.message;
+        _stores = state.stores;
+      });
+      return;
+    }
+    if (state is ClientStoreDiscoveryEmpty) {
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _error = null;
+        _stores = const [];
+        _hasMore = false;
+        _nextOffset = 0;
+      });
+      return;
+    }
+    if (state is ClientStoreDiscoveryLoaded) {
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _error = null;
+        _stores = _uniqueStoresById(state.stores);
+        _suggestedSearchQuery = _searchSuggestionFor(
+          _searchQuery?.trim() ?? '',
+          _stores,
+          const [],
+          null,
+        );
+        _foodProductResults = const [];
+        _foodProductSearchError = null;
+        _foodProductSearchNeedsLocation = false;
+        _hasMoreFoodProducts = false;
+        _nextFoodProductOffset = 0;
+        _hasMore = state.hasMore;
+        _nextOffset = state.nextOffset;
+        _isStale = false;
+      });
+      _restorePendingStoreAnchor();
+    }
+  }
+
+  Widget _buildPinnedHomeCategoryMenu(BuildContext context) {
+    if (!_isHomeCategoryMenuPinned) return const SizedBox.shrink();
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: SafeArea(
+        bottom: false,
+        child: Material(
+          color: AppAppearance.surface,
+          elevation: AppAppearance.layoutSize2,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: AppAppearance.pageGutter(context),
+            ),
+            child: SizedBox(
+              key: const ValueKey('client-home-sticky-category-menu'),
+              height: AppAppearance.layoutSize48,
+              child: _categoryFilterBar(sticky: true),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _categoryFilterBar({bool sticky = false}) {
+    if (_isSearchOpen) return _storeSearchField();
+
+    return Row(
+      children: [
         SizedBox(
+          key: ValueKey(
+            sticky
+                ? 'client-home-sticky-search-button'
+                : 'client-explore-search-button',
+          ),
+          width: 92,
           height: AppAppearance.layoutSize48,
+          child: OutlinedButton.icon(
+            onPressed: _openStoreSearch,
+            icon: const Icon(
+              Icons.search_rounded,
+              size: AppAppearance.layoutSize18,
+            ),
+            label: const Text('Buscar'),
+            style: AppAppearance.outlinedButtonStyle(
+              foregroundColor: _DiscoveryColors.ink,
+              backgroundColor: AppAppearance.surface,
+              side: const BorderSide(color: _DiscoveryColors.border),
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppAppearance.spacing6,
+              ),
+              shape: const StadiumBorder(),
+              textStyle: const TextStyle(
+                fontWeight: AppAppearance.fontWeightSemiBold,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: AppAppearance.layoutSize6),
+        Expanded(
           child: ListView.separated(
+            key: ValueKey(
+              sticky
+                  ? 'client-home-sticky-category-scroll'
+                  : 'client-explore-category-scroll',
+            ),
             scrollDirection: Axis.horizontal,
             itemCount: _categories.length,
             separatorBuilder: (_, _) =>
                 const SizedBox(width: AppAppearance.layoutSize6),
             itemBuilder: (context, index) {
               final category = _categories[index];
-              final selected = _selectedType == category.type;
-              return ChoiceChip(
-                avatar: Icon(
-                  category.icon,
-                  size: AppAppearance.layoutSize18,
-                  color: selected
-                      ? AppAppearance.paletteWhite
-                      : _DiscoveryColors.ink,
-                ),
-                label: Text(category.label),
-                selected: selected,
-                showCheckmark: false,
-                onSelected: (_) => _selectCategory(category),
-                selectedColor: _DiscoveryColors.primary,
-                backgroundColor: AppAppearance.surface,
-                side: BorderSide(
-                  color: selected
-                      ? _DiscoveryColors.primary
-                      : _DiscoveryColors.border,
-                ),
-                labelStyle: TextStyle(
-                  color: selected
-                      ? AppAppearance.paletteWhite
-                      : _DiscoveryColors.ink,
-                  fontWeight: AppAppearance.fontWeightSemiBold,
-                ),
+              final categoryKey = category.type ?? 'all';
+              return _categoryFilterChip(
+                category,
+                showIcon: sticky || !_isExpandedListScrolled,
+                key: sticky
+                    ? ValueKey('client-home-sticky-$categoryKey')
+                    : null,
               );
             },
           ),
         ),
-      ] else ...[
-        _homeCategoriesHeading(context),
-        const SizedBox(height: AppAppearance.layoutSize10),
-        _homeCategoryCards(),
-        const SizedBox(height: AppAppearance.layoutSize18),
-        _homeDiscoveryHeading(context),
       ],
-      if (_isStale) ...[
-        const SizedBox(height: AppAppearance.layoutSize10),
-        const _OfflineStoresNotice(),
-      ],
-      if (widget.expanded) ...[
-        const SizedBox(height: AppAppearance.layoutSize12),
-        Expanded(child: _expandedResults()),
-      ] else ...[
-        const SizedBox(height: AppAppearance.layoutSize10),
-        _compactResults(),
-      ],
-    ],
-  );
+    );
+  }
+
+  Widget _categoryFilterChip(
+    _StoreCategory category, {
+    required bool showIcon,
+    Key? key,
+  }) {
+    final selected = _selectedType == category.type;
+    return ChoiceChip(
+      key: key,
+      avatar: showIcon
+          ? Icon(
+              category.icon,
+              size: AppAppearance.layoutSize18,
+              color: selected
+                  ? AppAppearance.paletteWhite
+                  : _DiscoveryColors.ink,
+            )
+          : null,
+      label: Text(category.label),
+      selected: selected,
+      showCheckmark: false,
+      onSelected: (_) => _selectCategory(category),
+      selectedColor: _DiscoveryColors.primary,
+      backgroundColor: AppAppearance.surface,
+      side: BorderSide(
+        color: selected ? _DiscoveryColors.primary : _DiscoveryColors.border,
+      ),
+      labelStyle: TextStyle(
+        color: selected ? AppAppearance.paletteWhite : _DiscoveryColors.ink,
+        fontWeight: AppAppearance.fontWeightSemiBold,
+      ),
+    );
+  }
 
   Widget _homeCategoriesHeading(BuildContext context) => Row(
     children: [
@@ -438,6 +1665,7 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
         .toList(growable: false);
     return SizedBox(
       height: AppAppearance.layoutSize82,
+      key: const ValueKey('client-home-category-cards'),
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: categories.length,
@@ -461,25 +1689,19 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
                 ),
                 decoration: BoxDecoration(
                   color: selected
-                      ? AppAppearance.colorFFE9E8E9
-                      : AppAppearance.paletteWhite,
+                      ? Theme.of(context).colorScheme.primaryContainer
+                      : Theme.of(context).colorScheme.surface,
                   borderRadius: BorderRadius.circular(
                     AppAppearance.radiusCardSmall,
                   ),
                   border: Border.all(
                     color: selected
-                        ? AppAppearance.paletteWhite
-                        : AppAppearance.colorFFF0EDF4,
+                        ? Theme.of(context).colorScheme.surface
+                        : Theme.of(context).colorScheme.surface,
                     width: selected ? 2 : 1,
                   ),
                   boxShadow: selected
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: .04),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
-                          ),
-                        ]
+                      ? [AppAppearance.exploreSelectedCardShadow]
                       : null,
                 ),
                 child: Column(
@@ -595,24 +1817,26 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
 
   Widget _placesMap() {
     final places = _stores
-        .where(
-          (store) => store.location.lat != null && store.location.lng != null,
-        )
+        .where((store) {
+          final latitude = store.location.lat;
+          final longitude = store.location.lng;
+          return latitude != null &&
+              longitude != null &&
+              latitude.isFinite &&
+              longitude.isFinite &&
+              latitude.abs() <= 90 &&
+              longitude.abs() <= 180;
+        })
         .toList(growable: false);
-    final currentLocation = widget.lat != null && widget.lng != null
-        ? LatLng(widget.lat!, widget.lng!)
-        : null;
+    final searchCenter = _currentSearchCenter;
+    final currentLocation = searchCenter == null
+        ? null
+        : LatLng(searchCenter.latitude, searchCenter.longitude);
     final center =
         currentLocation ??
         (places.isNotEmpty
             ? LatLng(places.first.location.lat!, places.first.location.lng!)
             : const LatLng(-5.5058, -47.4537));
-    final fitPoints = <LatLng>[
-      for (final store in places)
-        LatLng(store.location.lat!, store.location.lng!),
-      ?currentLocation,
-    ];
-
     return ClipRRect(
       borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
       child: SizedBox(
@@ -622,14 +1846,12 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
           controller: _mapController,
           initialCenter: center,
           initialZoom: homeMapZoom,
-          fitPoints: fitPoints,
           myLocationEnabled: currentLocation != null,
           myLocation: currentLocation,
           markers: [
             for (final store in places)
-              homeMapPin(
-                point: LatLng(store.location.lat!, store.location.lng!),
-                semanticLabel: 'Estabelecimento',
+              _exploreStoreMarker(
+                LatLng(store.location.lat!, store.location.lng!),
               ),
           ],
         ),
@@ -637,54 +1859,144 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
     );
   }
 
-  Widget _compactResults() {
+  Marker _exploreStoreMarker(LatLng point) => Marker(
+    point: point,
+    width: AppAppearance.layoutSize16,
+    height: AppAppearance.layoutSize16,
+    child: Semantics(
+      label: 'Estabelecimento',
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppAppearance.mapArrivalGuidanceColor,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: AppAppearance.paletteWhite,
+            width: AppAppearance.layoutSize2,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _homeDiscoveryResults() {
     if (_loading && _stores.isEmpty) {
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          final cardWidth = ((constraints.maxWidth - 10) / 2)
-              .clamp(150.0, 220.0)
-              .toDouble();
-          return StoreListingCardSkeletonList(
-            itemCount: 2,
-            scrollDirection: Axis.horizontal,
-            itemWidth: cardWidth,
-          );
-        },
+      return _homeDiscoveryList(
+        itemCount: _initialHomeDiscoveryPageSize,
+        itemBuilder: (_, index) => StoreListingCardSkeleton(
+          key: ValueKey('home-discovery-skeleton-$index'),
+        ),
       );
     }
     if (_error != null && _stores.isEmpty) return _emptyState(isError: true);
     if (_stores.isEmpty) return _emptyState(isError: false);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final cardWidth = ((constraints.maxWidth - 10) / 2)
-            .clamp(150.0, 220.0)
-            .toDouble();
-        return SizedBox(
-          height: AppAppearance.layoutSize210,
-          child: ListView.separated(
-            controller: widget.includeAllPlaces ? _scrollController : null,
-            scrollDirection: Axis.horizontal,
-            itemCount: _stores.length,
-            separatorBuilder: (_, _) =>
-                const SizedBox(width: AppAppearance.layoutSize10),
-            itemBuilder: (context, index) => SizedBox(
-              height: AppAppearance.layoutSize210,
-              child: _StoreDiscoveryCard(
-                store: _stores[index],
-                width: cardWidth,
-                onRequestRide: widget.onRequestRide,
-                storeService: _storeService,
-                originLat: widget.lat,
-                originLng: widget.lng,
-              ),
-            ),
-          ),
-        );
-      },
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _homeDiscoveryList(
+          itemCount: _storeWindow.countFor(_stores.length),
+          itemBuilder: (context, index) {
+            final store = _stores[index];
+            return StoreDiscoveryCard(
+              key: _storeCardKey(store, index),
+              store: store,
+              homeList: true,
+              onRequestRide: widget.onRequestRide,
+              storeService: _storeService,
+              originLat: widget.lat,
+              originLng: widget.lng,
+            );
+          },
+        ),
+        if (_error != null) _homeCategoryLoadMoreFooter(),
+      ],
     );
   }
 
+  Widget _homeDiscoveryList({
+    required int itemCount,
+    required Widget Function(BuildContext, int) itemBuilder,
+  }) => ListView.separated(
+    key: const ValueKey('home-discovery-store-list'),
+    shrinkWrap: true,
+    physics: const NeverScrollableScrollPhysics(),
+    itemCount: itemCount,
+    separatorBuilder: (_, _) =>
+        const SizedBox(height: AppAppearance.layoutSize10),
+    itemBuilder: itemBuilder,
+  );
+
+  Widget _homeCategoryResults() {
+    if (_loading && _stores.isEmpty) {
+      return _homeCategoryList(
+        itemCount: 4,
+        itemBuilder: (_, index) => StoreListingCardSkeleton(
+          key: ValueKey('home-category-skeleton-$index'),
+        ),
+      );
+    }
+    if (_error != null && _stores.isEmpty) return _emptyState(isError: true);
+    if (_stores.isEmpty) return _emptyState(isError: false);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _homeCategoryList(
+          itemCount: _storeWindow.countFor(_stores.length),
+          itemBuilder: (context, index) {
+            final store = _stores[index];
+            return StoreDiscoveryCard(
+              key: _storeCardKey(store, index),
+              store: store,
+              homeList: true,
+              onRequestRide: widget.onRequestRide,
+              storeService: _storeService,
+              originLat: widget.lat,
+              originLng: widget.lng,
+            );
+          },
+        ),
+        if (_error != null) _homeCategoryLoadMoreFooter(),
+      ],
+    );
+  }
+
+  Widget _homeCategoryLoadMoreFooter() {
+    if (_error != null) {
+      return Padding(
+        padding: const EdgeInsets.all(AppAppearance.spacing8),
+        child: Column(
+          children: [
+            Text(_error!, textAlign: TextAlign.center),
+            TextButton.icon(
+              onPressed: _loadNextPage,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Tentar novamente'),
+            ),
+          ],
+        ),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _homeCategoryList({
+    required int itemCount,
+    required Widget Function(BuildContext, int) itemBuilder,
+  }) => ListView.separated(
+    key: const ValueKey('home-category-store-list'),
+    shrinkWrap: true,
+    physics: const NeverScrollableScrollPhysics(),
+    itemCount: itemCount,
+    separatorBuilder: (_, _) =>
+        const SizedBox(height: AppAppearance.layoutSize10),
+    itemBuilder: itemBuilder,
+  );
+
   Widget _expandedResults() {
+    if (_isFoodProductSearch) return _expandedFoodProductSearchResults();
     if (_loading && _stores.isEmpty) {
       return LayoutBuilder(
         builder: (context, constraints) => StoreListingCardSkeletonList(
@@ -694,46 +2006,708 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
       );
     }
     if (_error != null && _stores.isEmpty) return _emptyState(isError: true);
+    if (_professionals.isNotEmpty ||
+        _foodProductResults.isNotEmpty ||
+        _pharmacyProductResults.isNotEmpty) {
+      return _expandedUniversalResults();
+    }
     if (_stores.isEmpty) return _emptyState(isError: false);
-    return RefreshIndicator(
-      onRefresh: _loadStores,
-      child: ListView.separated(
-        controller: widget.includeAllPlaces ? _scrollController : null,
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(bottom: AppAppearance.spacing12),
-        itemCount:
-            _stores.length +
-            (widget.includeAllPlaces && (_hasMore || _error != null) ? 1 : 0),
-        separatorBuilder: (_, _) =>
-            const SizedBox(height: AppAppearance.layoutSize10),
-        itemBuilder: (context, index) {
-          if (index >= _stores.length) {
-            if (_loadingMore) {
-              return const Padding(
-                padding: EdgeInsets.all(AppAppearance.spacing16),
-                child: StoreListingCardSkeletonList(
-                  itemCount: 2,
-                  shrinkWrap: true,
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification.depth != 0) return false;
+        if (notification is ScrollStartNotification ||
+            notification is ScrollUpdateNotification) {
+          _updateExpandedListScrolled(true);
+        } else if (notification is ScrollEndNotification) {
+          _updateExpandedListScrolled(notification.metrics.pixels > 8);
+        }
+        return false;
+      },
+      child: RefreshIndicator(
+        onRefresh: _loadStores,
+        child: ListView.separated(
+          key: const ValueKey('client-explore-store-results'),
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          scrollCacheExtent: const ScrollCacheExtent.viewport(1),
+          padding: const EdgeInsets.only(bottom: AppAppearance.spacing12),
+          itemCount:
+              _storeWindow.countFor(_stores.length) +
+              (widget.includeAllPlaces && _error != null && _hasMore ? 1 : 0),
+          separatorBuilder: (_, _) =>
+              const SizedBox(height: AppAppearance.layoutSize10),
+          itemBuilder: (context, index) {
+            if (index >= _storeWindow.countFor(_stores.length)) {
+              return Center(
+                child: TextButton.icon(
+                  onPressed: () => unawaited(_loadStores(loadMore: true)),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('Tentar novamente'),
                 ),
               );
             }
-            return Center(
-              child: TextButton.icon(
-                onPressed: () => unawaited(_loadStores(loadMore: true)),
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Carregar mais locais'),
-              ),
+            final store = _stores[index];
+            return StoreDiscoveryCard(
+              key: _storeCardKey(store, index),
+              store: store,
+              homeList: true,
+              vertical: true,
+              onRequestRide: widget.onRequestRide,
+              storeService: _storeService,
+              originLat: widget.lat,
+              originLng: widget.lng,
             );
-          }
-          return _StoreDiscoveryCard(
-            store: _stores[index],
-            vertical: true,
-            onRequestRide: widget.onRequestRide,
-            storeService: _storeService,
-            originLat: widget.lat,
-            originLng: widget.lng,
-          );
-        },
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _expandedUniversalResults() {
+    final entries = <Widget>[];
+    void addSection(String title, Iterable<Widget> cards) {
+      final values = cards.toList(growable: false);
+      if (values.isEmpty) return;
+      entries
+        ..add(
+          Padding(
+            padding: const EdgeInsets.only(top: AppAppearance.spacing8),
+            child: Text(
+              title,
+              style: const TextStyle(
+                fontWeight: AppAppearance.fontWeightExtraBold,
+              ),
+            ),
+          ),
+        )
+        ..addAll(values);
+    }
+
+    addSection('Profissionais', _professionals.map(_professionalSearchCard));
+    addSection(
+      'Itens de cardápio',
+      _foodProductResults.map(_productSearchCard),
+    );
+    addSection('Medicamentos', _pharmacyProductResults.map(_productSearchCard));
+    addSection(
+      'Estabelecimentos',
+      _stores.map(
+        (store) => StoreDiscoveryCard(
+          key: _storeCardKey(store, _stores.indexOf(store)),
+          store: store,
+          homeList: true,
+          vertical: true,
+          onRequestRide: widget.onRequestRide,
+          storeService: _storeService,
+          originLat: widget.lat,
+          originLng: widget.lng,
+        ),
+      ),
+    );
+
+    return ListView.separated(
+      key: const ValueKey('client-explore-universal-results'),
+      controller: _scrollController,
+      padding: const EdgeInsets.only(bottom: AppAppearance.spacing12),
+      itemCount: entries.length,
+      separatorBuilder: (_, index) {
+        final areProductResultsAdjacent =
+            entries[index] is StoreProductSearchCard &&
+            entries[index + 1] is StoreProductSearchCard;
+        return areProductResultsAdjacent
+            ? const Divider(
+                height: AppAppearance.spacing8,
+                thickness: AppAppearance.layoutSize1,
+              )
+            : const SizedBox(height: AppAppearance.spacing8);
+      },
+      itemBuilder: (_, index) => entries[index],
+    );
+  }
+
+  Widget _productSearchCard(StoreProductSearchResult result) =>
+      StoreProductSearchCard(
+        key: ValueKey('universal-product-${result.product.id}'),
+        product: result.product,
+        store: result.store,
+        distanceKm: result.distanceKm,
+        actionLabel: 'Adicionar à sacola',
+        isLoading: _addingProductId == result.product.id,
+        imageCategory: result.store.type == 'pharmacy' ? 'Farmácia' : 'Comida',
+        horizontal: true,
+        onTap: () => _openSearchProductDetails(result),
+        onAction: () => unawaited(_addSearchProductToCart(result)),
+      );
+
+  void _openSearchProductDetails(StoreProductSearchResult result) {
+    if (result.store.type == 'food' || result.store.hasPreparedFoodMenu) {
+      _openFoodProduct(result);
+      return;
+    }
+    if (result.store.slug.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Detalhes do produto indisponíveis.')),
+      );
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => BackendStorefrontPage(
+          slug: result.store.slug,
+          initialStore: result.store,
+          initialProductId: result.product.id,
+          tokenProvider: () => context.read<AuthProvider>().token,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _addSearchProductToCart(StoreProductSearchResult result) async {
+    final cart = context.read<StoreCart?>();
+    if (cart == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('A sacola não está disponível.')),
+      );
+      return;
+    }
+
+    final storeKey = result.store.id.trim().isNotEmpty
+        ? result.store.id
+        : result.store.placeId ?? result.store.slug;
+    if (cart.storeKey != null && cart.storeKey != storeKey) {
+      final replace = await showAppFullscreenModal<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Trocar de estabelecimento?'),
+          content: Text(
+            'A sacola contém itens de ${cart.storeName}. '
+            'Deseja esvaziá-la e adicionar um item de ${result.store.name}?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Manter sacola'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Trocar'),
+            ),
+          ],
+        ),
+      );
+      if (replace != true || !mounted) return;
+      cart.clear();
+    }
+
+    setState(() => _addingProductId = result.product.id);
+    final product = result.product;
+    final added = cart.addProduct(
+      storeKey: storeKey,
+      storeSlug: result.store.slug,
+      storeName: result.store.name,
+      storePhone: result.store.location.phone,
+      product: PlaceCatalogItem(
+        productKey: product.id,
+        name: product.name,
+        description: product.description,
+        image: product.imageUrl ?? '',
+        price: formatStorePrice(product.priceCents),
+        priceOriginal: product.compareAtPriceCents == null
+            ? null
+            : formatStorePrice(product.compareAtPriceCents!),
+        promotionId: product.promotionId,
+        priceCents: product.priceCents,
+        ratingAvg: product.ratingAvg,
+        ratingCount: product.ratingCount,
+        category: product.category ?? 'Produto',
+        media: product.media,
+      ),
+      selectedOptions: const [],
+      quantity: 1,
+      note: '',
+    );
+    if (!mounted) return;
+    setState(() => _addingProductId = null);
+    if (!added) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Não foi possível adicionar o item à sacola.'),
+        ),
+      );
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${product.name} adicionado à sacola.'),
+        action: SnackBarAction(
+          label: 'Ver sacola',
+          onPressed: () => context.push('/cart'),
+        ),
+      ),
+    );
+  }
+
+  Widget _professionalSearchCard(Map<String, dynamic> professional) => Card(
+    child: ListTile(
+      leading: const Icon(Icons.handyman_outlined),
+      title: Text((professional['name'] ?? 'Profissional').toString()),
+      subtitle: Text(
+        (professional['professionTitle'] ??
+                professional['profession'] ??
+                'Serviço profissional')
+            .toString(),
+      ),
+      trailing: const Icon(Icons.chevron_right_rounded),
+    ),
+  );
+
+  // Kept as the dedicated professionals view for the future profile flow.
+  // ignore: unused_element
+  Widget _expandedProfessionalResults() {
+    return ListView.separated(
+      key: const ValueKey('client-explore-professional-results'),
+      padding: const EdgeInsets.only(bottom: AppAppearance.spacing12),
+      itemCount: _professionals.length,
+      separatorBuilder: (_, _) =>
+          const SizedBox(height: AppAppearance.layoutSize10),
+      itemBuilder: (context, index) {
+        final professional = _professionals[index];
+        final name = (professional['name'] ?? 'Profissional').toString();
+        final profession =
+            (professional['professionTitle'] ??
+                    professional['profession'] ??
+                    professional['serviceName'] ??
+                    'Serviço profissional')
+                .toString();
+        final distance = professional['distanceKm'];
+        final distanceLabel = distance is num
+            ? '${distance.toStringAsFixed(1)} km de distância'
+            : 'Atende na sua região';
+        return Card(
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: AppAppearance.spacing12,
+              vertical: AppAppearance.spacing6,
+            ),
+            leading: SizedBox(
+              width: 40,
+              height: 40,
+              child: Icon(
+                Icons.handyman_outlined,
+                color: AppAppearance.primary,
+              ),
+            ),
+            title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text('$profession\n$distanceLabel'),
+            isThreeLine: true,
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(
+                builder: (_) => ClientServiceProfessionalsScreen(
+                  initialProfessionals: [professional],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _expandedFoodProductSearchResults() {
+    if (_loading && _stores.isEmpty && _foodProductResults.isEmpty) {
+      return LayoutBuilder(
+        builder: (context, constraints) => StoreListingCardSkeletonList(
+          itemCount: 4,
+          height: constraints.maxHeight,
+        ),
+      );
+    }
+    if (_error != null && _stores.isEmpty && _foodProductResults.isEmpty) {
+      return _emptyState(isError: true);
+    }
+    if (_stores.isEmpty && _foodProductResults.isEmpty) {
+      if (_foodProductSearchNeedsLocation) {
+        return _foodProductLocationPrompt();
+      }
+      if (_foodProductSearchError != null) {
+        return _foodProductSearchFailure();
+      }
+      return _emptyState(isError: false);
+    }
+
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification.depth != 0) return false;
+        if (notification is ScrollStartNotification ||
+            notification is ScrollUpdateNotification) {
+          _updateExpandedListScrolled(true);
+        } else if (notification is ScrollEndNotification) {
+          _updateExpandedListScrolled(notification.metrics.pixels > 8);
+        }
+        return false;
+      },
+      child: RefreshIndicator(
+        onRefresh: _loadStores,
+        child: CustomScrollView(
+          key: const ValueKey('client-explore-food-search-results'),
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            if (_suggestedSearchQuery != null)
+              SliverToBoxAdapter(child: _searchSuggestionPrompt()),
+            if (_foodProductResults.isNotEmpty) ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    AppAppearance.pageGutter(context),
+                    AppAppearance.spacing4,
+                    AppAppearance.pageGutter(context),
+                    AppAppearance.spacing10,
+                  ),
+                  child: const Text(
+                    'Pratos e bebidas',
+                    style: TextStyle(
+                      color: _DiscoveryColors.ink,
+                      fontSize: AppAppearance.fontSizeHeadingSmall,
+                      fontWeight: AppAppearance.fontWeightExtraBold,
+                    ),
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: AppAppearance.pageGutter(context),
+                ),
+                sliver: SliverLayoutBuilder(
+                  builder: (context, constraints) {
+                    const spacing = AppAppearance.layoutSize10;
+                    final cardWidth =
+                        (constraints.crossAxisExtent - spacing) / 2;
+                    return SliverGrid(
+                      delegate: SliverChildBuilderDelegate((context, index) {
+                        final result = _foodProductResults[index];
+                        return StoreProductSearchCard(
+                          key: ValueKey(
+                            'explore-food-product-${result.product.id}',
+                          ),
+                          product: result.product,
+                          store: result.store,
+                          distanceKm: result.distanceKm,
+                          actionLabel: 'Ver produto',
+                          imageCategory: 'Comida',
+                          onTap: () => _openFoodProduct(result),
+                        );
+                      }, childCount: _foodProductResults.length),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 2,
+                        crossAxisSpacing: spacing,
+                        mainAxisSpacing: AppAppearance.layoutSize10,
+                        mainAxisExtent: (cardWidth / 1.4 + 210)
+                            .clamp(320, 600)
+                            .toDouble(),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+            if (_stores.isNotEmpty) ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    AppAppearance.pageGutter(context),
+                    _foodProductResults.isEmpty
+                        ? AppAppearance.spacing4
+                        : AppAppearance.spacing20,
+                    AppAppearance.pageGutter(context),
+                    AppAppearance.spacing10,
+                  ),
+                  child: const Text(
+                    'Restaurantes',
+                    style: TextStyle(
+                      color: _DiscoveryColors.ink,
+                      fontSize: AppAppearance.fontSizeHeadingSmall,
+                      fontWeight: AppAppearance.fontWeightExtraBold,
+                    ),
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  AppAppearance.pageGutter(context),
+                  AppAppearance.spacing0,
+                  AppAppearance.pageGutter(context),
+                  AppAppearance.spacing12,
+                ),
+                sliver: SliverList.separated(
+                  itemCount: _storeWindow.countFor(_stores.length),
+                  itemBuilder: (context, index) {
+                    final store = _stores[index];
+                    return StoreDiscoveryCard(
+                      key: _storeCardKey(store, index),
+                      store: store,
+                      homeList: true,
+                      vertical: true,
+                      onRequestRide: widget.onRequestRide,
+                      storeService: _storeService,
+                      originLat: widget.lat,
+                      originLng: widget.lng,
+                    );
+                  },
+                  separatorBuilder: (_, _) =>
+                      const SizedBox(height: AppAppearance.layoutSize10),
+                ),
+              ),
+            ],
+            if (_foodProductSearchNeedsLocation)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(AppAppearance.spacing16),
+                  child: Text(
+                    'Ative a localização para buscar pratos e bebidas próximos.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            if (_loadingMoreFoodProducts)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.all(AppAppearance.spacing16),
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              ),
+            if (_foodProductSearchError != null)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(AppAppearance.spacing12),
+                  child: Column(
+                    children: [
+                      Text(
+                        _foodProductSearchError!,
+                        textAlign: TextAlign.center,
+                      ),
+                      TextButton.icon(
+                        onPressed: () => _hasMoreFoodProducts
+                            ? unawaited(_loadMoreFoodProducts())
+                            : unawaited(_loadStores()),
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('Tentar novamente'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _foodProductLocationPrompt() => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(AppAppearance.spacing24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.location_on_outlined,
+            size: AppAppearance.layoutSize36,
+            color: _DiscoveryColors.muted,
+          ),
+          const SizedBox(height: AppAppearance.layoutSize8),
+          const Text(
+            'Ative a localização para buscar pratos e bebidas próximos.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: _DiscoveryColors.muted),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _foodProductSearchFailure() => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(AppAppearance.spacing24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.cloud_off_rounded,
+            size: AppAppearance.layoutSize36,
+            color: _DiscoveryColors.muted,
+          ),
+          const SizedBox(height: AppAppearance.layoutSize8),
+          Text(
+            _foodProductSearchError!,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: _DiscoveryColors.muted),
+          ),
+          TextButton.icon(
+            onPressed: () => unawaited(_loadStores()),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Tentar novamente'),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  void _openFoodProduct(StoreProductSearchResult result) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ClientFoodSocialFeedScreen(
+          restaurantPlaceId: result.store.placeId ?? result.store.id,
+          restaurantName: result.store.name,
+          restaurantStore: result.store,
+          initialProductId: result.product.id,
+          locationProvider: context.read<LocationProvider>(),
+          storeService: _storeService,
+        ),
+      ),
+    );
+  }
+
+  String? _searchSuggestionFor(
+    String query,
+    List<StoreData> stores,
+    List<StoreProductSearchResult> products,
+    String? serverSuggestion,
+  ) {
+    final normalizedQuery = _normalizeSuggestionText(query);
+    final normalizedServerSuggestion = serverSuggestion == null
+        ? ''
+        : _normalizeSuggestionText(serverSuggestion);
+    if (serverSuggestion != null &&
+        normalizedServerSuggestion.isNotEmpty &&
+        normalizedServerSuggestion != normalizedQuery) {
+      return serverSuggestion.trim();
+    }
+
+    final candidates = [
+      ...stores.map((store) => store.name),
+      ...products.expand((result) => [result.product.name, result.store.name]),
+    ];
+    final hasDirectMatch = candidates.any(
+      (candidate) =>
+          _normalizeSuggestionText(candidate).contains(normalizedQuery),
+    );
+    if (normalizedQuery.isEmpty || hasDirectMatch) return null;
+
+    String? bestCandidate;
+    var bestScore = 0.72;
+    for (final candidate in candidates.toSet()) {
+      final normalizedCandidate = _normalizeSuggestionText(candidate);
+      if (normalizedCandidate.isEmpty ||
+          normalizedCandidate == normalizedQuery) {
+        continue;
+      }
+      final score = _suggestionMatchScore(normalizedQuery, normalizedCandidate);
+      if (score > bestScore) {
+        bestCandidate = candidate;
+        bestScore = score;
+      }
+    }
+    return bestCandidate;
+  }
+
+  String _normalizeSuggestionText(String value) => value
+      .toLowerCase()
+      .replaceAll(RegExp(r'[áàâãä]'), 'a')
+      .replaceAll(RegExp(r'[éèêë]'), 'e')
+      .replaceAll(RegExp(r'[íìîï]'), 'i')
+      .replaceAll(RegExp(r'[óòôõö]'), 'o')
+      .replaceAll(RegExp(r'[úùûü]'), 'u')
+      .replaceAll('ç', 'c')
+      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+      .trim();
+
+  double _suggestionMatchScore(String query, String candidate) {
+    final queryTokens = query.split(' ').where((token) => token.isNotEmpty);
+    final candidateTokens = candidate
+        .split(' ')
+        .where((token) => token.isNotEmpty)
+        .toList(growable: false);
+    var totalScore = 0.0;
+    var tokenCount = 0;
+    for (final token in queryTokens) {
+      var tokenScore = 0.0;
+      for (final candidateToken in candidateTokens) {
+        if (token == candidateToken) {
+          tokenScore = 1;
+          break;
+        }
+        if (token.length < 4) continue;
+        if (candidateToken.startsWith(token)) {
+          tokenScore = 0.9;
+          continue;
+        }
+        final distance = _suggestionEditDistance(token, candidateToken);
+        final maxDistance = token.length >= 7 ? 2 : 1;
+        if (distance <= maxDistance) {
+          final score =
+              1 -
+              distance /
+                  (token.length > candidateToken.length
+                      ? token.length
+                      : candidateToken.length);
+          if (score > tokenScore) tokenScore = score;
+        }
+      }
+      if (tokenScore < 0.72) return 0;
+      totalScore += tokenScore;
+      tokenCount++;
+    }
+    return tokenCount == 0 ? 0 : totalScore / tokenCount;
+  }
+
+  int _suggestionEditDistance(String left, String right) {
+    var previous = List<int>.generate(right.length + 1, (index) => index);
+    for (var leftIndex = 1; leftIndex <= left.length; leftIndex++) {
+      final current = List<int>.filled(right.length + 1, 0)..[0] = leftIndex;
+      for (var rightIndex = 1; rightIndex <= right.length; rightIndex++) {
+        final substitutionCost = left[leftIndex - 1] == right[rightIndex - 1]
+            ? 0
+            : 1;
+        current[rightIndex] = [
+          current[rightIndex - 1] + 1,
+          previous[rightIndex] + 1,
+          previous[rightIndex - 1] + substitutionCost,
+        ].reduce((left, right) => left < right ? left : right);
+      }
+      previous = current;
+    }
+    return previous[right.length];
+  }
+
+  Widget _searchSuggestionPrompt() {
+    final suggestion = _suggestedSearchQuery;
+    if (suggestion == null || suggestion.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        AppAppearance.pageGutter(context),
+        AppAppearance.spacing4,
+        AppAppearance.pageGutter(context),
+        AppAppearance.spacing8,
+      ),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: () {
+            _searchController.value = TextEditingValue(
+              text: suggestion,
+              selection: TextSelection.collapsed(offset: suggestion.length),
+            );
+            unawaited(_submitStoreSearch(suggestion));
+          },
+          icon: const Icon(Icons.auto_awesome_rounded),
+          label: Text('Você quis dizer “$suggestion”?'),
+        ),
       ),
     );
   }
@@ -753,10 +2727,15 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
           Text(
             isError
                 ? _error!
+                : _isFoodProductSearch
+                ? 'Nenhum restaurante, prato ou bebida encontrado.'
+                : widget.onlyStoreType == 'food'
+                ? 'Nenhum restaurante encontrado por perto.'
                 : 'Nenhum estabelecimento encontrado nesta categoria.',
             textAlign: TextAlign.center,
             style: const TextStyle(color: _DiscoveryColors.muted),
           ),
+          if (!isError) _searchSuggestionPrompt(),
           if (isError) ...[
             const SizedBox(height: AppAppearance.layoutSize8),
             TextButton.icon(
@@ -771,22 +2750,29 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
   );
 }
 
-class _StoreDiscoveryCard extends StatelessWidget {
-  const _StoreDiscoveryCard({
+class StoreDiscoveryCard extends StatelessWidget {
+  const StoreDiscoveryCard({
+    super.key,
     required this.store,
     this.vertical = false,
-    this.width,
+    this.homeList = true,
     this.onRequestRide,
+    this.onDetails,
+    this.showStatus = true,
     this.storeService,
+    this.now,
     this.originLat,
     this.originLng,
   });
 
   final StoreData store;
   final bool vertical;
-  final double? width;
+  final bool homeList;
   final ValueChanged<StoreData>? onRequestRide;
+  final VoidCallback? onDetails;
+  final bool showStatus;
   final StoreService? storeService;
+  final DateTime? now;
   final double? originLat;
   final double? originLng;
 
@@ -794,7 +2780,26 @@ class _StoreDiscoveryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final image = store.heroImage ?? store.coverImage;
     final imageAsset = storeCardImageAsset(store);
-    if (!vertical) return _homeCard(context, image, imageAsset);
+    final rawCategory = store.categoryName?.trim().isNotEmpty == true
+        ? store.categoryName!.trim()
+        : store.type;
+    final translatedCategory = translatePlaceCategory(rawCategory);
+    final categoryImage =
+        StoreCategoryImages.forCategory(rawCategory) ??
+        StoreCategoryImages.forCategory(translatedCategory);
+    final profileRoute = _storeDestinationRoute(store);
+    if (homeList) {
+      return _homeListCard(
+        context,
+        image,
+        imageAsset,
+        categoryImage,
+        translatedCategory,
+      );
+    }
+    if (!vertical) {
+      return _homeCard(context, image, imageAsset, categoryImage);
+    }
 
     return StoreDirectoryCard(
       key: ValueKey('store-directory-card-${store.id}'),
@@ -802,12 +2807,9 @@ class _StoreDiscoveryCard extends StatelessWidget {
       storeService: storeService,
       originLat: originLat,
       originLng: originLng,
-      onDetails: store.slug.isEmpty
+      onDetails: profileRoute == null
           ? null
-          : () => context.push(
-              '/loja/${Uri.encodeComponent(store.slug)}',
-              extra: store,
-            ),
+          : () => context.push(profileRoute, extra: store),
       onRequestCar: onRequestRide == null
           ? () => navigateToStoreDestination(
               context,
@@ -820,7 +2822,13 @@ class _StoreDiscoveryCard extends StatelessWidget {
     );
   }
 
-  Widget _homeCard(BuildContext context, String? image, String? imageAsset) {
+  Widget _homeListCard(
+    BuildContext context,
+    String? image,
+    String? imageAsset,
+    StoreCategoryImage? categoryImage,
+    String translatedCategory,
+  ) {
     final address =
         [
               store.location.address,
@@ -837,25 +2845,279 @@ class _StoreDiscoveryCard extends StatelessWidget {
         : '${store.distanceKm!.toStringAsFixed(1).replaceAll('.', ',')} km';
     final rating = store.ratingAvg;
     final reviews = store.ratingCount;
-    final isActive = store.status.toLowerCase() == 'active';
-    final profileRoute = '/loja/${Uri.encodeComponent(store.slug)}';
+    final isActive = showStatus && store.status.toLowerCase() == 'active';
+    final hours = BusinessHoursSchedule.resolve(store.openingHours, now: now);
+    final isOpen = hours.isOpen;
+    final statusLabel = isOpen == true ? 'Aberta' : 'Fechada';
+    final profileRoute = _storeDestinationRoute(store);
+    final openDetails =
+        onDetails ??
+        (profileRoute == null
+            ? null
+            : () => context.push(profileRoute, extra: store));
 
     return Semantics(
-      button: store.slug.isNotEmpty,
-      enabled: store.slug.isNotEmpty,
+      button: openDetails != null,
+      enabled: openDetails != null,
       label: 'Abrir ${store.name}',
       child: Material(
         color: AppAppearance.paletteWhite,
         borderRadius: BorderRadius.circular(AppAppearance.radiusLargeSmall),
         child: InkWell(
           borderRadius: BorderRadius.circular(AppAppearance.radiusLargeSmall),
-          onTap: store.slug.isEmpty
+          onTap: openDetails,
+          child: Container(
+            key: ValueKey('store-discovery-card-${store.id}'),
+            padding: const EdgeInsets.all(AppAppearance.spacing8),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(
+                AppAppearance.radiusLargeSmall,
+              ),
+              border: Border.all(color: AppAppearance.colorFFEAE6EF),
+              boxShadow: const [AppAppearance.componentShadow01],
+            ),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 96,
+                  height: 96,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(48),
+                        child: _StoreImage(
+                          url: image,
+                          asset: imageAsset,
+                          categoryImage: categoryImage,
+                          width: 96,
+                          height: 96,
+                        ),
+                      ),
+                      if (showStatus && isOpen != null)
+                        Positioned(
+                          right: 0,
+                          bottom: 0,
+                          child: Container(
+                            width: 20,
+                            height: 20,
+                            decoration: BoxDecoration(
+                              color: isOpen == true
+                                  ? const Color(0xFF1DB56A)
+                                  : const Color(0xFFE53935),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white, width: 2),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: AppAppearance.spacing10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              store.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: _DiscoveryColors.ink,
+                                fontSize: AppAppearance.fontSizeSmall,
+                                fontWeight: AppAppearance.fontWeightExtraBold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (translatedCategory.isNotEmpty) ...[
+                        const SizedBox(height: AppAppearance.layoutSize2),
+                        Text(
+                          translatedCategory,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _DiscoveryColors.muted,
+                            fontSize: AppAppearance.fontSizeCaptionSmall,
+                          ),
+                        ),
+                      ],
+                      if (rating != null && reviews > 0) ...[
+                        const SizedBox(height: AppAppearance.layoutSize3),
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.star_rounded,
+                              size: AppAppearance.layoutSize14,
+                              color: AppAppearance.rideRatingStar,
+                            ),
+                            const SizedBox(width: AppAppearance.layoutSize2),
+                            Expanded(
+                              child: Text(
+                                '${rating.toStringAsFixed(1).replaceAll('.', ',')} '
+                                '(${_reviewCountLabel(reviews)})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _DiscoveryColors.ink,
+                                  fontSize: AppAppearance.fontSizeCaptionSmall,
+                                  fontWeight: AppAppearance.fontWeightSemiBold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      if (distance != null || address.isNotEmpty) ...[
+                        const SizedBox(height: AppAppearance.layoutSize2),
+                        Text(
+                          [
+                            ?distance,
+                            if (address.isNotEmpty) address,
+                          ].join(' • '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _DiscoveryColors.muted,
+                            fontSize: AppAppearance.fontSizeCaptionSmall,
+                          ),
+                        ),
+                      ],
+                      if (isActive && isOpen != null) ...[
+                        const SizedBox(height: AppAppearance.layoutSize2),
+                        Text(
+                          statusLabel,
+                          style: TextStyle(
+                            color: isOpen == true
+                                ? AppAppearance.colorFF11663B
+                                : AppAppearance.colorFFC62828,
+                            fontSize: AppAppearance.fontSizeMicro,
+                            fontWeight: AppAppearance.fontWeightBold,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: AppAppearance.layoutSize6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextButton.icon(
+                              onPressed: openDetails,
+                              icon: const Icon(
+                                Icons.info_outline_rounded,
+                                size: AppAppearance.layoutSize22,
+                              ),
+                              label: const Text(
+                                'Ver detalhes',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              style: AppAppearance.textButtonStyle(
+                                minimumSize: const Size(
+                                  0,
+                                  AppAppearance.layoutSize48,
+                                ),
+                                padding: EdgeInsets.zero,
+                                foregroundColor: _DiscoveryColors.primary,
+                                textStyle: const TextStyle(
+                                  fontSize: AppAppearance.fontSizeBody,
+                                  fontWeight: AppAppearance.fontWeightBold,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: AppAppearance.layoutSize5),
+                          Expanded(
+                            child: TextButton.icon(
+                              onPressed: onRequestRide == null
+                                  ? null
+                                  : () => onRequestRide!(store),
+                              icon: const Icon(
+                                Icons.directions_car_filled_rounded,
+                                size: AppAppearance.layoutSize22,
+                              ),
+                              label: const Text(
+                                'Ir até lá',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              style: AppAppearance.textButtonStyle(
+                                minimumSize: const Size(
+                                  0,
+                                  AppAppearance.layoutSize48,
+                                ),
+                                padding: EdgeInsets.zero,
+                                foregroundColor: AppAppearance.paletteBlack,
+                                disabledForegroundColor: _DiscoveryColors.muted,
+                                textStyle: const TextStyle(
+                                  fontSize: AppAppearance.fontSizeBody,
+                                  fontWeight: AppAppearance.fontWeightBold,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _homeCard(
+    BuildContext context,
+    String? image,
+    String? imageAsset,
+    StoreCategoryImage? categoryImage,
+  ) {
+    final address =
+        [
+              store.location.address,
+              store.location.neighborhood,
+              store.location.city,
+            ]
+            .whereType<String>()
+            .map((value) => value.trim())
+            .where((value) => value.isNotEmpty)
+            .toSet()
+            .join(' • ');
+    final distance = store.distanceKm == null
+        ? null
+        : '${store.distanceKm!.toStringAsFixed(1).replaceAll('.', ',')} km';
+    final rating = store.ratingAvg;
+    final reviews = store.ratingCount;
+    final isActive = showStatus && store.status.toLowerCase() == 'active';
+    final hours = BusinessHoursSchedule.resolve(store.openingHours, now: now);
+    final isOpen = hours.isOpen;
+    final statusLabel = isOpen == true ? 'Aberta' : 'Fechada';
+    final profileRoute = _storeDestinationRoute(store);
+
+    return Semantics(
+      button: profileRoute != null,
+      enabled: profileRoute != null,
+      label: 'Abrir ${store.name}',
+      child: Material(
+        color: AppAppearance.paletteWhite,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusLargeSmall),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AppAppearance.radiusLargeSmall),
+          onTap: profileRoute == null
               ? null
               : () => context.push(profileRoute, extra: store),
           child: Container(
             key: ValueKey('store-discovery-card-${store.id}'),
-            width: width,
             decoration: BoxDecoration(
+              color: Colors.white,
               borderRadius: BorderRadius.circular(
                 AppAppearance.radiusLargeSmall,
               ),
@@ -873,10 +3135,11 @@ class _StoreDiscoveryCard extends StatelessWidget {
                       _StoreImage(
                         url: image,
                         asset: imageAsset,
-                        width: width ?? double.infinity,
+                        categoryImage: categoryImage,
+                        width: double.infinity,
                         height: AppAppearance.layoutSize82,
                       ),
-                      if (isActive)
+                      if (isActive && isOpen != null)
                         Positioned(
                           top: 7,
                           left: 7,
@@ -886,24 +3149,30 @@ class _StoreDiscoveryCard extends StatelessWidget {
                               vertical: AppAppearance.spacing4,
                             ),
                             decoration: BoxDecoration(
-                              color: AppAppearance.colorFFE4F8E9,
+                              color: isOpen == true
+                                  ? AppAppearance.colorFFE4F8E9
+                                  : AppAppearance.colorFFFFEBEE,
                               borderRadius: BorderRadius.circular(
                                 AppAppearance.radiusXLarge,
                               ),
                             ),
-                            child: const Row(
+                            child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Icon(
                                   Icons.circle,
                                   size: AppAppearance.layoutSize7,
-                                  color: AppAppearance.colorFF1DB56A,
+                                  color: isOpen == true
+                                      ? AppAppearance.colorFF1DB56A
+                                      : AppAppearance.colorFFC62828,
                                 ),
                                 SizedBox(width: AppAppearance.layoutSize4),
                                 Text(
-                                  'Ativo',
+                                  statusLabel,
                                   style: TextStyle(
-                                    color: AppAppearance.colorFF11663B,
+                                    color: isOpen == true
+                                        ? AppAppearance.colorFF11663B
+                                        : AppAppearance.colorFFC62828,
                                     fontSize: AppAppearance.fontSizeMicro,
                                     fontWeight: AppAppearance.fontWeightBold,
                                   ),
@@ -912,39 +3181,22 @@ class _StoreDiscoveryCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                      Positioned(
-                        top: 0,
-                        right: 0,
-                        child: IconButton(
-                          tooltip: 'Favoritos indisponíveis',
-                          onPressed: () {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Favoritos de estabelecimentos ainda não estão disponíveis.',
-                                ),
-                              ),
-                            );
-                          },
-                          icon: const Icon(
-                            Icons.favorite_border_rounded,
-                            size: AppAppearance.layoutSize19,
-                          ),
-                          style: AppAppearance.iconButtonStyle(
-                            foregroundColor: AppAppearance.colorFF3B3442,
-                            backgroundColor: AppAppearance.colorDFFFFFFF,
-                            fixedSize: const Size(
-                              AppAppearance.layoutSize44,
-                              AppAppearance.layoutSize44,
+                      if (showStatus && isOpen != null)
+                        Positioned(
+                          right: 8,
+                          bottom: 8,
+                          child: Container(
+                            width: 20,
+                            height: 20,
+                            decoration: BoxDecoration(
+                              color: isOpen == true
+                                  ? const Color(0xFF1DB56A)
+                                  : const Color(0xFFE53935),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white, width: 2),
                             ),
-                            minimumSize: const Size(
-                              AppAppearance.layoutSize44,
-                              AppAppearance.layoutSize44,
-                            ),
-                            padding: EdgeInsets.zero,
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -959,15 +3211,21 @@ class _StoreDiscoveryCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          store.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: _DiscoveryColors.ink,
-                            fontSize: AppAppearance.fontSizeSmall,
-                            fontWeight: AppAppearance.fontWeightExtraBold,
-                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                store.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _DiscoveryColors.ink,
+                                  fontSize: AppAppearance.fontSizeSmall,
+                                  fontWeight: AppAppearance.fontWeightExtraBold,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: AppAppearance.layoutSize3),
                         Row(
@@ -1042,7 +3300,7 @@ class _StoreDiscoveryCard extends StatelessWidget {
                           children: [
                             Expanded(
                               child: OutlinedButton(
-                                onPressed: store.slug.isEmpty
+                                onPressed: profileRoute == null
                                     ? null
                                     : () => context.push(
                                         profileRoute,
@@ -1096,6 +3354,8 @@ class _StoreDiscoveryCard extends StatelessWidget {
                                   ),
                                   backgroundColor: _DiscoveryColors.rideButton,
                                   foregroundColor: AppAppearance.paletteBlack,
+                                  disabledForegroundColor:
+                                      AppAppearance.paletteBlack,
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(
                                       AppAppearance.radiusMedium,
@@ -1122,6 +3382,17 @@ class _StoreDiscoveryCard extends StatelessWidget {
     );
   }
 
+  String? _storeDestinationRoute(StoreData store) {
+    if (isFoodMenuStore(store)) {
+      return store.id.isEmpty
+          ? null
+          : '/client/food-feed/${Uri.encodeComponent(store.id)}';
+    }
+    return store.slug.isEmpty
+        ? null
+        : '/loja/${Uri.encodeComponent(store.slug)}';
+  }
+
   String _reviewCountLabel(int count) {
     if (count < 1000) return '$count avaliações';
     final thousands = count / 1000;
@@ -1136,17 +3407,25 @@ class _StoreImage extends StatelessWidget {
   const _StoreImage({
     required this.url,
     this.asset,
+    this.categoryImage,
     required this.width,
     required this.height,
   });
 
   final String? url;
   final String? asset;
+  final StoreCategoryImage? categoryImage;
   final double width;
   final double height;
 
   @override
   Widget build(BuildContext context) {
+    final cacheWidth = width.isFinite
+        ? (width * MediaQuery.devicePixelRatioOf(context) * 1.25)
+              .ceil()
+              .clamp(1, 520)
+              .toInt()
+        : 520;
     if (asset case final asset?) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
@@ -1157,29 +3436,46 @@ class _StoreImage extends StatelessWidget {
             key: ValueKey(asset),
             width: width,
             height: height,
-            fit: asset == 'assets/icon/smille' ? BoxFit.contain : BoxFit.cover,
+            fit: asset == 'assets/icon/icone2/smille.webp'
+                ? BoxFit.contain
+                : BoxFit.cover,
             fallbackToLocal: false,
-            errorBuilder: (_, _, _) => _placeholder(),
+            cacheWidth: cacheWidth,
+            errorBuilder: (_, _, _) => _categoryPhotoOrPlaceholder(cacheWidth),
           ),
         ),
       );
     }
     final value = url?.trim();
-    if (value == null || value.isEmpty) return _placeholder();
+    if (value == null || value.isEmpty) {
+      return _categoryPhotoOrPlaceholder(cacheWidth);
+    }
     final parsed = Uri.tryParse(value);
     final imageUrl = parsed?.hasScheme == true
         ? value
         : Uri.parse(ApiConfig.baseUrl).resolve(value).toString();
     return ClipRRect(
       borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
-      child: Image.network(
+      child: OptimizedNetworkImage.network(
         imageUrl,
         width: width,
         height: height,
         fit: BoxFit.cover,
-        cacheWidth: 520,
-        errorBuilder: (_, _, _) => _placeholder(),
+        cacheWidth: cacheWidth,
+        errorBuilder: (_, _, _) => _categoryPhotoOrPlaceholder(cacheWidth),
       ),
+    );
+  }
+
+  Widget _categoryPhotoOrPlaceholder(int cacheWidth) {
+    final image = categoryImage ?? StoreCategoryImages.defaultStore;
+    return StoreCategoryPhoto(
+      image: image,
+      width: width,
+      height: height,
+      fit: BoxFit.cover,
+      cacheWidth: cacheWidth,
+      errorBuilder: (_, _, _) => _placeholder(),
     );
   }
 

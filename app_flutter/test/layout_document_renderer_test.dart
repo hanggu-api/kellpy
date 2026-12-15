@@ -127,4 +127,46 @@ void main() {
       throwsFormatException,
     );
   });
+
+  testWidgets('uses the supplied controller for vertical document scrolling', (
+    tester,
+  ) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    final document = LayoutDocumentNode.fromJson({
+      'type': 'scroll_view',
+      'children': [
+        {
+          'type': 'column',
+          'children': [
+            {
+              'type': 'container',
+              'props': {'height': 1200},
+            },
+          ],
+        },
+      ],
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LayoutDocumentRenderer(
+            document: document,
+            nativeSlots: const {},
+            scrollController: controller,
+          ),
+        ),
+      ),
+    );
+
+    expect(
+      tester
+          .widget<SingleChildScrollView>(find.byType(SingleChildScrollView))
+          .controller,
+      same(controller),
+    );
+    expect(controller.hasClients, isTrue);
+    expect(tester.takeException(), isNull);
+  });
 }

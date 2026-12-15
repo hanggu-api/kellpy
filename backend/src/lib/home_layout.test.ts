@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const { findFirst } = vi.hoisted(() => ({ findFirst: vi.fn() }));
 vi.mock('./prisma', () => ({ prisma: { homeLayout: { findFirst } } }));
-import { defaultLayout, getHomeLayout, HOME_BLOCK_TYPES, invalidateLayoutCache, OFFER_MODAL_LIMITS } from './home_layout';
+import { defaultLayout, getHomeLayout, getScreenLayout, HOME_BLOCK_TYPES, invalidateLayoutCache, OFFER_MODAL_LIMITS } from './home_layout';
 
 describe('home_layout (Server-Driven UI)', () => {
   beforeEach(() => {
@@ -57,6 +57,31 @@ describe('home_layout (Server-Driven UI)', () => {
     expect(layout.blocks.map((block) => block.type)).toEqual([
       'destination', 'route_summary', 'ride_options', 'payment_selector',
     ]);
+  });
+
+  it('loads a document-backed screen layout even without legacy blocks', async () => {
+    const document = {
+      type: 'column',
+      props: { crossAxisAlignment: 'stretch' },
+      children: [
+        { type: 'native_slot', props: { name: 'native_content' } },
+      ],
+    };
+    findFirst.mockResolvedValueOnce({
+      id: 'client-food',
+      key: 'client_food',
+      title: 'Comida por perto',
+      version: 3,
+      updatedAt: new Date('2026-10-01T18:15:37.000Z'),
+      document,
+      blocks: [],
+    });
+
+    const layout = await getScreenLayout('client_food');
+
+    expect(layout.source).toBe('db');
+    expect(layout.document).toEqual(document);
+    expect(layout.blocks).toEqual([]);
   });
 
   it('esconde blocos de pagamento até existir destino', () => {

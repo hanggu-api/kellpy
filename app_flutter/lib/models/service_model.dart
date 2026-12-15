@@ -24,6 +24,35 @@ DateTime _jsonDate(dynamic value) => value is String
     ? DateTime.tryParse(value) ?? _fallbackJsonDate
     : _fallbackJsonDate;
 
+class RideCancellationProposal {
+  const RideCancellationProposal({
+    required this.id,
+    required this.status,
+    required this.reason,
+    required this.amountCents,
+  });
+
+  final String id;
+  final String status;
+  final String reason;
+  final int amountCents;
+
+  factory RideCancellationProposal.fromJson(Map<String, dynamic> json) =>
+      RideCancellationProposal(
+        id: json['id'] as String,
+        status: json['status'] as String,
+        reason: json['reason'] as String? ?? '',
+        amountCents: _jsonInt(json['amountCents']) ?? 0,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'status': status,
+    'reason': reason,
+    'amountCents': amountCents,
+  };
+}
+
 class ServiceRequest {
   final String id;
   final String clientId;
@@ -42,6 +71,7 @@ class ServiceRequest {
   final String paymentMethod;
   final String pointTender;
   final String paymentStatus;
+  final String? pointCashFallbackStatus;
   final DateTime? paidAt;
   final String status;
   final String? providerId;
@@ -52,6 +82,7 @@ class ServiceRequest {
 
   /// Valor entregue ao motorista quando o cliente cancela a viagem atribuída.
   final double cancellationFee;
+  final RideCancellationProposal? cancellationProposal;
   final DateTime? waitingStartedAt;
   final DateTime? waitingFreeUntil;
   final int? waitingSeconds;
@@ -87,6 +118,7 @@ class ServiceRequest {
     this.paymentMethod = 'CASH',
     this.pointTender = 'PIX',
     this.paymentStatus = 'PENDING',
+    this.pointCashFallbackStatus,
     this.paidAt,
     required this.status,
     this.providerId,
@@ -95,6 +127,7 @@ class ServiceRequest {
     required this.createdAt,
     required this.updatedAt,
     this.cancellationFee = 0.0,
+    this.cancellationProposal,
     this.waitingStartedAt,
     this.waitingFreeUntil,
     this.waitingSeconds,
@@ -147,6 +180,7 @@ class ServiceRequest {
     paymentMethod: json['paymentMethod'] as String? ?? 'CASH',
     pointTender: json['pointTender'] as String? ?? 'PIX',
     paymentStatus: json['paymentStatus'] as String? ?? 'PENDING',
+    pointCashFallbackStatus: json['pointCashFallbackStatus'] as String?,
     paidAt: json['paidAt'] != null
         ? DateTime.tryParse(json['paidAt'] as String)
         : null,
@@ -165,6 +199,11 @@ class ServiceRequest {
     createdAt: _jsonDate(json['createdAt']),
     updatedAt: _jsonDate(json['updatedAt']),
     cancellationFee: _jsonDouble(json['cancellationFee']) ?? 0.0,
+    cancellationProposal: json['cancellationProposal'] is Map<String, dynamic>
+        ? RideCancellationProposal.fromJson(
+            json['cancellationProposal'] as Map<String, dynamic>,
+          )
+        : null,
     waitingStartedAt: json['waitingStartedAt'] != null
         ? DateTime.tryParse(json['waitingStartedAt'] as String)
         : null,
@@ -208,12 +247,14 @@ class ServiceRequest {
     'status': status,
     'providerId': providerId,
     'cancellationFee': cancellationFee,
+    'cancellationProposal': cancellationProposal?.toJson(),
     'scheduledFor': scheduledFor?.toIso8601String(),
     'quietRide': quietRide,
     'extraLuggage': extraLuggage,
     'paymentMethod': paymentMethod,
     'pointTender': pointTender,
     'paymentStatus': paymentStatus,
+    'pointCashFallbackStatus': pointCashFallbackStatus,
     'stops': stops.map((stop) => stop.toJson()).toList(growable: false),
     'createdAt': createdAt.toIso8601String(),
     'updatedAt': updatedAt.toIso8601String(),
@@ -237,6 +278,7 @@ class ServiceRequest {
     String? paymentMethod,
     String? pointTender,
     String? paymentStatus,
+    String? pointCashFallbackStatus,
     DateTime? paidAt,
     String? status,
     String? providerId,
@@ -245,6 +287,7 @@ class ServiceRequest {
     DateTime? createdAt,
     DateTime? updatedAt,
     double? cancellationFee,
+    RideCancellationProposal? cancellationProposal,
     DateTime? waitingStartedAt,
     DateTime? waitingFreeUntil,
     int? waitingSeconds,
@@ -275,6 +318,8 @@ class ServiceRequest {
       paymentMethod: paymentMethod ?? this.paymentMethod,
       pointTender: pointTender ?? this.pointTender,
       paymentStatus: paymentStatus ?? this.paymentStatus,
+      pointCashFallbackStatus:
+          pointCashFallbackStatus ?? this.pointCashFallbackStatus,
       paidAt: paidAt ?? this.paidAt,
       status: status ?? this.status,
       providerId: providerId ?? this.providerId,
@@ -283,6 +328,7 @@ class ServiceRequest {
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       cancellationFee: cancellationFee ?? this.cancellationFee,
+      cancellationProposal: cancellationProposal ?? this.cancellationProposal,
       waitingStartedAt: waitingStartedAt ?? this.waitingStartedAt,
       waitingFreeUntil: waitingFreeUntil ?? this.waitingFreeUntil,
       waitingSeconds: waitingSeconds ?? this.waitingSeconds,

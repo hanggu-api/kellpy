@@ -446,7 +446,7 @@ router.post(
         .status(503)
         .json({
           error:
-            "A chave de criptografia dos dados Connect não está configurada na VPS",
+            "A chave de criptografia dos dados Connect não está configurada no backend",
         });
       return;
     }
@@ -459,7 +459,7 @@ router.post(
         .status(503)
         .json({
           error:
-            "A configuração de onboarding Connect sandbox está incompleta na VPS",
+            "A configuração de onboarding Connect sandbox está incompleta no backend",
         });
       return;
     }

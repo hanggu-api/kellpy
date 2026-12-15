@@ -9,6 +9,7 @@ import type {
   AdminServiceDetail,
   Pagination,
 } from '../api';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 
 function fmtDate(iso: string) {
   return new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
@@ -277,28 +278,21 @@ export default function Services() {
   useEffect(() => { loadIncidentQueue(); }, [loadIncidentQueue]);
 
   // Monitoramento ao vivo: a lista se atualiza sozinha enquanto o admin está olhando.
-  useEffect(() => {
-    if (!live) return;
-    const timer = window.setInterval(() => {
-      load(page);
-      loadOperations();
-      loadIncidentQueue();
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [live, page, load, loadOperations, loadIncidentQueue]);
+  useVisibilityPolling(() => {
+    void load(page);
+    void loadOperations();
+    void loadIncidentQueue();
+  }, 15000, live);
 
-  useEffect(() => {
-    if (!live || !selected) return;
-    const timer = window.setInterval(() => {
-      api.get<AdminServiceDetail>(`/admin/services/${selected.id}`)
+  useVisibilityPolling(() => {
+    if (!selected) return;
+    return api.get<AdminServiceDetail>(`/admin/services/${selected.id}`)
         .then((detail) => {
           setSelected(detail);
           setActionError(null);
         })
         .catch((e) => setActionError(e instanceof Error ? e.message : 'Erro ao atualizar o detalhe da viagem'));
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [live, selected?.id]);
+  }, 15000, live && Boolean(selected));
 
   useEffect(() => {
     if (!drawerOpen) {

@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/ride_safety_service.dart';
 import '../../theme/app_appearance.dart';
+import '../../widgets/app_ui/app_dialog.dart';
+import '../../widgets/app_ui/app_status_view.dart';
 import '../../widgets/skeleton.dart';
 
 class TrustedContactsScreen extends StatefulWidget {
@@ -46,7 +48,7 @@ class _TrustedContactsScreenState extends State<TrustedContactsScreen> {
   Future<void> _add() async {
     final name = TextEditingController();
     final phone = TextEditingController();
-    final save = await showDialog<bool>(
+    final save = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Adicionar contato'),
@@ -104,7 +106,7 @@ class _TrustedContactsScreenState extends State<TrustedContactsScreen> {
   }
 
   Future<void> _remove(Map<String, dynamic> contact) async {
-    final confirm = await showDialog<bool>(
+    final confirm = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Remover contato?'),
@@ -148,22 +150,11 @@ class _TrustedContactsScreenState extends State<TrustedContactsScreen> {
       body: _loading
           ? const Center(child: ClientListCardSkeletonList(itemCount: 3))
           : _error != null
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(AppAppearance.spacing24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(_error!, textAlign: TextAlign.center),
-                    const SizedBox(height: AppAppearance.layoutSize16),
-                    FilledButton.icon(
-                      onPressed: _load,
-                      icon: const Icon(Icons.refresh_rounded),
-                      label: const Text('Tentar novamente'),
-                    ),
-                  ],
-                ),
-              ),
+          ? AppStatusView(
+              icon: Icons.cloud_off_rounded,
+              message: _error!,
+              actionLabel: 'Tentar novamente',
+              onAction: _load,
             )
           : Column(
               children: [

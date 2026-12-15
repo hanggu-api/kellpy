@@ -11,7 +11,11 @@ import '../../providers/auth_provider.dart';
 import '../../services/provider_api.dart';
 import '../../theme/provider_theme.dart';
 import '../../utils/brazilian_currency_input_formatter.dart';
+import '../../utils/perf_monitor.dart';
+import '../../widgets/app_ui/app_dialog.dart';
+import '../../widgets/app_ui/point_tender_selection_page.dart';
 import '../../widgets/payment_method_info.dart';
+import 'provider_home_bottom_nav.dart';
 
 class ProviderPointChargeScreen extends StatefulWidget {
   final ProviderApi? api;
@@ -37,6 +41,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
   String? _idempotencyKey;
   int? _submittedAmountCents;
   String? _submittedDescription;
+  String? _submittedPointTender;
   bool _busy = false;
   bool _loadingExistingCharge = false;
   bool _pointReadinessLoading = false;
@@ -110,7 +115,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
 
       final response = await _api.request(
         'GET',
-        '/payments/mercadopago-point/provider/devices',
+        '/payment-accounts/me/terminals?context=driver',
       );
       if (response is! Map || response['devices'] is! List) {
         throw const FormatException('Não foi possível validar a maquininha.');
@@ -126,7 +131,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
         if (onlyDeviceId is String && onlyDeviceId.isNotEmpty) {
           await _api.request(
             'POST',
-            '/payments/mercadopago-point/provider/device/selection',
+            '/payment-accounts/me/terminals/select?context=driver',
             {'deviceId': onlyDeviceId},
           );
           selectedDeviceId = onlyDeviceId;
@@ -190,6 +195,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
       _idempotencyKey = null;
       _submittedAmountCents = null;
       _submittedDescription = null;
+      _submittedPointTender = null;
     }
   }
 
@@ -207,9 +213,14 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
       );
       return;
     }
+    final selectedTender =
+        _submittedPointTender ??
+        await showPointTenderSelectionPage(context: context);
+    if (selectedTender == null || !mounted) return;
     _idempotencyKey ??= _newIdempotencyKey();
     _submittedAmountCents ??= amountCents;
     _submittedDescription ??= _descriptionController.text.trim();
+    _submittedPointTender ??= selectedTender;
     setState(() {
       _busy = true;
       _error = null;
@@ -222,6 +233,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
           'amountCents': _submittedAmountCents,
           if (_submittedDescription!.isNotEmpty)
             'description': _submittedDescription,
+          'pointTender': _submittedPointTender,
         },
         {'Idempotency-Key': _idempotencyKey!},
       );
@@ -268,6 +280,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
         _idempotencyKey = null;
         _submittedAmountCents = null;
         _submittedDescription = null;
+        _submittedPointTender = null;
       }
       if (mounted) setState(() => _error = message);
     } finally {
@@ -295,10 +308,10 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
 
   void _startPolling() {
     if (_pollTimer != null) return;
-    _pollTimer = Timer.periodic(
-      const Duration(seconds: 4),
-      (_) => _refreshCharge(),
-    );
+    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      PerfMonitor.countEvent('timer.payment.provider_point_charge_tick');
+      _refreshCharge();
+    });
   }
 
   Future<void> _refreshCharge() async {
@@ -350,7 +363,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
   Future<void> _cancelCharge() async {
     final charge = _charge;
     if (charge == null || _busy) return;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppFullscreenModal<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Cancelar cobrança?'),
@@ -368,7 +381,10 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const CancelActionLabel('Cancelar cobrança'),
+            child: const CancelActionLabel(
+              'Cancelar cobrança',
+              color: AppAppearance.paletteWhite,
+            ),
           ),
         ],
       ),
@@ -401,6 +417,7 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
       _idempotencyKey = null;
       _submittedAmountCents = null;
       _submittedDescription = null;
+      _submittedPointTender = null;
       _paidSoundPlayed = false;
       _amountController.text = '0,00';
       _descriptionController.clear();
@@ -466,6 +483,14 @@ class _ProviderPointChargeScreenState extends State<ProviderPointChargeScreen> {
             ),
           ),
         ),
+      ),
+      bottomNavigationBar: ProviderHomeBottomNav(
+        selectedTab: 1,
+        pointReady: _pointReady,
+        onHomeTap: () => context.go('/provider/home'),
+        onSocialTap: () => context.go('/provider/social'),
+        onChargeTap: () {},
+        onProfileTap: () => context.go('/provider/settings'),
       ),
     );
   }

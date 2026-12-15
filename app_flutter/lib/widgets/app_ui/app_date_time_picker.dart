@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_appearance.dart';
+import 'app_dialog.dart';
 
 Future<DateTime?> showAppDatePicker({
   required BuildContext context,
@@ -11,12 +12,14 @@ Future<DateTime?> showAppDatePicker({
   String? helpText,
 }) {
   if (Theme.of(context).platform != TargetPlatform.android) {
-    return showDatePicker(
+    return showAppFullscreenModal<DateTime>(
       context: context,
-      initialDate: initialDate,
-      firstDate: firstDate,
-      lastDate: lastDate,
-      helpText: helpText,
+      builder: (_) => DatePickerDialog(
+        initialDate: initialDate,
+        firstDate: firstDate,
+        lastDate: lastDate,
+        helpText: helpText,
+      ),
     );
   }
 
@@ -41,7 +44,10 @@ Future<TimeOfDay?> showAppTimePicker({
   required TimeOfDay initialTime,
 }) async {
   if (Theme.of(context).platform != TargetPlatform.android) {
-    return showTimePicker(context: context, initialTime: initialTime);
+    return showAppFullscreenModal<TimeOfDay>(
+      context: context,
+      builder: (_) => TimePickerDialog(initialTime: initialTime),
+    );
   }
 
   final selectedDateTime = await _showWheelPicker(
@@ -64,15 +70,9 @@ Future<DateTime?> _showWheelPicker({
   required bool use24hFormat,
   DateTime? minimumDate,
   DateTime? maximumDate,
-}) => showModalBottomSheet<DateTime>(
+}) => showAppFullScreenBottomSheet<DateTime>(
   context: context,
-  useSafeArea: true,
-  isScrollControlled: true,
-  backgroundColor: Theme.of(context).colorScheme.surface,
-  shape: const RoundedRectangleBorder(
-    borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-  ),
-  clipBehavior: Clip.antiAlias,
+  backgroundColor: AppAppearance.background,
   builder: (context) => _CupertinoWheelPickerSheet(
     title: title,
     initialDateTime: initialDateTime,
@@ -217,7 +217,7 @@ class AppDateTimeField extends StatelessWidget {
       enabled: enabled,
       label: '$label: $value',
       child: Material(
-        color: Colors.transparent,
+        color: AppAppearance.paletteTransparent,
         child: InkWell(
           onTap: enabled ? onTap : null,
           borderRadius: BorderRadius.circular(AppAppearance.radiusInput),

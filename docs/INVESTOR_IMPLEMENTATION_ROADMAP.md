@@ -91,7 +91,7 @@ analise Flutter e build APK debug.
 
 Isso nao encerra o roadmap: ainda faltam push, gateway de pagamento real,
 GPS em segundo
-plano, Cognito Identity Pool para o SDK mobile de liveness, role IAM minima na
-VPS, testes de carga/seguranca, CI/CD e o redesign visual mobile completo.
+plano, Cognito Identity Pool para o SDK mobile de liveness, role IAM mínima,
+testes de carga/segurança, CI/CD e o redesign visual mobile completo.
 Esses itens devem continuar explicitamente marcados como pendentes na
 reuniao com investidores.

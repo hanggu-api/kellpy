@@ -109,4 +109,64 @@ void main() {
     expect(submittedReview?['rating'], 5);
     expect(submittedReview?['comment'], 'Pontual');
   });
+
+  testWidgets('passenger rating dialog scrolls on a short screen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 786);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final provider = ServiceProvider(
+      () => 'token',
+      client: MockClient((_) async => http.Response('{}', 201)),
+    );
+    addTearDown(provider.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: provider,
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (dialogContext) => AlertDialog(
+                      scrollable: true,
+                      content: SizedBox(
+                        width: double.maxFinite,
+                        child: RideRatingForm(
+                          serviceId: 'ride-3',
+                          forPassenger: true,
+                          passengerName: 'Passageiro',
+                        ),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialogContext),
+                          child: const Text('Fechar'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  child: const Text('Abrir avaliação'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Abrir avaliação'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('Enviar avaliação'));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Fechar'), findsOneWidget);
+  });
 }

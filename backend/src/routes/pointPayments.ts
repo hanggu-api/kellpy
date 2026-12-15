@@ -8,7 +8,7 @@ import { config } from "../lib/config";
 import {
   buildStandalonePointOrderPayload,
   buildPointOrderPayload,
-  isValidPointChargeAmount,
+  isValidRidePointAmount,
   isValidStandalonePointChargeAmount,
 } from "../lib/mercadoPagoPointOrder";
 import {
@@ -143,6 +143,7 @@ async function readMercadoPagoError(response: Response): Promise<{
 
 function pointPaymentStatus(status: string): "PENDING" | "PAID" | "FAILED" | "REFUNDED" {
   switch (status.toLowerCase()) {
+    case "approved":
     case "processed":
       return "PAID";
     case "refunded":
@@ -155,6 +156,13 @@ function pointPaymentStatus(status: string): "PENDING" | "PAID" | "FAILED" | "RE
     default:
       return "PENDING";
   }
+}
+
+function pointOrderPaymentStatus(order: PointOrder): "PENDING" | "PAID" | "FAILED" | "REFUNDED" {
+  const paymentStatus = order.transactions?.payments?.find(
+    (payment) => payment.status,
+  )?.status;
+  return pointPaymentStatus(paymentStatus ?? order.status);
 }
 
 function amountInCents(value: string | number | undefined): number | null {
@@ -437,7 +445,7 @@ async function applyVerifiedOrder(
     throw new Error("MERCADOPAGO_POINT_ORDER_INTEGRITY_FAILED");
   }
 
-  const paymentStatus = pointPaymentStatus(order.status);
+  const paymentStatus = pointOrderPaymentStatus(order);
   const now = new Date();
   const service = await prisma.serviceRequest.findUnique({
     where: { id: serviceId },
@@ -2544,7 +2552,7 @@ router.post(
       return;
     }
     if (
-      !["IN_PROGRESS", "COMPLETED"].includes(service.status) ||
+      !["ARRIVED", "IN_PROGRESS", "COMPLETED"].includes(service.status) ||
       service.paymentMethod !== "MERCADOPAGO_POINT" ||
       service.paymentStatus === "PAID"
     ) {
@@ -2563,7 +2571,7 @@ router.post(
     }
     const amountCents = Math.round(Number(service.finalAmount) * 100);
     if (
-      !isValidPointChargeAmount(amountCents)
+      !isValidRidePointAmount(amountCents)
     ) {
       res.status(409).json({
         code: "POINT_MARKETPLACE_FEE_EXCEEDS_AMOUNT",
@@ -2759,6 +2767,11 @@ router.post(
           category: service.category,
           amountCents,
           terminalId,
+          pointTender:
+            service.pointTender === "DEBIT" ||
+            service.pointTender === "CREDIT"
+              ? service.pointTender
+              : "PIX",
         }),
       ),
       signal: AbortSignal.timeout(20_000),
@@ -2831,26 +2844,18 @@ router.post(
   requireAuth,
   requireRole("PROVIDER"),
   asyncHandler(async (req, res) => {
-    const body = z
-      .object({ cashTendered: z.number().positive().max(100_000) })
-      .safeParse(req.body);
-    if (!body.success) {
-      res.status(400).json({ error: "Informe o valor recebido em dinheiro." });
-      return;
-    }
-
     const service = await prisma.serviceRequest.findUnique({
       where: { id: req.params.serviceId },
-      include: { provider: { select: providerCredentialSelect } },
+      include: { provider: { select: { id: true, userId: true } } },
     });
     if (!service || service.provider?.userId !== req.auth!.userId) {
       res.status(404).json({ error: "Corrida não encontrada" });
       return;
     }
     if (
-      !["IN_PROGRESS", "COMPLETED"].includes(service.status) ||
+      service.status !== "IN_PROGRESS" ||
       service.paymentMethod !== "MERCADOPAGO_POINT" ||
-      !["PENDING", "FAILED"].includes(service.paymentStatus)
+      !["PENDING", "FAILED", "REFUNDED"].includes(service.paymentStatus)
     ) {
       res.status(409).json({
         code: "POINT_CASH_FALLBACK_UNAVAILABLE",
@@ -2858,23 +2863,271 @@ router.post(
       });
       return;
     }
+    if (service.pointCashFallbackStatus === "REQUESTED") {
+      res.status(202).json({
+        serviceId: service.id,
+        pointCashFallbackStatus: "REQUESTED",
+        alreadyRequested: true,
+      });
+      return;
+    }
+    if (service.pointCashFallbackStatus != null) {
+      res.status(409).json({
+        code: "POINT_CASH_FALLBACK_UNAVAILABLE",
+        error: "Esta corrida já teve uma solicitação de troca para dinheiro.",
+      });
+      return;
+    }
 
+    const now = new Date();
+    const requested = await prisma.serviceRequest.updateMany({
+      where: {
+        id: service.id,
+        providerId: service.provider.id,
+        status: "IN_PROGRESS",
+        paymentMethod: "MERCADOPAGO_POINT",
+        paymentStatus: { in: ["PENDING", "FAILED", "REFUNDED"] },
+        pointCashFallbackStatus: null,
+      },
+      data: {
+        pointCashFallbackStatus: "REQUESTED",
+        pointCashFallbackRequestedAt: now,
+        pointCashFallbackRespondedAt: null,
+      },
+    });
+    if (requested.count !== 1) {
+      res.status(409).json({
+        code: "POINT_CASH_FALLBACK_UNAVAILABLE",
+        error: "A corrida ou o pagamento mudou. Atualize os dados e tente novamente.",
+      });
+      return;
+    }
+    await prisma.auditLog.create({
+      data: {
+        id: randomUUID(),
+        actorId: req.auth!.userId,
+        action: "POINT_CASH_FALLBACK_REQUESTED",
+        entityType: "ServiceRequest",
+        entityId: service.id,
+        metadata: { paymentMethod: "MERCADOPAGO_POINT" },
+        ip: req.ip,
+      },
+    });
+    liveHub.sendToService(service.id, "service:payment-cash-fallback", {
+      serviceId: service.id,
+      pointCashFallbackStatus: "REQUESTED",
+    });
+    liveHub.sendToUser(service.clientId, "service:payment-cash-fallback", {
+      serviceId: service.id,
+      pointCashFallbackStatus: "REQUESTED",
+    });
+    res.status(202).json({
+      serviceId: service.id,
+      pointCashFallbackStatus: "REQUESTED",
+    });
+  }),
+);
+
+router.post(
+  "/rides/:serviceId/cash-fallback-response",
+  requireAuth,
+  requireRole("CLIENT"),
+  asyncHandler(async (req, res) => {
+    const body = z.object({ accept: z.boolean() }).safeParse(req.body);
+    if (!body.success) {
+      res.status(400).json({ error: "Informe se aceita receber em dinheiro." });
+      return;
+    }
+    const service = await prisma.serviceRequest.findUnique({
+      where: { id: req.params.serviceId },
+      include: { provider: { select: providerCredentialSelect } },
+    });
+    if (!service || service.clientId !== req.auth!.userId) {
+      res.status(404).json({ error: "Corrida não encontrada" });
+      return;
+    }
+    if (
+      body.data.accept &&
+      service.paymentMethod === "CASH" &&
+      service.pointCashFallbackStatus === "ACCEPTED"
+    ) {
+      res.json({
+        serviceId: service.id,
+        paymentMethod: "CASH",
+        paymentStatus: service.paymentStatus,
+        pointCashFallbackStatus: "ACCEPTED",
+      });
+      return;
+    }
+    if (
+      !["IN_PROGRESS", "COMPLETED"].includes(service.status) ||
+      service.paymentMethod !== "MERCADOPAGO_POINT"
+    ) {
+      res.status(409).json({
+        code: "POINT_CASH_FALLBACK_UNAVAILABLE",
+        error: "Esta solicitação de troca de pagamento não está mais disponível.",
+      });
+      return;
+    }
+    if (service.paymentStatus === "PAID") {
+      await prisma.serviceRequest.updateMany({
+        where: {
+          id: service.id,
+          pointCashFallbackStatus: "REQUESTED",
+          paymentStatus: "PAID",
+        },
+        data: {
+          pointCashFallbackStatus: "BLOCKED",
+          pointCashFallbackRespondedAt: new Date(),
+        },
+      });
+      res.status(409).json({
+        code: "POINT_PAYMENT_ALREADY_APPROVED",
+        error: "A cobrança Point já foi aprovada. Não registre outro pagamento.",
+      });
+      return;
+    }
+    if (!body.data.accept) {
+      if (service.pointCashFallbackStatus !== "REQUESTED") {
+        res.status(409).json({
+          code: "POINT_CASH_FALLBACK_UNAVAILABLE",
+          error: "Esta solicitação de troca de pagamento não está mais disponível.",
+        });
+        return;
+      }
+      const declinedAt = new Date();
+      const declined = await prisma.serviceRequest.updateMany({
+        where: {
+          id: service.id,
+          clientId: req.auth!.userId,
+          paymentMethod: "MERCADOPAGO_POINT",
+          pointCashFallbackStatus: "REQUESTED",
+          paymentStatus: { in: ["PENDING", "FAILED", "REFUNDED"] },
+        },
+        data: {
+          pointCashFallbackStatus: "DECLINED",
+          pointCashFallbackRespondedAt: declinedAt,
+        },
+      });
+      if (declined.count !== 1) {
+        res.status(409).json({
+          code: "POINT_CASH_FALLBACK_UNAVAILABLE",
+          error: "O estado do pagamento mudou. Atualize a corrida.",
+        });
+        return;
+      }
+      await prisma.auditLog.create({
+        data: {
+          id: randomUUID(),
+          actorId: req.auth!.userId,
+          action: "POINT_CASH_FALLBACK_DECLINED",
+          entityType: "ServiceRequest",
+          entityId: service.id,
+          metadata: { paymentMethod: "MERCADOPAGO_POINT" },
+          ip: req.ip,
+        },
+      });
+      liveHub.sendToService(service.id, "service:payment-cash-fallback", {
+        serviceId: service.id,
+        pointCashFallbackStatus: "DECLINED",
+      });
+      if (service.provider) {
+        liveHub.sendToUser(service.provider.userId, "service:payment-cash-fallback", {
+          serviceId: service.id,
+          pointCashFallbackStatus: "DECLINED",
+        });
+      }
+      res.json({
+        serviceId: service.id,
+        paymentMethod: "MERCADOPAGO_POINT",
+        paymentStatus: service.paymentStatus,
+        pointCashFallbackStatus: "DECLINED",
+      });
+      return;
+    }
+
+    const now = new Date();
+    const staleProcessing =
+      service.pointCashFallbackStatus === "PROCESSING" &&
+      service.pointCashFallbackRespondedAt instanceof Date &&
+      now.getTime() - service.pointCashFallbackRespondedAt.getTime() > 2 * 60_000;
+    if (
+      service.pointCashFallbackStatus !== "REQUESTED" &&
+      !staleProcessing
+    ) {
+      res.status(409).json({
+        code: "POINT_CASH_FALLBACK_UNAVAILABLE",
+        error: "A solicitação está sendo processada ou já foi respondida.",
+      });
+      return;
+    }
+    if (!["PENDING", "FAILED", "REFUNDED"].includes(service.paymentStatus)) {
+      res.status(409).json({
+        code: "POINT_CASH_FALLBACK_UNAVAILABLE",
+        error: "O estado do pagamento não permite a troca para dinheiro.",
+      });
+      return;
+    }
+    if (!service.provider) {
+      res.status(409).json({
+        code: "POINT_ORDER_STATUS_UNAVAILABLE",
+        error: "Não foi possível confirmar a cobrança Point desta corrida.",
+      });
+      return;
+    }
     const amountCents = Math.round(Number(service.finalAmount) * 100);
-    if (!isValidPointChargeAmount(amountCents)) {
+    if (!isValidRidePointAmount(amountCents)) {
       res.status(409).json({
         code: "POINT_CASH_FALLBACK_AMOUNT_INVALID",
         error: "O valor final da corrida não está disponível para confirmar o pagamento.",
       });
       return;
     }
-    const cashTenderedCents = Math.round(body.data.cashTendered * 100);
-    if (cashTenderedCents < amountCents) {
-      res.status(400).json({
-        code: "CASH_AMOUNT_INSUFFICIENT",
-        error: "O valor recebido não cobre o preço da corrida.",
+    const claim = await prisma.serviceRequest.updateMany({
+      where: {
+        id: service.id,
+        clientId: req.auth!.userId,
+        paymentMethod: "MERCADOPAGO_POINT",
+        paymentStatus: { in: ["PENDING", "FAILED", "REFUNDED"] },
+        pointCashFallbackStatus: service.pointCashFallbackStatus,
+        ...(staleProcessing
+          ? { pointCashFallbackRespondedAt: service.pointCashFallbackRespondedAt }
+          : {}),
+      },
+      data: {
+        pointCashFallbackStatus: "PROCESSING",
+        pointCashFallbackRespondedAt: now,
+      },
+    });
+    if (claim.count !== 1) {
+      res.status(409).json({
+        code: "POINT_CASH_FALLBACK_UNAVAILABLE",
+        error: "A solicitação está sendo processada ou já foi respondida.",
       });
       return;
     }
+    const resetRequest = async () => {
+      const reset = await prisma.serviceRequest.updateMany({
+        where: {
+          id: service.id,
+          pointCashFallbackStatus: "PROCESSING",
+        },
+        data: {
+          pointCashFallbackStatus: "REQUESTED",
+          pointCashFallbackRespondedAt: null,
+        },
+      });
+      if (reset.count === 1) {
+        liveHub.sendToService(service.id, "service:payment-cash-fallback", {
+          serviceId: service.id,
+          pointCashFallbackStatus: "REQUESTED",
+        });
+        liveHub.sendToUser(service.provider!.userId, "service:payment-cash-fallback", {
+          serviceId: service.id,
+          pointCashFallbackStatus: "REQUESTED",
+        });
+      }
+    };
 
     const pointTransaction = await prisma.paymentTransaction.findFirst({
       where: {
@@ -2888,13 +3141,26 @@ router.post(
       },
       orderBy: { createdAt: "desc" },
     });
+    const markBlocked = async () => {
+      await prisma.serviceRequest.updateMany({
+        where: {
+          id: service.id,
+          pointCashFallbackStatus: "PROCESSING",
+        },
+        data: {
+          pointCashFallbackStatus: "BLOCKED",
+          pointCashFallbackRespondedAt: new Date(),
+        },
+      });
+    };
 
     let confirmedOrderStatus: string | null = null;
     if (pointTransaction?.externalId) {
       let connection: Awaited<ReturnType<typeof accessTokenForPointProvider>>;
       try {
-        connection = await accessTokenForPointProvider(service.provider!.id);
+        connection = await accessTokenForPointProvider(service.provider.id);
       } catch (error) {
+        await resetRequest();
         if (error instanceof Error && error.message === "MERCADOPAGO_PROVIDER_NOT_CONNECTED") {
           res.status(409).json({
             code: "POINT_ORDER_STATUS_UNAVAILABLE",
@@ -2905,11 +3171,27 @@ router.post(
         throw error;
       }
 
-      const current = await requestPointOrder(
-        connection.accessToken,
-        pointTransaction.externalId,
-      );
+      let current: Response;
+      try {
+        current = await requestPointOrder(
+          connection.accessToken,
+          pointTransaction.externalId,
+        );
+      } catch (error) {
+        await resetRequest();
+        logger.warn("Mercado Pago Point order status check failed before cash fallback", {
+          serviceId: service.id,
+          orderId: pointTransaction.externalId,
+          error,
+        });
+        res.status(502).json({
+          code: "POINT_ORDER_STATUS_UNAVAILABLE",
+          error: "Não foi possível confirmar o estado da cobrança Point. Tente novamente.",
+        });
+        return;
+      }
       if (!current.ok) {
+        await resetRequest();
         logger.warn("Mercado Pago Point order status check failed before cash fallback", {
           status: current.status,
           serviceId: service.id,
@@ -2921,7 +3203,12 @@ router.post(
         });
         return;
       }
-      const currentOrder = parsePointOrder(await current.json());
+      let currentOrder: PointOrder | null;
+      try {
+        currentOrder = parsePointOrder(await current.json());
+      } catch {
+        currentOrder = null;
+      }
       if (
         !currentOrder ||
         currentOrder.external_reference !== service.id ||
@@ -2929,6 +3216,7 @@ router.post(
         (currentOrder.transactions?.payments?.[0]?.amount !== undefined &&
           amountInCents(currentOrder.transactions.payments[0].amount) !== amountCents)
       ) {
+        await resetRequest();
         logger.error("Mercado Pago Point order integrity check failed before cash fallback", {
           serviceId: service.id,
           orderId: pointTransaction.externalId,
@@ -2940,7 +3228,8 @@ router.post(
         return;
       }
       confirmedOrderStatus = currentOrder.status.toLowerCase();
-      if (pointPaymentStatus(currentOrder.status) === "PAID") {
+      if (pointOrderPaymentStatus(currentOrder) === "PAID") {
+        await markBlocked();
         await applyVerifiedOrder(
           pointTransaction.id,
           service.id,
@@ -2954,21 +3243,30 @@ router.post(
         return;
       }
 
-      if (!["canceled", "cancelled", "expired", "failed"].includes(confirmedOrderStatus)) {
-        const cancelResponse = await fetch(
-          `${mercadoPagoApi}/v1/orders/${encodeURIComponent(pointTransaction.externalId)}/cancel`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${connection.accessToken}`,
-              "X-Idempotency-Key": createHash("sha256")
-                .update(`point-cancel:${service.provider!.id}:${pointTransaction.externalId}`)
-                .digest("hex"),
+      if (!["canceled", "cancelled", "expired", "failed", "refunded"].includes(confirmedOrderStatus)) {
+        let cancelResponse: Response | null = null;
+        try {
+          cancelResponse = await fetch(
+            `${mercadoPagoApi}/v1/orders/${encodeURIComponent(pointTransaction.externalId)}/cancel`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${connection.accessToken}`,
+                "X-Idempotency-Key": createHash("sha256")
+                  .update(`point-cancel:${service.provider.id}:${pointTransaction.externalId}`)
+                  .digest("hex"),
+              },
+              signal: AbortSignal.timeout(15_000),
             },
-            signal: AbortSignal.timeout(15_000),
-          },
-        );
-        if (!cancelResponse.ok) {
+          );
+        } catch (error) {
+          logger.warn("Mercado Pago Point order cancellation was not confirmed", {
+            serviceId: service.id,
+            orderId: pointTransaction.externalId,
+            error,
+          });
+        }
+        if (cancelResponse && !cancelResponse.ok) {
           logger.warn("Mercado Pago Point order cancellation was not confirmed", {
             status: cancelResponse.status,
             serviceId: service.id,
@@ -2976,18 +3274,39 @@ router.post(
           });
         }
 
-        const verificationResponse = await requestPointOrder(
-          connection.accessToken,
-          pointTransaction.externalId,
-        );
+        let verificationResponse: Response;
+        try {
+          verificationResponse = await requestPointOrder(
+            connection.accessToken,
+            pointTransaction.externalId,
+          );
+        } catch (error) {
+          await resetRequest();
+          logger.warn("Mercado Pago Point order verification failed after cancellation", {
+            serviceId: service.id,
+            orderId: pointTransaction.externalId,
+            error,
+          });
+          res.status(502).json({
+            code: "POINT_ORDER_CANCELLATION_UNCONFIRMED",
+            error: "O cancelamento da cobrança Point não pôde ser confirmado. Tente novamente.",
+          });
+          return;
+        }
         if (!verificationResponse.ok) {
+          await resetRequest();
           res.status(502).json({
             code: "POINT_ORDER_CANCELLATION_UNCONFIRMED",
             error: "O cancelamento da cobrança Point não pôde ser confirmado. O pagamento em dinheiro não foi registrado.",
           });
           return;
         }
-        const verifiedOrder = parsePointOrder(await verificationResponse.json());
+        let verifiedOrder: PointOrder | null;
+        try {
+          verifiedOrder = parsePointOrder(await verificationResponse.json());
+        } catch {
+          verifiedOrder = null;
+        }
         if (
           !verifiedOrder ||
           verifiedOrder.external_reference !== service.id ||
@@ -2995,6 +3314,7 @@ router.post(
           (verifiedOrder.transactions?.payments?.[0]?.amount !== undefined &&
             amountInCents(verifiedOrder.transactions.payments[0].amount) !== amountCents)
         ) {
+          await resetRequest();
           logger.error("Mercado Pago Point order integrity check failed after cancellation", {
             serviceId: service.id,
             orderId: pointTransaction.externalId,
@@ -3006,7 +3326,8 @@ router.post(
           return;
         }
         confirmedOrderStatus = verifiedOrder.status.toLowerCase();
-        if (pointPaymentStatus(verifiedOrder.status) === "PAID") {
+        if (pointOrderPaymentStatus(verifiedOrder) === "PAID") {
+          await markBlocked();
           await applyVerifiedOrder(
             pointTransaction.id,
             service.id,
@@ -3019,7 +3340,8 @@ router.post(
           });
           return;
         }
-        if (!["canceled", "cancelled", "expired", "failed"].includes(confirmedOrderStatus)) {
+        if (!["canceled", "cancelled", "expired", "failed", "refunded"].includes(confirmedOrderStatus)) {
+          await resetRequest();
           res.status(409).json({
             code: "POINT_ORDER_CANCELLATION_UNCONFIRMED",
             error: "O Mercado Pago ainda não confirmou o cancelamento. O pagamento em dinheiro não foi registrado.",
@@ -3027,10 +3349,18 @@ router.post(
           return;
         }
       }
+    } else if (pointTransaction?.status === "PAID") {
+      await markBlocked();
+      res.status(409).json({
+        code: "POINT_PAYMENT_ALREADY_APPROVED",
+        error: "A cobrança Point já foi aprovada. Não registre outro pagamento.",
+      });
+      return;
     } else if (
       pointTransaction &&
-      pointTransaction.status !== "FAILED"
+      !["FAILED", "REFUNDED"].includes(pointTransaction.status)
     ) {
+      await resetRequest();
       res.status(409).json({
         code: "POINT_ORDER_RESULT_UNCERTAIN",
         error: "A criação da cobrança Point ainda pode estar em processamento. Atualize o status antes de receber em dinheiro.",
@@ -3038,8 +3368,7 @@ router.post(
       return;
     }
 
-    const now = new Date();
-    const changeDueCents = cashTenderedCents - amountCents;
+    const acceptedAt = new Date();
     let updatedCount: number;
     try {
       updatedCount = await prisma.$transaction(async (tx) => {
@@ -3049,23 +3378,29 @@ router.post(
             providerId: service.provider!.id,
             status: { in: ["IN_PROGRESS", "COMPLETED"] },
             paymentMethod: "MERCADOPAGO_POINT",
-            paymentStatus: { in: ["PENDING", "FAILED"] },
+            paymentStatus: { in: ["PENDING", "FAILED", "REFUNDED"] },
+            pointCashFallbackStatus: "PROCESSING",
           },
           data: {
             paymentMethod: "CASH",
             paymentGateway: null,
-            paymentStatus: "PAID",
-            paidAt: now,
+            paymentStatus: "PENDING",
+            paidAt: null,
             paymentExternalId: null,
+            pointCashFallbackStatus: "ACCEPTED",
+            pointCashFallbackRespondedAt: acceptedAt,
           },
         });
         if (updated.count !== 1) return 0;
 
-        if (pointTransaction) {
+        if (
+          pointTransaction &&
+          ["PENDING", "AUTHORIZED", "FAILED"].includes(pointTransaction.status)
+        ) {
           const canceled = await tx.paymentTransaction.updateMany({
             where: {
               id: pointTransaction.id,
-              status: { in: ["PENDING", "FAILED"] },
+              status: { in: ["PENDING", "AUTHORIZED", "FAILED"] },
             },
             data: {
               status: "FAILED",
@@ -3084,41 +3419,15 @@ router.post(
           }
         }
 
-        await tx.paymentTransaction.upsert({
-          where: { idempotencyKey: `cash:${service.id}` },
-          create: {
-            serviceRequestId: service.id,
-            method: "CASH",
-            status: "PAID",
-            amount: amountCents / 100,
-            idempotencyKey: `cash:${service.id}`,
-            providerPayload: {
-              cashTendered: cashTenderedCents / 100,
-              changeDue: changeDueCents / 100,
-              pointOrderCancellationConfirmed: true,
-            },
-          },
-          update: {
-            status: "PAID",
-            amount: amountCents / 100,
-            providerPayload: {
-              cashTendered: cashTenderedCents / 100,
-              changeDue: changeDueCents / 100,
-              pointOrderCancellationConfirmed: true,
-            },
-          },
-        });
         await tx.auditLog.create({
           data: {
             id: randomUUID(),
             actorId: req.auth!.userId,
-            action: "POINT_PAYMENT_FALLBACK_TO_CASH",
+            action: "POINT_CASH_FALLBACK_ACCEPTED",
             entityType: "ServiceRequest",
             entityId: service.id,
             metadata: {
               amount: amountCents / 100,
-              cashTendered: cashTenderedCents / 100,
-              changeDue: changeDueCents / 100,
               pointOrderId: pointTransaction?.externalId ?? null,
             },
             ip: req.ip,
@@ -3131,6 +3440,7 @@ router.post(
         error instanceof Error &&
         error.message === "POINT_CASH_FALLBACK_STATE_CHANGED"
       ) {
+        await resetRequest();
         res.status(409).json({
           code: "POINT_CASH_FALLBACK_STATE_CHANGED",
           error: "O estado do pagamento mudou. Atualize a corrida antes de tentar novamente.",
@@ -3140,6 +3450,7 @@ router.post(
       throw error;
     }
     if (updatedCount !== 1) {
+      await resetRequest();
       res.status(409).json({
         code: "POINT_CASH_FALLBACK_STATE_CHANGED",
         error: "O estado do pagamento mudou. Atualize a corrida antes de tentar novamente.",
@@ -3150,16 +3461,27 @@ router.post(
     notifyPaymentUpdate({
       serviceId: service.id,
       clientId: service.clientId,
-      paymentStatus: "PAID",
+      paymentStatus: "PENDING",
       paymentMethod: "CASH",
+    });
+    liveHub.sendToService(service.id, "service:payment-cash-fallback", {
+      serviceId: service.id,
+      paymentMethod: "CASH",
+      paymentStatus: "PENDING",
+      pointCashFallbackStatus: "ACCEPTED",
+    });
+    liveHub.sendToUser(service.provider!.userId, "service:payment-cash-fallback", {
+      serviceId: service.id,
+      paymentMethod: "CASH",
+      paymentStatus: "PENDING",
+      pointCashFallbackStatus: "ACCEPTED",
     });
     res.json({
       serviceId: service.id,
       paymentMethod: "CASH",
-      paymentStatus: "PAID",
+      paymentStatus: "PENDING",
+      pointCashFallbackStatus: "ACCEPTED",
       amount: amountCents / 100,
-      cashTendered: cashTenderedCents / 100,
-      changeDue: changeDueCents / 100,
     });
   }),
 );

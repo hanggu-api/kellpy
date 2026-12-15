@@ -6,8 +6,11 @@ import type { AuthUser } from '../lib/auth';
 const mocks = vi.hoisted(() => ({
   providerFindUnique: vi.fn(),
   providerFindFirst: vi.fn(),
+  providerFindMany: vi.fn(),
+  queryRaw: vi.fn(),
   referralClickUpsert: vi.fn(),
   connectionFindFirst: vi.fn(),
+  connectionFindMany: vi.fn(),
   connectionUpdateMany: vi.fn(),
   createRideNotification: vi.fn(async () => undefined),
   sendToUser: vi.fn(),
@@ -15,13 +18,16 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../lib/prisma', () => ({
   prisma: {
+    $queryRaw: mocks.queryRaw,
     provider: {
       findUnique: mocks.providerFindUnique,
       findFirst: mocks.providerFindFirst,
+      findMany: mocks.providerFindMany,
     },
     driverReferralClick: { upsert: mocks.referralClickUpsert },
     driverNetworkConnection: {
       findFirst: mocks.connectionFindFirst,
+      findMany: mocks.connectionFindMany,
       updateMany: mocks.connectionUpdateMany,
     },
   },
@@ -76,6 +82,124 @@ afterEach(() => {
 });
 
 describe('driver network invitations', () => {
+  it('returns activity metrics in driver search results', async () => {
+    const registeredAt = new Date('2024-01-02T03:04:05.000Z');
+    mocks.providerFindUnique.mockResolvedValueOnce({
+      id: 'provider-current',
+      userId: 'user-recipient',
+    });
+    mocks.providerFindMany.mockResolvedValueOnce([{
+      id: 'provider-result',
+      vehicleType: 'carro',
+      vehicleModel: 'Polo',
+      ratingAvg: 4.8,
+      ratingCount: 12,
+      bio: null,
+      user: {
+        id: 'user-result',
+        name: 'Motorista',
+        avatarUrl: null,
+        createdAt: registeredAt,
+      },
+    }]);
+    mocks.queryRaw.mockImplementation((query: { sql: string }) =>
+      Promise.resolve(
+        query.sql.includes('MIN(TRIM')
+          ? [{
+              providerId: 'provider-result',
+              city: 'Imperatriz',
+              tripCount: 23n,
+              latestTripAt: new Date('2024-05-01T00:00:00.000Z'),
+            }]
+          : [{ providerId: 'provider-result', passengerCount: 8n }],
+      ),
+    );
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/drivers/search?q=Motorista`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject([{
+        completedTrips: 23,
+        passengerCount: 8,
+        registeredAt: registeredAt.toISOString(),
+        operatingCity: 'Imperatriz',
+      }]);
+    });
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+  });
+
+  it('includes activity metrics on incoming invitations', async () => {
+    const registeredAt = new Date('2024-01-02T03:04:05.000Z');
+    mocks.providerFindUnique.mockResolvedValueOnce({
+      id: 'provider-current',
+      userId: 'user-recipient',
+    });
+    mocks.connectionFindMany.mockResolvedValueOnce([{
+      id: 'connection-1',
+      status: 'PENDING',
+      firstProviderId: 'provider-sender',
+      secondProviderId: 'provider-current',
+      requestedByProviderId: 'provider-sender',
+      createdAt: new Date('2024-02-01T00:00:00.000Z'),
+      firstProvider: {
+        id: 'provider-sender',
+        vehicleType: 'carro',
+        vehicleModel: 'Polo',
+        ratingAvg: 4.8,
+        ratingCount: 12,
+        bio: null,
+        user: {
+          id: 'user-sender',
+          name: 'Motorista',
+          avatarUrl: null,
+          createdAt: registeredAt,
+        },
+      },
+      secondProvider: {
+        id: 'provider-current',
+        vehicleType: 'carro',
+        vehicleModel: 'Polo',
+        ratingAvg: 4.8,
+        ratingCount: 12,
+        bio: null,
+        user: {
+          id: 'user-recipient',
+          name: 'Destinatário',
+          avatarUrl: null,
+          createdAt: registeredAt,
+        },
+      },
+    }]);
+    mocks.queryRaw.mockImplementation((query: { sql: string }) =>
+      Promise.resolve(
+        query.sql.includes('MIN(TRIM')
+          ? [{
+              providerId: 'provider-sender',
+              city: 'Imperatriz',
+              tripCount: 23n,
+              latestTripAt: new Date('2024-05-01T00:00:00.000Z'),
+            }]
+          : [{ providerId: 'provider-sender', passengerCount: 8n }],
+      ),
+    );
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/connections`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        incoming: [{
+          counterpart: {
+            completedTrips: 23,
+            passengerCount: 8,
+            registeredAt: registeredAt.toISOString(),
+            operatingCity: 'Imperatriz',
+          },
+        }],
+      });
+    });
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+  });
+
   it('records an anonymized unique referral click without requiring authentication', async () => {
     mocks.providerFindFirst.mockResolvedValueOnce({ id: 'provider-referrer' });
     mocks.referralClickUpsert.mockResolvedValueOnce({});

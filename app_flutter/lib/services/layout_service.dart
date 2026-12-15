@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/api_config.dart';
 import '../models/home_layout.dart';
 import '../utils/app_logger.dart';
+import '../utils/perf_monitor.dart';
 
 /// Busca a árvore JSON da Home e mantém compatibilidade com layouts legados.
 ///
@@ -28,6 +29,23 @@ class LayoutService {
       'ride_chat_messages',
       'ride_chat_composer',
     },
+    'provider_ride_chat': {
+      'ride_chat_header',
+      'ride_chat_messages',
+      'ride_chat_composer',
+    },
+    'provider_network': {
+      'provider_network_header',
+      'provider_network_navigation',
+      'native_content',
+    },
+    'client_store_orders': {
+      'store_order_status',
+      'store_order_summary',
+      'store_profile',
+      'store_order_conversations',
+      'store_order_details',
+    },
   };
   static const Map<String, Set<String>> _requiredScreenSlots = {
     'client_ride_status': {'ride_map', 'ride_status_panel', 'ride_chat'},
@@ -35,6 +53,23 @@ class LayoutService {
       'ride_chat_header',
       'ride_chat_messages',
       'ride_chat_composer',
+    },
+    'provider_ride_chat': {
+      'ride_chat_header',
+      'ride_chat_messages',
+      'ride_chat_composer',
+    },
+    'provider_network': {
+      'provider_network_header',
+      'provider_network_navigation',
+      'native_content',
+    },
+    'client_store_orders': {
+      'store_order_status',
+      'store_order_summary',
+      'store_profile',
+      'store_order_conversations',
+      'store_order_details',
     },
   };
   static final Future<PackageInfo> _appInfo = PackageInfo.fromPlatform();
@@ -48,16 +83,23 @@ class LayoutService {
     'client_ride_chat': 'Chat da corrida',
     'client_food': 'Comer em Imperatriz',
     'client_pharmacies': 'Farmácias',
+    'client_beauty': 'Beleza e estética',
+    'client_beauty_store': 'Estabelecimento de beleza',
+    'client_beauty_booking': 'Agendar serviço',
     'storefront': 'Loja',
     'client_rating': 'Avaliar serviço',
     'client_wallet': 'Carteira',
     'client_card_registration': 'Cadastrar cartão',
+    'client_payment_methods': 'Cartões de pagamento',
     'client_notifications': 'Notificações',
     'provider_wallet': 'Carteira do motorista',
     'provider_activity': 'Atividade do motorista',
     'provider_settings': 'Ajustes do motorista',
+    'provider_notifications': 'Notificações do motorista',
+    'provider_ride_chat': 'Chat da corrida',
     'provider_verification': 'Verificação do prestador',
     'provider_profile': 'Perfil e veículo',
+    'provider_point': 'Configuração do Mercado Pago Point',
   };
 
   final http.Client _client;
@@ -94,11 +136,64 @@ class LayoutService {
     );
   }
 
+  /// Returns the structurally compatible persisted Home layout immediately.
+  ///
+  /// App-version compatibility is checked by the background refresh so the
+  /// cached Home can render without waiting on the platform package-info call.
+  Future<HomeLayout?> loadCachedHome(String audience) async {
+    final normalizedAudience = audience == 'PROVIDER' ? 'PROVIDER' : 'CLIENT';
+    if (!ApiConfig.serverDrivenLayoutsEnabled) {
+      final isProvider = normalizedAudience == 'PROVIDER';
+      return _nativeLayout(
+        isProvider ? 'provider_home' : 'client_home',
+        isProvider ? 'Home do motorista' : 'Home do passageiro',
+      );
+    }
+
+    final cached = await _readCached(
+      normalizedAudience,
+      validateCompatibility: false,
+    );
+    if (requireDatabaseLayouts && cached?.fromDatabase != true) return null;
+    return cached;
+  }
+
+  /// Fetches the latest Home layout even when a recent in-memory cache exists.
+  Future<HomeLayout> refreshHome(String audience) async {
+    final normalizedAudience = audience == 'PROVIDER' ? 'PROVIDER' : 'CLIENT';
+    if (!ApiConfig.serverDrivenLayoutsEnabled) {
+      final isProvider = normalizedAudience == 'PROVIDER';
+      return _nativeLayout(
+        isProvider ? 'provider_home' : 'client_home',
+        isProvider ? 'Home do motorista' : 'Home do passageiro',
+      );
+    }
+
+    return _load(
+      Uri.parse(
+        '${ApiConfig.baseUrl}/layout/home',
+      ).replace(queryParameters: {'audience': normalizedAudience}),
+      normalizedAudience,
+      normalizedAudience == 'CLIENT' ? _clientBlocks : _providerBlocks,
+      forceRefresh: true,
+    );
+  }
+
   /// Carrega o layout de uma tela pelo `key` (perfil, carteira, login...).
   /// Sem layout no banco o backend devolve `source: 'none'` e o app segue no
   /// código fixo em Dart — nenhum bloco é inventado aqui.
   Future<HomeLayout> loadScreen(String key) async {
     if (!ApiConfig.serverDrivenLayoutsEnabled) {
+      if (key == 'provider_network') {
+        return HomeLayout(
+          key: key,
+          title: _screenTitles[key] ?? key,
+          version: 0,
+          source: 'none',
+          blocks: const [],
+          document: _providerNetworkDocument(),
+        );
+      }
       return _nativeLayout(key, _screenTitles[key] ?? key);
     }
     return _load(
@@ -129,39 +224,13 @@ class LayoutService {
   Future<HomeLayout> _load(
     Uri uri,
     String cacheKey,
-    List<LayoutBlock> fallback,
-  ) async {
-    var cached = _cache[cacheKey];
-    if (cached == null) {
-      try {
-        final preferences = await SharedPreferences.getInstance();
-        final stored = preferences.getString('sdui.layout.$cacheKey');
-        if (stored != null) {
-          try {
-            cached = HomeLayout.fromJson(
-              Map<String, dynamic>.from(jsonDecode(stored) as Map),
-            );
-          } catch (error) {
-            AppLogger.warn(_tag, 'cache SDUI inválido $cacheKey: $error');
-            await preferences.remove('sdui.layout.$cacheKey');
-          }
-          if (cached != null) {
-            try {
-              await _ensureCompatible(cached);
-              _cache[cacheKey] = cached;
-            } catch (error) {
-              AppLogger.warn(_tag, 'cache SDUI incompatível $cacheKey: $error');
-              await preferences.remove('sdui.layout.$cacheKey');
-              cached = null;
-            }
-          }
-        }
-      } catch (error) {
-        AppLogger.warn(_tag, 'falha ao ler cache SDUI $cacheKey: $error');
-      }
-    }
+    List<LayoutBlock> fallback, {
+    bool forceRefresh = false,
+  }) async {
+    final cached = await _readCached(cacheKey);
     final cachedAt = _cachedAt[cacheKey];
-    if (cached != null &&
+    if (!forceRefresh &&
+        cached != null &&
         cachedAt != null &&
         DateTime.now().difference(cachedAt) < _cacheTtl) {
       return cached;
@@ -232,16 +301,96 @@ class LayoutService {
     }
   }
 
+  Future<HomeLayout?> _readCached(
+    String cacheKey, {
+    bool validateCompatibility = true,
+  }) async {
+    var cached = _cache[cacheKey];
+    if (cached != null) return cached;
+
+    try {
+      final preferences = await PerfMonitor.measure(
+        'layout_cache_prefs_init',
+        SharedPreferences.getInstance,
+        category: PerfCategory.layout,
+      );
+      final stored = preferences.getString('sdui.layout.$cacheKey');
+      if (stored == null) return null;
+
+      try {
+        final decoded = PerfMonitor.measureSync(
+          'layout_cache_decode',
+          () => HomeLayout.fromJson(
+            Map<String, dynamic>.from(jsonDecode(stored) as Map),
+          ),
+          category: PerfCategory.layout,
+        );
+        cached = decoded;
+      } catch (error) {
+        AppLogger.warn(_tag, 'cache SDUI inválido $cacheKey: $error');
+        await preferences.remove('sdui.layout.$cacheKey');
+        return null;
+      }
+
+      final decoded = cached;
+      if (!validateCompatibility) {
+        try {
+          _ensureStructurallyCompatible(decoded);
+        } catch (error) {
+          AppLogger.warn(_tag, 'cache SDUI incompatível $cacheKey: $error');
+          await preferences.remove('sdui.layout.$cacheKey');
+          return null;
+        }
+        return decoded;
+      }
+
+      try {
+        await PerfMonitor.measure(
+          'layout_cache_compatibility',
+          () => _ensureCompatible(decoded),
+          category: PerfCategory.layout,
+        );
+        _cache[cacheKey] = decoded;
+      } catch (error) {
+        AppLogger.warn(_tag, 'cache SDUI incompatível $cacheKey: $error');
+        await preferences.remove('sdui.layout.$cacheKey');
+        return null;
+      }
+    } catch (error) {
+      AppLogger.warn(_tag, 'falha ao ler cache SDUI $cacheKey: $error');
+    }
+
+    return cached;
+  }
+
   Future<void> _ensureCompatible(HomeLayout layout) async {
+    _ensureStructurallyCompatible(layout);
+    final minimum = layout.minAppVersion;
+    if (minimum != null && !await _supportsMinimumAppVersion(minimum)) {
+      throw StateError('layout ${layout.key} requer app $minimum ou superior');
+    }
+  }
+
+  void _ensureStructurallyCompatible(HomeLayout layout) {
     if (layout.schemaVersion > HomeLayout.supportedSchemaVersion) {
       throw StateError(
         'layout ${layout.key} usa schema ${layout.schemaVersion}; '
         'app suporta ${HomeLayout.supportedSchemaVersion}',
       );
     }
-    final minimum = layout.minAppVersion;
-    if (minimum != null && !await _supportsMinimumAppVersion(minimum)) {
-      throw StateError('layout ${layout.key} requer app $minimum ou superior');
+    final manifest = layout.manifest;
+    if (manifest != null) {
+      if (manifest.schemaVersion > HomeLayout.supportedSchemaVersion ||
+          manifest.key != layout.key) {
+        throw StateError('manifesto incompatível para ${layout.key}');
+      }
+      if (layout.document != null) {
+        final slots = layout.document!.nativeSlots;
+        if (!manifest.nativeSlots.containsAll(slots) ||
+            !slots.containsAll(manifest.requiredNativeSlots)) {
+          throw StateError('layout ${layout.key} viola o manifesto');
+        }
+      }
     }
     if (layout.key == 'client_home' && layout.document != null) {
       final missing = LayoutDocumentNode.requiredClientHomeSlots.difference(
@@ -331,6 +480,7 @@ class LayoutService {
       version: 0,
       source: 'default',
       blocks: blocks,
+      document: key == 'provider_network' ? _providerNetworkDocument() : null,
     );
   }
 
@@ -349,8 +499,36 @@ class LayoutService {
       version: 0,
       source: 'none',
       blocks: const [],
+      document: screenKey == 'provider_network'
+          ? _providerNetworkDocument()
+          : null,
     );
   }
+
+  LayoutDocumentNode _providerNetworkDocument() => LayoutDocumentNode.fromJson({
+    'type': 'safe_area',
+    'props': {'bottom': false},
+    'children': [
+      {
+        'type': 'column',
+        'props': {'crossAxisAlignment': 'stretch'},
+        'children': [
+          {
+            'type': 'native_slot',
+            'props': {'name': 'provider_network_header'},
+          },
+          {
+            'type': 'native_slot',
+            'props': {'name': 'native_content'},
+          },
+          {
+            'type': 'native_slot',
+            'props': {'name': 'provider_network_navigation'},
+          },
+        ],
+      },
+    ],
+  });
 
   static List<LayoutBlock> get _clientBlocks => [
     const LayoutBlock(

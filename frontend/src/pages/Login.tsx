@@ -17,7 +17,16 @@ export default function Login() {
 
   if (getToken()) {
     const role = getTokenRole();
-    return <Navigate to={role === 'CLIENT' && requestedReturnTo ? requestedReturnTo : role === 'ADMIN' ? '/dashboard' : role === 'PROVIDER' ? '/provider/home' : '/client/home'} replace />;
+    const destination = role === 'CLIENT' && requestedReturnTo
+      ? requestedReturnTo
+      : role === 'ADMIN'
+        ? '/dashboard'
+        : role === 'STORE_ADMIN'
+          ? '/store/manage'
+          : role === 'PROVIDER'
+            ? '/provider/home'
+            : '/client/home';
+    return <Navigate to={destination} replace />;
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -35,6 +44,8 @@ export default function Login() {
         navigate(requestedReturnTo, { replace: true, state: location.state });
       } else if (resp.user.role === 'ADMIN') {
         navigate('/dashboard', { replace: true });
+      } else if (resp.user.role === 'STORE_ADMIN') {
+        navigate('/store/manage', { replace: true });
       } else if (resp.user.role === 'PROVIDER') {
         navigate('/provider/home', { replace: true });
       } else {

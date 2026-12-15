@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   interpretSearch: vi.fn(),
   osmAutocomplete: vi.fn(),
   placesConfigured: vi.fn(),
+  searchBoxSuggest: vi.fn(),
   searchCatalog: vi.fn(),
   searchGoogle: vi.fn(),
 }));
@@ -15,6 +16,7 @@ vi.mock('./search_intent', () => ({
   intentKey: () => 'intent-key',
 }));
 vi.mock('./search_catalog', () => ({ searchCatalog: mocks.searchCatalog }));
+vi.mock('./mapbox_searchbox', () => ({ searchBoxSuggest: mocks.searchBoxSuggest }));
 vi.mock('./google_search', () => ({
   placesConfigured: mocks.placesConfigured,
   searchGoogle: mocks.searchGoogle,
@@ -25,7 +27,7 @@ vi.mock('./logger', () => ({ default: { warn: vi.fn() } }));
 
 import { smartSearch } from './smart_search';
 
-describe('smartSearch OSM fallback', () => {
+describe('smartSearch address providers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.interpretSearch.mockResolvedValue({
@@ -34,6 +36,7 @@ describe('smartSearch OSM fallback', () => {
     });
     mocks.searchCatalog.mockResolvedValue([]);
     mocks.placesConfigured.mockReturnValue(false);
+    mocks.searchBoxSuggest.mockRejectedValue(new Error('Mapbox Search Box unavailable'));
     mocks.osmAutocomplete.mockResolvedValue([{
       place_id: 'osm:-5.5125,-47.4594',
       description: 'Rodovia Pedro Neiva de Santana, Imperatriz, Maranhão',
@@ -46,9 +49,66 @@ describe('smartSearch OSM fallback', () => {
     mocks.createReceipt.mockResolvedValue({ id: 'receipt-1' });
   });
 
-  it('returns OSM predictions instead of failing when Google Places is unconfigured', async () => {
+  it('uses Mapbox Search Box for address autocomplete and preserves its selection session', async () => {
+    const session = '11111111-1111-4111-8111-111111111111';
+    mocks.interpretSearch.mockResolvedValueOnce({
+      kind: 'place',
+      searchQuery: 'Rua das Flores',
+      category: '',
+      terms: [],
+      openNow: false,
+      confidence: 1,
+      source: 'literal',
+    });
+    mocks.searchBoxSuggest.mockResolvedValue({
+      attribution: 'Mapbox',
+      predictions: [{
+        place_id: 'mapbox:mapbox-address-id',
+        description: 'Rua das Flores, Imperatriz',
+        structured_formatting: {
+          main_text: 'Rua das Flores',
+          secondary_text: 'Imperatriz, MA',
+        },
+        distance_meters: 300,
+        types: ['address'],
+        source: 'mapbox_searchbox',
+        meta: { sessionToken: session },
+      }],
+    });
+
+    const result = await smartSearch(
+      'Rua das Flores',
+      { lat: -5.53, lng: -47.47, radius: 50000 },
+      'user-1',
+      session,
+      true,
+    );
+
+    expect(mocks.searchBoxSuggest).toHaveBeenCalledWith(
+      'Rua das Flores',
+      session,
+      -5.53,
+      -47.47,
+      'address,street,poi,place,locality,neighborhood,postcode',
+    );
+    expect(mocks.searchGoogle).not.toHaveBeenCalled();
+    expect(result.provider).toBe('mapbox');
+    expect(result.predictions[0]).toMatchObject({
+      place_id: 'mapbox:mapbox-address-id',
+      source: 'mapbox',
+      meta: {
+        kind: 'address',
+        sessionToken: session,
+        lat: null,
+        lng: null,
+      },
+    });
+  });
+
+  it('returns OSM predictions instead of failing when Mapbox is unavailable', async () => {
     const result = await smartSearch('av pedro neiva 122', { lat: -5.53, lng: -47.47, radius: 50000 }, 'user-1');
 
+    expect(mocks.searchBoxSuggest).toHaveBeenCalledOnce();
     expect(mocks.osmAutocomplete).toHaveBeenCalledWith('av pedro neiva 122', -5.53, -47.47);
     expect(mocks.searchGoogle).not.toHaveBeenCalled();
     expect(result.provider).toBe('osm');
@@ -66,13 +126,12 @@ describe('smartSearch OSM fallback', () => {
     });
   });
 
-  it('falls back to OSM when the configured Google Places request fails', async () => {
+  it('does not use Google when Mapbox address autocomplete fails', async () => {
     mocks.placesConfigured.mockReturnValue(true);
-    mocks.searchGoogle.mockRejectedValue(new Error('Google Places unavailable'));
 
     const result = await smartSearch('av pedro neiva 122', { lat: -5.53, lng: -47.47, radius: 50000 }, 'user-1');
 
-    expect(mocks.searchGoogle).toHaveBeenCalledOnce();
+    expect(mocks.searchGoogle).not.toHaveBeenCalled();
     expect(mocks.osmAutocomplete).toHaveBeenCalledOnce();
     expect(result.provider).toBe('osm');
     expect(result.predictions).toHaveLength(1);

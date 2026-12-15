@@ -5,11 +5,11 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/auth_provider.dart';
-import '../../utils/app_logger.dart';
 import '../../data/vehicle_catalog.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../utils/brazilian_vehicle_plate.dart';
+import '../../utils/contact_input_formatters.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key, this.referralCode});
@@ -47,25 +47,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
   // Controla a visibilidade da senha no campo de cadastro.
   // Inicia como `true` (obscurecido) para privacidade por padrão.
   bool _obscurePassword = true;
-
-  @override
-  void initState() {
-    super.initState();
-    final code = widget.referralCode;
-    if (code != null && code.isNotEmpty) {
-      final auth = context.read<AuthProvider>();
-      Future<void>.microtask(() async {
-        try {
-          await auth.trackReferralClick(code);
-        } catch (error) {
-          AppLogger.warn(
-            'RegisterScreen',
-            'Falha ao registrar clique de indicação: $error',
-          );
-        }
-      });
-    }
-  }
 
   @override
   void dispose() {
@@ -154,11 +135,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             TextField(
                               controller: _phoneCtrl,
                               keyboardType: TextInputType.phone,
+                              inputFormatters: const [
+                                BrazilianPhoneInputFormatter(),
+                              ],
                               autofillHints: const [
                                 AutofillHints.telephoneNumber,
                               ],
                               decoration: const InputDecoration(
                                 labelText: 'Telefone',
+                                hintText: '(99) 99999-9999',
                                 helperText:
                                     'O aparelho pode sugerir um número salvo; confira antes de continuar.',
                                 prefixIcon: Icon(Icons.phone_outlined),
@@ -168,6 +153,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             TextField(
                               controller: _emailCtrl,
                               keyboardType: TextInputType.emailAddress,
+                              textCapitalization: TextCapitalization.none,
+                              inputFormatters: const [
+                                EmailAddressInputFormatter(),
+                              ],
                               decoration: const InputDecoration(
                                 labelText: 'E-mail',
                                 prefixIcon: Icon(Icons.alternate_email_rounded),
@@ -245,10 +234,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
         'email': _emailCtrl,
         'password': _passwordCtrl,
       },
+      inputFormatters: const {
+        'phone': [BrazilianPhoneInputFormatter()],
+        'email': [EmailAddressInputFormatter()],
+      },
       validators: {
         'name': (value) =>
             (value?.trim().length ?? 0) < 2 ? 'Informe seu nome' : null,
-        'phone': (value) => (value?.trim().length ?? 0) < 8
+        'phone': (value) =>
+            BrazilianPhoneInputFormatter.digitsOnly(value).length < 8
             ? 'Informe um telefone válido'
             : null,
         'email': (value) => (value?.trim().contains('@') ?? false)
@@ -367,15 +361,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
       ),
       child: Row(
         children: [
-          Container(
+          SizedBox(
             width: AppAppearance.layoutSize54,
             height: AppAppearance.layoutSize54,
-            decoration: BoxDecoration(
-              color: BrandColors.surfaceLow,
-              borderRadius: BorderRadius.circular(
-                AppAppearance.radiusCardSmall,
-              ),
-            ),
             child: Icon(
               icon,
               color: BrandColors.primary,
@@ -709,8 +697,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     setState(() => _registrationError = null);
     await auth.register(
       name: _nameCtrl.text.trim(),
-      phone: _phoneCtrl.text.trim(),
-      email: _emailCtrl.text.trim(),
+      phone: BrazilianPhoneInputFormatter.digitsOnly(_phoneCtrl.text),
+      email: EmailAddressInputFormatter.normalize(_emailCtrl.text.trim()),
       password: _passwordCtrl.text,
       role: _selectedRole,
       vehicleType: _selectedRole == 'PROVIDER' ? _vehicleType : null,

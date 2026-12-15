@@ -11,11 +11,15 @@ class LayoutDocumentRenderer extends StatelessWidget {
     super.key,
     required this.document,
     required this.nativeSlots,
+    this.scrollController,
+    this.expandNativeContent = false,
     this.states = const {},
   });
 
   final LayoutDocumentNode document;
   final Map<String, NativeLayoutSlotBuilder> nativeSlots;
+  final ScrollController? scrollController;
+  final bool expandNativeContent;
   final Map<String, bool> states;
 
   @override
@@ -35,7 +39,12 @@ class LayoutDocumentRenderer extends StatelessWidget {
           crossAxisAlignment: _crossAxisAlignment(
             node.props['crossAxisAlignment'],
           ),
-          children: _withSpacing(context, children, node.props['spacing']),
+          children: _withSpacing(
+            context,
+            children,
+            node.props['spacing'],
+            expandNativeContent: expandNativeContent,
+          ),
         );
       case 'row':
         return Row(
@@ -51,6 +60,7 @@ class LayoutDocumentRenderer extends StatelessWidget {
             children,
             node.props['spacing'],
             horizontal: true,
+            expandNativeContent: expandNativeContent,
           ),
         );
       case 'stack':
@@ -64,10 +74,10 @@ class LayoutDocumentRenderer extends StatelessWidget {
           children: [for (final child in children) _buildNode(context, child)],
         );
       case 'scroll_view':
+        final horizontal = node.props['direction'] == 'horizontal';
         return SingleChildScrollView(
-          scrollDirection: node.props['direction'] == 'horizontal'
-              ? Axis.horizontal
-              : Axis.vertical,
+          controller: horizontal ? null : scrollController,
+          scrollDirection: horizontal ? Axis.horizontal : Axis.vertical,
           padding: _insets(node.props['padding']),
           child: _buildNode(context, node.children.single),
         );
@@ -177,6 +187,7 @@ class LayoutDocumentRenderer extends StatelessWidget {
     List<LayoutDocumentNode> children,
     Object? rawSpacing, {
     bool horizontal = false,
+    bool expandNativeContent = false,
   }) {
     final spacing = _dimension(rawSpacing) ?? 0;
     return [
@@ -186,7 +197,12 @@ class LayoutDocumentRenderer extends StatelessWidget {
             width: horizontal ? spacing : null,
             height: horizontal ? null : spacing,
           ),
-        _buildNode(context, children[index]),
+        if (expandNativeContent &&
+            children[index].type == 'native_slot' &&
+            children[index].props['name'] == 'native_content')
+          Expanded(child: _buildNode(context, children[index]))
+        else
+          _buildNode(context, children[index]),
       ],
     ];
   }

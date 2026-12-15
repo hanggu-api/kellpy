@@ -183,7 +183,7 @@ configuração, fluxo de corrida, split e limites do fallback.
 | GET | `/geo/places/public-links/:slug` | Dados públicos do estabelecimento registrado |
 | GET | `/geo/places/public-links/:slug/profile` | Perfil público de uma loja registrada |
 | GET | `/geo/places/public-links/:slug/menu` | Cardápio público de uma loja registrada |
-| GET | `/geo/places/menu/photo/:file` | Foto do cardápio (pública, cache 7 dias; arquivos de `prisma/data/menu_images/`) |
+| GET | `/geo/places/menu/photo/:file` | Foto do cardápio no armazenamento R2 (pública, cache 7 dias) |
 | GET | `/geo/reverse?lat&lng` | Geocodificação reversa |
 | GET | `/geo/directions?originLat&originLng&destLat&destLng` | Rota: `{ encoded, distanceM, durationS, provider }` (OSRM) |
 | GET | `/geo/pois?input&lat?&lng?&radius?` | POIs reais via Overpass (restaurantes, farmácias, postos…) |
@@ -219,8 +219,6 @@ Pedidos seguem pendentes até ação da loja; estas rotas não processam pagamen
 | GET | `/pharmacies/medicines?q` | Busca remédios no catálogo (autocomplete) |
 | GET | `/pharmacies/medicines/:id/nearby?lat&lng&radiusKm` | ⭐ Ao clicar no remédio: farmácias COM estoque, ordenadas por distância + preço |
 | GET | `/pharmacies/:id` | Detalhe da farmácia + remédios em estoque |
-
-Seed: `npx tsx prisma/seed_pharmacies.ts` (9 farmácias reais via OSM + 8 remédios demo).
 
 ---
 

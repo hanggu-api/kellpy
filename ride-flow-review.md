@@ -6,7 +6,7 @@
 - `provider_home.dart`: simulação publica localização na API, termina no último segmento e solicita ARRIVED após publicar a posição final. Falhas são exibidas. GPS real não sobrescreve simulação. MISSED_PICKUP navega ao embarque. Conclusão permanece ação do motorista.
 - `ws_service.dart`: conecta ao WebSocket autenticado da API, interpreta seu contrato e reconecta. Remove dependência de formatos legados de eventos de tabelas.
 - `osm_map.dart`: usa o controlador fornecido e preserva os widgets de marcadores também no Android, em vez de convertê-los em pontos genéricos.
-- API Node: omite PIN em respostas gerais e ofertas do motorista; considera MISSED_PICKUP corrida ativa ao aceitar ofertas. Proximidade não anuncia chegada confirmada.
+- Worker: omite PIN em respostas gerais e ofertas do motorista; considera MISSED_PICKUP corrida ativa ao aceitar ofertas. Proximidade não anuncia chegada confirmada.
 
 ## Evidências
 
@@ -16,7 +16,7 @@
 
 ## Pendências para homologação
 
-- Publicar as alterações Node no backend usado pelos aparelhos. O ambiente Flutter aponta para `flowi.101service.com.br`.
+- Validar e publicar as alterações no Worker de staging antes de testar nos aparelhos.
 - Confirmar a versão instalada nos dois aparelhos e executar corrida completa com duas sessões: pedido, aceite, deslocamento, retorno ao embarque, chegada, PIN incorreto/correto, viagem, conclusão e reabertura.
 - Verificar cancelamento/reconexão durante simulação e contabilização de espera no servidor.
 - A linha reta de fallback na tela alternativa foi removida; respostas vazias permitem nova tentativa da rota.

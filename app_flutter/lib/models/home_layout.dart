@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:flowai/theme/app_appearance.dart';
+
 /// Bloco de layout recebido do servidor (Server-Driven UI).
 ///
 /// O app não conhece o conteúdo: ele só sabe renderizar os [type]s
@@ -112,6 +113,13 @@ class LayoutDocumentNode {
     'ride_chat_header',
     'ride_chat_messages',
     'ride_chat_composer',
+    'provider_network_header',
+    'provider_network_navigation',
+    'store_order_status',
+    'store_order_summary',
+    'store_profile',
+    'store_order_conversations',
+    'store_order_details',
   };
   static const requiredClientHomeSlots = {
     'map',
@@ -257,7 +265,7 @@ class _NodeCounter {
 
 /// Payload da Home com árvore JSON opcional e blocos legados.
 class HomeLayout {
-  static const int supportedSchemaVersion = 2;
+  static const int supportedSchemaVersion = 3;
 
   const HomeLayout({
     required this.key,
@@ -268,6 +276,7 @@ class HomeLayout {
     required this.source,
     required this.blocks,
     this.document,
+    this.manifest,
     this.updatedAt,
   });
 
@@ -283,6 +292,7 @@ class HomeLayout {
   final DateTime? updatedAt;
   final List<LayoutBlock> blocks;
   final LayoutDocumentNode? document;
+  final ScreenManifest? manifest;
 
   bool get fromDatabase => source == 'db';
 
@@ -340,6 +350,99 @@ class HomeLayout {
       document: json['document'] == null
           ? null
           : LayoutDocumentNode.fromJson(json['document']),
+      manifest: json['manifest'] == null
+          ? null
+          : ScreenManifest.fromJson(json['manifest']),
+    );
+  }
+}
+
+class ScreenManifest {
+  const ScreenManifest({
+    required this.schemaVersion,
+    required this.key,
+    required this.title,
+    required this.audience,
+    required this.actions,
+    required this.bindings,
+    required this.nativeSlots,
+    required this.requiredNativeSlots,
+    required this.fallbackPolicy,
+  });
+
+  final int schemaVersion;
+  final String key;
+  final String title;
+  final String audience;
+  final Set<String> actions;
+  final Set<String> bindings;
+  final Set<String> nativeSlots;
+  final Set<String> requiredNativeSlots;
+  final String fallbackPolicy;
+
+  factory ScreenManifest.fromJson(Object? value) {
+    if (value is! Map) {
+      throw const FormatException('Manifesto de tela inválido');
+    }
+    final json = Map<String, dynamic>.from(value);
+    const allowedKeys = {
+      'schemaVersion',
+      'key',
+      'title',
+      'audience',
+      'actions',
+      'bindings',
+      'nativeSlots',
+      'requiredNativeSlots',
+      'fallbackPolicy',
+    };
+    if (json.keys.any((key) => !allowedKeys.contains(key))) {
+      throw const FormatException(
+        'Manifesto de tela contém campos desconhecidos',
+      );
+    }
+    Set<String> values(String key) {
+      final raw = json[key];
+      if (raw is! List || raw.any((item) => item is! String)) {
+        throw FormatException('Manifesto de tela contém $key inválido');
+      }
+      return raw.cast<String>().toSet();
+    }
+
+    final schemaVersion = (json['schemaVersion'] as num?)?.toInt();
+    final key = json['key'];
+    final title = json['title'];
+    final audience = json['audience'];
+    final fallbackPolicy = json['fallbackPolicy'];
+    if (schemaVersion == null ||
+        key is! String ||
+        title is! String ||
+        audience is! String ||
+        !const {
+          'PUBLIC',
+          'CLIENT',
+          'PROVIDER',
+          'STORE_OWNER',
+          'DELIVERY_DRIVER',
+        }.contains(audience) ||
+        !const {'local_safe', 'unavailable'}.contains(fallbackPolicy)) {
+      throw const FormatException('Manifesto de tela contém valores inválidos');
+    }
+    final nativeSlots = values('nativeSlots');
+    final requiredNativeSlots = values('requiredNativeSlots');
+    if (!nativeSlots.containsAll(requiredNativeSlots)) {
+      throw const FormatException('Manifesto exige slots não registrados');
+    }
+    return ScreenManifest(
+      schemaVersion: schemaVersion,
+      key: key,
+      title: title,
+      audience: audience,
+      actions: values('actions'),
+      bindings: values('bindings'),
+      nativeSlots: nativeSlots,
+      requiredNativeSlots: requiredNativeSlots,
+      fallbackPolicy: fallbackPolicy,
     );
   }
 }
@@ -392,10 +495,7 @@ class RideOption {
     }
   }
 
-  static Color parseHex(
-    String raw, {
-    Color fallback = AppAppearance.ink,
-  }) {
+  static Color parseHex(String raw, {Color fallback = AppAppearance.ink}) {
     final hex = raw.replaceFirst('#', '');
     final value = int.tryParse(hex, radix: 16);
     if (value == null) return fallback;

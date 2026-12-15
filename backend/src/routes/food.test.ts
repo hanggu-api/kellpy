@@ -51,11 +51,29 @@ it('aplica categoria e busca somente aos cadastros ativos de Imperatriz', async 
   await withApi(async (url) => {
     await fetch(`${url}/nearby?lat=-5.53&lng=-47.47&category=burger&q=Brothers`);
     expect(prisma.importedPlace.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: {
-        active: true, city: 'Imperatriz', category: 'burger', OR: [
+      where: expect.objectContaining({
+        active: true,
+        city: 'Imperatriz',
+        category: 'burger',
+        lat: {
+          gte: expect.any(Number),
+          lte: expect.any(Number),
+        },
+        lng: {
+          gte: expect.any(Number),
+          lte: expect.any(Number),
+        },
+        OR: [
           { name: { contains: 'Brothers', mode: 'insensitive' } },
           { neighborhood: { contains: 'Brothers', mode: 'insensitive' } },
         ],
+      }),
+      select: {
+        id: true,
+        name: true,
+        category: true,
+        lat: true,
+        lng: true,
       },
     }));
     expect((await fetch(`${url}/missing`)).status).toBe(404);

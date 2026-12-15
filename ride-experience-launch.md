@@ -11,7 +11,7 @@ Entregar corrida rastreável e persistente, com navegação, alertas, cancelamen
 - [ ] Enviar alertas de proximidade (500 m) e chegada com push/foreground → testes de payload e eventos passam.
 - [ ] Auditar persistência e simulação de corridas contra a API → corrida permanece após reiniciar o app.
 - [ ] Executar análise, testes, builds e fluxo no emulador → evidências registradas antes do deploy.
-- [ ] Fazer backup, migration e deploy na VPS; validar health/logs → API saudável e rollback disponível.
+- [ ] Fazer backup, migration e deploy do Worker; validar health/logs → API saudável e rollback disponível.
 
 ## Done When
 - [ ] Motorista e passageiro acompanham uma corrida real com rotas e estados persistidos.

@@ -6,7 +6,7 @@ import 'package:flowai/widgets/app_ui/app_dialog.dart';
 void main() {
   const screenSize = Size(405, 868);
 
-  testWidgets('alert dialogs are centered and fit their content', (
+  testWidgets('standard dialogs use a full-screen white modal surface', (
     tester,
   ) async {
     tester.view.physicalSize = screenSize;
@@ -21,7 +21,7 @@ void main() {
           body: Builder(
             builder: (context) => Center(
               child: ElevatedButton(
-                onPressed: () => showDialog<void>(
+                onPressed: () => showAppFullscreenModal<void>(
                   context: context,
                   builder: (_) => const AlertDialog(
                     title: Text('Confirmação'),
@@ -38,15 +38,23 @@ void main() {
     await tester.tap(find.text('Abrir'));
     await tester.pumpAndSettle();
 
-    final dialogSurface = find.descendant(
-      of: find.byType(Dialog),
-      matching: find.byType(Material),
+    expect(
+      tester.getSize(
+        find.byKey(const ValueKey('app-fullscreen-modal-surface')),
+      ),
+      screenSize,
     );
     expect(
-      tester.getCenter(dialogSurface).dy,
+      tester.getCenter(find.byType(AlertDialog)).dy,
       closeTo(screenSize.height / 2, 1),
     );
-    expect(tester.getSize(dialogSurface).height, lessThan(screenSize.height));
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('app-fullscreen-modal-surface')),
+      findsNothing,
+    );
   });
 
   testWidgets('short app dialog content is vertically centered', (
@@ -79,6 +87,10 @@ void main() {
     await tester.tap(find.text('Abrir'));
     await tester.pumpAndSettle();
 
+    expect(
+      tester.getSize(find.byKey(const ValueKey('app-dialog-surface'))),
+      screenSize,
+    );
     expect(
       tester.getCenter(find.byKey(const ValueKey('app-dialog-content'))).dy,
       closeTo(screenSize.height / 2, 1),
@@ -116,28 +128,56 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      tester
-          .getCenter(
-            find.descendant(
-              of: find.byType(Dialog),
-              matching: find.byType(Material),
-            ),
-          )
-          .dy,
-      closeTo(screenSize.height / 2, 1),
-    );
-    expect(
-      tester
-          .getSize(
-            find.descendant(
-              of: find.byType(Dialog),
-              matching: find.byType(Material),
-            ),
-          )
-          .height,
-      lessThan(screenSize.height),
+      tester.getSize(find.byKey(const ValueKey('app-dialog-surface'))),
+      screenSize,
     );
     expect(find.byType(SingleChildScrollView), findsOneWidget);
+    expect(
+      tester
+          .state<ScrollableState>(find.byType(Scrollable))
+          .position
+          .maxScrollExtent,
+      greaterThan(0),
+    );
+  });
+
+  testWidgets('short full-screen sheet content is vertically centered', (
+    tester,
+  ) async {
+    tester.view.physicalSize = screenSize;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppAppearance.buildTheme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Center(
+              child: ElevatedButton(
+                onPressed: () => showAppFullScreenBottomSheet<void>(
+                  context: context,
+                  builder: (_) => const SizedBox(
+                    key: ValueKey('centered-sheet-content'),
+                    width: 200,
+                    height: 160,
+                  ),
+                ),
+                child: const Text('Abrir'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Abrir'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.getCenter(find.byKey(const ValueKey('centered-sheet-content'))).dy,
+      closeTo(screenSize.height / 2, 1),
+    );
   });
 
   testWidgets(

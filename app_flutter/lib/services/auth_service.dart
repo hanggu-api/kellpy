@@ -284,13 +284,6 @@ class AuthService {
     return _save(data);
   }
 
-  Future<void> trackReferralClick(String code) async {
-    await _request(
-      'POST',
-      '/driver-network/referrals/${Uri.encodeComponent(code)}/click',
-    );
-  }
-
   Future<User> login({
     required String identifier,
     required String password,

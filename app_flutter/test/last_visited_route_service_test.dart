@@ -38,6 +38,13 @@ void main() {
       isNull,
     );
     expect(
+      LastVisitedRouteService.safeRouteForRole(
+        '/client/ride-radar/ride-1',
+        'CLIENT',
+      ),
+      isNull,
+    );
+    expect(
       LastVisitedRouteService.safeRouteForRole('/padaria-central', 'CLIENT'),
       '/padaria-central',
     );

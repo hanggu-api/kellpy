@@ -5,6 +5,9 @@ import '../theme/app_appearance.dart';
 class ApiConfig {
   static const String _apiBaseUrl = String.fromEnvironment('API_BASE_URL');
   static const String _wsBaseUrl = String.fromEnvironment('WS_BASE_URL');
+  static const String _edgeApiBaseUrl = String.fromEnvironment(
+    'EDGE_API_BASE_URL',
+  );
   static const bool serverDrivenLayoutsEnabled = bool.fromEnvironment(
     'ENABLE_SERVER_DRIVEN_LAYOUTS',
     defaultValue: true,
@@ -15,10 +18,14 @@ class ApiConfig {
 
   static const String productionApiBaseUrl =
       'https://uber-backend.carrobomebarato.workers.dev/api/v1';
+  static const String stagingApiBaseUrl =
+      'https://uber-backend-staging.carrobomebarato.workers.dev/api/v1';
   static const String productionEdgeApiBaseUrl =
       'https://velodireto-store-autocomplete.carrobomebarato.workers.dev/api/v1';
   static const String productionWsUrl =
       'wss://uber-backend.carrobomebarato.workers.dev/ws';
+  static const String stagingWsUrl =
+      'wss://uber-backend-staging.carrobomebarato.workers.dev/ws';
   static const String publicWebBaseUrl =
       'https://velodireto-passageiro.pages.dev';
 
@@ -37,11 +44,15 @@ class ApiConfig {
       dotenv.isInitialized ? dotenv.env[name] : null;
 
   static String get baseUrl =>
-      _apiBaseUrl.isEmpty ? productionApiBaseUrl : _apiBaseUrl;
+      _apiBaseUrl.isNotEmpty ? _apiBaseUrl : productionApiBaseUrl;
   static String get storeApiBaseUrl => baseUrl;
-  static String get edgeApiBaseUrl => productionEdgeApiBaseUrl;
-  static String get autocompleteBaseUrl => productionEdgeApiBaseUrl;
-  static String get wsUrl => _wsBaseUrl.isEmpty ? productionWsUrl : _wsBaseUrl;
+  static String get edgeApiBaseUrl => _edgeApiBaseUrl.isNotEmpty
+      ? _edgeApiBaseUrl
+      : productionEdgeApiBaseUrl;
+  static String get autocompleteBaseUrl => baseUrl;
+  static String get wsUrl => _wsBaseUrl.isNotEmpty
+      ? _wsBaseUrl
+      : productionWsUrl;
 
   // ── Mapbox (obrigatório) ──
   static const String _envMapboxToken = String.fromEnvironment(
@@ -55,5 +66,6 @@ class ApiConfig {
   static bool get hasMapboxToken => mapboxPublicToken.startsWith('pk.');
   static String get mapboxStyle => AppAppearance.mapboxStyle;
 
-  // Busca de endereços e rotas passam pelo backend Mapbox (/geo/*).
+  // O autocomplete usa TomTom no backend; rotas e demais serviços de mapa seguem
+  // seus fluxos próprios.
 }

@@ -79,8 +79,8 @@ class SkeletonText extends StatelessWidget {
             borderRadius:
                 borderRadius ??
                 const BorderRadius.horizontal(
-                  left: Radius.circular(4),
-                  right: Radius.circular(4),
+                  left: Radius.circular(AppAppearance.radiusThin),
+                  right: Radius.circular(AppAppearance.radiusThin),
                 ),
           ),
         ),
@@ -435,4 +435,379 @@ class SliverProductCardSkeletonGrid extends StatelessWidget {
       },
     ),
   );
+}
+
+/// =========================================================================
+/// Skeletons específicos das telas de corrida (corrida / viagem)
+/// =========================================================================
+
+/// Skeleton da tela de corrida do cliente (RideStatusScreen).
+/// Mostra a estrutura dos cards: mapa, resumo, origem/destino, valor,
+/// passageiro e ação — enquanto os dados reais carregam.
+class RideStatusSkeleton extends StatelessWidget {
+  const RideStatusSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        AppAppearance.pageGutter(context),
+        8,
+        AppAppearance.pageGutter(context),
+        28,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Cabeçalho "SUA VIAGEM" + título
+          const Skeleton(
+            width: 120,
+            height: 14,
+            borderRadius: BorderRadius.all(
+              Radius.circular(AppAppearance.radiusSmall),
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Skeleton(
+            width: double.infinity,
+            height: 28,
+            borderRadius: BorderRadius.all(
+              Radius.circular(AppAppearance.radiusSmall),
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // Card do mapa (alto, cinza)
+          const Skeleton(
+            width: double.infinity,
+            height: 240,
+            borderRadius: BorderRadius.all(
+              Radius.circular(AppAppearance.radiusCard),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Card resumo da corrida (SoftCard)
+          Container(
+            decoration: BoxDecoration(
+              color: AppAppearance.surface,
+              borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
+              border: Border.all(color: AppAppearance.colorFFE7E3EB),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(AppAppearance.spacing16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Título da viagem
+                  const Skeleton(
+                    width: double.infinity,
+                    height: 16,
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(AppAppearance.radiusSmall),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+
+                  // Linha origem → destino (com divisor vertical)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(width: 12),
+                      const SizedBox(
+                        height: 20,
+                        child: VerticalDivider(
+                          color: BrandColors.surfaceHigh,
+                          width: 1,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Skeleton(
+                              width: 180,
+                              height: 14,
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(AppAppearance.radiusSmall),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            const Skeleton(
+                              width: 260,
+                              height: 16,
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(AppAppearance.radiusSmall),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Card do motorista (quando há assignedDriver)
+                  Row(
+                    children: [
+                      SkeletonImage(
+                        width: 48,
+                        height: 48,
+                        borderRadius: BorderRadius.circular(
+                          AppAppearance.radiusDialog,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Skeleton(
+                              width: 150,
+                              height: 14,
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(AppAppearance.radiusSmall),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            const Skeleton(
+                              width: 120,
+                              height: 12,
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(AppAppearance.radiusSmall),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Endereços origem/destino
+                  const Skeleton(
+                    width: 220,
+                    height: 14,
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(AppAppearance.radiusSmall),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Tarifa fixa / Valor
+                  const Skeleton(
+                    width: 110,
+                    height: 12,
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(AppAppearance.radiusSmall),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Skeleton(
+                    width: 140,
+                    height: 24,
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(AppAppearance.radiusSmall),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Botão de ação (azul largo)
+                  const Skeleton(
+                    width: double.infinity,
+                    height: 52,
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(AppAppearance.radiusInput),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Skeleton da tela home do motorista (ProviderHomeScreen - tab radar).
+/// Mostra a estrutura do radar, ofertas e cards enquanto carrega.
+/// Skeleton da Home do cliente (ClientHomeScreen).
+/// Mostra a estrutura: mapa, cards de produtos/lojas e rodapé de destino,
+/// enquanto os dados reais carregam.
+/// Retorna apenas o conteúdo (sem Scaffold), para ser encaixado em um Center.
+class ClientHomeSkeleton extends StatelessWidget {
+  const ClientHomeSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        // Top bar (ilha de status)
+        const Skeleton(
+          width: double.infinity,
+          height: 48,
+          borderRadius: BorderRadius.all(
+            Radius.circular(AppAppearance.radiusCard),
+          ),
+        ),
+        const SizedBox(height: AppAppearance.spacing12),
+
+        // Mapa (área grande)
+        Expanded(
+          flex: 2,
+          child: const Skeleton(
+            width: double.infinity,
+            height: double.infinity,
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(AppAppearance.radiusCard),
+              topRight: Radius.circular(AppAppearance.radiusCard),
+            ),
+          ),
+        ),
+        const SizedBox(height: AppAppearance.spacing12),
+
+        // Cards de produtos/lojas
+        Expanded(
+          flex: 3,
+          child: ListView(
+            padding: const EdgeInsets.all(AppAppearance.spacing16),
+            children: [
+              for (var i = 0; i < 6; i++) ...[
+                Container(
+                  decoration: BoxDecoration(
+                    color: AppAppearance.surface,
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusCard,
+                    ),
+                    border: Border.all(color: AppAppearance.colorFFE7E3EB),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppAppearance.spacing12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Skeleton(
+                          width: 180,
+                          height: 14,
+                          borderRadius: BorderRadius.all(
+                            Radius.circular(AppAppearance.radiusSmall),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Skeleton(
+                          width: 260,
+                          height: 20,
+                          borderRadius: BorderRadius.all(
+                            Radius.circular(AppAppearance.radiusSmall),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        const Row(
+                          children: [
+                            Skeleton(
+                              width: 80,
+                              height: 14,
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(AppAppearance.radiusSmall),
+                              ),
+                            ),
+                            SizedBox(width: 12),
+                            Skeleton(
+                              width: 100,
+                              height: 12,
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(AppAppearance.radiusSmall),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        const Skeleton(
+                          width: 120,
+                          height: 18,
+                          borderRadius: BorderRadius.all(
+                            Radius.circular(AppAppearance.radiusSmall),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (i < 5) const SizedBox(height: AppAppearance.spacing12),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Skeleton da tela home do motorista (ProviderHomeScreen - tab radar).
+/// Mostra a estrutura do radar, ofertas e cards enquanto carrega.
+class ProviderHomeSkeleton extends StatelessWidget {
+  const ProviderHomeSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        // Top bar (ilha de status)
+        const Skeleton(
+          width: double.infinity,
+          height: 60,
+          borderRadius: BorderRadius.only(
+            bottomLeft: Radius.circular(AppAppearance.radiusCard),
+            bottomRight: Radius.circular(AppAppearance.radiusCard),
+          ),
+        ),
+        const SizedBox(height: AppAppearance.spacing20),
+
+        // Mapa (área grande)
+        Expanded(
+          flex: 3,
+          child: const Skeleton(
+            width: double.infinity,
+            height: double.infinity,
+            borderRadius: BorderRadius.all(
+              Radius.circular(AppAppearance.radiusCard),
+            ),
+          ),
+        ),
+        const SizedBox(height: AppAppearance.spacing20),
+
+        // Bottom panel com cards de oferta/viagem
+        Expanded(
+          flex: 2,
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
+              0,
+              AppAppearance.pageGutter(context),
+              AppAppearance.spacing20,
+            ),
+            children: [
+              const Skeleton(
+                width: double.infinity,
+                height: 110,
+                borderRadius: BorderRadius.all(
+                  Radius.circular(AppAppearance.radiusCard),
+                ),
+              ),
+              const SizedBox(height: AppAppearance.spacing16),
+              const Skeleton(
+                width: double.infinity,
+                height: 110,
+                borderRadius: BorderRadius.all(
+                  Radius.circular(AppAppearance.radiusCard),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }

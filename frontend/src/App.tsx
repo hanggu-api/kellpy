@@ -1,26 +1,32 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { lazy, Suspense } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import { getToken, getTokenRole } from './api';
 import Layout from './components/Layout';
-import Login from './pages/Login';
-import Dashboard from './pages/Dashboard';
-import Users from './pages/Users';
-import Providers from './pages/Providers';
-import Services from './pages/Services';
-import Audit from './pages/Audit';
-import Approvals from './pages/Approvals';
-import ClientHome from './pages/ClientHome';
-import ClientRide from './pages/ClientRide';
-import PublicPlace from './pages/PublicPlace';
-import ClientPaymentMethod from './pages/ClientPaymentMethod';
-import ProviderHome from './pages/ProviderHome';
-import LayoutEditor from './pages/LayoutEditor';
-import Security from './pages/Security';
-import PublicStorefront from './pages/PublicStorefront';
 
-/**
- * Hosts liberados a acessar o painel. O domínio antigo (admin.101service.com.br)
- * é de outro projeto e não pode mais ser aceito aqui por engano.
- */
+const AppAppearanceEditor = lazy(() => import('./pages/AppAppearanceEditor'));
+const AppAssets = lazy(() => import('./pages/AppAssets'));
+const Approvals = lazy(() => import('./pages/Approvals'));
+const Audit = lazy(() => import('./pages/Audit'));
+const ClientHome = lazy(() => import('./pages/ClientHome'));
+const ClientPaymentMethod = lazy(() => import('./pages/ClientPaymentMethod'));
+const ClientRide = lazy(() => import('./pages/ClientRide'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const DeliveryTracking = lazy(() => import('./pages/DeliveryTracking'));
+const LayoutEditor = lazy(() => import('./pages/LayoutEditor'));
+const Login = lazy(() => import('./pages/Login'));
+const Providers = lazy(() => import('./pages/Providers'));
+const PublicPlace = lazy(() => import('./pages/PublicPlace'));
+const PublicStorefront = lazy(() => import('./pages/PublicStorefront'));
+const PushNotificationComposer = lazy(() => import('./pages/PushNotificationComposer'));
+const RegionalSettings = lazy(() => import('./pages/RegionalSettings'));
+const Security = lazy(() => import('./pages/Security'));
+const Services = lazy(() => import('./pages/Services'));
+const StoreManagement = lazy(() => import('./pages/StoreManagement'));
+const StoreRequests = lazy(() => import('./pages/StoreRequests'));
+const Stores = lazy(() => import('./pages/Stores'));
+const Users = lazy(() => import('./pages/Users'));
+const ProviderHome = lazy(() => import('./pages/ProviderHome'));
+
 const ADMIN_HOSTS = ['velodireto.101service.com.br', 'velodireto-admin.pages.dev'];
 const LOCAL_HOSTS = ['localhost', '127.0.0.1'];
 
@@ -28,24 +34,33 @@ function isAdminHost(hostname: string): boolean {
   return LOCAL_HOSTS.includes(hostname) || ADMIN_HOSTS.includes(hostname);
 }
 
-function RequireAuth({ children, role }: { children: JSX.Element; role?: string | string[] }) {
+function RequireAuth({
+  children,
+  role,
+}: {
+  children: JSX.Element;
+  role?: string | string[];
+}) {
   const token = getToken();
-  if (!token) {
-    console.log('[Auth] Acesso sem token - redirecionando para login');
-    return <Navigate to="/login" replace />;
-  }
-  if (role) {
-    const tokenRole = getTokenRole();
-    if (!Array.isArray(role) && tokenRole !== role || Array.isArray(role) && !role.includes(tokenRole ?? '')) {
-      const destination = tokenRole === 'ADMIN'
-        ? '/dashboard'
+  if (!token) return <Navigate to="/login" replace />;
+
+  const tokenRole = getTokenRole();
+  if (
+    role &&
+    (Array.isArray(role) ? !role.includes(tokenRole ?? '') : tokenRole !== role)
+  ) {
+    const destination = tokenRole === 'ADMIN'
+      ? '/dashboard'
+      : tokenRole === 'STORE_ADMIN'
+        ? '/store/manage'
         : tokenRole === 'PROVIDER'
           ? '/provider/home'
           : '/client/home';
-      return <Navigate to={destination} replace />;
-    }
+    return <Navigate to={destination} replace />;
   }
-  if ((role === 'ADMIN' || Array.isArray(role) && role.includes('ADMIN')) && !isAdminHost(window.location.hostname)) {
+
+  const managementRoute = role === 'ADMIN' || role === 'STORE_ADMIN';
+  if (managementRoute && !isAdminHost(window.location.hostname)) {
     return <HostBlocked />;
   }
   return role === 'CLIENT' ? children : <Layout>{children}</Layout>;
@@ -53,9 +68,9 @@ function RequireAuth({ children, role }: { children: JSX.Element; role?: string 
 
 function HostBlocked() {
   return (
-    <main style={{ padding: 40, fontFamily: 'system-ui', textAlign: 'center' }}>
+    <main className="access-blocked">
       <h1>Acesso indisponível</h1>
-      <p>O painel administrativo está disponível somente em {ADMIN_HOSTS[0]}.</p>
+      <p>O painel está disponível somente em {ADMIN_HOSTS[0]}.</p>
     </main>
   );
 }
@@ -72,35 +87,38 @@ export default function App() {
   }
 
   return (
+    <Suspense fallback={<main className="loading">Carregando página...</main>}>
     <Routes>
-      {/* Login */}
       <Route path="/login" element={<Login />} />
 
-      {/* Admin */}
       <Route path="/dashboard" element={<RequireAuth role="ADMIN"><Dashboard /></RequireAuth>} />
-      <Route path="/users" element={<RequireAuth role={['ADMIN', 'STORE_ADMIN']}><Users /></RequireAuth>} />
+      <Route path="/users" element={<RequireAuth role="ADMIN"><Users /></RequireAuth>} />
       <Route path="/providers" element={<RequireAuth role="ADMIN"><Providers /></RequireAuth>} />
       <Route path="/services" element={<RequireAuth role="ADMIN"><Services /></RequireAuth>} />
-      <Route path="/audit" element={<RequireAuth role="ADMIN"><Audit /></RequireAuth>} />
+      <Route path="/delivery-tracking" element={<RequireAuth role="ADMIN"><DeliveryTracking /></RequireAuth>} />
+      <Route path="/stores" element={<RequireAuth role="ADMIN"><Stores /></RequireAuth>} />
+      <Route path="/store-requests" element={<RequireAuth role="ADMIN"><StoreRequests /></RequireAuth>} />
       <Route path="/approvals" element={<RequireAuth role="ADMIN"><Approvals /></RequireAuth>} />
+      <Route path="/audit" element={<RequireAuth role="ADMIN"><Audit /></RequireAuth>} />
+      <Route path="/regional-settings" element={<RequireAuth role="ADMIN"><RegionalSettings /></RequireAuth>} />
+      <Route path="/app-assets" element={<RequireAuth role="ADMIN"><AppAssets /></RequireAuth>} />
+      <Route path="/app-appearance" element={<RequireAuth role="ADMIN"><AppAppearanceEditor audience="CLIENT" /></RequireAuth>} />
+      <Route path="/provider-appearance" element={<RequireAuth role="ADMIN"><AppAppearanceEditor audience="PROVIDER" /></RequireAuth>} />
+      <Route path="/notifications" element={<RequireAuth role="ADMIN"><PushNotificationComposer /></RequireAuth>} />
       <Route path="/layout" element={<RequireAuth role="ADMIN"><LayoutEditor /></RequireAuth>} />
       <Route path="/security" element={<RequireAuth role="ADMIN"><Security /></RequireAuth>} />
 
-      {/* Passageiro (Cliente) */}
+      <Route path="/store/manage" element={<RequireAuth role="STORE_ADMIN"><StoreManagement /></RequireAuth>} />
       <Route path="/client/home" element={<RequireAuth role="CLIENT"><ClientHome /></RequireAuth>} />
       <Route path="/client/ride/:id" element={<RequireAuth role="CLIENT"><ClientRide /></RequireAuth>} />
       <Route path="/client/ride/:id/payment" element={<RequireAuth role="CLIENT"><ClientPaymentMethod /></RequireAuth>} />
-
-      {/* Motorista (Prestador) */}
       <Route path="/provider/home" element={<RequireAuth role="PROVIDER"><ProviderHome /></RequireAuth>} />
 
-      {/* Página pública de estabelecimento (ex.: /drogariamixipopular) */}
       <Route path="/loja/:slug" element={<PublicStorefront />} />
       <Route path="/:slug" element={<PublicPlace />} />
-
-      {/* Redirecionamentos */}
       <Route path="/" element={<Navigate to="/login" replace />} />
       <Route path="*" element={<Navigate to="/login" replace />} />
     </Routes>
+    </Suspense>
   );
 }

@@ -16,6 +16,7 @@ export type MercadoPagoOrder = {
   status_detail?: string;
   external_reference?: string;
   total_amount?: string | number;
+  currency_id?: string;
   payer?: Record<string, unknown>;
   transactions?: { payments?: MercadoPagoOrderPayment[] };
 };

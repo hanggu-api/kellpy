@@ -125,6 +125,36 @@ void main() {
     auth.dispose();
   });
 
+  testWidgets('registration formats phone and email input', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final auth = _createAuthProvider();
+    await auth.init();
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: auth,
+        child: const MaterialApp(home: RegisterScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cliente'));
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(1), '11987654321000');
+    await tester.enterText(fields.at(2), ' Alice @Example.COM ');
+
+    expect(
+      tester.widget<TextField>(fields.at(1)).controller!.text,
+      '(11) 98765-4321',
+    );
+    expect(
+      tester.widget<TextField>(fields.at(2)).controller!.text,
+      'Alice@Example.COM',
+    );
+    auth.dispose();
+  });
+
   testWidgets('Registration roles scroll on a short phone screen', (
     WidgetTester tester,
   ) async {

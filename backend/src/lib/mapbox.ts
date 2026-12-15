@@ -122,11 +122,12 @@ export async function mapboxRoute(
   originLng: number,
   destLat: number,
   destLng: number,
+  profile: 'driving' | 'walking' = 'driving',
 ): Promise<{ encoded: string; distanceM: number; durationS: number } | null> {
   const token = process.env.MAPBOX_ACCESS_TOKEN?.trim();
   if (!token || !token.startsWith('pk.')) return null;
   const coordinates = `${originLng},${originLat};${destLng},${destLat}`;
-  const url = new URL(`${DIRECTIONS_BASE}/driving/${coordinates}`);
+  const url = new URL(`${DIRECTIONS_BASE}/${profile}/${coordinates}`);
   url.searchParams.set('access_token', token);
   url.searchParams.set('geometries', 'polyline');
   url.searchParams.set('overview', 'full');

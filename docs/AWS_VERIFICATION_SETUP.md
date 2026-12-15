@@ -5,35 +5,26 @@ fotos e vídeos de veículos são armazenados em um bucket privado do Cloudflare
 R2; veja [CLOUDFLARE_R2_VERIFICATION_SETUP.md](./CLOUDFLARE_R2_VERIFICATION_SETUP.md).
 O aplicativo não recebe credenciais AWS de longa duração.
 
-## Configuracao local
+## Credenciais do Worker
 
 ```bash
 aws sso login --profile uber-irismar
 AWS_PROFILE=uber-irismar aws sts get-caller-identity
 ```
 
-O backend usa a cadeia padrao do SDK. Em producao, use uma IAM Role da VPS ou
-credenciais temporarias. Nao coloque chaves estaticas no Flutter, Git ou
-arquivo do frontend.
+O Worker chama Rekognition e Cognito usando credenciais de runtime armazenadas
+como segredos Cloudflare: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_SESSION_TOKEN` quando aplicável, `AWS_REGION`,
+`COGNITO_IDENTITY_POOL_ID` e `COGNITO_DEVELOPER_PROVIDER_NAME`. Configure cada
+segredo com Wrangler por ambiente. Nunca coloque credenciais no Flutter, Git ou
+no frontend.
 
 ## Identity Pool e credenciais temporarias
 
-O pool autenticado usado pelo aplicativo e:
-
-```text
-IdentityPoolId=us-east-1:d46bd302-90a0-4f65-8d55-76c4c639c593
-DeveloperProviderName=velodireto.local
-AllowUnauthenticatedIdentities=false
-```
-
-O backend troca o usuario autenticado por credenciais STS de curta duracao em
+O Worker troca o usuário autenticado por credenciais STS de curta duração em
 `GET /api/v1/verification/client/liveness/credentials`. O endpoint exige JWT
-com papel `CLIENT`, nao persiste as credenciais e nunca as escreve no log.
+com papel `CLIENT`, não persiste as credenciais e nunca as escreve no log.
 O app deve mante-las apenas em memoria durante a sessao nativa de liveness.
-
-Para a VPS externa `api_free.101service.com.br`, nao use o perfil SSO nem
-chaves AWS permanentes. A alternativa de producao e configurar IAM Roles
-Anywhere ou um workload AWS intermediario com identidade de maquina.
 
 ## Permissões mínimas
 
@@ -42,9 +33,6 @@ A role do backend precisa de:
 - `rekognition:CreateFaceLivenessSession`
 - `rekognition:GetFaceLivenessSessionResults`
 - `cognito-identity:GetOpenIdTokenForDeveloperIdentity`
-
-Documentos legados no S3, se existirem, continuam exigindo `s3:GetObject`
-somente durante a migração. Novos uploads não usam S3.
 
 ## Fluxo
 

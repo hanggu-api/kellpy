@@ -2,17 +2,26 @@
 
 ## Objetivo
 
-Executar no Cloudflare toda a API e operação de backend do Kelpy, sem depender da VPS: cadastro e autenticação, usuários e perfis, corridas e estados, despacho e rede de motoristas, notificações e tempo real, pagamentos, verificação, arquivos, suporte, catálogo, administração, integrações e tarefas agendadas.
+Executar no Cloudflare toda a API e operação de backend do Kelpy: cadastro e autenticação, usuários e perfis, corridas e estados, despacho e rede de motoristas, notificações e tempo real, pagamentos, verificação, arquivos, suporte, catálogo, administração, integrações e tarefas agendadas.
+
+## Situação atual — 30/11/2026
+
+- Desenvolvimento local usa Wrangler; os proxies de Pages e o Worker de conteúdo encaminham chamadas somente para Workers Cloudflare.
+- Validação local após esta etapa: 868 testes do backend e 195 testes do Worker passaram; typecheck e build passaram; lint sem erros e com 17 avisos preexistentes.
+- O backup D1 foi verificado antes da migration `1080_app_assets.sql`, que criou a tabela e o índice `AppAsset`; não há migrations pendentes.
+- Worker `uber-backend` publicado na versão `655e87f6-6465-4c10-b60b-bde28fe9ca86`; `/api/v1/health` respondeu `200` após o deploy e a observação curta de logs filtrada por erros não registrou falhas.
+- Worker `velodireto-store-autocomplete` publicado na versão `5afc029a-628b-4e04-99b9-2a9928e5e89b`, com bindings D1, R2 e Service Binding para `uber-backend`; o smoke test da rota de cardápio retornou `400` para requisição sem lugar, conforme validação esperada. O health check de `uber-backend` retornou `200`.
+- A migração do repositório ainda não está concluída: módulos de API e artefatos de schema antigos permanecem até confirmar paridade de rotas e reconciliação de dados D1. A publicação do Worker não equivale à remoção desses módulos nem à conclusão do corte total.
 
 ## Plano de execução
 
-- [ ] **Mapear paridade total:** inventariar todos os endpoints/métodos montados em `backend/src/app.ts`, middlewares, tarefas, eventos WebSocket, integrações e segredos; manter matriz Express → Worker → testes, sem endpoints silenciosamente omitidos.
-- [ ] **Completar modelo D1 e compatibilidade de dados:** comparar o schema Prisma, migrations e consultas Worker; definir migrations aditivas/reversíveis e importação apenas dos dados locais disponíveis. Não inventar dados nem desativar usuários/motoristas com backfill que misture aprovação de identidade e veículo.
+- [ ] **Mapear paridade total:** inventariar endpoints, middlewares, tarefas, eventos WebSocket, integrações e segredos; manter matriz de rotas → Worker → testes, sem endpoints silenciosamente omitidos.
+- [ ] **Completar modelo D1 e compatibilidade de dados:** comparar schemas, migrations e consultas Worker; definir migrations aditivas/reversíveis e importação apenas dos dados locais disponíveis. Não inventar dados nem desativar usuários/motoristas com backfill que misture aprovação de identidade e veículo.
 - [ ] **Portar toda a API e regras de negócio:** cobrir cadastro/login/recuperação/perfis, permissões e administração, viagens/cotações/estados/redispatch, favorito e rede de motoristas, pagamentos/webhooks, verificação, localização, uploads, notificações, suporte, geografia, busca/catálogos e demais rotas da matriz.
 - [ ] **Completar serviços Cloudflare:** Workers para HTTP, D1 para dados relacionais, Durable Objects para WebSocket/estado em tempo real, R2 para arquivos e Queues/Cron/Workflows para tarefas confiáveis; documentar e configurar segredos/bindings fora do código.
 - [ ] **Preservar contratos do aplicativo:** validar caminhos, payloads, autenticação, eventos e códigos de erro; atualizar API e WebSocket no Flutter somente quando as rotas correspondentes estiverem cobertas, mantendo URLs de rollback configuráveis.
 - [ ] **Validar staging por fluxo:** executar testes unitários/integração e smoke tests autenticados para cadastro, corrida completa e mudanças de estado, notificação/push, motorista favorito/rede, pagamentos e webhooks, arquivos, tarefas e fluxos administrativos; resolver divergências antes do corte.
-- [ ] **Preparar e executar o corte Cloudflare:** revisar bindings/segredos, aplicar schema de produção com backup e plano de rollback, publicar Worker e cliente apontando para Cloudflare, monitorar health/logs/webhooks e testar jornadas críticas. Não publicar no VPS indisponível.
+- [ ] **Preparar e executar o corte Cloudflare:** revisar bindings/segredos, aplicar schema de produção com backup e plano de rollback, publicar Worker e cliente apontando para Cloudflare, monitorar health/logs/webhooks e testar jornadas críticas.
 - [ ] **Verificação final (última etapa):** rodar testes, lint, typecheck e build de produção; conferir matriz 100% coberta, endpoints usados pelo Flutter, métricas e alertas; registrar limitações de dados históricos que não podem ser recuperados.
 
 ## Critérios de conclusão
@@ -25,7 +34,7 @@ Executar no Cloudflare toda a API e operação de backend do Kelpy, sem depender
 
 ## Decisões e limites conhecidos
 
-- A VPS está indisponível; o código local é a fonte de implementação. Dados que existam exclusivamente na VPS não podem ser copiados ou recuperados enquanto ela permanecer fora do ar.
+- O ambiente anterior está indisponível; o código local é a fonte de implementação. Dados que existam exclusivamente nesse ambiente não podem ser copiados enquanto ele permanecer fora do ar.
 - D1 é o banco-alvo aprovado; a primeira validação ocorre em staging e o corte final pode ter uma janela curta de manutenção.
 - Cloudflare será responsável pela aplicação backend, armazenamento, estado em tempo real e execução de tarefas. Serviços externos exigidos pelo produto (por exemplo, Mercado Pago, Stripe, Google Maps/Places, Firebase/push e identidade Apple/Google) continuam sendo provedores externos integrados, não passam a ser operados pela Cloudflare.
 - Não alterar o endpoint do Flutter nem produção antes da paridade e validação dos fluxos críticos.
@@ -39,7 +48,7 @@ Executar no Cloudflare toda a API e operação de backend do Kelpy, sem depender
 - Testes focados do Worker: 40 passaram; backend: 502 passaram; typechecks e build de produção passaram. ESLint passou sem erros, com 8 avisos preexistentes em outros trechos.
 - A versão anterior `c0984a93-9a9a-4c35-8fd2-f0a3c542925d` validou health checks e rejeição de cadastro inválido com `400`.
 - A cobertura acima valida o deploy e a validação inicial, mas não substitui um teste autenticado completo no D1 de staging.
-- O Worker ainda não tem paridade completa com Express, incluindo despacho de favorito/rede. O app não foi apontado ao Worker; nenhuma migration/deploy de produção foi executada.
+- O Worker ainda não tem paridade completa com todos os módulos atuais, incluindo despacho de favorito/rede. O app não foi apontado ao Worker; nenhuma migration/deploy de produção foi executada.
 
 ## Novo incremento em andamento
 
@@ -48,7 +57,7 @@ Executar no Cloudflare toda a API e operação de backend do Kelpy, sem depender
 - Worker staging foi atualizado para `39b27b71-46cc-4e4d-9c12-fa025d8d6b80`. Os health checks retornaram `200`, `/api/v1/users/me` sem token retornou `401` e o Wrangler confirmou que não há migrations pendentes.
 - Validação local desta publicação: 502 testes do backend e 43 testes focados do Worker passaram; lint passou com 8 avisos preexistentes; typechecks e build de produção passaram. O bundle do Worker também passou no `wrangler deploy --dry-run`.
 - Segredos listados no Worker staging: `JWT_SECRET`, `GOOGLE_PLACES_API_KEY`, `MAPBOX_ACCESS_TOKEN`, `MERCADO_PAGO_ACCESS_TOKEN`, `MERCADO_PAGO_PUBLIC_KEY`, `MERCADO_PAGO_WEBHOOK_SECRET` e `SUPABASE_ANON_KEY`. **`FIREBASE_SERVICE_ACCOUNT_JSON` ainda não aparece no ambiente staging**, então envio push FCM requer configuração pelo responsável; não copie segredos para o repositório.
-- Recursos Cloudflare existentes incluem D1 `uber-db` e R2 `uber-assets` para produção; não publiquei Worker nem apliquei migrations de produção. A VPS permanece fora do escopo de deploy.
+- Recursos Cloudflare existentes incluem D1 `uber-db` e R2 `uber-assets` para produção; não publiquei Worker nem apliquei migrations de produção.
 
 ## Notificações e despacho de motoristas (validação local concluída)
 
@@ -59,13 +68,13 @@ Executar no Cloudflare toda a API e operação de backend do Kelpy, sem depender
 - A migration aditiva `1002_driver_dispatch_indexes.sql` cria índices para as consultas de localização recente e expiração. Aplicar somente ao D1 de staging durante validação; não foi aplicada em produção.
 - O feed do motorista omite ofertas pendentes expiradas; uma tentativa de aceitar oferta expirada retorna `409`, encerra a oferta e inicia o fallback sem esperar o Cron.
 - O Worker atende agora os endpoints essenciais de cotação (`POST /services/quote`), configuração de pagamento (`GET /services/pricing-config`), nova busca (`POST /services/:id/redispatch`), troca entre Point/dinheiro (`POST /services/:id/payment-method`) e confirmação de autorização já registrada (`POST /services/:id/payment-authorization`). Corridas `MERCADOPAGO_POINT` são aceitas no cadastro e encaminhadas ao despacho.
-- A cotação Cloudflare usa a distância em linha reta e devolve `durationS: 0`/`routePolyline: null`; falta alinhá-la ao cálculo de rotas do backend Express antes de afirmar paridade de preço/duração.
+- A cotação Cloudflare usa a distância em linha reta e devolve `durationS: 0`/`routePolyline: null`; falta alinhá-la ao cálculo de rotas atual antes de afirmar paridade de preço/duração.
 - A migration `1002` foi aplicada ao D1 de staging de forma idempotente; os dois índices que já existiam foram preservados. `wrangler d1 migrations list` confirmou que não restam migrations pendentes.
 - Worker staging publicado em `208f5cb9-2371-4ac7-99c5-870b01aeb0f2` (`https://uber-backend-staging.carrobomebarato.workers.dev`). Health e `/api/v1/health` retornaram `200`; `/api/v1/services/pricing-config` retornou Point e CASH; cotação sem sessão retornou `401` como esperado.
 - Build Flutter Web de staging disponível localmente em `app_flutter/build/web-staging`, gerado por `bash tools/build_flutter_web.sh staging`; sua configuração embutida foi conferida para API e WebSocket de staging. O build não foi publicado no Cloudflare Pages.
 - Validação local: 506 testes do backend, mais 45 testes focados do Worker/despacho, passaram; lint passou com 8 avisos preexistentes; typecheck, build de produção do backend, dry-run do Worker e build Web Flutter de staging passaram.
 - Ainda falta executar um smoke test autenticado de passageiro/motorista com contas de teste, testar pagamento Point ponta a ponta e completar rotas consumidas pelo app que ainda não existem no Worker (entre elas operações Point do motorista, segurança da corrida e liveness). O app/Pages de produção não foi apontado ao Worker.
-- Nenhuma alteração foi publicada na VPS ou em produção. O envio FCM real também continua dependente de `FIREBASE_SERVICE_ACCOUNT_JSON`, que ainda não está configurado no staging.
+- Nenhuma alteração foi publicada em produção. O envio FCM real também continua dependente de `FIREBASE_SERVICE_ACCOUNT_JSON`, que ainda não está configurado no staging.
 
 ## Perfil e operação do motorista no Cloudflare (2026-10-26)
 
@@ -77,12 +86,12 @@ Executar no Cloudflare toda a API e operação de backend do Kelpy, sem depender
 - A migration aditiva `1003_provider_profile_fields.sql` adiciona ao D1 os campos de veículo e integrações que o schema de staging ainda não possuía; aplicada somente em `uber-db-staging`, sem modificar nem apagar dados existentes.
 - Worker staging publicado em `ad8cc685-0391-47ab-afa7-895c3b2e7ac7`. `/health` e `/api/v1/health` responderam `200`; o Wrangler confirmou que não há migrations pendentes; o endpoint autenticado de prontidão rejeitou requisição sem token conforme esperado.
 - Validação local: 506 testes backend + 46 testes do Worker passaram; lint sem erros (8 avisos preexistentes); typecheck, build de produção e `wrangler deploy --dry-run` passaram.
-- Não executei chamadas autenticadas com conta persistente de staging, não publiquei o Flutter Pages e não alterei produção ou VPS.
+- Não executei chamadas autenticadas com conta persistente de staging, não publiquei o Flutter Pages e não alterei produção.
 
 ## Configuração do terminal Point do motorista no Cloudflare (2026-10-26)
 
 - O Worker agora expõe `GET /payments/mercadopago-point/provider/status`, `GET /payments/mercadopago-point/provider/devices` e `POST /payments/mercadopago-point/provider/device/selection`.
-- O status não expõe credenciais. A listagem renova tokens OAuth expirados e descriptografa credenciais `mpv1` com AES-GCM, compatível com o formato já usado pelo Express e com a chave compartilhada `MERCADOPAGO_ENCRYPTION_KEY`.
+- O status não expõe credenciais. A listagem renova tokens OAuth expirados e descriptografa credenciais `mpv1` com AES-GCM, compatível com o formato já usado pela API e com a chave compartilhada `MERCADOPAGO_ENCRYPTION_KEY`.
 - A seleção exige que o terminal pertença à conta Mercado Pago do motorista. Ao trocar de terminal, o Worker bloqueia uma corrida ou pagamento Point pendente e coloca o motorista offline antes de gravar a seleção.
 - O estado `configured` segue os campos Cloudflare `MERCADOPAGO_POINT_*`, com fallback para as configurações online `MERCADOPAGO_*` conforme o backend atual; nenhum segredo foi gravado no repositório.
 - Worker staging publicado em `0f38c066-8738-42e8-992f-a47f9b6d2a5a`. Health respondeu `200`; a rota de status sem token respondeu `401`, confirmando que exige autenticação. O `wrangler tail` registrou as duas solicitações como `Ok`.
@@ -96,7 +105,7 @@ Executar no Cloudflare toda a API e operação de backend do Kelpy, sem depender
 - A migration aditiva `1004_ride_share_access.sql` cria a tabela e índice em D1 de staging, sem alterar registros existentes. `wrangler d1 migrations list` confirmou que não há migrations pendentes.
 - Worker staging publicado em `f7867f5f-7c05-4833-8e01-91d7cba5b9c9`. Health respondeu `200`, criação de link sem token respondeu `401`, token público inválido respondeu `404` e `wrangler tail` registrou as solicitações como `Ok`.
 - Validação local: 506 testes do backend e 54 testes do Worker passaram; lint sem erros (8 avisos existentes); typecheck, build e dry-run passaram.
-- Ainda falta validar o compartilhamento por uma sessão autenticada real. VPS e produção não foram alteradas.
+- Ainda falta validar o compartilhamento por uma sessão autenticada real. Produção não foi alterada.
 
 ## SOS do passageiro via Cloudflare (2026-10-26)
 
@@ -106,4 +115,4 @@ Executar no Cloudflare toda a API e operação de backend do Kelpy, sem depender
 - O CORS agora permite `DELETE`, necessário para a revogação do link de compartilhamento no app web.
 - Worker staging publicado em `3685adfe-22a9-431a-8d43-b3e11f1da295`. Health respondeu `200`, SOS sem sessão respondeu `401`, token público inválido respondeu `404` e preflight `DELETE` respondeu `204`. D1 remoto confirmou que não há migrations pendentes.
 - Validação local: 506 testes do backend e 58 testes do Worker passaram; lint sem erros (8 avisos preexistentes); typecheck, build de produção e dry-run passaram.
-- Ainda falta validar SOS e compartilhamento com sessão autenticada, configurar/testar Twilio e avançar nas rotas e integrações restantes. VPS, produção e Flutter Pages não foram alterados.
+- Ainda falta validar SOS e compartilhamento com sessão autenticada, configurar/testar Twilio e avançar nas rotas e integrações restantes. Produção e Flutter Pages não foram alterados.

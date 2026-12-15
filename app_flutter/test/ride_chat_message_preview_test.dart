@@ -1,8 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flowai/screens/shared/ride_chat_message_preview.dart';
+import 'package:flowai/theme/app_appearance.dart';
 
 void main() {
+  test('recognizes legacy and unique arrival event keys', () {
+    expect(isDriverArrivalAutomatedEvent('DRIVER_ARRIVED'), isTrue);
+    expect(isDriverArrivalAutomatedEvent('DRIVER_ARRIVED:arrival-123'), isTrue);
+    expect(isDriverArrivalAutomatedEvent('DRIVER_CANCELLED'), isFalse);
+  });
+
   testWidgets('shows an incoming message and opens the chat when tapped', (
     tester,
   ) async {
@@ -45,7 +52,7 @@ void main() {
     );
     final decoration = highlighted.decoration! as BoxDecoration;
 
-    expect(decoration.border!.top.color, const Color(0xFF7200A8));
+    expect(decoration.border!.top.color, AppAppearance.primary);
     expect(decoration.border!.top.width, 2);
     expect(find.text('oi'), findsOneWidget);
   });

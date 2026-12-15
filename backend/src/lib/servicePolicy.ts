@@ -1,4 +1,4 @@
-import { ServiceStatus } from '@prisma/client';
+import { ServiceStatus } from './legacyEnums';
 import { AuthUser } from './auth';
 
 export function canChangeServiceStatus(input: {

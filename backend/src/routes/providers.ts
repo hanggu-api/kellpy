@@ -635,9 +635,8 @@ router.post('/location', requireRole('PROVIDER'), asyncHandler(async (req, res) 
   if (parsed.error || !parsed.data) { res.status(400).json({ error: parsed.error ?? 'Dados inválidos' }); return; }
   const { data } = parsed;
 
-  // A VPS database created before the current Prisma migration may not have
-  // the unique constraint on providerId. Avoid ON CONFLICT/upsert here so
-  // location updates keep working during that migration window.
+  // Existing database rows may predate the uniqueness constraint on providerId.
+  // Avoid upsert so location updates remain compatible with those rows.
   const locationData = {
     lat: data.lat,
     lng: data.lng,

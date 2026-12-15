@@ -54,7 +54,7 @@ class LastVisitedRouteService {
     }
     final path = uri.path;
     final transient = RegExp(
-      r'^/(?:client/(?:card-payment|rating|ride-chat|ride)(?:/|$)|provider/(?:point-charge|rating|ride-chat)(?:/|$))',
+      r'^/(?:client/(?:card-payment|rating|ride-chat|ride|ride-radar)(?:/|$)|provider/(?:point-charge|rating|ride-chat)(?:/|$))',
     );
     if (transient.hasMatch(path)) return null;
 
@@ -66,7 +66,6 @@ class LastVisitedRouteService {
           '/client/profile',
           '/client/explore',
           '/client/favorites',
-          '/client/favorite-driver',
           '/client/trusted-contacts',
           '/client/history',
           '/client/store-orders',
@@ -113,7 +112,6 @@ class LastVisitedRouteService {
         const providerPages = {
           '/provider/home',
           '/provider/notifications',
-          '/provider/network',
           '/provider/profile',
           '/provider/point',
           '/provider/wallet',

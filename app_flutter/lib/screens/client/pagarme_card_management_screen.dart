@@ -9,7 +9,9 @@ import '../../providers/auth_provider.dart';
 import '../../services/pagarme_payment_service.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/brand_theme.dart';
+import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/screen_layout_body.dart';
+import '../../widgets/app_ui/app_status_view.dart';
 import '../../widgets/skeleton.dart';
 
 class PagarmeCardManagementScreen extends StatefulWidget {
@@ -162,7 +164,7 @@ class _PagarmeCardManagementScreenState
   }
 
   Future<void> _removeCard() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppFullscreenModal<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Remover cartão?'),
@@ -255,12 +257,9 @@ class _PagarmeCardManagementScreenState
                 ),
                 children: [
                   if (_error != null) ...[
-                    Card(
-                      color: AppAppearance.ridePaymentFailedSurface,
-                      child: Padding(
-                        padding: const EdgeInsets.all(AppAppearance.spacing16),
-                        child: Text(_error!),
-                      ),
+                    AppStatusView(
+                      icon: Icons.payment_outlined,
+                      message: _error!,
                     ),
                     const SizedBox(height: AppAppearance.layoutSize12),
                   ],

@@ -75,6 +75,7 @@ void main() {
       find.byKey(const ValueKey('selected-payment-icon')),
     );
     expect(selectedIcon.color, const Color(0xFF008A4B));
+    expect(selectedIcon.assetPath, 'assets/icon/icone2/maquina.webp');
     final selectedCard = tester.widget<Container>(
       find.byKey(const ValueKey('selected-payment-card')),
     );
@@ -109,6 +110,7 @@ void main() {
         find.byKey(ValueKey('payment-machine-$key')),
       );
       expect(machineImage.color, Colors.black);
+      expect(machineImage.assetPath, 'assets/icon/icone2/maquina.webp');
     }
     final pixSubtitle = tester.widget<Text>(
       find.descendant(

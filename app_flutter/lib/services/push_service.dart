@@ -576,6 +576,24 @@ class PushService {
   static void _handleTapData(Map<String, dynamic> data) {
     final router = _router;
     final type = data['type']?.toString() ?? '';
+    final notificationInboxRoute = messageNotificationInboxRouteFor(data);
+    if (notificationInboxRoute != null) {
+      if (router == null) {
+        AppLogger.warn(_tag, 'Push de mensagem sem roteador disponível');
+        return;
+      }
+      router.go(notificationInboxRoute);
+      return;
+    }
+    final conversationRoute = conversationPushRouteFor(data);
+    if (conversationRoute != null) {
+      if (router == null) {
+        AppLogger.warn(_tag, 'Push de conversa sem roteador disponível');
+        return;
+      }
+      router.go(conversationRoute);
+      return;
+    }
     if (router != null &&
         (type == 'STORE_DELIVERY_OFFER' ||
             type == 'STORE_DELIVERY_INVITATION')) {

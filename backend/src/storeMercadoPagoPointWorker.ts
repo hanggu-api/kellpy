@@ -5,12 +5,19 @@ import {
   paymentStatusFromOrder,
 } from "./lib/mercadoPagoOrders";
 import {
-  buildStorePointOrderPayload,
   isValidPointChargeAmount,
-  buildStandalonePointOrderPayload,
   isValidStandalonePointChargeAmount,
   POINT_MARKETPLACE_FEE_CENTS,
+  type PointTender,
+  isPointTender,
 } from "./lib/mercadoPagoPointOrder";
+import { createPointPaymentOrder as createMercadoPagoPointOrder } from "./lib/paymentProcessor";
+import {
+  persistPointPayment,
+  normalizePointPaymentStatus,
+  pointPaymentOrderStatement,
+  pointPaymentStatusStatement,
+} from "./lib/pointPaymentLedger";
 import { mercadoPagoSignatureManifest } from "./lib/mercadoPagoSignature";
 
 type StoreMercadoPagoPointEnvironment = {
@@ -39,6 +46,11 @@ type StorePointConnection = {
   connectedAt: string;
   updatedAt: string;
 };
+export type StorePointAccessContext = {
+  accessToken: string;
+  destinationAccountId: string;
+  terminalId: string;
+};
 type StorePointPayment = {
   orderId: string;
   storeId: string;
@@ -46,6 +58,8 @@ type StorePointPayment = {
   idempotencyKey: string;
   amountCents: number;
   applicationFeeCents: number;
+  pointTender: PointTender;
+  payerId: string | null;
   status: string;
   paidAt: string | null;
   createdAt: string;
@@ -57,6 +71,7 @@ type StoreStandalonePointCharge = {
   providerOrderId: string | null;
   idempotencyKey: string;
   amountCents: number;
+  pointTender: PointTender;
   description: string | null;
   status: string;
   paidAt: string | null;
@@ -74,6 +89,7 @@ type CourierStoreOrder = {
   assignmentId: string;
   orderId: string;
   storeId: string;
+  payerId: string | null;
   storeName: string;
   assignmentStatus: string;
   orderStatus: string;
@@ -349,6 +365,22 @@ async function pointAccessToken(
   const latest = await connectionForStore(env, connection.storeId);
   if (!latest) throw new Error("MERCADOPAGO_POINT_STORE_NOT_CONNECTED");
   return (await pointCredentials(env, latest)).accessToken;
+}
+
+export async function storePointAccessContext(
+  env: StoreMercadoPagoPointEnvironment,
+  storeId: string,
+): Promise<StorePointAccessContext> {
+  const connection = await connectionForStore(env, storeId);
+  if (!connection) throw new Error("MERCADOPAGO_POINT_STORE_NOT_CONNECTED");
+  if (!connection.deviceId) {
+    throw new Error("MERCADOPAGO_POINT_TERMINAL_NOT_CONFIGURED");
+  }
+  return {
+    accessToken: await pointAccessToken(env, connection),
+    destinationAccountId: connection.accountId,
+    terminalId: connection.deviceId,
+  };
 }
 
 type MercadoPagoTerminalPayload = {
@@ -1275,7 +1307,7 @@ async function pointPaymentRecord(
 ): Promise<StorePointPayment | null> {
   return env.DB.prepare(
     `SELECT "orderId","storeId","providerOrderId","idempotencyKey",
-            "amountCents","applicationFeeCents","status","paidAt",
+            "amountCents","applicationFeeCents","pointTender","payerId","status","paidAt",
             "createdAt","updatedAt"
      FROM "StoreOrderPointPayment" WHERE "orderId"=? LIMIT 1`,
   )
@@ -1315,6 +1347,12 @@ async function savePointOrderStatus(
        WHERE "id"=? AND "paymentMethod"='CARD_ON_DELIVERY'
          AND "status"='OUT_FOR_DELIVERY'`,
     ).bind(status, now, payment.orderId),
+    pointPaymentStatusStatement(env.DB, {
+      id: payment.orderId,
+      status,
+      paidAt,
+      updatedAt: now,
+    }),
   ]);
   return {
     ...payment,
@@ -1338,6 +1376,7 @@ async function refreshPointOrderStatus(
         paymentStatus: payment.status,
         amountCents: payment.amountCents,
         applicationFeeCents: payment.applicationFeeCents,
+        pointTender: payment.pointTender,
       },
     );
   }
@@ -1398,6 +1437,7 @@ async function refreshPointOrderStatus(
     paymentStatus: updated.status,
     amountCents: updated.amountCents,
     applicationFeeCents: updated.applicationFeeCents,
+    pointTender: updated.pointTender,
   });
 }
 
@@ -1407,7 +1447,7 @@ async function standalonePointChargeRecord(
   chargeId: string,
 ): Promise<StoreStandalonePointCharge | null> {
   return env.DB.prepare(
-    `SELECT "id","storeId","providerOrderId","idempotencyKey","amountCents",
+    `SELECT "id","storeId","providerOrderId","idempotencyKey","amountCents","pointTender",
             "description","status","paidAt","createdAt","updatedAt"
      FROM "StoreStandalonePointCharge"
      WHERE "storeId"=? AND "id"=? LIMIT 1`,
@@ -1422,7 +1462,7 @@ async function standalonePointChargeByIdempotencyKey(
   idempotencyKey: string,
 ): Promise<StoreStandalonePointCharge | null> {
   return env.DB.prepare(
-    `SELECT "id","storeId","providerOrderId","idempotencyKey","amountCents",
+    `SELECT "id","storeId","providerOrderId","idempotencyKey","amountCents","pointTender",
             "description","status","paidAt","createdAt","updatedAt"
      FROM "StoreStandalonePointCharge"
      WHERE "storeId"=? AND "idempotencyKey"=? LIMIT 1`,
@@ -1436,7 +1476,7 @@ async function standalonePointChargeByProviderOrderId(
   providerOrderId: string,
 ): Promise<StoreStandalonePointCharge | null> {
   return env.DB.prepare(
-    `SELECT "id","storeId","providerOrderId","idempotencyKey","amountCents",
+    `SELECT "id","storeId","providerOrderId","idempotencyKey","amountCents","pointTender",
             "description","status","paidAt","createdAt","updatedAt"
      FROM "StoreStandalonePointCharge"
      WHERE "providerOrderId"=? LIMIT 1`,
@@ -1450,7 +1490,7 @@ async function pendingStandalonePointCharge(
   storeId: string,
 ): Promise<StoreStandalonePointCharge | null> {
   return env.DB.prepare(
-    `SELECT "id","storeId","providerOrderId","idempotencyKey","amountCents",
+    `SELECT "id","storeId","providerOrderId","idempotencyKey","amountCents","pointTender",
             "description","status","paidAt","createdAt","updatedAt"
      FROM "StoreStandalonePointCharge"
      WHERE "storeId"=? AND "status"='PENDING' LIMIT 1`,
@@ -1467,6 +1507,7 @@ function standalonePointChargePayload(
     pointOrderId: charge.providerOrderId,
     paymentStatus: charge.status,
     amountCents: charge.amountCents,
+    pointTender: charge.pointTender,
     description: charge.description,
     paidAt: charge.paidAt,
   };
@@ -1500,13 +1541,19 @@ async function saveStandalonePointChargeStatus(
   }
   const now = new Date().toISOString();
   const paidAt = status === "PAID" ? now : null;
-  await env.DB.prepare(
-    `UPDATE "StoreStandalonePointCharge"
-     SET "status"=?,"paidAt"=COALESCE(?, "paidAt"),"updatedAt"=?
-     WHERE "id"=? AND "providerOrderId"=?`,
-  )
-    .bind(status, paidAt, now, charge.id, charge.providerOrderId)
-    .run();
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE "StoreStandalonePointCharge"
+       SET "status"=?,"paidAt"=COALESCE(?, "paidAt"),"updatedAt"=?
+       WHERE "id"=? AND "providerOrderId"=?`,
+    ).bind(status, paidAt, now, charge.id, charge.providerOrderId),
+    pointPaymentStatusStatement(env.DB, {
+      id: charge.id,
+      status,
+      paidAt,
+      updatedAt: now,
+    }),
+  ]);
   return {
     ...charge,
     status,
@@ -1592,6 +1639,55 @@ async function createStandalonePointChargeOrder(
   if (charge.status !== "PENDING" || charge.providerOrderId) {
     return refreshStandalonePointCharge(env, charge, accessToken, json);
   }
+  const terminalId = connection.deviceId;
+  if (!terminalId) {
+    return response(
+      json,
+      {
+        code: "POINT_TERMINAL_NOT_CONFIGURED",
+        error: "A loja ainda não selecionou uma maquininha Point.",
+      },
+      409,
+    );
+  }
+  try {
+    await persistPointPayment(env.DB, {
+      id: charge.id,
+      ownerType: "STORE",
+      ownerId: charge.storeId,
+      source: "STANDALONE",
+      referenceId: charge.id,
+      payerId: null,
+      destinationAccountId: connection.accountId,
+      terminalId,
+      totalAmountCents: charge.amountCents,
+      currency: "BRL",
+      platformFeeCents: 0,
+      receiverAmountCents: charge.amountCents,
+      pointTender: charge.pointTender,
+      description: charge.description ?? "Cobrança avulsa Kelpy",
+      idempotencyScope: `store:${charge.storeId}:standalone`,
+      idempotencyKey: charge.idempotencyKey,
+      providerIdempotencyKey: `kelpy-store-manual-point-${charge.id}`,
+      status: normalizePointPaymentStatus(charge.status),
+      providerOrderId: charge.providerOrderId,
+      paidAt: charge.paidAt,
+      createdAt: charge.createdAt,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "POINT_PAYMENT_TERMINAL_BUSY") {
+      return response(
+        json,
+        {
+          code: "POINT_CHARGE_PENDING",
+          error: "Já existe uma cobrança pendente nesta maquininha.",
+        },
+        409,
+      );
+    }
+    throw error;
+  }
   let devices: StorePointDevice[];
   try {
     devices = await listPointDevices(env, accessToken);
@@ -1601,7 +1697,7 @@ async function createStandalonePointChargeOrder(
     throw error;
   }
   const selectedDevice = devices.find(
-    (device) => device.id === connection.deviceId,
+    (device) => device.id === terminalId,
   );
   if (!selectedDevice) {
     return response(
@@ -1624,35 +1720,34 @@ async function createStandalonePointChargeOrder(
     );
   }
 
-  let orderResponse: Response;
-  try {
-    orderResponse = await pointApiFetch(
-      env,
-      "POST /v1/orders",
-      `${mercadoPagoApi}/v1/orders`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-          "X-Idempotency-Key": `kelpy-store-manual-point-${charge.id}`,
+  const pointOrderResult = await createMercadoPagoPointOrder({
+    accessToken,
+    idempotencyKey: `kelpy-store-manual-point-${charge.id}`,
+    fetcher: (url: string, init?: RequestInit) =>
+      pointApiFetch(env, "POST /v1/orders", String(url), init),
+    intent: {
+      source: "STANDALONE",
+      referenceId: charge.id,
+      destinationAccountId: connection.accountId,
+      totalAmountCents: charge.amountCents,
+      currency: "BRL",
+      pointTender: charge.pointTender,
+      allocations: [
+        {
+          receiverAccountId: connection.accountId,
+          amountCents: charge.amountCents,
         },
-        body: JSON.stringify(
-          buildStandalonePointOrderPayload({
-            chargeId: charge.id,
-            amountCents: charge.amountCents,
-            terminalId: connection.deviceId!,
-            description: charge.description ?? undefined,
-          }),
-        ),
-        signal: AbortSignal.timeout(20_000),
-      },
-    );
-  } catch (error) {
+      ],
+    },
+    terminalId,
+    description: charge.description ?? "Cobrança avulsa Kelpy",
+    expiresIn: "PT5M",
+  });
+  if (pointOrderResult.kind === "uncertain") {
     console.error("Resultado da cobrança avulsa Point da loja incerto", {
       chargeId: charge.id,
       storeId: charge.storeId,
-      errorName: error instanceof Error ? error.name : "UnknownError",
+      httpStatus: pointOrderResult.httpStatus,
     });
     return response(
       json,
@@ -1664,19 +1759,35 @@ async function createStandalonePointChargeOrder(
       502,
     );
   }
-  if (!orderResponse.ok) {
-    if (orderResponse.status >= 400 && orderResponse.status < 500) {
-      const now = new Date().toISOString();
-      await env.DB.prepare(
+  if (pointOrderResult.kind === "unsupported_split") {
+    return response(
+      json,
+      {
+        code: "POINT_MULTI_RECIPIENT_SPLIT_UNSUPPORTED",
+        error: "A divisão entre múltiplos recebedores ainda não está configurada para cobranças Point.",
+      },
+      409,
+    );
+  }
+  if (pointOrderResult.kind === "rejected") {
+    const now = new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare(
         `UPDATE "StoreStandalonePointCharge"
          SET "status"='FAILED',"updatedAt"=?
          WHERE "id"=? AND "status"='PENDING' AND "providerOrderId" IS NULL`,
-      )
-        .bind(now, charge.id)
-        .run();
-    }
+      ).bind(now, charge.id),
+      pointPaymentStatusStatement(env.DB, {
+        id: charge.id,
+        status: "FAILED",
+        paidAt: null,
+        updatedAt: now,
+      }),
+    ]);
     console.error("Falha ao criar cobrança avulsa Point da loja", {
-      status: orderResponse.status,
+      status: pointOrderResult.httpStatus,
+      requestId: pointOrderResult.requestId,
+      diagnostic: pointOrderResult.diagnostic,
       chargeId: charge.id,
       storeId: charge.storeId,
     });
@@ -1690,14 +1801,10 @@ async function createStandalonePointChargeOrder(
       502,
     );
   }
-
-  let pointOrder: MercadoPagoOrder | null;
-  try {
-    pointOrder = mercadoPagoOrderFromPayload(await orderResponse.json());
-  } catch {
-    pointOrder = null;
+  if (pointOrderResult.kind === "invalid_request") {
+    throw new Error("Invalid server-created standalone Point payment request");
   }
-  if (!pointOrder) {
+  if (pointOrderResult.kind === "invalid_response") {
     return response(
       json,
       {
@@ -1708,31 +1815,21 @@ async function createStandalonePointChargeOrder(
       502,
     );
   }
-  if (
-    !pointOrder.id ||
-    pointOrder.external_reference !== charge.id ||
-    orderAmountCents(pointOrder) !== charge.amountCents
-  ) {
-    console.error("Resposta da cobrança avulsa Point da loja inválida", {
-      chargeId: charge.id,
-      storeId: charge.storeId,
-    });
-    return response(
-      json,
-      {
-        code: "POINT_CHARGE_RESPONSE_INVALID",
-        error: "O Mercado Pago retornou uma cobrança Point inválida.",
-        chargeId: charge.id,
-      },
-      502,
-    );
-  }
-  await env.DB.prepare(
-    `UPDATE "StoreStandalonePointCharge" SET "providerOrderId"=?,"updatedAt"=?
-     WHERE "id"=? AND "providerOrderId" IS NULL`,
-  )
-    .bind(pointOrder.id, new Date().toISOString(), charge.id)
-    .run();
+  const pointOrder = pointOrderResult.order;
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE "StoreStandalonePointCharge" SET "providerOrderId"=?,"updatedAt"=?
+       WHERE "id"=? AND "providerOrderId" IS NULL`,
+    ).bind(pointOrder.id, now, charge.id),
+    pointPaymentOrderStatement(env.DB, {
+      id: charge.id,
+      providerOrderId: pointOrder.id,
+      status: normalizePointPaymentStatus(pointPaymentStatus(pointOrder)),
+      paidAt: pointPaymentStatus(pointOrder) === "PAID" ? now : null,
+      updatedAt: now,
+    }),
+  ]);
   const saved = await saveStandalonePointChargeStatus(
     env,
     { ...charge, providerOrderId: pointOrder.id },
@@ -1748,6 +1845,7 @@ async function storeOrderForCourier(
 ): Promise<CourierStoreOrder | null> {
   return env.DB.prepare(
     `SELECT a."id" AS "assignmentId",a."orderId",a."storeId",
+            o."userId" AS "payerId",
             s."name" AS "storeName",a."status" AS "assignmentStatus",
             o."status" AS "orderStatus",o."paymentMethod",o."paymentStatus",
             o."totalCents"
@@ -1765,9 +1863,21 @@ async function createPointPaymentOrder(
   order: CourierStoreOrder,
   connection: StorePointConnection,
   accessToken: string,
+  requestedTender: PointTender | null,
   json: JsonResponse,
 ): Promise<Response> {
   const amountCents = Math.round(Number(order.totalCents));
+  const terminalId = connection.deviceId;
+  if (!terminalId) {
+    return response(
+      json,
+      {
+        code: "POINT_TERMINAL_NOT_CONFIGURED",
+        error: "A loja ainda não selecionou uma maquininha Point.",
+      },
+      409,
+    );
+  }
   if (!isValidPointChargeAmount(amountCents)) {
     return response(
       json,
@@ -1780,7 +1890,7 @@ async function createPointPaymentOrder(
   }
   const devices = await listPointDevices(env, accessToken);
   const selectedDevice = devices.find(
-    (device) => device.id === connection.deviceId,
+    (device) => device.id === terminalId,
   );
   if (!selectedDevice) {
     return response(
@@ -1804,12 +1914,27 @@ async function createPointPaymentOrder(
   }
 
   let payment = await pointPaymentRecord(env, order.orderId);
+  const pointTender = requestedTender ?? payment?.pointTender ?? "PIX";
   if (payment && payment.amountCents !== amountCents) {
     return response(
       json,
       {
         code: "POINT_IDEMPOTENCY_KEY_REUSED",
         error: "A cobrança Point ativa não corresponde ao total atual do pedido.",
+      },
+      409,
+    );
+  }
+  if (
+    payment?.status === "PENDING" &&
+    requestedTender !== null &&
+    payment.pointTender !== requestedTender
+  ) {
+    return response(
+      json,
+      {
+        code: "POINT_PAYMENT_TENDER_CONFLICT",
+        error: "A cobrança pendente já foi enviada com outra forma de pagamento.",
       },
       409,
     );
@@ -1821,6 +1946,7 @@ async function createPointPaymentOrder(
       paymentStatus: payment.status,
       amountCents: payment.amountCents,
       applicationFeeCents: payment.applicationFeeCents,
+      pointTender: payment.pointTender,
     });
   }
   if (payment?.providerOrderId) {
@@ -1833,8 +1959,9 @@ async function createPointPaymentOrder(
     await env.DB.prepare(
       `INSERT INTO "StoreOrderPointPayment"
         ("orderId","storeId","providerOrderId","idempotencyKey",
-         "amountCents","applicationFeeCents","status","paidAt","createdAt","updatedAt")
-       VALUES (?,?,NULL,?,?,?,'PENDING',NULL,?,?)
+         "amountCents","applicationFeeCents","pointTender","payerId",
+         "status","paidAt","createdAt","updatedAt")
+       VALUES (?,?,NULL,?,?,?,?,?, 'PENDING',NULL,?,?)
        ON CONFLICT("orderId") DO NOTHING`,
     )
       .bind(
@@ -1843,6 +1970,8 @@ async function createPointPaymentOrder(
         idempotencyKey,
         amountCents,
         POINT_MARKETPLACE_FEE_CENTS,
+        pointTender,
+        order.payerId,
         now,
         now,
       )
@@ -1852,13 +1981,16 @@ async function createPointPaymentOrder(
     await env.DB.prepare(
       `UPDATE "StoreOrderPointPayment"
        SET "providerOrderId"=NULL,"idempotencyKey"=?,"amountCents"=?,
-           "applicationFeeCents"=?,"status"='PENDING',"paidAt"=NULL,"updatedAt"=?
+           "applicationFeeCents"=?,"pointTender"=?,"payerId"=?,
+           "status"='PENDING',"paidAt"=NULL,"updatedAt"=?
        WHERE "orderId"=? AND "status"='FAILED'`,
     )
       .bind(
         `kelpy-store-point-${order.orderId}-${crypto.randomUUID()}`,
         amountCents,
         POINT_MARKETPLACE_FEE_CENTS,
+        pointTender,
+        order.payerId,
         now,
         order.orderId,
       )
@@ -1897,34 +2029,72 @@ async function createPointPaymentOrder(
     );
   }
 
-  let orderResponse: Response;
   try {
-    orderResponse = await pointApiFetch(
-      env,
-      "POST /v1/orders",
-      `${mercadoPagoApi}/v1/orders`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-          "X-Idempotency-Key": payment.idempotencyKey,
-        },
-        body: JSON.stringify(
-          buildStorePointOrderPayload({
-            orderId: order.orderId,
-            storeName: order.storeName,
-            amountCents,
-            terminalId: connection.deviceId!,
-          }),
-        ),
-        signal: AbortSignal.timeout(20_000),
-      },
-    );
+    await persistPointPayment(env.DB, {
+      id: payment.orderId,
+      ownerType: "STORE",
+      ownerId: order.storeId,
+      source: "DELIVERY",
+      referenceId: order.orderId,
+      payerId: order.payerId,
+      destinationAccountId: connection.accountId,
+      terminalId,
+      totalAmountCents: amountCents,
+      currency: "BRL",
+      platformFeeCents: POINT_MARKETPLACE_FEE_CENTS,
+      receiverAmountCents: amountCents - POINT_MARKETPLACE_FEE_CENTS,
+      pointTender: payment.pointTender,
+      description: `Pedido ${order.storeName}`,
+      idempotencyScope: `store:${order.storeId}:delivery`,
+      idempotencyKey: payment.idempotencyKey,
+      providerIdempotencyKey: payment.idempotencyKey,
+      status: normalizePointPaymentStatus(payment.status),
+      providerOrderId: payment.providerOrderId,
+      paidAt: payment.paidAt,
+      createdAt: payment.createdAt,
+      updatedAt: now,
+    });
   } catch (error) {
+    if (error instanceof Error && error.message === "POINT_PAYMENT_TERMINAL_BUSY") {
+      return response(
+        json,
+        {
+          code: "POINT_CHARGE_PENDING",
+          error: "Já existe uma cobrança pendente nesta maquininha.",
+        },
+        409,
+      );
+    }
+    throw error;
+  }
+  const pointOrderResult = await createMercadoPagoPointOrder({
+    accessToken,
+    idempotencyKey: payment.idempotencyKey,
+    fetcher: (url: string, init?: RequestInit) =>
+      pointApiFetch(env, "POST /v1/orders", String(url), init),
+    intent: {
+      source: "DELIVERY",
+      referenceId: order.orderId,
+      payerId: order.payerId ?? undefined,
+      destinationAccountId: connection.accountId,
+      totalAmountCents: amountCents,
+      currency: "BRL",
+      pointTender,
+      allocations: [
+        {
+          receiverAccountId: connection.accountId,
+          amountCents: amountCents - POINT_MARKETPLACE_FEE_CENTS,
+        },
+      ],
+    },
+    terminalId,
+    description: `Pedido ${order.storeName}`,
+    expiresIn: "PT16M",
+  });
+  if (pointOrderResult.kind === "uncertain") {
     console.error("Resultado da cobrança Point da loja incerto", {
       orderId: order.orderId,
-      errorName: error instanceof Error ? error.name : "UnknownError",
+      httpStatus: pointOrderResult.httpStatus,
     });
     return response(
       json,
@@ -1935,22 +2105,38 @@ async function createPointPaymentOrder(
       502,
     );
   }
-  if (!orderResponse.ok) {
-    if (orderResponse.status >= 400 && orderResponse.status < 500) {
-      await env.DB.batch([
-        env.DB.prepare(
-          `UPDATE "StoreOrderPointPayment" SET "status"='FAILED',"updatedAt"=?
-           WHERE "orderId"=?`,
-        ).bind(new Date().toISOString(), order.orderId),
-        env.DB.prepare(
-          `UPDATE "StoreOrder" SET "paymentStatus"='FAILED',"updatedAt"=?
-           WHERE "id"=? AND "paymentMethod"='CARD_ON_DELIVERY'
-             AND "status"='OUT_FOR_DELIVERY' AND "paymentStatus"='PENDING'`,
-        ).bind(new Date().toISOString(), order.orderId),
-      ]);
-    }
+  if (pointOrderResult.kind === "unsupported_split") {
+    return response(
+      json,
+      {
+        code: "POINT_MULTI_RECIPIENT_SPLIT_UNSUPPORTED",
+        error: "A divisão entre múltiplos recebedores ainda não está configurada para cobranças Point.",
+      },
+      409,
+    );
+  }
+  if (pointOrderResult.kind === "rejected") {
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE "StoreOrderPointPayment" SET "status"='FAILED',"updatedAt"=?
+         WHERE "orderId"=?`,
+      ).bind(new Date().toISOString(), order.orderId),
+      env.DB.prepare(
+        `UPDATE "StoreOrder" SET "paymentStatus"='FAILED',"updatedAt"=?
+         WHERE "id"=? AND "paymentMethod"='CARD_ON_DELIVERY'
+           AND "status"='OUT_FOR_DELIVERY' AND "paymentStatus"='PENDING'`,
+      ).bind(new Date().toISOString(), order.orderId),
+      pointPaymentStatusStatement(env.DB, {
+        id: payment.orderId,
+        status: "FAILED",
+        paidAt: null,
+        updatedAt: new Date().toISOString(),
+      }),
+    ]);
     console.error("Falha ao criar cobrança Point da loja", {
-      status: orderResponse.status,
+      status: pointOrderResult.httpStatus,
+      requestId: pointOrderResult.requestId,
+      diagnostic: pointOrderResult.diagnostic,
       orderId: order.orderId,
       storeId: order.storeId,
     });
@@ -1963,12 +2149,10 @@ async function createPointPaymentOrder(
       502,
     );
   }
-  const pointOrder = await orderResponse.json() as MercadoPagoOrder;
-  if (
-    !pointOrder.id ||
-    pointOrder.external_reference !== order.orderId ||
-    orderAmountCents(pointOrder) !== amountCents
-  ) {
+  if (pointOrderResult.kind === "invalid_request") {
+    throw new Error("Invalid server-created delivery Point payment request");
+  }
+  if (pointOrderResult.kind === "invalid_response") {
     console.error("Resposta da cobrança Point da loja inválida", {
       orderId: order.orderId,
       storeId: order.storeId,
@@ -1982,17 +2166,26 @@ async function createPointPaymentOrder(
       502,
     );
   }
+  const pointOrder = pointOrderResult.order;
 
   const createdPayment: StorePointPayment = {
     ...payment,
     providerOrderId: pointOrder.id,
   };
-  await env.DB.prepare(
-    `UPDATE "StoreOrderPointPayment" SET "providerOrderId"=?
-     WHERE "orderId"=? AND "providerOrderId" IS NULL`,
-  )
-    .bind(pointOrder.id, order.orderId)
-    .run();
+  const orderCreatedAt = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE "StoreOrderPointPayment" SET "providerOrderId"=?
+       WHERE "orderId"=? AND "providerOrderId" IS NULL`,
+    ).bind(pointOrder.id, order.orderId),
+    pointPaymentOrderStatement(env.DB, {
+      id: payment.orderId,
+      providerOrderId: pointOrder.id,
+      status: normalizePointPaymentStatus(pointPaymentStatus(pointOrder)),
+      paidAt: pointPaymentStatus(pointOrder) === "PAID" ? orderCreatedAt : null,
+      updatedAt: orderCreatedAt,
+    }),
+  ]);
   const saved = await savePointOrderStatus(
     env,
     createdPayment,
@@ -2006,6 +2199,7 @@ async function createPointPaymentOrder(
       paymentStatus: saved.status,
       amountCents: saved.amountCents,
       applicationFeeCents: saved.applicationFeeCents,
+      pointTender: saved.pointTender,
     },
     201,
   );
@@ -2042,6 +2236,20 @@ export async function handleStoreOrderPointPaymentRequest(
       409,
     );
   }
+  const input = await readJsonObject(request);
+  const tenderInput = input?.pointTender;
+  const hasTender = input !== null && "pointTender" in input;
+  if (hasTender && !isPointTender(tenderInput)) {
+    return response(
+      json,
+      {
+        code: "POINT_PAYMENT_TENDER_INVALID",
+        error: "Escolha Pix, débito ou crédito para cobrar na maquininha.",
+      },
+      400,
+    );
+  }
+  const requestedTender = isPointTender(tenderInput) ? tenderInput : null;
   if (order.paymentStatus === "PAID") {
     const payment = await pointPaymentRecord(env, order.orderId);
     return response(json, {
@@ -2050,6 +2258,7 @@ export async function handleStoreOrderPointPaymentRequest(
       paymentStatus: "PAID",
       amountCents: order.totalCents,
       applicationFeeCents: POINT_MARKETPLACE_FEE_CENTS,
+      pointTender: payment?.pointTender ?? "PIX",
     });
   }
 
@@ -2081,6 +2290,7 @@ export async function handleStoreOrderPointPaymentRequest(
       order,
       connection,
       accessToken,
+      requestedTender,
       json,
     );
   } catch (error) {
@@ -2170,6 +2380,17 @@ export async function handleStoreStandalonePointChargeRequest(
       400,
     );
   }
+  const pointTender = input?.pointTender === undefined ? "PIX" : input.pointTender;
+  if (!isPointTender(pointTender)) {
+    return response(
+      json,
+      {
+        code: "POINT_PAYMENT_TENDER_INVALID",
+        error: "Selecione Pix, débito ou crédito.",
+      },
+      400,
+    );
+  }
   const idempotencyKey = request.headers.get("Idempotency-Key")?.trim() ?? "";
   if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey)) {
     return response(
@@ -2246,6 +2467,7 @@ export async function handleStoreStandalonePointChargeRequest(
   if (existing) {
     if (
       existing.amountCents !== amountCents ||
+      existing.pointTender !== pointTender ||
       existing.description !== normalizedDescription
     ) {
       return response(
@@ -2286,6 +2508,7 @@ export async function handleStoreStandalonePointChargeRequest(
   if (activeCharge?.status === "PENDING") {
     if (
       activeCharge.amountCents !== amountCents ||
+      activeCharge.pointTender !== pointTender ||
       activeCharge.description !== normalizedDescription
     ) {
       return response(
@@ -2316,6 +2539,7 @@ export async function handleStoreStandalonePointChargeRequest(
     providerOrderId: null,
     idempotencyKey,
     amountCents,
+    pointTender,
     description: normalizedDescription,
     status: "PENDING",
     paidAt: null,
@@ -2324,9 +2548,9 @@ export async function handleStoreStandalonePointChargeRequest(
   };
   await env.DB.prepare(
     `INSERT INTO "StoreStandalonePointCharge"
-      ("id","storeId","providerOrderId","idempotencyKey","amountCents",
+      ("id","storeId","providerOrderId","idempotencyKey","amountCents","pointTender",
        "description","status","paidAt","createdAt","updatedAt")
-     VALUES (?,?,NULL,?,?,?,'PENDING',NULL,?,?)
+     VALUES (?,?,NULL,?,?,?,?,'PENDING',NULL,?,?)
      ON CONFLICT DO NOTHING`,
   )
     .bind(
@@ -2334,6 +2558,7 @@ export async function handleStoreStandalonePointChargeRequest(
       storeId,
       idempotencyKey,
       amountCents,
+      pointTender,
       normalizedDescription,
       now,
       now,
@@ -2350,6 +2575,7 @@ export async function handleStoreStandalonePointChargeRequest(
   }
   if (
     persisted.amountCents !== amountCents ||
+    persisted.pointTender !== pointTender ||
     persisted.description !== normalizedDescription
   ) {
     return response(
@@ -2451,6 +2677,7 @@ export async function handleStorePointPaymentWebhook(
   env: StoreMercadoPagoPointEnvironment,
   path: string,
   json: JsonResponse,
+  reconcileUnknownOrder?: (orderId: string) => Promise<Response | null>,
 ): Promise<Response | null> {
   if (path !== pointWebhookPath || request.method !== "POST") {
     return null;
@@ -2567,7 +2794,10 @@ export async function handleStorePointPaymentWebhook(
   )
     .bind(dataId)
     .first<StorePointPayment>();
-  if (!payment) return response(json, { received: true }, 200);
+  if (!payment) {
+    const reconciled = await reconcileUnknownOrder?.(dataId);
+    return reconciled ?? response(json, { received: true }, 200);
+  }
   const connection = await connectionForStore(env, payment.storeId);
   if (!connection) return null;
   let accessToken: string;

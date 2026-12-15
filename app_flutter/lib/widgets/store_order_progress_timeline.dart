@@ -18,20 +18,20 @@ class StoreOrderProgressTimeline extends StatelessWidget {
   static const _completedGreen = AppAppearance.positive;
 
   static const _deliveryStages = [
-    ('PENDING', 'Pedido enviado'),
-    ('ACCEPTED', 'Aceito pela loja'),
-    ('PREPARING', 'Em preparo'),
-    ('READY_FOR_PICKUP', 'Aguardando entregador'),
-    ('OUT_FOR_DELIVERY', 'Saiu para entrega'),
-    ('COMPLETED', 'Entregue'),
+    ('PENDING', 'Aguardando resposta da loja'),
+    ('ACCEPTED', 'Pedido recebido'),
+    ('PREPARING', 'Pedido em preparação'),
+    ('READY_FOR_PICKUP', 'Pedido pronto para envio'),
+    ('OUT_FOR_DELIVERY', 'Pedido a caminho'),
+    ('COMPLETED', 'Pedido entregue'),
   ];
 
   static const _pickupStages = [
-    ('PENDING', 'Pedido enviado'),
-    ('ACCEPTED', 'Aceito pela loja'),
-    ('PREPARING', 'Em preparo'),
+    ('PENDING', 'Aguardando resposta da loja'),
+    ('ACCEPTED', 'Pedido recebido'),
+    ('PREPARING', 'Pedido em preparação'),
     ('READY_FOR_PICKUP', 'Pronto para retirada'),
-    ('COMPLETED', 'Retirado'),
+    ('COMPLETED', 'Pedido retirado'),
   ];
 
   @override
@@ -66,21 +66,28 @@ class StoreOrderProgressTimeline extends StatelessWidget {
           for (var index = visibleStart; index <= visibleEnd; index++) ...[
             Row(
               children: [
-                CircleAvatar(
-                  radius: 12,
-                  backgroundColor: index < activeIndex
-                      ? _completedGreen
-                      : index == activeIndex
-                      ? _progressBlue
-                      : AppAppearance.paletteBlack12,
-                  child: Icon(
-                    index < activeIndex ? Icons.check : Icons.circle,
-                    size: index < activeIndex ? 14 : 8,
-                    color: index <= activeIndex
-                        ? AppAppearance.paletteWhite
-                        : AppAppearance.paletteBlack38,
+                if (index == activeIndex && stages[index].$1 != 'COMPLETED')
+                  _ProcessingStatusIndicator(
+                    key: ValueKey(
+                      'store-order-active-stage-${stages[index].$1}',
+                    ),
+                  )
+                else
+                  CircleAvatar(
+                    radius: 12,
+                    backgroundColor: index < activeIndex
+                        ? _completedGreen
+                        : index == activeIndex
+                        ? _progressBlue
+                        : AppAppearance.paletteBlack12,
+                    child: Icon(
+                      index < activeIndex ? Icons.check : Icons.circle,
+                      size: index < activeIndex ? 14 : 8,
+                      color: index <= activeIndex
+                          ? AppAppearance.paletteWhite
+                          : AppAppearance.paletteBlack38,
+                    ),
                   ),
-                ),
                 const SizedBox(width: AppAppearance.layoutSize10),
                 Expanded(
                   child: Text(
@@ -122,4 +129,87 @@ class StoreOrderProgressTimeline extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ProcessingStatusIndicator extends StatefulWidget {
+  const _ProcessingStatusIndicator({super.key});
+
+  @override
+  State<_ProcessingStatusIndicator> createState() =>
+      _ProcessingStatusIndicatorState();
+}
+
+class _ProcessingStatusIndicatorState extends State<_ProcessingStatusIndicator>
+    with TickerProviderStateMixin {
+  static const _progressBlue = AppAppearance.foodPrimary;
+  static const _completedGreen = AppAppearance.positive;
+
+  late final AnimationController _introController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 750),
+  );
+  late final AnimationController _pulseController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2200),
+  );
+  bool? _animationsDisabled;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final animationsDisabled = MediaQuery.of(context).disableAnimations;
+    if (_animationsDisabled == animationsDisabled) return;
+    _animationsDisabled = animationsDisabled;
+
+    if (animationsDisabled) {
+      _introController.value = 1;
+      _pulseController.stop();
+    } else {
+      _introController.forward();
+      _pulseController.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulseController.dispose();
+    _introController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: Listenable.merge([_introController, _pulseController]),
+    builder: (context, child) {
+      final intro = Curves.easeOutCubic.transform(_introController.value);
+      final pulse = Curves.easeInOut.transform(_pulseController.value);
+      final color = Color.lerp(_completedGreen, _progressBlue, intro)!;
+      final borderWidth = 2 * (1 - intro);
+      final scale = 1 + (0.08 * pulse);
+      final opacity = 0.8 + (0.2 * pulse);
+
+      return Transform.scale(
+        key: const ValueKey('store-order-processing-pulse'),
+        scale: scale,
+        child: Opacity(
+          opacity: opacity,
+          child: Container(
+            key: const ValueKey('store-order-processing-indicator'),
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              border: Border.all(color: _progressBlue, width: borderWidth),
+            ),
+            child: const Icon(
+              Icons.circle,
+              size: 8,
+              color: AppAppearance.paletteWhite,
+            ),
+          ),
+        ),
+      );
+    },
+  );
 }

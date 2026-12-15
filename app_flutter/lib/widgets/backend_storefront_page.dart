@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -16,6 +15,9 @@ import '../services/store_cart.dart';
 import '../services/store_service.dart';
 import '../theme/app_appearance.dart';
 import '../utils/app_logger.dart';
+import '../utils/food_store_policy.dart';
+import '../services/app_route_link_service.dart';
+import '../utils/infinite_pagination.dart';
 import 'fresh_buyer_storefront_widgets.dart';
 import 'fresh_buyer_search_overlay.dart';
 import 'app_ui/app_button.dart';
@@ -23,9 +25,12 @@ import 'app_ui/app_dialog.dart';
 import 'app_ui/app_date_time_picker.dart';
 import 'client_section_navigation_bar.dart';
 import 'place_group_config.dart';
+import 'optimized_network_image.dart';
 import 'storefront_pages.dart';
 import 'remote_asset_image.dart';
+import 'hours_section.dart';
 import 'skeleton.dart';
+import 'store_service_request_page.dart';
 
 class BackendStorefrontPage extends StatefulWidget {
   const BackendStorefrontPage({
@@ -33,8 +38,10 @@ class BackendStorefrontPage extends StatefulWidget {
     required this.slug,
     this.tokenProvider,
     this.initialProductId,
+    this.initialCategorySlug,
     this.initialStore,
     this.storeService,
+    this.replacePageWhenOpeningInitialProduct = false,
     this.fallbackToClientHomeOnLoadError = false,
     this.loadingWidget,
   });
@@ -42,8 +49,10 @@ class BackendStorefrontPage extends StatefulWidget {
   final String slug;
   final TokenProvider? tokenProvider;
   final String? initialProductId;
+  final String? initialCategorySlug;
   final StoreData? initialStore;
   final StoreService? storeService;
+  final bool replacePageWhenOpeningInitialProduct;
   final bool fallbackToClientHomeOnLoadError;
   final Widget? loadingWidget;
 
@@ -61,6 +70,10 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
   DateTime _availabilityDate = DateTime.now();
   String? _selectedCategory;
   final TextEditingController _searchController = TextEditingController();
+  final _storefrontScrollController = ScrollController();
+  final _searchResultsScrollController = ScrollController();
+  final InfiniteListWindow _productWindow = InfiniteListWindow();
+  final InfiniteListWindow _searchProductWindow = InfiniteListWindow();
   String _searchQuery = '';
   String? _error;
   String? _availabilityError;
@@ -89,6 +102,8 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
   @override
   void initState() {
     super.initState();
+    _storefrontScrollController.addListener(_revealMoreProducts);
+    _searchResultsScrollController.addListener(_revealMoreSearchProducts);
     _ownsStoreService = widget.storeService == null;
     _stores =
         widget.storeService ??
@@ -104,8 +119,37 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     _promoBannerTimer?.cancel();
     _promoBannerController.dispose();
     _searchController.dispose();
+    _storefrontScrollController
+      ..removeListener(_revealMoreProducts)
+      ..dispose();
+    _searchResultsScrollController
+      ..removeListener(_revealMoreSearchProducts)
+      ..dispose();
     if (_ownsStoreService) _stores.dispose();
     super.dispose();
+  }
+
+  void _revealMoreProducts() {
+    if (!_storefrontScrollController.hasClients ||
+        _storefrontScrollController.position.extentAfter > 300 ||
+        _store == null) {
+      return;
+    }
+    final products = _matchingProducts(_store!, _searchQuery);
+    final window = _searchQuery.trim().isEmpty
+        ? _productWindow
+        : _searchProductWindow;
+    if (window.revealNext(products.length)) setState(() {});
+  }
+
+  void _revealMoreSearchProducts() {
+    if (!_searchResultsScrollController.hasClients ||
+        _searchResultsScrollController.position.extentAfter > 300 ||
+        _store == null) {
+      return;
+    }
+    final products = _matchingProducts(_store!, _searchController.text);
+    if (_searchProductWindow.revealNext(products.length)) setState(() {});
   }
 
   void _returnToClientHome() {
@@ -127,8 +171,14 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         return;
       }
       late final StoreCatalogData catalog;
+      final requestedCategory = widget.initialCategorySlug?.trim();
       try {
-        catalog = await _stores.getCatalog(widget.slug);
+        catalog = await _stores.getCatalog(
+          widget.slug,
+          category: requestedCategory?.isNotEmpty == true
+              ? requestedCategory
+              : null,
+        );
       } on StoreApiException catch (error, stack) {
         if (error.statusCode != 404) rethrow;
         if (widget.fallbackToClientHomeOnLoadError) rethrow;
@@ -201,6 +251,14 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
       setState(() {
         _store = store;
         _catalog = catalog;
+        _selectedCategory =
+            catalog.categories.any(
+              (category) => category.slug == requestedCategory,
+            )
+            ? requestedCategory
+            : null;
+        _productWindow.reset();
+        _searchProductWindow.reset();
         _categoryImageUrls
           ..clear()
           ..addAll(_categoryImages(catalog));
@@ -227,7 +285,14 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         if (product != null) {
           _initialProductOpened = true;
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _openProduct(store, _catalogItem(product));
+            if (mounted) {
+              _openProduct(
+                store,
+                _catalogItem(product),
+                replaceCurrentRoute:
+                    widget.replacePageWhenOpeningInitialProduct,
+              );
+            }
           });
         }
       }
@@ -300,7 +365,10 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                   const Center(child: CircularProgressIndicator())
             : _error != null || store == null
             ? _loadError()
-            : CustomScrollView(slivers: _storefrontSlivers(context, store)),
+            : CustomScrollView(
+                controller: _storefrontScrollController,
+                slivers: _storefrontSlivers(context, store),
+              ),
         bottomNavigationBar: store == null ? null : _storeActionsBar(store),
       ),
       brandColor: store?.brandColor,
@@ -497,8 +565,8 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                         '${_smillePromoBannerLabels[index - 1]}',
               child: index == 0
                   ? _storeCoverPhoto(store, imageUrl)
-                  : SvgPicture.asset(
-                      _smillePromoBanners[index - 1],
+                  : RemoteSvgImage(
+                      assetPath: _smillePromoBanners[index - 1],
                       fit: BoxFit.cover,
                     ),
             ),
@@ -586,7 +654,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
 
   Widget _storeCoverPhoto(StoreData store, String? imageUrl) => imageUrl == null
       ? _storeCoverFallback(store)
-      : Image.network(
+      : OptimizedNetworkImage.network(
           imageUrl,
           fit: BoxFit.cover,
           cacheWidth: 1200,
@@ -643,6 +711,10 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                   fontWeight: AppAppearance.fontWeightExtraBold,
                 ),
               ),
+              if (_storeHoursStatus(store).isOpen == false) ...[
+                const SizedBox(height: AppAppearance.layoutSize8),
+                _closedStoreNotice(store),
+              ],
               if (store.ratingAvg != null && store.ratingCount > 0) ...[
                 const SizedBox(height: AppAppearance.layoutSize7),
                 Row(
@@ -737,7 +809,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                         child: InkWell(
                           key: const ValueKey('request-ride-action'),
                           onTap: _canRequestRide(store)
-                              ? () => _requestRide(store)
+                              ? () => unawaited(_requestRide(store))
                               : null,
                           borderRadius: BorderRadius.circular(
                             AppAppearance.radiusCardSmall,
@@ -748,7 +820,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 RemoteAssetImage(
-                                  assetPath: 'assets/icon/carro.png',
+                                  assetPath: 'assets/icon/icone2/carro.webp',
                                   width: AppAppearance.layoutSize28,
                                   height: AppAppearance.layoutSize28,
                                   fit: BoxFit.contain,
@@ -824,6 +896,50 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                   (_catalog?.products.isNotEmpty ?? false))
                 _searchField(store),
             ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  BusinessHoursStatus _storeHoursStatus(StoreData store) {
+    final schedule = BusinessHoursSchedule.resolve(store.openingHours);
+    final openNow = store.openNow;
+    if (openNow == null) return schedule;
+    return BusinessHoursStatus(
+      openNow ? 'Aberta agora' : 'Fechada no momento',
+      openNow,
+      minutesUntilChange: !openNow && schedule.isOpen == false
+          ? schedule.minutesUntilChange
+          : null,
+    );
+  }
+
+  Widget _closedStoreNotice(StoreData store) {
+    final status = _storeHoursStatus(store);
+    final minutes = status.minutesUntilChange;
+    final opening = minutes == null
+        ? 'Fechada'
+        : minutes < 60
+        ? 'Fechada · abre em $minutes ${minutes == 1 ? 'minuto' : 'minutos'}'
+        : 'Fechada · abre em ${minutes ~/ 60} '
+              '${minutes ~/ 60 == 1 ? 'hora' : 'horas'}'
+              '${minutes % 60 == 0 ? '' : ' e ${minutes % 60} minutos'}';
+    return Row(
+      children: [
+        const Icon(
+          Icons.schedule_rounded,
+          size: AppAppearance.layoutSize18,
+          color: AppAppearance.colorFFC62828,
+        ),
+        const SizedBox(width: AppAppearance.layoutSize6),
+        Expanded(
+          child: Text(
+            opening,
+            style: const TextStyle(
+              color: AppAppearance.colorFFC62828,
+              fontWeight: AppAppearance.fontWeightBold,
+            ),
           ),
         ),
       ],
@@ -906,7 +1022,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         lng.abs() <= 180;
   }
 
-  void _requestRide(StoreData store) {
+  Future<void> _requestRide(StoreData store) async {
     if (!_canRequestRide(store)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -922,15 +1038,16 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
       store.location.city,
       store.location.state,
     ].whereType<String>().where((part) => part.trim().isNotEmpty).join(', ');
-    final destination = Uri(
-      path: '/client/home',
+    final destination = await resolveAppRouteLink(
+      context,
+      'client.request_car',
       queryParameters: {
         'rideLat': '${store.location.lat}',
         'rideLng': '${store.location.lng}',
         'rideAddress': address.isEmpty ? store.name : address,
       },
     );
-    context.go(destination.toString());
+    if (mounted) context.go(destination);
   }
 
   Widget _profileTabs(StoreData store) {
@@ -1000,16 +1117,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
   }
 
   bool _isFoodStore(StoreData store) {
-    final type = [
-      store.type,
-      ...store.categories.map((category) => category.name),
-    ].join(' ').toLowerCase();
-    return RegExp(
-      r'food|restaurant|restaurante|market|supermercado|grocery|supermarket|'
-      r'mercado|mercearia|'
-      r'bakery|padaria|cafe|cafeteria|pizza|pizzaria|lanch|snack|comida|'
-      r'confeitaria|acai|açaí|food.?court',
-    ).hasMatch(type);
+    return isFoodMenuStore(store);
   }
 
   Widget _aboutStoreDetails(StoreData store) {
@@ -1151,7 +1259,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
             final width = (MediaQuery.sizeOf(context).width - 60) / 3;
             return ClipRRect(
               borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
-              child: Image.network(
+              child: OptimizedNetworkImage.network(
                 urls[index],
                 width: width,
                 height: width,
@@ -1213,17 +1321,16 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
   }
 
   Widget _storeActionsBar(StoreData store) {
-    final cart = Provider.of<StoreCart?>(context);
-    final hasCurrentStoreCart =
-        _isStoreActive(store) &&
-        cart != null &&
-        !cart.isEmpty &&
-        cart.storeKey == store.id;
+    final canRequestQuote =
+        _isStoreActive(store) && store.capabilities.contains('quotes');
+    final canRequestEmergency =
+        _isStoreActive(store) && store.capabilities.contains('emergency');
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (_isStoreActive(store) && store.bookingEnabled)
+        if (_isStoreActive(store) &&
+            (store.bookingEnabled || canRequestQuote || canRequestEmergency))
           SafeArea(
             top: false,
             minimum: const EdgeInsets.fromLTRB(
@@ -1232,30 +1339,108 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
               AppAppearance.spacing16,
               AppAppearance.spacing12,
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () => _scrollTo(_availabilitySectionKey),
-                    child: const Text('Agendar horário'),
-                  ),
+                Wrap(
+                  spacing: AppAppearance.spacing8,
+                  runSpacing: AppAppearance.spacing8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (store.bookingEnabled)
+                      FilledButton.icon(
+                        onPressed: () => _scrollTo(_availabilitySectionKey),
+                        icon: const Icon(Icons.calendar_month_rounded),
+                        label: const Text('Agendar horário'),
+                      ),
+                    if (canRequestQuote)
+                      OutlinedButton.icon(
+                        onPressed: () => _openServiceRequest(store, 'QUOTE'),
+                        icon: const Icon(Icons.request_quote_outlined),
+                        label: const Text('Pedir orçamento'),
+                      ),
+                    if (canRequestEmergency)
+                      FilledButton.icon(
+                        onPressed: () =>
+                            _openServiceRequest(store, 'EMERGENCY'),
+                        icon: const Icon(Icons.emergency_outlined),
+                        label: const Text('Urgente'),
+                      ),
+                  ],
                 ),
+                if (canRequestQuote || canRequestEmergency)
+                  TextButton.icon(
+                    onPressed: () => _openCustomerServiceRequests(store),
+                    icon: const Icon(Icons.receipt_long_outlined),
+                    label: const Text('Acompanhar solicitações'),
+                  ),
               ],
             ),
           ),
-        ClientSectionNavigationBar(
-          currentLocation: '/loja',
-          checkoutAction: hasCurrentStoreCart
-              ? StoreCartBar(
-                  storeKey: store.id,
-                  storeSlug: store.slug,
-                  deliveryEnabled: store.deliveryEnabled,
-                  tokenProvider: widget.tokenProvider,
-                  compactFooter: true,
-                )
-              : null,
+        Consumer<StoreCart?>(
+          builder: (context, cart, _) {
+            final hasCurrentStoreCart =
+                cart != null && !cart.isEmpty && cart.storeKey == store.id;
+            return ClientSectionNavigationBar(
+              currentLocation: '/loja',
+              checkoutAction: hasCurrentStoreCart
+                  ? StoreCartBar(
+                      key: const ValueKey('store-cart-footer-action'),
+                      storeKey: store.id,
+                      storeSlug: store.slug,
+                      deliveryEnabled: store.deliveryEnabled,
+                      pickupEnabled: store.pickupEnabled,
+                      tokenProvider: widget.tokenProvider,
+                      compactFooter: true,
+                    )
+                  : null,
+            );
+          },
         ),
       ],
+    );
+  }
+
+  Future<void> _openServiceRequest(StoreData store, String requestType) async {
+    final categoryId = store.businessCategoryId;
+    if (categoryId == null || categoryId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Este estabelecimento ainda não configurou os serviços.',
+          ),
+        ),
+      );
+      return;
+    }
+    final submitted = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => StoreServiceRequestPage(
+          storeService: _stores,
+          businessCategoryId: categoryId,
+          businessCategoryName:
+              store.businessCategoryName ?? store.categoryName ?? store.name,
+          requestType: requestType,
+          serviceCity: store.location.city,
+          storeId: requestType == 'QUOTE' ? store.id : null,
+          tokenProvider: widget.tokenProvider,
+        ),
+      ),
+    );
+    if (submitted == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Solicitação enviada. Sem cobrança antecipada.'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openCustomerServiceRequests(StoreData store) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => StoreServiceRequestsPage(storeService: _stores),
+      ),
     );
   }
 
@@ -1405,7 +1590,10 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
 
   void _selectCategory(String? slug) {
     final selectedSlug = slug == _selectedCategory ? null : slug;
-    setState(() => _selectedCategory = selectedSlug);
+    setState(() {
+      _selectedCategory = selectedSlug;
+      _productWindow.reset();
+    });
     final catalogCategories = _catalog?.categories ?? const <StoreCategory>[];
     if (selectedSlug == null ||
         catalogCategories.any((category) => category.slug == selectedSlug)) {
@@ -1418,10 +1606,18 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     child: FreshBuyerSearchField(
       controller: _searchController,
       query: _searchQuery,
-      hint: _isFoodStore(store) ? 'Buscar no cardápio' : 'Buscar no catálogo',
+      hint: store.searchHint?.trim().isNotEmpty == true
+          ? store.searchHint!.trim()
+          : _isFoodStore(store)
+          ? 'Buscar no cardápio'
+          : 'Buscar no catálogo',
       readOnly: true,
       onTap: () => _openSearch(store),
-      onChanged: (value) => setState(() => _searchQuery = value),
+      onChanged: (value) => setState(() {
+        _searchQuery = value;
+        _productWindow.reset();
+        _searchProductWindow.reset();
+      }),
     ),
   );
 
@@ -1429,7 +1625,11 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     final selected = await showFreshBuyerSearch<StoreProduct>(
       context: context,
       controller: _searchController,
-      hint: _isFoodStore(store) ? 'Buscar no cardápio' : 'Buscar produtos',
+      hint: store.searchHint?.trim().isNotEmpty == true
+          ? store.searchHint!.trim()
+          : _isFoodStore(store)
+          ? 'Buscar no cardápio'
+          : 'Buscar produtos',
       onChanged: (query) async {
         if (!mounted) return;
         final categories = _catalog?.categories ?? store.categories;
@@ -1439,6 +1639,8 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         setState(() {
           _searchQuery = query;
           _selectedCategory = null;
+          _productWindow.reset();
+          _searchProductWindow.reset();
         });
         if (reloadAllCategories) await _loadCategory(null);
       },
@@ -1467,8 +1669,9 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     }
 
     return ListView.separated(
+      controller: _searchResultsScrollController,
       padding: const EdgeInsets.symmetric(vertical: AppAppearance.spacing8),
-      itemCount: products.length,
+      itemCount: _searchProductWindow.countFor(products.length),
       separatorBuilder: (_, _) =>
           const Divider(height: AppAppearance.layoutSize1, indent: 76),
       itemBuilder: (context, index) {
@@ -1586,7 +1789,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                   height: AppAppearance.layoutSize312,
                   child: ListView.builder(
                     scrollDirection: Axis.horizontal,
-                    itemCount: featured.length,
+                    itemCount: _productWindow.countFor(featured.length),
                     itemBuilder: (context, index) => Padding(
                       padding: const EdgeInsets.only(
                         right: AppAppearance.spacing14,
@@ -1657,7 +1860,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                     products[index],
                     exposureKey: 'catalog-${products[index].id}',
                   ),
-                  childCount: products.length,
+                  childCount: _productWindow.countFor(products.length),
                 ),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: columns,
@@ -1715,9 +1918,13 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         .where(
           (product) =>
               (normalizedQuery.isEmpty ||
-                  '${product.name} ${product.description} ${product.category ?? ''}'
-                      .toLowerCase()
-                      .contains(normalizedQuery)) &&
+                  [
+                    if (store.searchFields.contains('name')) product.name,
+                    if (store.searchFields.contains('description'))
+                      product.description,
+                    if (store.searchFields.contains('category'))
+                      product.category ?? '',
+                  ].join(' ').toLowerCase().contains(normalizedQuery)) &&
               (!localCategory ||
                   product.categoryId == _selectedCategory ||
                   product.category == _selectedCategory),
@@ -1806,10 +2013,12 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         ? null
         : formatStorePrice(product.compareAtPriceCents!),
     priceCents: product.priceCents,
+    featured: product.featured,
     promotionId: product.promotionId,
     ratingAvg: product.ratingAvg,
     ratingCount: product.ratingCount,
     category: product.category ?? 'Outros',
+    media: product.media,
   );
 
   Future<void> _toggleStoreFavorite() async {
@@ -1896,25 +2105,44 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     return null;
   }
 
-  void _openProduct(StoreData store, PlaceCatalogItem product) {
+  void _openProduct(
+    StoreData store,
+    PlaceCatalogItem product, {
+    bool replaceCurrentRoute = false,
+  }) {
     final promotionId = product.promotionId;
     if (promotionId != null) {
       unawaited(_recordPromotionEvent(store.slug, promotionId, 'CLICK'));
     }
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => StoreProductPage(
-          product: product,
-          storeKey: store.id,
-          storeSlug: store.slug,
-          storeName: store.name,
-          storePhone: _storePhone(store),
-          storeType: store.type,
-          deliveryEnabled: store.deliveryEnabled,
-          readOnly: !_isStoreActive(store),
-        ),
+    final route = MaterialPageRoute<void>(
+      builder: (_) => StoreProductPage(
+        product: product,
+        storeKey: store.id,
+        storeSlug: store.slug,
+        storeName: store.name,
+        storePhone: _storePhone(store),
+        storeType: store.type,
+        foodMenuStore: _isFoodStore(store),
+        storeOpenNow: store.openNow,
+        storeOpeningHours: store.openingHours,
+        deliveryEnabled: store.deliveryEnabled,
+        pickupEnabled: store.pickupEnabled,
+        storeService: _stores,
+        readOnly: !_isStoreActive(store),
+        isFavorite: _favoriteProductIds.contains(product.productKey),
+        onFavoriteChanged: (productId, favorite) async {
+          if (_favoriteProductIds.contains(productId) == favorite) return true;
+          await _toggleProductFavorite(productId);
+          return _favoriteProductIds.contains(productId) == favorite;
+        },
       ),
     );
+    final navigator = Navigator.of(context);
+    if (replaceCurrentRoute) {
+      navigator.pushReplacement(route);
+    } else {
+      navigator.push(route);
+    }
   }
 
   Future<void> _recordPromotionEvent(
@@ -1969,7 +2197,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
                     color: FreshBuyerStorefrontTheme.canvas,
                     child: Icon(Icons.spa_outlined),
                   )
-                : Image.network(
+                : OptimizedNetworkImage.network(
                     imageUrl,
                     fit: BoxFit.cover,
                     cacheWidth: 144,
@@ -2126,7 +2354,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
   ) async {
     if (!_isStoreActive(store)) return;
     final noteController = TextEditingController();
-    final note = await showDialog<String>(
+    final note = await showAppFullscreenModal<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Solicitar agendamento'),

@@ -752,7 +752,7 @@ describe("Stripe payments API", () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
       error:
-        "A configuração de onboarding Connect sandbox está incompleta na VPS",
+        "A configuração de onboarding Connect sandbox está incompleta no backend",
     });
     expect(paymentMock.findProvider).not.toHaveBeenCalled();
     expect(paymentMock.stripe.v2.core.accounts.create).not.toHaveBeenCalled();

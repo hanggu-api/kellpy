@@ -11,9 +11,15 @@ import '../../services/store_cart.dart';
 import '../../services/store_service.dart';
 import '../../theme/app_appearance.dart';
 import '../../utils/app_logger.dart';
+import '../../utils/food_store_policy.dart';
+import '../../utils/infinite_pagination.dart';
 import '../../widgets/backend_storefront_page.dart';
 import '../../widgets/client_section_navigation_bar.dart';
+import '../../widgets/optimized_network_image.dart';
 import '../../widgets/skeleton.dart';
+import '../../widgets/app_ui/app_status_view.dart';
+import '../../widgets/store_discovery_list_card.dart';
+import 'client_food_social_feed_screen.dart';
 
 class ClientFavoritesScreen extends StatefulWidget {
   const ClientFavoritesScreen({super.key});
@@ -27,6 +33,10 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
   late final StoreService _storeService;
   late final TabController _tabController;
   ClientFavorites? _favorites;
+  final _storeScrollController = ScrollController();
+  final _productScrollController = ScrollController();
+  final InfiniteListWindow _storeWindow = InfiniteListWindow();
+  final InfiniteListWindow _productWindow = InfiniteListWindow();
   final Set<String> _savingFavorites = {};
   String? _error;
   bool _loading = true;
@@ -35,6 +45,8 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _storeScrollController.addListener(_revealMoreStores);
+    _productScrollController.addListener(_revealMoreProducts);
     final auth = context.read<AuthProvider>();
     _storeService = StoreService(tokenProvider: () => auth.token);
     unawaited(_load());
@@ -43,6 +55,12 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
   @override
   void dispose() {
     _tabController.dispose();
+    _storeScrollController
+      ..removeListener(_revealMoreStores)
+      ..dispose();
+    _productScrollController
+      ..removeListener(_revealMoreProducts)
+      ..dispose();
     _storeService.dispose();
     super.dispose();
   }
@@ -57,6 +75,8 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
       if (!mounted) return;
       setState(() {
         _favorites = favorites;
+        _storeWindow.reset();
+        _productWindow.reset();
         _loading = false;
       });
     } catch (error, stack) {
@@ -71,6 +91,26 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
         _error = 'Não foi possível carregar seus favoritos.';
         _loading = false;
       });
+    }
+  }
+
+  void _revealMoreStores() {
+    if (!_storeScrollController.hasClients ||
+        _storeScrollController.position.extentAfter > 300) {
+      return;
+    }
+    if (_storeWindow.revealNext(_favorites?.stores.length ?? 0)) {
+      setState(() {});
+    }
+  }
+
+  void _revealMoreProducts() {
+    if (!_productScrollController.hasClients ||
+        _productScrollController.position.extentAfter > 300) {
+      return;
+    }
+    if (_productWindow.revealNext(_favorites?.products.length ?? 0)) {
+      setState(() {});
     }
   }
 
@@ -141,15 +181,23 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
     }
   }
 
-  Future<void> _openStore(String slug, {String? productId}) async {
+  Future<void> _openStore(StoreData store, {String? productId}) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => BackendStorefrontPage(
-          slug: slug,
-          initialProductId: productId,
-          tokenProvider: () => context.read<AuthProvider>().token,
-          loadingWidget: const ClientScreenSkeleton(itemCount: 3),
-        ),
+        builder: (_) => isFoodMenuStore(store)
+            ? ClientFoodSocialFeedScreen(
+                restaurantPlaceId: store.placeId ?? store.id,
+                restaurantName: store.name,
+                restaurantStore: store,
+                initialProductId: productId,
+                storeService: _storeService,
+              )
+            : BackendStorefrontPage(
+                slug: store.slug,
+                initialProductId: productId,
+                tokenProvider: () => context.read<AuthProvider>().token,
+                loadingWidget: const ClientScreenSkeleton(itemCount: 3),
+              ),
       ),
     );
     if (mounted) await _load();
@@ -193,24 +241,11 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
     ),
   );
 
-  Widget _loadError() => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(AppAppearance.spacing24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.cloud_off_rounded, size: AppAppearance.layoutSize42),
-          const SizedBox(height: AppAppearance.layoutSize10),
-          Text(_error!, textAlign: TextAlign.center),
-          const SizedBox(height: AppAppearance.layoutSize8),
-          FilledButton.icon(
-            onPressed: () => unawaited(_load()),
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('Tentar novamente'),
-          ),
-        ],
-      ),
-    ),
+  Widget _loadError() => AppStatusView(
+    icon: Icons.cloud_off_rounded,
+    message: _error!,
+    actionLabel: 'Tentar novamente',
+    onAction: () => unawaited(_load()),
   );
 
   Widget _storeList(List<StoreData> stores) {
@@ -223,6 +258,7 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView.separated(
+        controller: _storeScrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.fromLTRB(
           AppAppearance.pageGutter(context),
@@ -230,41 +266,20 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
           AppAppearance.pageGutter(context),
           AppAppearance.spacing16,
         ),
-        itemCount: stores.length,
+        itemCount: _storeWindow.countFor(stores.length),
         separatorBuilder: (_, _) =>
             const SizedBox(height: AppAppearance.layoutSize8),
         itemBuilder: (context, index) {
           final store = stores[index];
           final key = 'store:${store.id}';
-          final image = store.heroImage ?? store.coverImage;
-          return Card(
-            clipBehavior: Clip.antiAlias,
-            child: ListTile(
-              minVerticalPadding: 12,
-              leading: _thumbnail(image, Icons.storefront_outlined),
-              title: Text(
-                store.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontWeight: AppAppearance.fontWeightBold,
-                ),
-              ),
-              subtitle: Text(
-                [
-                  store.type.replaceAll('_', ' '),
-                  if (store.ratingAvg != null)
-                    '${store.ratingAvg!.toStringAsFixed(1)} ★',
-                ].join(' • '),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: _removeButton(
-                key,
-                () => _removeStore(store),
-                'Remover loja dos favoritos',
-              ),
-              onTap: () => _openStore(store.slug),
+          return StoreDiscoveryListCard.fromStore(
+            key: ValueKey('store-discovery-card-${store.id}'),
+            store: store,
+            onDetails: () => _openStore(store),
+            trailingAction: _removeButton(
+              key,
+              () => _removeStore(store),
+              'Remover loja dos favoritos',
             ),
           );
         },
@@ -282,6 +297,7 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView.separated(
+        controller: _productScrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.fromLTRB(
           AppAppearance.pageGutter(context),
@@ -289,7 +305,7 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
           AppAppearance.pageGutter(context),
           AppAppearance.spacing16,
         ),
-        itemCount: products.length,
+        itemCount: _productWindow.countFor(products.length),
         separatorBuilder: (_, _) =>
             const SizedBox(height: AppAppearance.layoutSize8),
         itemBuilder: (context, index) {
@@ -321,8 +337,22 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
                 () => _removeProduct(favorite),
                 'Remover produto dos favoritos',
               ),
-              onTap: () =>
-                  _openStore(favorite.storeSlug, productId: product.id),
+              onTap: () => _openStore(
+                StoreData(
+                  id: favorite.storeId,
+                  slug: favorite.storeSlug,
+                  name: favorite.storeName,
+                  type: favorite.storeType,
+                  businessCategoryId: favorite.businessCategoryId,
+                  hasPreparedFoodMenu: favorite.hasPreparedFoodMenu,
+                  location: const StoreLocation(
+                    lat: null,
+                    lng: null,
+                    address: '',
+                  ),
+                ),
+                productId: product.id,
+              ),
             ),
           );
         },
@@ -365,7 +395,7 @@ class _ClientFavoritesScreenState extends State<ClientFavoritesScreen>
       child: SizedBox(
         width: AppAppearance.layoutSize52,
         height: AppAppearance.layoutSize52,
-        child: Image.network(
+        child: OptimizedNetworkImage.network(
           imageUrl,
           fit: BoxFit.cover,
           errorBuilder: (_, _, _) => ColoredBox(

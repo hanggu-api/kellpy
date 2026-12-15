@@ -73,7 +73,7 @@ void main() {
     },
   );
 
-  test('locks navigation to its store until the cart is cleared', () async {
+  test('keeps the cart store protected but allows main navigation', () async {
     final cart = StoreCart();
     cart.addProduct(
       storeKey: 'store-1',
@@ -88,7 +88,13 @@ void main() {
     await cart.flushPendingChanges();
 
     expect(cart.activeRoute, '/smille-foods?cartFocus=1');
-    expect(cart.blocksNavigationTo(Uri.parse('/client/home')), isTrue);
+    expect(cart.blocksNavigationTo(Uri.parse('/client/home')), isFalse);
+    expect(cart.blocksNavigationTo(Uri.parse('/client/explore')), isFalse);
+    expect(
+      cart.blocksNavigationTo(Uri.parse('/client/service-professionals')),
+      isFalse,
+    );
+    expect(cart.blocksNavigationTo(Uri.parse('/client/food')), isFalse);
     expect(cart.blocksNavigationTo(Uri.parse('/other-store')), isTrue);
     expect(cart.blocksNavigationTo(Uri.parse('/smille-foods')), isFalse);
     expect(cart.blocksNavigationTo(Uri.parse('/loja/smille-foods')), isFalse);

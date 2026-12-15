@@ -5,16 +5,13 @@ import 'package:provider/provider.dart';
 
 import '../providers/auth_provider.dart';
 import '../models/store.dart';
+import '../screens/client/client_food_social_feed_screen.dart';
 import '../services/maps_service.dart';
-import '../services/route_recovery.dart';
 import '../services/store_service.dart';
 import '../utils/app_logger.dart';
+import '../utils/food_store_policy.dart';
 import 'backend_storefront_page.dart';
-import 'food_place_page.dart';
-import 'fuel_place_page.dart';
-import 'hotel_place_page.dart';
-import 'pharmacy_place_page.dart';
-import 'group_place_page.dart';
+import 'place_router.dart';
 import 'skeleton.dart';
 
 class PublicPlaceRoute extends StatefulWidget {
@@ -128,10 +125,29 @@ class _PublicPlaceRouteState extends State<PublicPlaceRoute> {
     try {
       final link = await _maps.getPublicPlaceLink(widget.slug);
       if (!mounted) return;
+      if (link == null) {
+        setState(() {
+          _error = StateError('Esta página de loja não existe.');
+          _loading = false;
+        });
+        return;
+      }
       setState(() {
         _link = link;
         _loading = false;
       });
+      if (!mounted) return;
+      try {
+        final store = await _stores.getStore(link.slug);
+        if (!mounted) return;
+        setState(() {
+          _store = store;
+          _link = link;
+          _loading = false;
+        });
+      } on StoreApiException catch (error) {
+        if (error.statusCode != 404) rethrow;
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -141,91 +157,38 @@ class _PublicPlaceRouteState extends State<PublicPlaceRoute> {
     }
   }
 
-  Future<void> _requestRide(double lat, double lng) async {
-    final auth = context.read<AuthProvider>();
-    if (auth.user != null && auth.isProvider) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Entre com uma conta de passageiro para pedir uma corrida.',
-          ),
-        ),
-      );
-      return;
-    }
-    final link = _link!;
-    final route = Uri(
-      path: '/client/home',
-      queryParameters: {
-        'rideLat': '$lat',
-        'rideLng': '$lng',
-        'rideName': link.name,
-        'rideAddress': link.address,
-      },
-    ).toString();
-    if (auth.user == null) {
-      await RouteRecoveryStorage.save(route);
-      if (!mounted) return;
-      context.go('/login');
-      return;
-    }
-    if (!auth.isAuthenticated) {
-      await RouteRecoveryStorage.save(route);
-      if (!mounted) return;
-      context.go('/login');
-      return;
-    }
-    if (!mounted) return;
-    context.go(route);
-  }
-
   Widget _placePage(PublicPlaceLinkData link) {
     final prediction = link.toPrediction();
-    final location = prediction.location;
-    final onRide = location == null
-        ? null
-        : (double lat, double lng) => _requestRide(lat, lng);
-    switch (link.group) {
-      case PlaceGroup.food:
-        return FoodPlacePage(
-          prediction: prediction,
-          publicSlug: link.slug,
-          onRideHere: onRide,
-        );
-      case PlaceGroup.pharmacy:
-        return PharmacyPlacePage(
-          prediction: prediction,
-          publicSlug: link.slug,
-          onRideHere: onRide,
-        );
-      case PlaceGroup.fuel:
-        return FuelPlacePage(
-          prediction: prediction,
-          publicSlug: link.slug,
-          onRideHere: onRide,
-        );
-      case PlaceGroup.hotel:
-        return HotelPlacePage(
-          prediction: prediction,
-          publicSlug: link.slug,
-          onRideHere: onRide,
-        );
-      case PlaceGroup.generic:
-        return GroupPlacePage(
-          prediction: prediction,
-          group: link.group,
-          publicSlug: link.slug,
-          onRideHere: location == null
-              ? null
-              : (lat, lng) => _requestRide(lat, lng),
-        );
+    final store = storeDataFromPlacePrediction(prediction);
+    if (isFoodMenuStore(store)) {
+      return ClientFoodSocialFeedScreen(
+        restaurantPlaceId: store.placeId ?? store.id,
+        restaurantName: store.name,
+        restaurantStore: store,
+        storeService: _stores,
+      );
     }
+    return BackendStorefrontPage(
+      slug: store.slug,
+      initialStore: store,
+      storeService: _stores,
+      tokenProvider: () => context.read<AuthProvider>().token,
+      loadingWidget: const ClientScreenSkeleton(itemCount: 3),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final store = _store;
     if (store != null) {
+      if (isFoodMenuStore(store)) {
+        return ClientFoodSocialFeedScreen(
+          restaurantPlaceId: store.placeId ?? store.id,
+          restaurantName: store.name,
+          restaurantStore: store,
+          storeService: _stores,
+        );
+      }
       return BackendStorefrontPage(
         slug: store.slug,
         initialStore: store,

@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/auth_provider.dart';
+import 'conversation_screen.dart';
 import '../../services/provider_api.dart';
-import 'driver_social_chat_page.dart';
 
 class RideChatPushScreen extends StatefulWidget {
   const RideChatPushScreen({
@@ -11,6 +11,7 @@ class RideChatPushScreen extends StatefulWidget {
     this.isClient = false,
     this.embedded = false,
     this.inlinePreview = false,
+    this.compactInlinePreview = false,
     this.onReply,
     this.onClose,
   });
@@ -19,6 +20,7 @@ class RideChatPushScreen extends StatefulWidget {
   final bool isClient;
   final bool embedded;
   final bool inlinePreview;
+  final bool compactInlinePreview;
   final VoidCallback? onReply;
   final VoidCallback? onClose;
 
@@ -45,15 +47,17 @@ class _RideChatPushScreenState extends State<RideChatPushScreen> {
   @override
   Widget build(BuildContext context) {
     final serviceId = widget.serviceId;
-    return DriverSocialChatPage(
+    return ConversationScreen(
       api: _api,
       messagePath: '/services/$serviceId/chat/messages',
       mediaPath: '/services/$serviceId/chat/media',
       rideServiceId: serviceId,
-      useRideChatLayout: widget.isClient,
+      isClient: widget.isClient,
       title: 'Chat da corrida',
       embedded: widget.embedded,
       inlinePreview: widget.inlinePreview,
+      compactInlinePreview: widget.compactInlinePreview,
+      showPresence: !widget.inlinePreview,
       onReply: widget.onReply,
       onClose: widget.onClose,
     );

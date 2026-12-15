@@ -14,6 +14,23 @@ bool _storeBool(dynamic value, {bool fallback = false}) {
   return fallback;
 }
 
+List<String> _storeSearchFields(dynamic value) {
+  final fields = value is List
+      ? value.whereType<String>()
+      : value is String
+      ? value.split(',')
+      : const <String>[];
+  const allowedFields = ['name', 'description', 'category'];
+  final selected = allowedFields
+      .where((field) => fields.map((item) => item.trim()).contains(field))
+      .toList(growable: false);
+  return selected.isEmpty ? allowedFields : selected;
+}
+
+List<String> _storeStringList(dynamic value) => value is List
+    ? value.whereType<String>().toList(growable: false)
+    : const <String>[];
+
 bool? _storeNullableBool(dynamic value) {
   if (value == null) return null;
   if (value is bool) return value;
@@ -109,6 +126,21 @@ class StoreCategory {
   final String? imageSourceUrl;
   final bool isUploadedImage;
 
+  StoreCategory copyWith({int? order}) => StoreCategory(
+    id: id,
+    name: name,
+    slug: slug,
+    order: order ?? this.order,
+    active: active,
+    productCount: productCount,
+    imageUrl: imageUrl,
+    imageCredit: imageCredit,
+    imageLicense: imageLicense,
+    imageLicenseUrl: imageLicenseUrl,
+    imageSourceUrl: imageSourceUrl,
+    isUploadedImage: isUploadedImage,
+  );
+
   factory StoreCategory.fromJson(Map<String, dynamic> json) => StoreCategory(
     id: json['id'] as String? ?? '',
     name: json['name'] as String? ?? '',
@@ -145,6 +177,7 @@ class StoreProduct {
     this.ratingAvg,
     this.ratingCount = 0,
     this.variants = const [],
+    this.media = const [],
   });
 
   final String id;
@@ -165,6 +198,7 @@ class StoreProduct {
   final double? ratingAvg;
   final int ratingCount;
   final List<StoreProductVariant> variants;
+  final List<StoreProductMedia> media;
 
   factory StoreProduct.fromJson(Map<String, dynamic> json) {
     final categoryJson = _storeJsonMap(json['category']);
@@ -197,8 +231,48 @@ class StoreProduct {
                 StoreProductVariant.fromJson(Map<String, dynamic>.from(item)),
           )
           .toList(growable: false),
+      media: (json['media'] as List? ?? const [])
+          .whereType<Map>()
+          .map(
+            (item) =>
+                StoreProductMedia.fromJson(Map<String, dynamic>.from(item)),
+          )
+          .toList(growable: false),
     );
   }
+}
+
+class StoreProductMedia {
+  const StoreProductMedia({
+    required this.id,
+    required this.mediaType,
+    required this.url,
+    this.contentType,
+    this.sizeBytes,
+    this.durationMs,
+    this.position = 0,
+  });
+
+  final String id;
+  final String mediaType;
+  final String url;
+  final String? contentType;
+  final int? sizeBytes;
+  final int? durationMs;
+  final int position;
+
+  bool get isVideo => mediaType == 'VIDEO';
+
+  factory StoreProductMedia.fromJson(Map<String, dynamic> json) =>
+      StoreProductMedia(
+        id: json['id'] as String? ?? '',
+        mediaType: json['mediaType'] as String? ?? 'IMAGE',
+        url: json['url'] as String? ?? '',
+        contentType: _storeOptionalString(json['contentType']),
+        sizeBytes: (json['sizeBytes'] as num?)?.toInt(),
+        durationMs: (json['durationMs'] as num?)?.toInt(),
+        position: (json['position'] as num?)?.toInt() ?? 0,
+      );
 }
 
 class StoreProductVariant {
@@ -711,7 +785,12 @@ class StoreData {
     required this.slug,
     required this.name,
     required this.type,
+    this.placeId,
     this.categoryName,
+    this.businessCategoryId,
+    this.businessCategoryName,
+    this.capabilities = const [],
+    this.hasPreparedFoodMenu = false,
     required this.location,
     this.status = 'active',
     this.description,
@@ -719,10 +798,14 @@ class StoreData {
     this.logoImage,
     this.heroImage,
     this.coverImage,
+    this.searchHint,
+    this.searchFields = const ['name', 'description', 'category'],
     this.distanceKm,
     this.ratingAvg,
     this.ratingCount = 0,
     this.deliveryEnabled = false,
+    this.pickupEnabled = false,
+    this.hasActiveOffer = false,
     this.deliveryFeeCents = 0,
     this.deliveryFeeMode = 'FIXED',
     this.deliveryFreeDistanceMeters = 0,
@@ -744,17 +827,26 @@ class StoreData {
   final String slug;
   final String name;
   final String type;
+  final String? placeId;
   final String? categoryName;
+  final String? businessCategoryId;
+  final String? businessCategoryName;
+  final List<String> capabilities;
+  final bool hasPreparedFoodMenu;
   final String status;
   final String? description;
   final String brandColor;
   final String? logoImage;
   final String? heroImage;
   final String? coverImage;
+  final String? searchHint;
+  final List<String> searchFields;
   final double? distanceKm;
   final double? ratingAvg;
   final int ratingCount;
   final bool deliveryEnabled;
+  final bool pickupEnabled;
+  final bool hasActiveOffer;
   final int deliveryFeeCents;
   final String deliveryFeeMode;
   final int deliveryFreeDistanceMeters;
@@ -777,17 +869,26 @@ class StoreData {
     slug: json['slug'] as String? ?? '',
     name: json['name'] as String? ?? '',
     type: json['type'] as String? ?? 'generic',
+    placeId: _storeOptionalString(json['placeId']),
     categoryName: _storeOptionalString(json['categoryName']),
+    businessCategoryId: _storeOptionalString(json['businessCategoryId']),
+    businessCategoryName: _storeOptionalString(json['businessCategoryName']),
+    capabilities: _storeStringList(json['capabilities']),
+    hasPreparedFoodMenu: _storeBool(json['hasPreparedFoodMenu']),
     status: json['status'] as String? ?? 'active',
     description: _storeOptionalString(json['description']),
     brandColor: json['brandColor'] as String? ?? '#4B67CA',
     logoImage: _storeOptionalString(json['logoImage']),
     heroImage: _storeOptionalString(json['heroImage']),
     coverImage: _storeOptionalString(json['coverImage']),
+    searchHint: _storeOptionalString(json['searchHint']),
+    searchFields: _storeSearchFields(json['searchFields']),
     distanceKm: (json['distanceKm'] as num?)?.toDouble(),
     ratingAvg: (json['ratingAvg'] as num?)?.toDouble(),
     ratingCount: (json['ratingCount'] as num?)?.toInt() ?? 0,
     deliveryEnabled: _storeBool(json['deliveryEnabled']),
+    pickupEnabled: _storeBool(json['pickupEnabled']),
+    hasActiveOffer: _storeBool(json['hasActiveOffer']),
     deliveryFeeCents: (json['deliveryFeeCents'] as num?)?.toInt() ?? 0,
     deliveryFeeMode: json['deliveryFeeMode'] as String? ?? 'FIXED',
     deliveryFreeDistanceMeters:
@@ -841,7 +942,9 @@ class StoreData {
 
   PlacePrediction toPrediction() {
     final category = categories.map((item) => item.name).join(' ');
-    final group = placeGroupFromJson(type, category: category);
+    final group = hasPreparedFoodMenu
+        ? PlaceGroup.food
+        : placeGroupFromJson(type, category: category);
     final address = [
       location.address,
       location.neighborhood,
@@ -849,7 +952,7 @@ class StoreData {
       location.state,
     ].whereType<String>().where((part) => part.trim().isNotEmpty).join(', ');
     return PlacePrediction(
-      placeId: id,
+      placeId: placeId ?? id,
       description: address.isEmpty ? name : address,
       mainText: name,
       secondaryText: address.isEmpty ? null : address,
@@ -857,16 +960,22 @@ class StoreData {
       types: [type, ...categories.map((item) => item.name)],
       kind: PlacePredictionKind.place,
       group: group,
+      openNow: openNow,
       meta: {
         'kind': 'place',
         'group': group.name,
+        if (ratingAvg != null) 'rating': ratingAvg,
         'category':
             categoryName ??
             (categories.isNotEmpty ? categories.first.name : type),
         'storeId': id,
         'storeSlug': slug,
         'storeType': type,
-        'storeImageUrl': heroImage ?? coverImage,
+        'businessCategoryId': businessCategoryId,
+        'businessCategoryName': businessCategoryName,
+        'capabilities': capabilities,
+        'hasPreparedFoodMenu': hasPreparedFoodMenu,
+        'storeImageUrl': logoImage ?? heroImage ?? coverImage,
         'deliveryEnabled': deliveryEnabled,
         'bookingEnabled': bookingEnabled,
         'lat': location.lat,
@@ -954,6 +1063,8 @@ class StoreProductFavorite {
     required this.storeId,
     required this.storeSlug,
     required this.storeType,
+    this.businessCategoryId,
+    this.hasPreparedFoodMenu = false,
     required this.storeName,
     this.storeHeroImage,
     this.storeCoverImage,
@@ -963,6 +1074,8 @@ class StoreProductFavorite {
   final String storeId;
   final String storeSlug;
   final String storeType;
+  final String? businessCategoryId;
+  final bool hasPreparedFoodMenu;
   final String storeName;
   final String? storeHeroImage;
   final String? storeCoverImage;
@@ -975,6 +1088,8 @@ class StoreProductFavorite {
       storeId: store['id'] as String? ?? '',
       storeSlug: store['slug'] as String? ?? '',
       storeType: store['type'] as String? ?? 'generic',
+      businessCategoryId: _storeOptionalString(store['businessCategoryId']),
+      hasPreparedFoodMenu: _storeBool(store['hasPreparedFoodMenu']),
       storeName: store['name'] as String? ?? 'Loja',
       storeHeroImage: _storeOptionalString(store['heroImage']),
       storeCoverImage: _storeOptionalString(store['coverImage']),
@@ -1009,16 +1124,19 @@ class StoreOrderLineInput {
   const StoreOrderLineInput({
     required this.productId,
     required this.quantity,
+    this.optionIds = const [],
     this.notes,
   });
 
   final String productId;
   final int quantity;
+  final List<String> optionIds;
   final String? notes;
 
   Map<String, Object?> toJson() => {
     'productId': productId,
     'quantity': quantity,
+    if (optionIds.isNotEmpty) 'optionIds': optionIds,
     if (notes != null && notes!.isNotEmpty) 'notes': notes,
   };
 }
@@ -1177,6 +1295,7 @@ class StoreOrderSummary {
     this.courierFeeCents,
     this.courierSettlementStatus,
     this.courierSettlementMethod,
+    this.cancellationApprovalRequired = false,
   });
 
   final String id;
@@ -1194,6 +1313,7 @@ class StoreOrderSummary {
   final int? courierFeeCents;
   final String? courierSettlementStatus;
   final String? courierSettlementMethod;
+  final bool cancellationApprovalRequired;
 
   factory StoreOrderSummary.fromJson(
     Map<String, dynamic> json,
@@ -1215,6 +1335,9 @@ class StoreOrderSummary {
     ),
     courierSettlementMethod: _storeOptionalString(
       json['courierSettlementMethod'],
+    ),
+    cancellationApprovalRequired: _storeBool(
+      json['cancellationApprovalRequired'],
     ),
     items: (json['items'] as List? ?? const [])
         .whereType<Map>()
@@ -1289,6 +1412,7 @@ class StoreTrackingLocation {
   const StoreTrackingLocation({
     this.name,
     this.slug,
+    this.type,
     this.lat,
     this.lng,
     this.address,
@@ -1298,6 +1422,7 @@ class StoreTrackingLocation {
 
   final String? name;
   final String? slug;
+  final String? type;
   final double? lat;
   final double? lng;
   final String? address;
@@ -1309,10 +1434,26 @@ class StoreTrackingLocation {
       DateTime.now().difference(locationUpdatedAt!.toLocal()) >
           const Duration(seconds: 20);
 
+  StoreTrackingLocation copyWith({
+    double? lat,
+    double? lng,
+    DateTime? locationUpdatedAt,
+  }) => StoreTrackingLocation(
+    name: name,
+    slug: slug,
+    type: type,
+    lat: lat ?? this.lat,
+    lng: lng ?? this.lng,
+    address: address,
+    locationUpdatedAt: locationUpdatedAt ?? this.locationUpdatedAt,
+    imageUrl: imageUrl,
+  );
+
   factory StoreTrackingLocation.fromJson(Map<String, dynamic> json) =>
       StoreTrackingLocation(
         name: _storeOptionalString(json['name']),
         slug: _storeOptionalString(json['slug']),
+        type: _storeOptionalString(json['type']),
         lat: (json['lat'] as num?)?.toDouble(),
         lng: (json['lng'] as num?)?.toDouble(),
         address: _storeOptionalString(json['address']),
@@ -1320,6 +1461,82 @@ class StoreTrackingLocation {
           json['locationUpdatedAt'] as String? ?? '',
         ),
         imageUrl: _storeOptionalString(json['imageUrl']),
+      );
+}
+
+class StoreOrderChatPreview {
+  const StoreOrderChatPreview({
+    required this.body,
+    required this.createdAt,
+    this.senderName,
+  });
+
+  final String body;
+  final DateTime? createdAt;
+  final String? senderName;
+
+  factory StoreOrderChatPreview.fromJson(Map<String, dynamic> json) =>
+      StoreOrderChatPreview(
+        body: json['body'] as String? ?? '',
+        createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
+        senderName: _storeOptionalString(json['senderName']),
+      );
+}
+
+class StoreOrderChatMessage {
+  const StoreOrderChatMessage({
+    required this.id,
+    required this.channel,
+    required this.senderUserId,
+    required this.senderRole,
+    required this.body,
+    required this.createdAt,
+    required this.mine,
+    this.senderName,
+  });
+
+  final String id;
+  final String channel;
+  final String senderUserId;
+  final String senderRole;
+  final String body;
+  final DateTime? createdAt;
+  final bool mine;
+  final String? senderName;
+
+  factory StoreOrderChatMessage.fromJson(Map<String, dynamic> json) =>
+      StoreOrderChatMessage(
+        id: json['id'] as String? ?? '',
+        channel: json['channel'] as String? ?? 'STORE',
+        senderUserId: json['senderUserId'] as String? ?? '',
+        senderRole: json['senderRole'] as String? ?? '',
+        body: json['body'] as String? ?? '',
+        createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
+        mine: json['mine'] == true,
+        senderName: _storeOptionalString(json['senderName']),
+      );
+}
+
+class StoreOrderChatConversation {
+  const StoreOrderChatConversation({
+    required this.canSend,
+    required this.messages,
+  });
+
+  final bool canSend;
+  final List<StoreOrderChatMessage> messages;
+
+  factory StoreOrderChatConversation.fromJson(Map<String, dynamic> json) =>
+      StoreOrderChatConversation(
+        canSend: json['canSend'] == true,
+        messages: (json['messages'] as List? ?? const [])
+            .whereType<Map>()
+            .map(
+              (message) => StoreOrderChatMessage.fromJson(
+                Map<String, dynamic>.from(message),
+              ),
+            )
+            .toList(growable: false),
       );
 }
 
@@ -1340,6 +1557,9 @@ class StoreOrderTracking {
     this.notes,
     this.items = const [],
     this.canCancel = false,
+    this.cancellationApprovalRequired = false,
+    this.storeChatPreview,
+    this.courierChatPreview,
   });
 
   final String id;
@@ -1357,10 +1577,18 @@ class StoreOrderTracking {
   final String? notes;
   final List<StoreOrderItemSummary> items;
   final bool canCancel;
+  final bool cancellationApprovalRequired;
+  final StoreOrderChatPreview? storeChatPreview;
+  final StoreOrderChatPreview? courierChatPreview;
 
   bool get isActive => !const {'COMPLETED', 'CANCELLED'}.contains(status);
 
-  StoreOrderTracking copyWith({String? status}) => StoreOrderTracking(
+  StoreOrderTracking copyWith({
+    String? status,
+    StoreTrackingLocation? courier,
+    bool? canCancel,
+    bool? cancellationApprovalRequired,
+  }) => StoreOrderTracking(
     id: id,
     status: status ?? this.status,
     deliveryMethod: deliveryMethod,
@@ -1372,10 +1600,14 @@ class StoreOrderTracking {
     createdAt: createdAt,
     store: store,
     destination: destination,
-    courier: courier,
+    courier: courier ?? this.courier,
     notes: notes,
     items: items,
-    canCancel: status == null ? canCancel : false,
+    canCancel: canCancel ?? (status == null ? this.canCancel : false),
+    cancellationApprovalRequired:
+        cancellationApprovalRequired ?? this.cancellationApprovalRequired,
+    storeChatPreview: storeChatPreview,
+    courierChatPreview: courierChatPreview,
   );
 
   factory StoreOrderTracking.fromJson(
@@ -1399,6 +1631,25 @@ class StoreOrderTracking {
         : null,
     notes: _storeOptionalString(json['notes']),
     canCancel: json['canCancel'] == true,
+    cancellationApprovalRequired: json['cancellationApprovalRequired'] == true,
+    storeChatPreview:
+        json['chatPreviews'] is Map &&
+            (json['chatPreviews'] as Map)['store'] is Map
+        ? StoreOrderChatPreview.fromJson(
+            Map<String, dynamic>.from(
+              (json['chatPreviews'] as Map)['store'] as Map,
+            ),
+          )
+        : null,
+    courierChatPreview:
+        json['chatPreviews'] is Map &&
+            (json['chatPreviews'] as Map)['courier'] is Map
+        ? StoreOrderChatPreview.fromJson(
+            Map<String, dynamic>.from(
+              (json['chatPreviews'] as Map)['courier'] as Map,
+            ),
+          )
+        : null,
     items: (json['items'] as List? ?? const [])
         .whereType<Map>()
         .map(
@@ -1407,6 +1658,16 @@ class StoreOrderTracking {
         )
         .toList(growable: false),
   );
+}
+
+class StoreOrderCancellationResult {
+  const StoreOrderCancellationResult({
+    required this.status,
+    this.storeApprovalRequired = false,
+  });
+
+  final String status;
+  final bool storeApprovalRequired;
 }
 
 class StoreMercadoPagoStatus {

@@ -1,12 +1,9 @@
 import { getHexagonEdgeLengthAvg, gridDisk, latLngToCell } from 'h3-js';
 import logger from './logger';
+import { haversineKm, type LatLng } from './geo_math';
 
-export interface LatLng {
-  lat: number;
-  lng: number;
-}
-
-const EARTH_RADIUS_KM = 6371;
+export { haversineKm };
+export type { LatLng };
 export const PROVIDER_H3_RESOLUTION = 7;
 
 export type VehicleCategory = 'carro' | 'moto';
@@ -54,20 +51,6 @@ export function h3CellsWithinRadius(point: LatLng, radiusKm: number): string[] {
   const edgeLengthKm = getHexagonEdgeLengthAvg(PROVIDER_H3_RESOLUTION, 'km');
   const ringSize = Math.max(1, Math.ceil(radiusKm / (edgeLengthKm * 2)) + 1);
   return gridDisk(h3CellFor(point), ringSize);
-}
-
-export function haversineKm(a: LatLng, b: LatLng): number {
-  const dLat = toRad(b.lat - a.lat);
-  const dLng = toRad(b.lng - a.lng);
-  const lat1 = toRad(a.lat);
-  const lat2 = toRad(b.lat);
-  const h = Math.sin(dLat / 2) ** 2 +
-              Math.sin(dLng / 2) ** 2 * Math.cos(lat1) * Math.cos(lat2);
-  return 2 * EARTH_RADIUS_KM * Math.asin(Math.sqrt(h));
-}
-
-function toRad(deg: number): number {
-  return (deg * Math.PI) / 180;
 }
 
 export interface NearbyProvider {
@@ -142,7 +125,7 @@ export async function findNearbyProviders(
       result.push({
         providerId: p.id,
         userId: p.userId,
-        name: p.user.name,
+        name: p.displayName?.trim() || p.user.name,
         distanceKm: Math.round(distance * 100) / 100,
         ratingAvg: p.ratingAvg,
         serviceAreaRadiusKm: p.serviceAreaRadiusKm,

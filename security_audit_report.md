@@ -1,8 +1,12 @@
 # 📊 Relatório de Análise de Segurança — App Velodireto/Keep
 
 **Data:** 17/11/2026  
-**Projeto:** Velodireto / Keep (App Flutter + Backend Node.js/Express + Prisma/PostgreSQL)  
+**Projeto:** Velodireto / Keep (App Flutter + Cloudflare Worker + D1)
 **Versão do projeto:** `feature/store-owned-mercadopago-point`  
+
+> Relatório histórico de 17/11/2026. As observações abaixo não foram
+> revalidadas contra o Worker atual e não devem ser tratadas como achados
+> confirmados sem nova revisão.
 
 ---
 
@@ -44,11 +48,8 @@ O endpoint `POST /auth/login` não possui rate limiting. Qualquer atacante pode 
 
 **Risco:** Ataques de força bruta, enumeration de usuários, fraudes de login.
 
-**Correção:**
-```ts
-import rateLimit from 'express-rate-limit';
-
-const loginLimiter = rateLimit({
+**Correção:** aplicar limitação de tentativas no Worker ou na camada de edge,
+com resposta `429` e chaves que não exponham credenciais.
 ### S-03 — Token JWT expira em 7 dias (ALTO)
 
 **Arquivo:** `/home/irismar/uber/backend/src/lib/auth.ts`  
@@ -63,7 +64,8 @@ O token JWT expira em 7 dias sem mecanismo de refresh automático. Após a expir
 **Arquivo:** `/home/irismar/uber/app_flutter/lib/services/auth_service.dart`  
 **Linha:** `updateFcmToken` — `await _request('PATCH', '/users/me', {'fcmToken': value})`
 
-O backend aceita o token FCM sem validação. Não há verificação de formato, tamanho ou expiração do token no PostgreSQL.
+O backend aceitava o token FCM sem validação. Não havia verificação de formato,
+tamanho ou expiração do token no banco de dados.
 
 **Risco:** Fakes tokens, spam de notificações, uso indevido de FCM.
 

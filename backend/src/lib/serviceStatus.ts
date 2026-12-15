@@ -1,4 +1,4 @@
-import { ServiceStatus } from '@prisma/client';
+import { ServiceStatus } from './legacyEnums';
 
 const allowedTransitions: Record<ServiceStatus, readonly ServiceStatus[]> = {
   PAYMENT_AUTHORIZING: ['PENDING', 'CANCELLED'],

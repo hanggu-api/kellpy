@@ -40,6 +40,78 @@ void main() {
     expect(points, isEmpty);
   });
 
+  test('requests a pedestrian route for pickup guidance', () async {
+    final service = MapsService(
+      tokenProvider: () => 'test-token',
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/v1/geo/directions');
+        expect(request.url.queryParameters, {
+          'originLat': '$originLat',
+          'originLng': '$originLng',
+          'destLat': '$destinationLat',
+          'destLng': '$destinationLng',
+          'profile': 'walking',
+        });
+        return http.Response(
+          jsonEncode({
+            'points': [
+              {'lat': originLat, 'lng': originLng},
+              {'lat': -5.5281, 'lng': -47.4767},
+              {'lat': destinationLat, 'lng': destinationLng},
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+
+    final points = await service.getRoute(
+      originLat: originLat,
+      originLng: originLng,
+      destLat: destinationLat,
+      destLng: destinationLng,
+      profile: MapRouteProfile.walking,
+    );
+
+    expect(points, hasLength(3));
+    expect(points.first.lat, originLat);
+    expect(points.last.lng, destinationLng);
+  });
+
+  test('returns route geometry and metrics for pedestrian guidance', () async {
+    final service = MapsService(
+      tokenProvider: () => 'test-token',
+      client: MockClient((_) async {
+        return http.Response(
+          jsonEncode({
+            'distanceM': 2400,
+            'durationS': 1300,
+            'points': [
+              {'lat': originLat, 'lng': originLng},
+              {'lat': -5.5281, 'lng': -47.4767},
+              {'lat': destinationLat, 'lng': destinationLng},
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+
+    final route = await service.getRouteDetails(
+      originLat: originLat,
+      originLng: originLng,
+      destLat: destinationLat,
+      destLng: destinationLng,
+      profile: MapRouteProfile.walking,
+    );
+
+    expect(route?.points, hasLength(3));
+    expect(route?.distanceMeters, 2400);
+    expect(route?.durationSeconds, 1300);
+  });
+
   test(
     'returns structured address components from reverse geocoding',
     () async {

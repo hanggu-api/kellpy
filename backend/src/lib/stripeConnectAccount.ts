@@ -103,7 +103,7 @@ function sandboxDefaults() {
     !/^[a-z]{3}$/.test(monthlyEstimatedRevenueCurrency)
   ) {
     throw new StripeConnectConfigurationError(
-      'A configuração de onboarding Connect sandbox está incompleta na VPS.',
+      'A configuração de onboarding Connect sandbox está incompleta no backend.',
     );
   }
   return {

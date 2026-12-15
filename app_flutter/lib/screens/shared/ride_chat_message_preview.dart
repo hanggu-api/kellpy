@@ -2,6 +2,21 @@ import 'package:flutter/material.dart';
 
 import '../../theme/app_appearance.dart';
 
+bool isDriverArrivalAutomatedEvent(Object? event) =>
+    event == 'DRIVER_ARRIVED' ||
+    (event is String && event.startsWith('DRIVER_ARRIVED:'));
+
+String rideChatMessagePreviewText(Map<String, dynamic> message) {
+  final kind = (message['kind']?.toString() ?? 'TEXT').toUpperCase();
+  return switch (kind) {
+    'IMAGE' => 'Enviou uma foto',
+    'AUDIO' => 'Enviou um áudio',
+    'VIDEO' => 'Enviou um vídeo',
+    'LOCATION' => 'Compartilhou uma localização',
+    _ => message['body']?.toString().trim() ?? '',
+  };
+}
+
 enum RideChatVoiceAssistantState {
   idle,
   readingMessage,
@@ -37,22 +52,12 @@ class RideChatMessagePreview extends StatelessWidget {
   final List<String> voiceDiagnostics;
   final VoidCallback? onCopyVoiceDiagnostics;
 
-  String get _previewText {
-    final kind = (message['kind'] as String? ?? 'TEXT').toUpperCase();
-    return switch (kind) {
-      'IMAGE' => 'Enviou uma foto',
-      'AUDIO' => 'Enviou um áudio',
-      'VIDEO' => 'Enviou um vídeo',
-      'LOCATION' => 'Compartilhou uma localização',
-      _ => (message['body'] as String?)?.trim() ?? '',
-    };
-  }
-
-  bool get _isAutomatedArrival => message['automatedEvent'] == 'DRIVER_ARRIVED';
+  bool get _isAutomatedArrival =>
+      isDriverArrivalAutomatedEvent(message['automatedEvent']);
 
   @override
   Widget build(BuildContext context) {
-    final preview = _previewText;
+    final preview = rideChatMessagePreviewText(message);
     const highlight = AppAppearance.primary;
     return AnimatedSize(
       duration: const Duration(milliseconds: 220),

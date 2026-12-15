@@ -34,16 +34,21 @@ class AppAppearanceConfig {
     if (audience != 'CLIENT' && audience != 'PROVIDER') {
       throw ArgumentError.value(audience, 'audience', 'Audiência inválida');
     }
+    final isProvider = audience == 'PROVIDER';
     return AppAppearanceConfig(
       audience: audience,
-      primary: audience == 'PROVIDER'
+      primary: isProvider
           ? AppAppearance.providerPrimary
           : AppAppearance.primary,
-      background: AppAppearance.background,
+      background: isProvider
+          ? AppAppearance.providerBackground
+          : AppAppearance.background,
       surface: AppAppearance.surface,
       text: AppAppearance.ink,
-      muted: AppAppearance.muted,
-      border: AppAppearance.inputBorder,
+      muted: isProvider ? AppAppearance.providerMuted : AppAppearance.muted,
+      border: isProvider
+          ? AppAppearance.providerBorder
+          : AppAppearance.inputBorder,
       buttonRadius: AppAppearance.radiusButton,
       cardRadius: AppAppearance.radiusCard,
       inputRadius: AppAppearance.radiusInput,
@@ -124,8 +129,8 @@ class AppAppearanceConfig {
 /// Central visual configuration for the Flutter app on Android, iOS, and Web.
 ///
 /// Edit this file to change shared colors, typography, shapes, component
-/// themes, system bars, map tiles, or map overlays. DriverSocialAppearance
-/// below holds the driver-network screen tokens. Platform-specific splash
+/// themes, system bars, map tiles, or map overlays. ConversationAppearance
+/// below holds shared conversation tokens. Platform-specific splash
 /// screens and launcher icons remain in their native asset/configuration files.
 abstract final class AppAppearance {
   static const pageGutterPhysicalPixels = 2.0;
@@ -148,7 +153,10 @@ abstract final class AppAppearance {
   static const primary = destino;
   static const foodPrimary = Color(0xFF4B67CA);
   static const foodPrimarySurface = Color(0xFFF0F5FF);
-  static const providerPrimary = primary;
+  static const providerPrimary = Color(0xFF1A3B8B);
+  static const providerBackground = Color(0xFFF5F7FD);
+  static const providerMuted = Color(0xFF6B6B6B);
+  static const providerBorder = Color(0xFFE0E0E0);
   static const primaryDim = neutralSurface;
   static const secondary = Color(0xFF6B6B6B);
   static const accent = Color(0xFF1A1A1A);
@@ -166,6 +174,7 @@ abstract final class AppAppearance {
   static const destino = Color(0xFF4B67CA);
   static const paletteAmber = Colors.amber;
   static const paletteBlack = Colors.black;
+  static const materialBlue = Colors.blue;
   static const paletteBlack12 = Colors.black12;
   static const paletteBlack26 = Colors.black26;
   static const paletteBlack38 = Colors.black38;
@@ -180,6 +189,7 @@ abstract final class AppAppearance {
   static const palettePink = Colors.pink;
   static const paletteRed = appRed;
   static const paletteRedAccent = appRed;
+  static const materialRed = Colors.red;
   static const paletteTransparent = Colors.transparent;
   static const paletteWhite = Colors.white;
   static const paletteWhite38 = Colors.white38;
@@ -373,6 +383,24 @@ abstract final class AppAppearance {
   static const colorFFEAF7EF = Color(0XFFEAF7EF);
   static const colorFFF1F4F9 = Color(0XFFF1F4F9);
   static const colorFF273142 = Color(0XFF273142);
+  static const appearanceColorFF009EE3 = Color(0xFF009EE3);
+  static const appearanceColorFF04458F = Color(0xFF04458F);
+  static const appearanceColorFF101010 = Color(0xFF101010);
+  static const appearanceColorFF171717 = Color(0xFF171717);
+  static const appearanceColorFF28A66A = Color(0xFF28A66A);
+  static const appearanceColorFF5A0DB5 = Color(0xFF5A0DB5);
+  static const appearanceColorFFB7D1FF = Color(0xFFB7D1FF);
+  static const appearanceColorFFD8D8D8 = Color(0xFFD8D8D8);
+  static const appearanceColorFFDCE5F4 = Color(0xFFDCE5F4);
+  static const appearanceColorFFE7E5EA = Color(0xFFE7E5EA);
+  static const appearanceColorFFE99B21 = Color(0xFFE99B21);
+  static const appearanceColorFFF0F1F4 = Color(0xFFF0F1F4);
+  static const appearanceColorFFF1F1F4 = Color(0xFFF1F1F4);
+  static const appearanceColorFFF2E8FA = Color(0xFFF2E8FA);
+  static const appearanceColorFFF4F1F6 = Color(0xFFF4F1F6);
+  static const appearanceColorFFF4F4F4 = Color(0xFFF4F4F4);
+  static const appearanceColorFFFF6980 = Color(0xFFFF6980);
+  static const appearanceColorFFFFB648 = Color(0xFFFFB648);
   static const radiusInput = 14.0;
   static const radiusButton = 14.0;
   static const radiusCard = 22.0;
@@ -570,10 +598,12 @@ abstract final class AppAppearance {
   static const letterSpacingMinus0_7 = -0.7;
   static const letterSpacingMinus0_6 = -0.6;
   static const letterSpacingMinus0_4 = -0.4;
+  static const letterSpacing0_2 = 0.2;
   static const letterSpacing0_5 = 0.5;
   static const letterSpacing0_6 = 0.6;
   static const letterSpacing0_8 = 0.8;
   static const letterSpacing1 = 1.0;
+  static const letterSpacing1_1 = 1.1;
   static const letterSpacing1_2 = 1.2;
   static const letterSpacing1_5 = 1.5;
   static const letterSpacing3 = 3.0;
@@ -682,6 +712,26 @@ abstract final class AppAppearance {
     color: AppAppearance.mapShadowColor,
     blurRadius: AppAppearance.mapRouteAddressShadowBlur,
     offset: AppAppearance.rideMapOverlayShadowOffset,
+  );
+  static const componentShadow22 = BoxShadow(
+    color: AppAppearance.paletteWhite,
+    blurRadius: AppAppearance.layoutSize6,
+    offset: Offset(0, 2),
+  );
+  static const componentShadow23 = BoxShadow(
+    color: AppAppearance.rideMapOverlayShadowSubtle,
+    blurRadius: AppAppearance.layoutSize8,
+    offset: Offset(0, 3),
+  );
+  static BoxShadow get mapControlShadow => BoxShadow(
+    color: paletteBlack.withValues(alpha: 0.15),
+    blurRadius: layoutSize6,
+    offset: layoutOffset0_2,
+  );
+  static BoxShadow get exploreSelectedCardShadow => BoxShadow(
+    color: paletteBlack.withValues(alpha: 0.04),
+    blurRadius: layoutSize8,
+    offset: layoutOffset0_2,
   );
   static BoxShadow get subtlePanelShadow => BoxShadow(
     color: paletteBlack.withValues(alpha: 0.04),
@@ -849,6 +899,9 @@ button:disabled { opacity: .55; }
   static const rideRetryCancelBorderWidth = 1.2;
   static const swipeConfirmMidColor = Color(0xFFEAB308);
   static const swipeConfirmDoneColor = Color(0xDD000000);
+  static const providerSwipeIdleColor = providerPrimary;
+  static const providerSwipeSelectedColor = appRed;
+  static const providerSwipeTextColor = rideStatusWhite;
   static const swipeConfirmLabelThreshold = 0.45;
   static const swipeConfirmThumbSize = 52.0;
   static const swipeConfirmEdgePadding = 4.0;
@@ -857,7 +910,7 @@ button:disabled { opacity: .55; }
   static const driverNavigationShadow = Color(0x1F000000);
   static const driverNavigationShadowBlur = 24.0;
   static const driverNavigationShadowOffset = Offset(0, 10);
-  static const driverNavigationIconContainerSize = 34.0;
+  static const driverNavigationIconContainerSize = 48.0;
   static const driverNavigationItemLabelGap = 2.0;
   static const driverNavigationPointLabelGap = 1.0;
   static const driverNavigationPointWidth = 84.0;
@@ -1453,8 +1506,9 @@ button:disabled { opacity: .55; }
   static const mapDestinationColor = mapRouteEndColor;
   static const mapToPassengerRouteColor = positive;
   static const mapPassengerTripRouteColor = Color(0xFF9EA3A8);
-  static const mapArrivalGuidanceColor = Color(0xFF2F6FE4);
-  static const mapTrackingRouteWidth = mapActiveRouteWidth;
+  static const mapTrackingRouteColor = Color(0xFF2F6FE4);
+  static const mapTrackingRouteWidth = 10.0;
+  static const mapArrivalGuidanceColor = mapTrackingRouteColor;
   static const mapMarkerBackgroundColor = neutralGray;
   static const mapMarkerBorderColor = Color(0xFF202124);
   static const mapMarkerIconColor = Color(0xFF202124);
@@ -1552,22 +1606,43 @@ button:disabled { opacity: .55; }
     AppAppearanceConfig? appearance,
   }) {
     final config = appearance ?? AppAppearanceConfig.defaults('CLIENT');
+    final isProvider = config.audience == 'PROVIDER';
     final themePrimary = primaryColor ?? config.primary;
     final onPrimary = themePrimary.computeLuminance() > 0.55
         ? Colors.black
         : Colors.white;
-    final scheme = ColorScheme.fromSeed(
-      seedColor: themePrimary,
-      brightness: Brightness.light,
-      primary: themePrimary,
-      onPrimary: onPrimary,
-      secondary: config.muted,
-      surface: config.surface,
-      onSurface: config.text,
-      onSurfaceVariant: config.muted,
-      error: error,
-      onError: Colors.white,
-    );
+    final scheme =
+        ColorScheme.fromSeed(
+          seedColor: themePrimary,
+          brightness: Brightness.light,
+          primary: themePrimary,
+          onPrimary: onPrimary,
+          secondary: isProvider ? config.text : config.muted,
+          surface: config.surface,
+          onSurface: config.text,
+          onSurfaceVariant: config.muted,
+          error: error,
+          onError: Colors.white,
+        ).copyWith(
+          primaryContainer: isProvider ? config.surface : null,
+          onPrimaryContainer: isProvider ? config.text : null,
+          secondary: isProvider ? config.text : null,
+          onSecondary: isProvider ? Colors.white : null,
+          secondaryContainer: isProvider ? config.surface : null,
+          onSecondaryContainer: isProvider ? config.text : null,
+          tertiary: isProvider ? config.text : null,
+          onTertiary: isProvider ? Colors.white : null,
+          tertiaryContainer: isProvider ? config.surface : null,
+          onTertiaryContainer: isProvider ? config.text : null,
+          surface: isProvider ? config.surface : null,
+          surfaceContainerLowest: isProvider ? config.surface : null,
+          surfaceContainerLow: isProvider ? config.surface : null,
+          surfaceContainer: isProvider ? config.surface : null,
+          surfaceContainerHigh: isProvider ? config.surface : null,
+          surfaceContainerHighest: isProvider ? config.surface : null,
+          outline: config.border,
+          outlineVariant: config.border,
+        );
 
     return ThemeData(
       useMaterial3: true,
@@ -1583,18 +1658,29 @@ button:disabled { opacity: .55; }
         surfaceTintColor: config.surface,
         alignment: Alignment.center,
         insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(
+            isProvider ? config.cardRadius : 0,
+          ),
+        ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: config.surface,
         modalBackgroundColor: config.surface,
         surfaceTintColor: config.surface,
-        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+        shape: isProvider
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.vertical(
+                  top: Radius.circular(config.cardRadius),
+                ),
+              )
+            : const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
         clipBehavior: Clip.antiAlias,
       ),
       cardTheme: CardThemeData(
         color: config.surface,
-        elevation: 0,
+        elevation: isProvider ? 1.5 : 0,
+        shadowColor: isProvider ? const Color(0x160B1C30) : Colors.transparent,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(config.cardRadius),
@@ -1602,7 +1688,9 @@ button:disabled { opacity: .55; }
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: config.surface,
-        indicatorColor: themePrimary.withValues(alpha: 0.12),
+        indicatorColor: isProvider
+            ? Colors.transparent
+            : themePrimary.withValues(alpha: 0.12),
         elevation: 0,
         height: 72,
         labelTextStyle: WidgetStatePropertyAll(
@@ -1717,9 +1805,23 @@ button:disabled { opacity: .55; }
 
   static ThemeData applyDriverTheme(ThemeData base) {
     final configured = base.extension<AppAppearanceTokens>()?.appearance;
-    final driverAppearance = configured?.audience == 'PROVIDER'
-        ? configured!.withPrimary(AppAppearance.primary)
+    final configuredProvider =
+        configured != null && configured.audience == 'PROVIDER'
+        ? configured
         : AppAppearanceConfig.defaults('PROVIDER');
+    final driverAppearance = AppAppearanceConfig(
+      audience: 'PROVIDER',
+      primary: AppAppearance.providerPrimary,
+      background: AppAppearance.providerBackground,
+      surface: AppAppearance.surface,
+      text: AppAppearance.ink,
+      muted: AppAppearance.providerMuted,
+      border: AppAppearance.providerBorder,
+      buttonRadius: configuredProvider.buttonRadius,
+      cardRadius: configuredProvider.cardRadius,
+      inputRadius: configuredProvider.inputRadius,
+      buttonHeight: configuredProvider.buttonHeight,
+    );
     final inheritedExtensions = base.extensions.values
         .where(
           (extension) =>
@@ -1818,7 +1920,7 @@ abstract final class BrandColors {
 }
 
 abstract final class DriverColors {
-  static const background = AppAppearance.background;
+  static const background = AppAppearance.providerBackground;
   static const surfaceLow = AppAppearance.surfaceLow;
   static const surface = AppAppearance.surface;
   static const surfaceHigh = AppAppearance.surfaceHigh;
@@ -1833,12 +1935,12 @@ abstract final class DriverColors {
   static const iconLarge = AppAppearance.iconLarge;
   static const ink = AppAppearance.ink;
   static const muted = AppAppearance.muted;
-  static const primary = AppAppearance.primary;
-  static const primaryContainer = AppAppearance.foodPrimarySurface;
+  static const primary = AppAppearance.providerPrimary;
+  static const primaryContainer = AppAppearance.providerBackground;
   static const secondary = AppAppearance.secondary;
   static const socialGoogle = AppAppearance.socialGoogle;
   static const socialApple = AppAppearance.socialApple;
-  static const accent = AppAppearance.deslizar;
+  static const accent = AppAppearance.providerPrimary;
   static const error = AppAppearance.error;
   static const errorSurface = AppAppearance.errorSurface;
   static const success = AppAppearance.positive;
@@ -1944,6 +2046,9 @@ class SoftCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final providerTokens = Theme.of(context).extension<ProviderThemeTokens>();
     final radius = providerTokens?.cardRadius ?? AppAppearance.radiusCard;
+    final borderColor = providerTokens == null
+        ? AppAppearance.inputBorder
+        : AppAppearance.providerBorder;
     return Material(
       color: Colors.transparent,
       child: Container(
@@ -1951,10 +2056,15 @@ class SoftCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: providerTokens?.surface ?? BrandColors.surface,
           borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: AppAppearance.inputBorder),
+          border: Border.all(color: borderColor),
           boxShadow: const [AppAppearance.componentShadow13],
         ),
-        child: child,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(radius),
+          clipBehavior: Clip.antiAlias,
+          child: child,
+        ),
       ),
     );
   }
@@ -1975,145 +2085,55 @@ class CancelActionLabel extends StatelessWidget {
       Text(text, style: TextStyle(color: color));
 }
 
-/// Single source of design tokens for the driver's social-network screens.
-abstract final class DriverSocialAppearance {
-  static const space0 = 0.0;
-  static const space1 = 1.0;
-  static const space2 = AppAppearance.spacing2;
-  static const space3 = 3.0;
+/// Shared design tokens for conversation screens and message bubbles.
+abstract final class ConversationAppearance {
   static const space4 = AppAppearance.spacing4;
-  static const space5 = 5.0;
   static const space6 = AppAppearance.spacing6;
   static const space8 = AppAppearance.spacing8;
   static const space10 = AppAppearance.spacing10;
   static const space12 = AppAppearance.spacing12;
-  static const space14 = AppAppearance.spacing14;
-  static const space16 = AppAppearance.spacing16;
-  static const space20 = AppAppearance.spacing20;
   static const space24 = AppAppearance.spacing24;
-  static const space64 = 64.0;
-  static const placeholderHeight = 120.0;
-  static const profilePlaceholderHeight = 100.0;
-  static const navigationBarHeight = 66.0;
-  static const profileActionHeight = AppAppearance.buttonHeight;
   static const touchTargetSize = 48.0;
   static const touchTargetMinimum = 44.0;
-  static const avatarSmallRadius = 21.0;
-  static const feedAuthorAvatarRadius = 22.0;
-  static const connectionAvatarRadius = 25.0;
-  static const connectionAvatarOuterSize = 58.0;
-  static const connectionItemWidth = 64.0;
-  static const connectionStripHeight = 92.0;
-  static const feedPhotoHeight = 280.0;
-  static const feedComposerButtonHeight = 46.0;
-  static const unreadBadgeSize = 22.0;
-  static const postDialogWidth = 440.0;
-  static const chatDialogWidth = 480.0;
-  static const embeddedMessageMaxWidth = 320.0;
-  static const commentsSheetHeightFactor = 0.78;
-  static const chatDialogHeightFactor = 0.62;
-  static const feedBodyLineHeight = 1.4;
-  static const closeIconSize = 30.0;
-  static const embeddedAvatarRadius = 18.0;
-  static const imagePlaceholderIconSize = 48.0;
   static const audioPlayerWidth = 230.0;
   static const videoPlayerWidth = 240.0;
   static const mediaPlaceholderWidth = 220.0;
   static const mediaPlaceholderHeight = 140.0;
   static const imagePreviewWidth = 240.0;
+  static const imagePlaceholderIconSize = 48.0;
   static const progressStrokeWidth = 2.0;
-  static const socialDividerHeight = 1.0;
-  static const socialDividerIndent = 72.0;
   static const onlineIndicatorSize = 12.0;
   static const messageStatusIconSize = 15.0;
   static const chatImageMaxWidthFactor = 0.78;
-  static const profileAvatarRadius = 48.0;
 
   static const background = AppAppearance.background;
   static const surface = AppAppearance.surface;
   static const primary = AppAppearance.primary;
-  static const secondary = AppAppearance.secondary;
   static const primarySoft = AppAppearance.foodPrimarySurface;
   static const ink = AppAppearance.ink;
   static const muted = AppAppearance.muted;
-  static const border = AppAppearance.neutralGray;
-  static const danger = AppAppearance.error;
-  static const shadow = AppAppearance.color140B1C30;
-  static const divider = Colors.transparent;
-  static const radius = AppAppearance.radiusCard;
-  static const profileHeaderRadius = AppAppearance.radiusInput;
-  static const listItemRadius = AppAppearance.radiusMedium;
-  static const feedImageRadius = AppAppearance.radiusInput;
-  static const avatarOnlineSize = 13.0;
-  static const avatarOnlineBorderWidth = 2.0;
-  static const avatarRingInset = 2.0;
-  static const avatarPlainInset = 1.0;
-  static const socialLabelFontSize = AppAppearance.fontSizeCaptionSmall;
-  static const bodyFontSize = AppAppearance.fontSizeBodyCompact;
+  static const border = AppAppearance.inputBorder;
+  static const danger = AppAppearance.appRed;
+  static const online = AppAppearance.positive;
+  static const onlineStrong = AppAppearance.positive;
   static const strongWeight = AppAppearance.fontWeightBold;
   static const mediumWeight = AppAppearance.fontWeightMedium;
   static const normalWeight = AppAppearance.fontWeightRegular;
-  static const bubbleBorderWidth = 1.2;
   static const iconSmall = AppAppearance.iconSmall;
-  static const statIconSize = 20.0;
-  static const quickLinkIconSize = 23.0;
-  static const connectionActionIconSize = 16.0;
   static const actionIconSize = 18.0;
   static const defaultInputRadius = AppAppearance.radiusInput;
-  static const conversationAvatarRadius = avatarSmallRadius;
-  static const messageCornerRadius = AppAppearance.radiusInput + 4;
-  static const messageTailRadius = space5;
-  static const bottomNavigationRadius = AppAppearance.radiusSheet;
-  static const inboxTabRadius = AppAppearance.radiusCardSmall;
-  static const inboxTabIndicatorRadius = AppAppearance.radiusMedium;
-  static const defaultAvatarRadius = avatarSmallRadius;
-  static const inboxListPadding = EdgeInsets.fromLTRB(
-    space12,
-    space4,
-    space12,
-    space16,
-  );
-  static const inboxTabMargin = EdgeInsets.fromLTRB(
-    space14,
-    space10,
-    space14,
-    space8,
-  );
-  static const inboxTabPadding = EdgeInsets.all(space4);
-  static const zeroPadding = EdgeInsets.zero;
-  static const bottomNavigationInset = EdgeInsets.fromLTRB(
-    space14,
-    space8,
-    space14,
-    space8,
-  );
-  static const pagePadding = EdgeInsets.fromLTRB(
-    space2,
-    space10,
-    space2,
-    space10,
-  );
-  static const profileHeaderPadding = EdgeInsets.all(space20);
-  static const panelPadding = EdgeInsets.all(space16);
-  static const quickAccessPadding = EdgeInsets.symmetric(vertical: space8);
-  static const quickLinkPadding = EdgeInsets.symmetric(
-    horizontal: space4,
-    vertical: space10,
-  );
+  static const conversationAvatarRadius = 21.0;
+  static const listItemRadius = AppAppearance.radiusMedium;
+  static const avatarOnlineSize = 13.0;
+  static const avatarOnlineBorderWidth = 2.0;
+  static const avatarPlainInset = 1.0;
   static const chatBubbleMargin = EdgeInsets.symmetric(
-    vertical: space4,
-    horizontal: space10,
-  );
-  static const chatBubblePadding = EdgeInsets.all(space10);
-  static const chatComposerPadding = EdgeInsets.fromLTRB(
-    space6,
-    space8,
-    space8,
-    space10,
+    vertical: AppAppearance.spacing4,
+    horizontal: AppAppearance.spacing10,
   );
   static const chatInputPadding = EdgeInsets.symmetric(
-    horizontal: space16,
-    vertical: space12,
+    horizontal: AppAppearance.spacing16,
+    vertical: AppAppearance.spacing12,
   );
   static const chatMediaActionConstraints = BoxConstraints(
     minWidth: touchTargetMinimum,
@@ -2123,29 +2143,15 @@ abstract final class DriverSocialAppearance {
     minWidth: touchTargetSize,
     minHeight: touchTargetSize,
   );
-  static const cardShadow = AppAppearance.componentShadow13;
   static const avatarShadow = BoxShadow(
-    color: shadow,
+    color: AppAppearance.color140B1C30,
     blurRadius: 7,
     offset: Offset(0, 2),
   );
-  static const bubbleShadow = BoxShadow(
-    color: shadow,
-    blurRadius: 8,
-    offset: Offset(0, 2),
-  );
-  static const inboxTabShadow = BoxShadow(
-    color: shadow,
-    blurRadius: 12,
-    offset: Offset(0, 3),
-  );
-  static const messageBackground = Colors.white;
-  static const messageText = ink;
+  static const messageBackground = AppAppearance.surface;
+  static const messageText = AppAppearance.ink;
   static const messageMeta = Colors.black54;
-  static const outgoingMessageBorder = Colors.black;
-  static const online = Colors.green;
-  static const onlineStrong = Color(0xFF388E3C);
-  static const socialOnlineAccent = Color(0xFF35B877);
+  static const unreadIncomingBubble = AppAppearance.positive;
 
   static ThemeData apply(ThemeData base) {
     final theme = AppAppearance.applyDriverTheme(base);

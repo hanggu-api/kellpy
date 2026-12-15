@@ -16,11 +16,14 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       var online = false;
       var uploadedPoints = 0;
+      Map<String, dynamic>? uploadedPoint;
       final client = MockClient((request) async {
         if (!online) throw http.ClientException('offline', request.url);
         expect(request.url.path, endsWith('/services/ride-1/locations'));
         final payload = jsonDecode(request.body) as Map<String, dynamic>;
-        uploadedPoints = (payload['points'] as List).length;
+        final points = (payload['points'] as List).cast<Map>();
+        uploadedPoints = points.length;
+        uploadedPoint = Map<String, dynamic>.from(points.single);
         return http.Response('{"stored":1}', 200);
       });
       final sync = RideLocationSync(
@@ -44,6 +47,9 @@ void main() {
       await sync.flush(serviceId: 'ride-1', userId: 'client-1', role: 'CLIENT');
 
       expect(uploadedPoints, 1);
+      expect(uploadedPoint?['streamId'], isA<String>());
+      expect(uploadedPoint?['sequence'], 1);
+      expect(uploadedPoint?['accuracyM'], 100);
       expect(prefs.getString(queueKey), isNull);
       sync.dispose();
     },

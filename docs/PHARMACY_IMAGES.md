@@ -3,17 +3,15 @@
 ## Logotipos confirmados e cadastrados online
 
 Os cabeçalhos dos sites oficiais forneceram estas imagens de marca (não fotos
-das filiais). As duas URLs retornaram HTTP 200 com conteúdo SVG na VPS.
+das filiais).
 
 | Cadastro | Fonte | Imagem |
 | --- | --- | --- |
 | Drogaria Pague Menos — Centro (Rua Alagoas) | https://www.paguemenos.com.br | https://paguemenos.vtexassets.com/assets/vtex.file-manager-graphql/images/84b4424f-4ef4-4416-b7e2-b99e0bb85b36___68269e20361759a8824dbee847873a53.svg |
 | Drogaria Extra Farma — Beira-Rio (Rua Paraíba) | https://www.extrafarma.com.br | https://extrafarmav2.vtexassets.com/arquivos/logo-extrafarma.svg |
 
-Atualizados somente os campos `logoUrl` desses dois registros no banco
-`uber_irismar`, em transação. Antes da alteração, ambos eram nulos.
-A leitura posterior confirmou os valores. Log local: `/tmp/pharmacy-logos-update.log`.
-O seed preserva imagens existentes quando não há uma nova imagem confirmada.
+Atualizados somente os campos `logoUrl` desses dois registros. O seed preserva
+imagens existentes quando não há uma nova imagem confirmada.
 
 ## Pendências de pesquisa
 

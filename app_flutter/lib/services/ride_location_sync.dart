@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../constants/api_config.dart';
+import '../utils/app_logger.dart';
+import 'live_location_session.dart';
 
 class RideLocationSync {
   static const _queueLimit = 500;
@@ -14,11 +16,10 @@ class RideLocationSync {
   final String? Function() tokenProvider;
   final http.Client _client;
   final Map<String, Future<void>> _flushes = {};
+  final LiveLocationSession _liveLocationSession = LiveLocationSession();
 
-  RideLocationSync({
-    required this.tokenProvider,
-    http.Client? client,
-  }) : _client = client ?? http.Client();
+  RideLocationSync({required this.tokenProvider, http.Client? client})
+    : _client = client ?? http.Client();
 
   static Future<void> clearForUser(String userId) async {
     final prefs = await SharedPreferences.getInstance();
@@ -38,6 +39,9 @@ class RideLocationSync {
     required double lat,
     required double lng,
     required DateTime capturedAt,
+    double accuracyM = 100,
+    double? speedMps,
+    double? headingDeg,
   }) async {
     await enqueue(
       serviceId: serviceId,
@@ -46,6 +50,9 @@ class RideLocationSync {
       lat: lat,
       lng: lng,
       capturedAt: capturedAt,
+      accuracyM: accuracyM,
+      speedMps: speedMps,
+      headingDeg: headingDeg,
     );
     await flush(serviceId: serviceId, userId: userId, role: role);
   }
@@ -57,15 +64,23 @@ class RideLocationSync {
     required double lat,
     required double lng,
     required DateTime capturedAt,
+    double accuracyM = 100,
+    double? speedMps,
+    double? headingDeg,
   }) async {
     final key = _queueKey(serviceId, userId, role);
     final prefs = await SharedPreferences.getInstance();
     final pending = _readQueue(prefs.getString(key));
     pending.add({
       'id': _uuid.v4(),
-      'lat': lat,
-      'lng': lng,
-      'capturedAt': capturedAt.toUtc().toIso8601String(),
+      ..._liveLocationSession.createSample(
+        lat: lat,
+        lng: lng,
+        capturedAt: capturedAt,
+        accuracyM: accuracyM,
+        speedMps: speedMps,
+        headingDeg: headingDeg,
+      ),
     });
     if (pending.length > _queueLimit) {
       pending.removeRange(0, pending.length - _queueLimit);
@@ -81,7 +96,7 @@ class RideLocationSync {
     final key = _queueKey(serviceId, userId, role);
     final active = _flushes[key];
     if (active != null) return active;
-    final operation = _flushQueue(key, serviceId);
+    final operation = _flushQueue(key, serviceId, role);
     _flushes[key] = operation;
     try {
       await operation;
@@ -90,9 +105,15 @@ class RideLocationSync {
     }
   }
 
-  Future<void> _flushQueue(String key, String serviceId) async {
+  Future<void> _flushQueue(String key, String serviceId, String role) async {
     final token = tokenProvider();
-    if (token == null || token.isEmpty) return;
+    if (token == null || token.isEmpty) {
+      AppLogger.warn(
+        'RideLocationSync',
+        'Lote GPS não enviado: sessão sem token (role=$role)',
+      );
+      return;
+    }
 
     final prefs = await SharedPreferences.getInstance();
     while (true) {
@@ -104,6 +125,11 @@ class RideLocationSync {
       final batch = pending.take(_batchLimit).toList(growable: false);
       http.Response response;
       try {
+        AppLogger.debug(
+          'RideLocationSync',
+          'Enviando lote GPS role=$role pontos=${batch.length} '
+              'capturedAt=${batch.first['capturedAt']}..${batch.last['capturedAt']}',
+        );
         response = await _client
             .post(
               Uri.parse('${ApiConfig.baseUrl}/services/$serviceId/locations'),
@@ -114,10 +140,25 @@ class RideLocationSync {
               body: jsonEncode({'points': batch}),
             )
             .timeout(const Duration(seconds: 8));
-      } catch (_) {
+      } catch (error) {
+        AppLogger.warn(
+          'RideLocationSync',
+          'Falha ao enviar lote GPS role=$role (${error.runtimeType})',
+        );
         return;
       }
-      if (response.statusCode < 200 || response.statusCode >= 300) return;
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        AppLogger.warn(
+          'RideLocationSync',
+          'Lote GPS rejeitado role=$role status=${response.statusCode}',
+        );
+        return;
+      }
+      AppLogger.debug(
+        'RideLocationSync',
+        'Lote GPS aceito role=$role pontos=${batch.length} '
+            'status=${response.statusCode}',
+      );
 
       final uploadedIds = batch.map((point) => point['id']).toSet();
       final remaining = _readQueue(prefs.getString(key))
@@ -133,12 +174,16 @@ class RideLocationSync {
   List<Map<String, dynamic>> _readQueue(String? value) {
     if (value == null || value.isEmpty) return [];
     try {
-      final oldestAllowed = DateTime.now().toUtc().subtract(const Duration(days: 30));
+      final oldestAllowed = DateTime.now().toUtc().subtract(
+        const Duration(days: 30),
+      );
       return (jsonDecode(value) as List)
           .whereType<Map>()
           .map((point) => Map<String, dynamic>.from(point))
           .where((point) {
-            final capturedAt = DateTime.tryParse(point['capturedAt'] as String? ?? '');
+            final capturedAt = DateTime.tryParse(
+              point['capturedAt'] as String? ?? '',
+            );
             return capturedAt != null && capturedAt.isAfter(oldestAllowed);
           })
           .toList();

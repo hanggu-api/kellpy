@@ -11,9 +11,7 @@ import 'package:flowai/screens/client/client_profile.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('opens trip history from passenger profile', (
-    tester,
-  ) async {
+  testWidgets('opens trip history from passenger profile', (tester) async {
     final router = GoRouter(
       initialLocation: '/client/profile',
       routes: [
@@ -50,7 +48,7 @@ void main() {
     expect(find.text('Histórico de viagens'), findsOneWidget);
   });
 
-  testWidgets('opens favorite-driver management from passenger profile', (
+  testWidgets('does not expose favorite drivers from passenger profile', (
     tester,
   ) async {
     final router = GoRouter(
@@ -61,11 +59,6 @@ void main() {
           builder: (context, state) => ClientProfileScreen(
             layoutClient: MockClient((_) async => http.Response('', 503)),
           ),
-        ),
-        GoRoute(
-          path: '/client/favorite-driver',
-          builder: (context, state) =>
-              const Scaffold(body: Text('Gerenciar motorista favorito')),
         ),
       ],
     );
@@ -78,10 +71,47 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Motorista favorito'));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -250));
     await tester.pumpAndSettle();
 
-    expect(router.state.uri.path, '/client/favorite-driver');
-    expect(find.text('Gerenciar motorista favorito'), findsOneWidget);
+    expect(router.state.uri.path, '/client/profile');
+    expect(find.byTooltip('Motorista favorito'), findsNothing);
+    expect(find.text('Motorista favorito'), findsNothing);
+  });
+
+  testWidgets('asks for confirmation before leaving the passenger profile', (
+    tester,
+  ) async {
+    final router = GoRouter(
+      initialLocation: '/client/profile',
+      routes: [
+        GoRoute(
+          path: '/client/profile',
+          builder: (context, state) => ClientProfileScreen(
+            layoutClient: MockClient((_) async => http.Response('', 503)),
+          ),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => AuthProvider(),
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Sair'));
+    await tester.tap(find.text('Sair'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Deseja sair da sua conta?'), findsOneWidget);
+    await tester.tap(find.text('Continuar na conta'));
+    await tester.pumpAndSettle();
+
+    expect(router.state.uri.path, '/client/profile');
+    expect(find.text('Deseja sair da sua conta?'), findsNothing);
   });
 }

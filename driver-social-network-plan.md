@@ -20,12 +20,12 @@ Transformar a área de rede já existente em uma rede social para motoristas, in
 - Composer de chat oferece texto, seleção de arquivos de áudio/vídeo e compartilhamento da localização atual uma única vez. Áudio/vídeo são anexos, não chamadas ao vivo.
 
 ## Plano de execução
-- [x] **Dados:** acrescentar modelos Prisma e migrações aditivas PostgreSQL/D1 para grupos, membros, convites, posts, fotos, curtidas, comentários e mensagens de grupo; estender mensagem direta para anexos/localização. Adicionar índices para feed, membros e histórico paginado.
+- [x] **Dados:** acrescentar tabelas e migrações aditivas para grupos, membros, convites, posts, fotos, curtidas, comentários e mensagens de grupo; estender mensagem direta para anexos/localização. Adicionar índices para feed, membros e histórico paginado.
 - [x] **API e segurança (Worker):** retornar `respondedAt` e contagem de favoritos; implementar feed, conexões, grupos, convites, entrada/saída e mensagens. Toda leitura/escrita exige papel PROVIDER e verifica autor, conexão ou associação ao grupo.
-- [ ] **Paridade Express:** os novos fluxos foram entregues apenas no Worker de staging; a implementação Express não faz parte desta publicação.
+- [ ] **Paridade dos fluxos existentes:** os novos fluxos foram entregues apenas no Worker de staging; concluir a validação integrada.
 - [x] **Mídia/localização (Worker):** reservar arquivo com metadados, validar MIME/tamanho e gravar no R2 privado; servir mídia por rota autenticada após checar visibilidade do post ou pertencimento à conversa/grupo. Excluir objetos quando conteúdo dono for removido. Coordenadas são mensagem pontual e visíveis apenas aos participantes autorizados.
 - [x] **Flutter:** substituir a lista única por abas e telas de feed/perfil/grupos/chat, integrar seleção de arquivos de áudio/vídeo e localização pontual; usar APIs atuais e preservar tema, acessibilidade e estados de carregamento/erro. Gravação de mídia não está incluída.
-- [x] **Validação local:** backend: 70 arquivos/517 testes, typecheck e build aprovados; lint sem erros (8 avisos preexistentes em outros arquivos). `flutter analyze` dos arquivos alterados, testes focados do cliente HTTP, builds debug Web/Android e `prisma validate` aprovados.
+- [x] **Validação local:** backend: 70 arquivos/517 testes, typecheck e build aprovados; lint sem erros (8 avisos preexistentes em outros arquivos). `flutter analyze` dos arquivos alterados, testes focados do cliente HTTP e builds debug Web/Android aprovados.
 - [x] **Migração e publicação staging:** backup recente do D1, migração 1009 aplicada, Worker publicado e health/authentication guards verificados. Nenhuma alteração em produção.
 - [x] **Dados de demonstração no staging:** coorte de 20 motoristas, incluindo `motoristateste01@gmail.com`; 40 conexões dentro da coorte, 20 publicações, 40 comentários, 100 curtidas, 2 grupos (incluindo o perfil alvo no grupo privado), 21 conversas diretas, 42 mensagens diretas e 8 mensagens de grupo. Carga SQL idempotente; nenhum usuário ou credencial criado/alterado.
 - [ ] **Validação ponta a ponta:** ainda falta exercitar os fluxos autenticados com contas de staging. A coorte e as contagens da carga foram verificadas diretamente no D1; produção permanece inalterada.
@@ -41,4 +41,4 @@ Transformar a área de rede já existente em uma rede social para motoristas, in
 - Worker de staging: `uber-backend-staging`, versão `630d2d4c-f048-44e2-891e-28554cafef64`.
 - `GET /health` respondeu HTTP 200; chamadas sem autenticação a feed e grupos responderam HTTP 401. O tail curto não mostrou erros do Worker.
 - A suíte Flutter completa ainda tem duas falhas não relacionadas às telas sociais: expectativa de cor do tema e layout de catálogo (277 testes passaram). Os arquivos dessas áreas não foram alterados nesta tarefa.
-- Não houve validação de fluxos autenticados nem publicação da paridade Express; esses itens permanecem pendentes. Produção não foi tocada.
+- Não houve validação completa dos fluxos autenticados; esses itens permanecem pendentes. Produção não foi tocada.

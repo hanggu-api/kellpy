@@ -50,6 +50,53 @@ void main() {
     expect((thumb.decoration! as BoxDecoration).color, Colors.black);
   });
 
+  testWidgets('shows white text on blue and turns red while swiping', (
+    tester,
+  ) async {
+    const idleBlue = Color(0xFF4B67CA);
+    const selectedRed = Color(0xFFFF3D65);
+    const labelWhite = Colors.white;
+    var confirmed = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            child: SwipeToConfirmButton(
+              label: 'Deslize para aceitar',
+              idleTrackColor: idleBlue,
+              idleThumbColor: Colors.black,
+              selectedTrackColor: selectedRed,
+              labelColor: labelWhite,
+              onConfirmed: () => confirmed = true,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    AnimatedContainer track() =>
+        tester.widget<AnimatedContainer>(find.byType(AnimatedContainer));
+    Text label() => tester.widget<Text>(find.text('Deslize para aceitar'));
+
+    expect((track().decoration! as BoxDecoration).color, idleBlue);
+    expect(label().style!.color, labelWhite);
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('swipe-confirm-thumb'))),
+    );
+    await gesture.moveBy(const Offset(300, 0));
+    await tester.pump();
+
+    expect((track().decoration! as BoxDecoration).color, selectedRed);
+    expect(label().style!.color, labelWhite);
+
+    await gesture.up();
+    await tester.pump();
+    expect(confirmed, isTrue);
+  });
+
   testWidgets('a complete drag confirms the action', (tester) async {
     var confirmed = false;
     await tester.pumpWidget(

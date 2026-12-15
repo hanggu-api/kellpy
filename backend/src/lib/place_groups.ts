@@ -1,19 +1,19 @@
 // ── Grupos de lugar (Parte 1) ───────────────────────────────────────────────
 // Centraliza a regra "qual página abrir" para o autocomplete:
-//  food = restaurante, lanchonete, padaria e outros que vendem comida → página Cardápio
+//  food = estabelecimento de comida preparada → feed social
 //  pharmacy = farmácia/drogaria → página Farmácia
 //  fuel = posto de combustível → página Posto
 //  hotel = hotel/motel/pousada → página Hotel
 //  generic = todo o resto (endereço, clínica, academia, etc.) → página genérica
 //
 // Farmácia A e Farmácia B usam o MESMO layout, mudando só o banco.
-// O mesmo vale para comida: restaurante e lanchonete usam o layout Cardápio.
+// Restaurantes, lanchonetes e negócios similares usam o feed social.
 
 export type PlaceGroup = 'food' | 'pharmacy' | 'fuel' | 'hotel' | 'generic';
 
 export const PLACE_GROUPS: PlaceGroup[] = ['food', 'pharmacy', 'fuel', 'hotel', 'generic'];
 
-const FOOD_RE = /restaurant|food|cafe|bakery|pizza|burger|bar|lanchonete|restaurante|padaria|cafeteria|pizzaria|comida|lanche|bebida|fast_food|meal_takeaway|meal_delivery|espetinho|acai|sorveteria|hamburgueria|diner|cuisine/i;
+const FOOD_RE = /restaurant|food|cafe|coffee|bakery|pizza|burger|sandwich|steak|dessert|donut|(?:^|[^a-z])bar(?:$|[^a-z])|tea[_ ]house|snack[_ ]bar|juice[_ ]bar|lanchonete|restaurante|padaria|cafeteria|pizzaria|comida|lanche|bebida|fast[_ ]food|meal[_ ]takeaway|meal[_ ]delivery|espetinho|acai|sorveteria|hamburgueria|diner|cuisine|ice[_ ]cream|food[_ ]court|churrascaria|barbecue/i;
 const PHARMACY_RE = /pharmacy|drugstore|drogaria|farm[aá]cia|remedio|medicamento/i;
 const FUEL_RE = /gas[_ ]station|fuel|posto|gasolina|combust[ií]vel|abastec/i;
 const HOTEL_RE = /hotel|lodging|hostel|motel|pousada|guest_house/i;
@@ -32,7 +32,7 @@ export function resolvePlaceGroup(
     ...types.map((t) => normalize(t)),
     normalize(category),
     normalize(extraText),
-  ].join(' | ');
+  ].join(' | ').replace(/_/g, ' ');
   if (!haystack.replace(/[ |]/g, '').length) return 'generic';
   if (PHARMACY_RE.test(haystack)) return 'pharmacy';
   if (FUEL_RE.test(haystack)) return 'fuel';

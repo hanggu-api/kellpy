@@ -55,7 +55,7 @@ class _AppSplashScreenState extends State<AppSplashScreen>
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light.copyWith(
-        statusBarColor: Colors.transparent,
+        statusBarColor: AppAppearance.paletteTransparent,
         systemNavigationBarColor: AppAppearance.background,
         statusBarIconBrightness: Brightness.dark,
         statusBarBrightness: Brightness.light,
@@ -108,7 +108,7 @@ class _AppSplashScreenState extends State<AppSplashScreen>
                             top: 17,
                             child: Container(
                               height: 2,
-                              color: const Color(0x1F000000),
+                              color: AppAppearance.driverNavigationShadow,
                             ),
                           ),
                           Positioned(
@@ -117,7 +117,7 @@ class _AppSplashScreenState extends State<AppSplashScreen>
                             child: const Icon(
                               Icons.directions_car_filled_rounded,
                               size: vehicleSize,
-                              color: Color(0xFF202124),
+                              color: AppAppearance.mapMarkerBorderColor,
                             ),
                           ),
                           Positioned(
@@ -126,7 +126,7 @@ class _AppSplashScreenState extends State<AppSplashScreen>
                             child: const Icon(
                               Icons.two_wheeler_rounded,
                               size: vehicleSize,
-                              color: Color(0xFF4A4A4A),
+                              color: AppAppearance.colorFF4A4A4A,
                             ),
                           ),
                         ],
@@ -156,7 +156,19 @@ class SplashGate extends StatefulWidget {
 }
 
 class _SplashGateState extends State<SplashGate> {
-  late final Future<void> _ready = widget.bootstrap();
+  late Future<void> _ready;
+
+  @override
+  void initState() {
+    super.initState();
+    _ready = widget.bootstrap();
+  }
+
+  void _retry() {
+    setState(() {
+      _ready = widget.bootstrap();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -168,9 +180,50 @@ class _SplashGateState extends State<SplashGate> {
           if (snapshot.connectionState != ConnectionState.done) {
             return const AppSplashScreen();
           }
+          if (snapshot.hasError) {
+            return _StartupErrorScreen(onRetry: _retry);
+          }
           return widget.app;
         },
       ),
     );
   }
+}
+
+class _StartupErrorScreen extends StatelessWidget {
+  const _StartupErrorScreen({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppAppearance.background,
+    body: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(AppAppearance.spacing24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.wifi_off_rounded,
+              size: AppAppearance.iconLarge,
+              color: AppAppearance.muted,
+            ),
+            const SizedBox(height: AppAppearance.spacing16),
+            Text(
+              'Não foi possível iniciar o aplicativo.',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: AppAppearance.spacing16),
+            FilledButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Tentar novamente'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

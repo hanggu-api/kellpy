@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import 'package:flowai/theme/app_appearance.dart';
 import '../providers/auth_provider.dart';
+import 'app_ui/app_dialog.dart';
 
 class AccountDeletionButton extends StatefulWidget {
   const AccountDeletionButton({super.key});
@@ -16,7 +17,7 @@ class _AccountDeletionButtonState extends State<AccountDeletionButton> {
   bool _loading = false;
 
   Future<void> _deleteAccount() async {
-    final password = await showDialog<String>(
+    final password = await showAppFullscreenModal<String>(
       context: context,
       builder: (dialogContext) => const _DeleteAccountDialog(),
     );

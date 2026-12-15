@@ -3,11 +3,18 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import router from './geo';
 
+const prismaMock = vi.hoisted(() => ({
+  provider: { findMany: vi.fn() },
+  searchSelectionReceipt: {
+    create: vi.fn(async () => ({ id: 'mock-receipt-id' })),
+  },
+}));
+
 vi.mock('../lib/auth', () => ({
   requireAuth: (req: any, _res: unknown, next: () => void) => { req.auth = { userId: 'mock-user-id' }; next(); },
   optionalAuth: (req: any, _res: unknown, next: () => void) => { req.auth = { userId: 'mock-user-id' }; next(); },
 }));
-vi.mock('../lib/prisma', () => ({ prisma: { searchSelectionReceipt: { create: vi.fn(async () => ({ id: 'mock-receipt-id' })) } } }));
+vi.mock('../lib/prisma', () => ({ prisma: prismaMock }));
 vi.mock('../lib/nlp', () => ({ analyzeQuery: vi.fn(), learnFromQuery: vi.fn(), learnFromSelection: vi.fn() }));
 vi.mock('../lib/cloudflare_ai', () => ({ CloudflareAiService: class { isEnabled = false; } }));
 vi.mock('../lib/mapbox', () => ({
@@ -102,6 +109,58 @@ it('HTTP autocomplete preserva endereço numerado, coordenadas e consulta origin
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+it('selects only map fields when loading nearby providers', async () => {
+  prismaMock.provider.findMany.mockResolvedValueOnce([
+    {
+      id: 'provider-1',
+      displayName: 'Nome público',
+      user: { name: 'Motorista' },
+      locations: { lat: -5.53, lng: -47.47 },
+      services: [{ category: 'moto' }],
+    },
+  ]);
+  const app = express();
+  app.use('/geo', router);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const response = await fetch(
+      `http://127.0.0.1:${port}/geo/providers/nearby?lat=-5.53&lng=-47.47`,
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual([
+      {
+        id: 'provider-1',
+        name: 'Nome público',
+        vehicle: 'moto',
+        lat: -5.53,
+        lng: -47.47,
+        distanceKm: 0,
+      },
+    ]);
+    expect(prismaMock.provider.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: {
+          id: true,
+          displayName: true,
+          user: { select: { name: true } },
+          locations: { select: { lat: true, lng: true } },
+          services: {
+            where: { active: true },
+            select: { category: true },
+          },
+        },
+      }),
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
   }
 });
 

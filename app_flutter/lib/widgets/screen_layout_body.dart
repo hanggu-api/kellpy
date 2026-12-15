@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import '../theme/app_appearance.dart';
 import 'package:http/http.dart' as http;
@@ -28,6 +29,7 @@ class ScreenLayoutBody extends StatefulWidget {
     this.actions = const {},
     this.controllers = const {},
     this.bindings = const {},
+    this.inputFormatters = const {},
     this.validators = const {},
     this.builders = const {},
     this.nativeSlots = const {},
@@ -52,6 +54,7 @@ class ScreenLayoutBody extends StatefulWidget {
   final Map<String, ScreenAction> actions;
   final Map<String, TextEditingController> controllers;
   final Map<String, dynamic> bindings;
+  final Map<String, List<TextInputFormatter>> inputFormatters;
   final Map<String, String? Function(String?)> validators;
   final Map<String, BlockBuilder> builders;
   final Map<String, NativeLayoutSlotBuilder> nativeSlots;
@@ -218,6 +221,7 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
     }
     return TextFormField(
       controller: controller,
+      inputFormatters: widget.inputFormatters[name],
       maxLength: (block.props['maxLength'] as num?)?.toInt(),
       maxLines: (block.props['maxLines'] as num?)?.toInt() ?? 1,
       obscureText: block.props['obscureText'] == true,
@@ -372,6 +376,11 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
               const Center(child: CircularProgressIndicator());
         }
         final layout = snapshot.data;
+        if (!_requiresDatabaseLayout &&
+            widget.useChildWhenUnconfigured &&
+            (snapshot.hasError || layout == null || layout.source == 'none')) {
+          return widget.child;
+        }
         if (snapshot.hasError ||
             layout == null ||
             (_requiresDatabaseLayout &&
@@ -409,6 +418,7 @@ class _ScreenLayoutBodyState extends State<ScreenLayoutBody> {
           return _pageContent(
             LayoutDocumentRenderer(
               document: document,
+              expandNativeContent: widget.expandNativeContent,
               nativeSlots: {
                 ...widget.nativeSlots,
                 'native_content': (_, _) => widget.child,

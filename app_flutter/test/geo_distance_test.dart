@@ -12,6 +12,39 @@ void main() {
     expect(distance, closeTo(111.2, 0.2));
   });
 
+  test('holds the previous heading when GPS accuracy is too poor', () {
+    expect(
+      smoothReliableHeading(
+        currentHeading: 90,
+        reportedHeading: 240,
+        accuracyMeters: 100,
+        speedMetersPerSecond: 66,
+      ),
+      90,
+    );
+    expect(
+      smoothReliableHeading(
+        currentHeading: null,
+        reportedHeading: 240,
+        accuracyMeters: 100,
+        speedMetersPerSecond: 66,
+      ),
+      isNull,
+    );
+  });
+
+  test('smooths reliable headings over the shortest arc across north', () {
+    expect(
+      smoothReliableHeading(
+        currentHeading: 350,
+        reportedHeading: 10,
+        accuracyMeters: 5,
+        speedMetersPerSecond: 5,
+      ),
+      closeTo(355, 0.001),
+    );
+  });
+
   test('sums route segments to calculate remaining route distance', () {
     final distance = distanceAlongRouteMeters(const [
       LatLng(0, 0),
@@ -28,6 +61,27 @@ void main() {
       distanceAlongRouteMeters(const [LatLng(0, 0), LatLng(0, 0)]),
       isNull,
     );
+  });
+
+  test(
+    'matches a nearby GPS fix to the route and returns its travel heading',
+    () {
+      const route = [LatLng(0, 0), LatLng(0, 0.01)];
+      const position = LatLng(0.0001, 0.005);
+
+      final match = matchLocationToRoute(position, route);
+
+      expect(match, isNotNull);
+      expect(match!.point.latitude, closeTo(0, 0.000001));
+      expect(match.point.longitude, closeTo(0.005, 0.000001));
+      expect(match.heading, closeTo(90, 0.01));
+    },
+  );
+
+  test('does not snap GPS fixes that are too far from the route', () {
+    const route = [LatLng(0, 0), LatLng(0, 0.01)];
+
+    expect(matchLocationToRoute(const LatLng(0.001, 0.005), route), isNull);
   });
 
   test('trims completed route segments from the nearest current position', () {

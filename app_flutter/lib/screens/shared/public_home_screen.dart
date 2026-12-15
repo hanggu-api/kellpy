@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../services/store_cart.dart';
 import '../../theme/brand_theme.dart';
 import '../../widgets/remote_asset_image.dart';
+import 'package:flowai/theme/app_appearance.dart';
 
 class PublicHomeScreen extends StatefulWidget {
   const PublicHomeScreen({super.key});
@@ -62,13 +63,13 @@ class _PublicHomeScreenState extends State<PublicHomeScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
-    final background = isDark
-        ? const Color(0xFF111111)
-        : BrandColors.background;
-    final surface = isDark ? const Color(0xFF1D1D1D) : BrandColors.surface;
-    final ink = isDark ? const Color(0xFFF5F5F5) : BrandColors.ink;
-    final muted = isDark ? const Color(0xFFB8B8B8) : BrandColors.muted;
-    final divider = isDark ? const Color(0xFF3A3A3A) : BrandColors.inputBorder;
+    final background = isDark ? AppAppearance.ink : BrandColors.background;
+    final surface = isDark ? AppAppearance.colorFF1D1D1D : BrandColors.surface;
+    final ink = isDark ? AppAppearance.colorFFF5F5F5 : BrandColors.ink;
+    final muted = isDark ? AppAppearance.colorFFB8B8B8 : BrandColors.muted;
+    final divider = isDark
+        ? AppAppearance.colorFF3A3A3A
+        : BrandColors.inputBorder;
 
     return Scaffold(
       backgroundColor: background,
@@ -106,9 +107,9 @@ class _PublicHomeScreenState extends State<PublicHomeScreen> {
                           style: TextStyle(
                             color: ink,
                             fontSize: compact ? 26 : 34,
-                            fontWeight: FontWeight.w800,
+                            fontWeight: AppAppearance.fontWeightExtraBold,
                             height: 1.15,
-                            letterSpacing: -0.8,
+                            letterSpacing: AppAppearance.letterSpacingMinus0_8,
                           ),
                         ),
                         const SizedBox(height: 24),
@@ -135,8 +136,8 @@ class _PublicHomeScreenState extends State<PublicHomeScreen> {
                           'VeloDireto',
                           style: TextStyle(
                             color: ink,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 18,
+                            fontWeight: AppAppearance.fontWeightExtraBold,
+                            fontSize: AppAppearance.fontSizeTitle,
                           ),
                         ),
                         const SizedBox(height: 6),
@@ -144,7 +145,7 @@ class _PublicHomeScreenState extends State<PublicHomeScreen> {
                           'Plataforma digital que conecta passageiros e motoristas para viagens locais. A disponibilidade e as formas de pagamento podem variar conforme a cidade.',
                           style: TextStyle(
                             color: muted,
-                            fontSize: 13,
+                            fontSize: AppAppearance.fontSizeSmall,
                             height: 1.5,
                           ),
                         ),
@@ -153,8 +154,8 @@ class _PublicHomeScreenState extends State<PublicHomeScreen> {
                           'Contato',
                           style: TextStyle(
                             color: ink,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 15,
+                            fontWeight: AppAppearance.fontWeightBold,
+                            fontSize: AppAppearance.fontSizeBodyCompact,
                           ),
                         ),
                         Wrap(
@@ -171,7 +172,9 @@ class _PublicHomeScreenState extends State<PublicHomeScreen> {
                               ),
                               icon: const Icon(Icons.email_outlined),
                               label: const Text('carrobomebarato@gmail.com'),
-                              style: TextButton.styleFrom(foregroundColor: ink),
+                              style: AppAppearance.textButtonStyle(
+                                foregroundColor: ink,
+                              ),
                             ),
                             TextButton.icon(
                               onPressed: () => _openContactLink(
@@ -180,7 +183,9 @@ class _PublicHomeScreenState extends State<PublicHomeScreen> {
                               ),
                               icon: const Icon(Icons.phone_outlined),
                               label: const Text('+55 (99) 99645-3068'),
-                              style: TextButton.styleFrom(foregroundColor: ink),
+                              style: AppAppearance.textButtonStyle(
+                                foregroundColor: ink,
+                              ),
                             ),
                           ],
                         ),
@@ -216,16 +221,19 @@ class _Header extends StatelessWidget {
           'VeloDireto',
           style: TextStyle(
             color: ink,
-            fontWeight: FontWeight.w900,
-            fontSize: 21,
-            letterSpacing: -0.7,
+            fontWeight: AppAppearance.fontWeightBlack,
+            fontSize: AppAppearance.fontSizeHeadingSmall,
+            letterSpacing: AppAppearance.letterSpacingMinus0_7,
           ),
         ),
         const Spacer(),
         if (!compact)
           Text(
             'Passageiros e motoristas',
-            style: TextStyle(color: muted, fontSize: 14),
+            style: TextStyle(
+              color: muted,
+              fontSize: AppAppearance.fontSizeBody,
+            ),
           ),
         TextButton(
           onPressed: () => context.go('/login'),
@@ -261,9 +269,9 @@ class _Hero extends StatelessWidget {
           style: TextStyle(
             color: ink,
             fontSize: compact ? 42 : 58,
-            fontWeight: FontWeight.w900,
+            fontWeight: AppAppearance.fontWeightBlack,
             height: 1.02,
-            letterSpacing: -2.2,
+            letterSpacing: AppAppearance.letterSpacingMinus2_2,
           ),
         ),
         const SizedBox(height: 18),
@@ -271,7 +279,11 @@ class _Hero extends StatelessWidget {
           constraints: const BoxConstraints(maxWidth: 490),
           child: Text(
             'O VeloDireto conecta pessoas a motoristas locais para solicitar ou oferecer corridas pelo aplicativo.',
-            style: TextStyle(color: muted, fontSize: 17, height: 1.5),
+            style: TextStyle(
+              color: muted,
+              fontSize: AppAppearance.fontSizeLarge,
+              height: 1.5,
+            ),
           ),
         ),
         const SizedBox(height: 24),
@@ -281,15 +293,19 @@ class _Hero extends StatelessWidget {
           children: [
             FilledButton(
               onPressed: () => context.go('/register'),
-              style: FilledButton.styleFrom(
-                backgroundColor: isDark ? Colors.white : Colors.black,
-                foregroundColor: isDark ? Colors.black : Colors.white,
+              style: AppAppearance.filledButtonStyle(
+                backgroundColor: isDark
+                    ? AppAppearance.paletteWhite
+                    : AppAppearance.paletteBlack,
+                foregroundColor: isDark
+                    ? AppAppearance.paletteBlack
+                    : AppAppearance.paletteWhite,
               ),
               child: const Text('Criar conta'),
             ),
             OutlinedButton(
               onPressed: () => context.go('/login'),
-              style: OutlinedButton.styleFrom(
+              style: AppAppearance.outlinedButtonStyle(
                 foregroundColor: ink,
                 side: BorderSide(color: muted.withValues(alpha: 0.45)),
                 minimumSize: const Size(110, 52),
@@ -301,7 +317,7 @@ class _Hero extends StatelessWidget {
         const SizedBox(height: 12),
         Text(
           'Na criação da conta, escolha Passageiro ou Motorista.',
-          style: TextStyle(color: muted, fontSize: 13),
+          style: TextStyle(color: muted, fontSize: AppAppearance.fontSizeSmall),
         ),
       ],
     );
@@ -313,7 +329,7 @@ class _Hero extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(18),
           child: RemoteAssetImage(
-            assetPath: 'assets/icon/taxi.png',
+            assetPath: 'assets/icon/icone2/taxi.webp',
             semanticLabel: 'Ilustração de um táxi para viagens locais',
             fit: BoxFit.contain,
             height: compact ? 250 : 360,
@@ -427,14 +443,18 @@ class _AudienceCopy extends StatelessWidget {
                 title,
                 style: TextStyle(
                   color: ink,
-                  fontSize: 19,
-                  fontWeight: FontWeight.w800,
+                  fontSize: AppAppearance.fontSizeTitleLarge,
+                  fontWeight: AppAppearance.fontWeightExtraBold,
                 ),
               ),
               const SizedBox(height: 8),
               Text(
                 body,
-                style: TextStyle(color: muted, fontSize: 15, height: 1.5),
+                style: TextStyle(
+                  color: muted,
+                  fontSize: AppAppearance.fontSizeBodyCompact,
+                  height: 1.5,
+                ),
               ),
             ],
           ),
@@ -465,13 +485,17 @@ class _PaymentSection extends StatelessWidget {
           style: TextStyle(
             color: ink,
             fontSize: compact ? 21 : 25,
-            fontWeight: FontWeight.w800,
+            fontWeight: AppAppearance.fontWeightExtraBold,
           ),
         ),
         const SizedBox(height: 10),
         Text(
           'O passageiro paga pelo app. Após a conclusão da corrida, a plataforma encaminha ao motorista o valor correspondente, sujeito à verificação da conta de recebimento.',
-          style: TextStyle(color: muted, fontSize: 15, height: 1.5),
+          style: TextStyle(
+            color: muted,
+            fontSize: AppAppearance.fontSizeBodyCompact,
+            height: 1.5,
+          ),
         ),
       ],
     );

@@ -1,0 +1,2 @@
+ALTER TABLE "Store"
+ADD COLUMN "pickupEnabled" BOOLEAN NOT NULL DEFAULT true;

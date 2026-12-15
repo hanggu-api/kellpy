@@ -2,15 +2,27 @@ import { describe, expect, it, vi } from 'vitest';
 import type { D1Database } from '@cloudflare/workers-types';
 import {
   dispatchRideToDrivers,
+  processDriverDispatchMaintenance,
   type DriverNotification,
 } from './driverDispatchWorker';
 
 const favoriteId = 'favorite-provider';
 const networkId = 'network-provider';
 const nearbyId = 'nearby-provider';
+const passengerCases = [
+  ['A', favoriteId, networkId],
+  ['B', favoriteId, networkId],
+  ['C', favoriteId, networkId],
+  ['D', favoriteId, networkId],
+  ['E', networkId, favoriteId],
+  ['F', networkId, favoriteId],
+  ['G', networkId, favoriteId],
+  ['H', networkId, favoriteId],
+] as const;
 
 const ride = {
   id: 'ride-1',
+  createdAt: new Date().toISOString(),
   clientId: 'client-1',
   clientName: 'Passageiro',
   title: 'Corrida',
@@ -95,6 +107,13 @@ function createEnv(options: {
           if (sql.includes('SELECT "providerId" FROM "ServiceOffer"')) {
             return { results: [...alreadyOffered].map((providerId) => ({ providerId })) };
           }
+          if (sql.includes('FROM "ServiceRequest" ride') && sql.includes('"preferredProviderId" IS NOT NULL')) {
+            const cutoff = Date.parse(String(statement.values[0]));
+            const createdAt = Date.parse(String(currentRide.createdAt));
+            return {
+              results: createdAt <= cutoff ? [{ id: currentRide.id }] : [],
+            };
+          }
           if (sql.includes('FROM "DriverNetworkConnection"')) {
             return { results: [...connected].map((providerId) => ({ providerId })) };
           }
@@ -130,6 +149,7 @@ function createEnv(options: {
   });
   return {
     env: { DB: DB as unknown as D1Database, RIDE_ROOMS },
+    ride: currentRide,
     statements,
     offers,
     events,
@@ -178,6 +198,98 @@ describe('Cloudflare driver dispatch notifications', () => {
     expect(fixture.offers).toHaveLength(1);
   });
 
+  it.each(passengerCases)(
+    'keeps the priority offer for passenger %s and broadcasts to nearby drivers after 10 seconds',
+    async (passengerId, preferredProviderId, connectedProviderId) => {
+      const start = new Date('2026-12-07T12:00:00.000Z');
+      vi.useFakeTimers();
+      vi.setSystemTime(start);
+      try {
+        const fixture = createEnv({
+          currentRide: {
+            id: `ride-${passengerId}`,
+            clientId: `passenger-${passengerId}`,
+            preferredProviderId,
+            createdAt: new Date(start.getTime() - 9_000).toISOString(),
+            expiresAt: new Date(start.getTime() + 15 * 60_000).toISOString(),
+          },
+          connectedProviderIds: [connectedProviderId],
+        });
+
+        await dispatchRideToDrivers(fixture.env, fixture.ride.id, fixture.notify);
+        await processDriverDispatchMaintenance(fixture.env, fixture.notify);
+
+        expect(fixture.offers.map((offer) => offer.providerId)).toEqual([preferredProviderId]);
+
+        vi.setSystemTime(new Date(start.getTime() + 2_000));
+        await processDriverDispatchMaintenance(fixture.env, fixture.notify);
+
+        expect(fixture.offers.map((offer) => offer.providerId)).toEqual([
+          preferredProviderId,
+          ...[favoriteId, networkId, nearbyId].filter((providerId) => providerId !== preferredProviderId),
+        ]);
+        expect(fixture.offers[0]).toMatchObject({
+          status: 'PENDING',
+          expiresAt: new Date(start.getTime() + 15 * 60_000).toISOString(),
+        });
+        expect(fixture.notifications.map(({ userId }) => userId)).toEqual(
+          fixture.offers.map((offer) => `${offer.providerId}-user`),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('uses the deferred Worker task to broadcast exactly when the priority window ends', async () => {
+    const start = new Date('2026-12-07T12:00:00.000Z');
+    const scheduled: Promise<unknown>[] = [];
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    try {
+      const fixture = createEnv({
+        currentRide: {
+          createdAt: start.toISOString(),
+          expiresAt: new Date(start.getTime() + 15 * 60_000).toISOString(),
+        },
+      });
+
+      await dispatchRideToDrivers(fixture.env, fixture.ride.id, fixture.notify, {
+        scheduleBroadcast: (task) => scheduled.push(task),
+      });
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(fixture.offers).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.all(scheduled);
+
+      expect(fixture.offers.map((offer) => offer.providerId)).toEqual([
+        favoriteId,
+        networkId,
+        nearbyId,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('broadcasts to every eligible nearby candidate beyond the normal batch cap', async () => {
+    const nearbyCandidates = Array.from({ length: 35 }, (_, index) =>
+      candidate(`nearby-${index}`, { lat: -5.54 - index * 0.00001 }),
+    );
+    const fixture = createEnv({
+      candidates: [candidate(favoriteId), ...nearbyCandidates],
+    });
+
+    await dispatchRideToDrivers(fixture.env, fixture.ride.id, fixture.notify);
+    const created = await dispatchRideToDrivers(fixture.env, fixture.ride.id, fixture.notify, {
+      broadcastNearby: true,
+    });
+
+    expect(created).toBe(35);
+    expect(fixture.offers).toHaveLength(36);
+  });
+
   it('falls back to connected drivers before other nearby drivers', async () => {
     const fixture = createEnv({
       previousProviderIds: [favoriteId],
@@ -193,23 +305,50 @@ describe('Cloudflare driver dispatch notifications', () => {
     expect(fixture.notifications.map(({ userId }) => userId)).toEqual([`${networkId}-user`]);
   });
 
-  it('uses nearby drivers when no eligible network driver is available', async () => {
+  it('offers first to the closest eligible driver in the shared network', async () => {
     const fixture = createEnv({
-      previousProviderIds: [favoriteId],
-      connectedProviderIds: [networkId],
       candidates: [
-        candidate(favoriteId),
-        candidate(networkId, { updatedAt: new Date(Date.now() - 5 * 60_000).toISOString() }),
+        candidate(favoriteId, { updatedAt: new Date(Date.now() - 5 * 60_000).toISOString() }),
+        candidate(networkId, { lat: -5.60 }),
         candidate(nearbyId),
       ],
+      connectedProviderIds: [networkId, nearbyId],
     });
 
-    const created = await dispatchRideToDrivers(fixture.env, ride.id, fixture.notify, {
-      fallbackOnly: true,
-    });
-
-    expect(created).toBe(1);
+    expect(await dispatchRideToDrivers(fixture.env, ride.id, fixture.notify)).toBe(1);
     expect(fixture.offers.map((offer) => offer.providerId)).toEqual([nearbyId]);
+    expect(fixture.offers[0].expiresAt).toBe(ride.expiresAt);
+  });
+
+  it('uses nearby drivers when no eligible network driver is available', async () => {
+    const start = new Date('2026-12-07T12:00:00.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    try {
+      const fixture = createEnv({
+        currentRide: { createdAt: new Date(start.getTime() - 9_000).toISOString() },
+        previousProviderIds: [favoriteId],
+        connectedProviderIds: [networkId],
+        candidates: [
+          candidate(favoriteId),
+          candidate(networkId, { updatedAt: new Date(start.getTime() - 5 * 60_000).toISOString() }),
+          candidate(nearbyId),
+        ],
+      });
+
+      expect(await dispatchRideToDrivers(fixture.env, ride.id, fixture.notify, {
+        fallbackOnly: true,
+      })).toBe(0);
+      await processDriverDispatchMaintenance(fixture.env, fixture.notify);
+      expect(fixture.offers).toHaveLength(0);
+
+      vi.setSystemTime(new Date(start.getTime() + 2_000));
+      await processDriverDispatchMaintenance(fixture.env, fixture.notify);
+
+      expect(fixture.offers.map((offer) => offer.providerId)).toEqual([nearbyId]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sends the favorite information card when the favorite cannot receive an offer', async () => {
@@ -234,6 +373,7 @@ describe('Cloudflare driver dispatch notifications', () => {
       },
     });
     expect(fixture.offers.map((offer) => offer.providerId)).toEqual([networkId]);
+    expect(fixture.offers[0].expiresAt).toBe(ride.expiresAt);
     expect(fixture.events.map((event) => event.event)).toContain('service:favorite-info');
   });
 });

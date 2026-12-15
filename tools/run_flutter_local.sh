@@ -25,4 +25,7 @@ echo "Mapas: Mapbox"
 cd "$project_dir"
 exec flutter run \
   --dart-define="MAPBOX_PUBLIC_TOKEN=${MAPBOX_PUBLIC_TOKEN}" \
+  --dart-define=API_BASE_URL=https://uber-backend.carrobomebarato.workers.dev/api/v1 \
+  --dart-define=WS_BASE_URL=wss://uber-backend.carrobomebarato.workers.dev/ws \
+  --dart-define=EDGE_API_BASE_URL=https://velodireto-store-autocomplete.carrobomebarato.workers.dev/api/v1 \
   "${flutter_target_args[@]}"

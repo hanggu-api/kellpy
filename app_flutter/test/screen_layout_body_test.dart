@@ -5,11 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flowai/constants/api_config.dart';
 import 'package:flowai/models/home_layout.dart';
+import 'package:flowai/providers/auth_provider.dart';
 import 'package:flowai/widgets/screen_layout_body.dart';
+import 'package:flowai/widgets/screen_layout_route_shell.dart';
 import 'package:flowai/widgets/skeleton.dart';
+import 'package:flowai/utils/contact_input_formatters.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -35,6 +39,7 @@ void main() {
           ),
         ),
       );
+
       await tester.pumpAndSettle();
 
       expect(find.text('Native Flutter screen'), findsOneWidget);
@@ -43,6 +48,71 @@ void main() {
     },
     skip: ApiConfig.serverDrivenLayoutsEnabled,
   );
+
+  testWidgets('applies input formatters to configured form fields', (
+    tester,
+  ) async {
+    final client = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'key': 'register',
+          'title': 'Cadastro',
+          'version': 1,
+          'source': 'db',
+          'blocks': [
+            {
+              'id': 'phone',
+              'type': 'field',
+              'order': 10,
+              'title': 'Telefone',
+              'props': {'name': 'phone', 'label': 'Telefone'},
+              'visibleWhen': {},
+            },
+            {
+              'id': 'email',
+              'type': 'field',
+              'order': 20,
+              'title': 'E-mail',
+              'props': {'name': 'email', 'label': 'E-mail'},
+              'visibleWhen': {},
+            },
+          ],
+        }),
+        200,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ScreenLayoutBody(
+            screenKey: 'register',
+            tokenProvider: () => null,
+            client: client,
+            inputFormatters: const {
+              'phone': [BrazilianPhoneInputFormatter()],
+              'email': [EmailAddressInputFormatter()],
+            },
+            child: const SizedBox.shrink(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), '11987654321000');
+    await tester.enterText(fields.at(1), ' Alice @Example.COM ');
+
+    expect(
+      tester.widget<TextFormField>(fields.at(0)).controller!.text,
+      '(11) 98765-4321',
+    );
+    expect(
+      tester.widget<TextFormField>(fields.at(1)).controller!.text,
+      'Alice@Example.COM',
+    );
+  });
 
   testWidgets('shows the provided skeleton while the screen layout loads', (
     tester,
@@ -84,6 +154,49 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Loaded content'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('shows the native route while its server layout loads', (
+    tester,
+  ) async {
+    final response = Completer<http.Response>();
+    final client = MockClient((_) => response.future);
+    final auth = AuthProvider();
+    addTearDown(auth.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: auth,
+        child: MaterialApp(
+          home: ScreenLayoutRouteShell(
+            path: '/client/explore',
+            client: client,
+            child: const Scaffold(body: Text('Native route content')),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Native route content'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+
+    response.complete(
+      http.Response(
+        jsonEncode({
+          'key': 'client_explore',
+          'title': 'Explorar',
+          'version': 1,
+          'source': 'none',
+          'blocks': [],
+        }),
+        200,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Native route content'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -830,5 +943,52 @@ void main() {
     expect(loadedLayout?.title, 'Carteira customizada');
     expect(find.text('Carteira customizada'), findsNothing);
     expect(find.text('Wallet content'), findsOneWidget);
+  });
+
+  testWidgets('renders a native Scaffold inside a configured screen document', (
+    tester,
+  ) async {
+    final client = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'key': 'client_favorites',
+          'title': 'Favoritos',
+          'version': 1,
+          'source': 'db',
+          'blocks': [],
+          'document': {
+            'type': 'column',
+            'children': [
+              {
+                'type': 'native_slot',
+                'props': {'name': 'native_content'},
+              },
+            ],
+          },
+        }),
+        200,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ScreenLayoutBody(
+          screenKey: 'client_favorites',
+          tokenProvider: () => 'test-token',
+          client: client,
+          expandNativeContent: true,
+          useChildWhenUnconfigured: true,
+          child: Scaffold(
+            appBar: AppBar(title: const Text('Favoritos')),
+            body: const Center(child: Text('Conteúdo nativo')),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Favoritos'), findsOneWidget);
+    expect(find.text('Conteúdo nativo'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

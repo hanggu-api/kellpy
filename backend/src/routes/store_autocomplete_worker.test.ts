@@ -4,7 +4,6 @@ import worker, { type WorkerEnvironment } from '../../../cloudflare/store-autoco
 const environment: WorkerEnvironment = {
   DB: createMenuDatabase([], []),
   MENU_IMAGES: { get: async () => null } as unknown as R2Bucket,
-  VPS_API_BASE_URL: 'https://api.example.test/api/v1',
   PRIMARY_API: { fetch: async () => new Response('{}') } as unknown as Fetcher,
   ALLOWED_ORIGINS: 'https://app.example.test',
 };
@@ -40,7 +39,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('serve cardápio cadastrado no D1 sem depender da API da VPS', async () => {
+it('serve cardápio cadastrado no D1 sem encaminhar a chamada', async () => {
   const fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);
   const db = createMenuDatabase(
@@ -369,7 +368,7 @@ it('rejeita origens Web que não estão permitidas antes de acessar a Worker pri
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it('responde catálogo vazio sem encaminhar a chamada à API da VPS', async () => {
+it('responde catálogo vazio sem encaminhar a chamada ao Worker primário', async () => {
   const fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);
 
@@ -455,25 +454,29 @@ it('valida parâmetros de conteúdo e bloqueia traversal em fotos', async () => 
 it('encaminha consultas de catálogo de farmácia com filtros permitidos', async () => {
   let upstreamUrl: URL | undefined;
   let upstreamHeaders: Headers | undefined;
-  const fetchMock = vi.fn(async (input: URL | Request, init?: RequestInit) => {
-    upstreamUrl = new URL(input instanceof Request ? input.url : input);
+  const primaryApiFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    upstreamUrl = new URL(input instanceof Request ? input.url : input.toString());
     upstreamHeaders = new Headers(init?.headers);
     return new Response('{"pharmacies":[]}', {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
   });
-  vi.stubGlobal('fetch', fetchMock);
+  const testEnvironment = {
+    ...environment,
+    PRIMARY_API: { fetch: primaryApiFetch } as unknown as Fetcher,
+  };
 
   const response = await worker.fetch(
     new Request(
       'https://autocomplete.example/api/v1/pharmacies/medicines/med-1/nearby?lat=-5.52&lng=-47.47&radiusKm=30&admin=ignored',
       { headers: { Authorization: 'Bearer access-token' } },
     ),
-    environment,
+    testEnvironment,
   );
 
   expect(response.status).toBe(200);
+  expect(primaryApiFetch).toHaveBeenCalledOnce();
   expect(upstreamUrl?.pathname).toBe(
     '/api/v1/pharmacies/medicines/med-1/nearby',
   );

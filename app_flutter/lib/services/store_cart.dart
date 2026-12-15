@@ -63,7 +63,7 @@ class StoreCart extends ChangeNotifier {
 
   List<StoreCartLine> get lines => List.unmodifiable(_lines);
   int get itemCount => _lines.fold(0, (total, line) => total + line.quantity);
-  bool get isEmpty => _lines.isEmpty;
+  bool get isEmpty => itemCount == 0;
   bool get isSyncing => _isSyncing;
   bool get hasSyncConflict => _hasSyncConflict;
   String? get syncError => _syncError;
@@ -81,6 +81,19 @@ class StoreCart extends ChangeNotifier {
   String? get activeRoute => isEmpty ? null : catalogFocusRoute ?? '/cart';
 
   bool blocksNavigationTo(Uri destination) {
+    // A barra principal deve continuar navegável mesmo com itens na sacola.
+    // Antes, o redirecionamento global devolvia `activeRoute` para qualquer
+    // destino e fazia todos os botões do rodapé parecerem inoperantes.
+    const clientNavigationPaths = {
+      '/client/home',
+      '/client/explore',
+      '/client/service-professionals',
+      '/client/pharmacies',
+      '/client/food',
+      '/client/profile',
+    };
+    if (clientNavigationPaths.contains(destination.path)) return false;
+
     if (isEmpty ||
         const {'/cart', '/login', '/register'}.contains(destination.path) ||
         (destination.path == '/client/home' &&

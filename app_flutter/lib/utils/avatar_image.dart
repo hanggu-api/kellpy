@@ -2,6 +2,9 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../widgets/optimized_network_image.dart';
+import 'image_variant_url.dart';
+
 /// Converte o avatar vindo do backend em [ImageProvider].
 ///
 /// Aceita URL http(s) (login social) e data URL base64 (foto enviada pelo
@@ -14,10 +17,18 @@ ImageProvider? avatarImageProvider(String? value) {
     final comma = raw.indexOf(',');
     if (comma < 0 || !raw.substring(0, comma).contains(';base64')) return null;
     try {
-      return MemoryImage(base64Decode(raw.substring(comma + 1)));
+      return ResizeImage.resizeIfNeeded(
+        320,
+        320,
+        MemoryImage(base64Decode(raw.substring(comma + 1))),
+      );
     } on FormatException {
       return null;
     }
   }
-  return NetworkImage(raw);
+  return optimizedImageProvider(
+    raw,
+    size: const ImageDecodeSize(width: 320, height: 320),
+    fit: BoxFit.cover,
+  );
 }

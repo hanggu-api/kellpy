@@ -10,13 +10,17 @@ import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
 import 'firebase_options.dart';
 import 'models/store.dart';
+import 'models/service_model.dart';
+import 'models/user_model.dart';
 import 'providers/auth_provider.dart';
 import 'providers/location_provider.dart';
 import 'providers/service_provider.dart';
 import 'services/push_service.dart';
+import 'services/gps_tracking_service.dart';
 import 'services/route_recovery.dart';
 import 'services/last_visited_route_service.dart';
 import 'services/store_cart.dart';
+import 'services/store_service.dart';
 import 'services/maps_service.dart';
 import 'constants/api_config.dart';
 import 'screens/shared/login_screen.dart';
@@ -27,10 +31,11 @@ import 'screens/shared/ride_chat_push_screen.dart';
 import 'screens/client/client_home.dart';
 import 'screens/client/client_explore_screen.dart';
 import 'screens/client/client_favorites_screen.dart';
+import 'screens/client/client_favorite_driver_screen.dart';
 import 'screens/client/client_profile.dart';
-import 'screens/shared/driver_network_screen.dart';
 import 'screens/client/trusted_contacts_screen.dart';
 import 'screens/client/ride_status.dart';
+import 'screens/client/ride_radar_screen.dart';
 import 'screens/client/ride_rating.dart';
 import 'screens/client/mercado_pago_card_screens.dart';
 import 'screens/client/notifications_screen.dart';
@@ -39,6 +44,9 @@ import 'screens/provider/provider_home.dart';
 import 'screens/provider/provider_profile.dart';
 import 'screens/provider/provider_point_charge.dart';
 import 'screens/provider/provider_store_dashboard_screen.dart';
+import 'screens/provider/driver_social_chat_sheet.dart';
+import 'screens/provider/driver_social_screen.dart';
+import 'screens/provider/driver_social_network_screen.dart';
 import 'screens/delivery_driver/delivery_driver_home_screen.dart';
 import 'screens/delivery_driver/delivery_driver_profile_screen.dart';
 import 'screens/client/client_food_ordering_screen.dart';
@@ -50,9 +58,12 @@ import 'theme/app_appearance.dart';
 import 'services/app_appearance_service.dart';
 import 'utils/app_logger.dart';
 import 'utils/auth_route_policy.dart';
+import 'utils/client_startup_flow.dart';
+import 'utils/service_status.dart';
 import 'widgets/app_splash_screen.dart';
 import 'widgets/public_place_route.dart';
 import 'widgets/storefront_pages.dart';
+import 'widgets/store_order_chat_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -72,9 +83,14 @@ void main() {
 /// então tudo aqui acontece sobre o splash já visível.
 Future<void> _bootstrap() async {
   debugPrint('WEB_TRACE main entered');
+  _pendingActiveClientFlowRoute = null;
+  _startupActiveRideRequest = null;
 
-  await dotenv.load(fileName: '.env');
-  debugPrint('WEB_TRACE dotenv loaded');
+  if (!_dotenvLoaded) {
+    await dotenv.load(fileName: '.env');
+    _dotenvLoaded = true;
+    debugPrint('WEB_TRACE dotenv loaded');
+  }
 
   // ── Firebase (FCM para notificações de despacho/status do backend) ──
   // google-services.json e firebase_options.dart já estão configurados.
@@ -85,9 +101,11 @@ Future<void> _bootstrap() async {
   _firebaseOk = false;
   if (!kIsWeb) {
     try {
-      await Firebase.initializeApp(
-        options: DefaultFirebaseOptions.currentPlatform,
-      );
+      if (Firebase.apps.isEmpty) {
+        await Firebase.initializeApp(
+          options: DefaultFirebaseOptions.currentPlatform,
+        );
+      }
       _firebaseOk = true;
       AppLogger.info('Main', 'Firebase inicializado');
     } catch (e) {
@@ -129,35 +147,33 @@ Future<void> _bootstrap() async {
   };
 
   // ── Inicializa autenticação (restaura sessão do SharedPreferences) ──
-  globalAuthProvider = AuthProvider();
-  debugPrint('WEB_TRACE auth init started');
-  await globalAuthProvider.init();
-  debugPrint('WEB_TRACE auth init finished');
+  if (!_globalAuthProviderCreated) {
+    globalAuthProvider = AuthProvider();
+    _globalAuthProviderCreated = true;
+  }
+  if (!_globalAuthProviderInitialized) {
+    debugPrint('WEB_TRACE auth init started');
+    await globalAuthProvider.init();
+    _globalAuthProviderInitialized = true;
+    debugPrint('WEB_TRACE auth init finished');
+  }
 
   final user = globalAuthProvider.user;
   if (user == null || user.role == 'CLIENT') {
     await globalStoreCart.synchronizeSession(user?.id, canSync: false);
   }
   if (user != null) {
-    final defaultRoute = switch (user.role) {
-      'CLIENT' => '/client/home',
-      'PROVIDER' => '/provider/home',
-      'DELIVERY_DRIVER' => '/delivery-driver/home',
-      'STORE_OWNER' => '/store-owner/home',
-      _ => '/client/home',
-    };
-    final savedRoute = await LastVisitedRouteService.instance.readInitialRoute(
-      userId: user.id,
-      role: user.role,
-    );
-    _initialRoute = user.role == 'CLIENT'
-        ? globalStoreCart.activeRoute ??
-              (_isClientStorefrontRoute(savedRoute)
-                  ? defaultRoute
-                  : savedRoute ?? defaultRoute)
-        : savedRoute ?? defaultRoute;
-    _holdInitialClientHomeUntilRecovery =
-        user.role == 'CLIENT' && _initialRoute == '/client/home';
+    final activeClientFlowRoute = user.role == 'CLIENT'
+        ? await _resolveActiveClientFlowRoute(user.id)
+        : null;
+    if (activeClientFlowRoute != null) {
+      _pendingActiveClientFlowRoute = activeClientFlowRoute;
+      await RouteRecoveryStorage.clear();
+      _initialRoute = activeClientFlowRoute;
+      AppLogger.info('Main', 'Retomando fluxo ativo: $activeClientFlowRoute');
+    } else {
+      await _loadInitialRoute(user);
+    }
   } else if (!kIsWeb) {
     final savedRoute = await LastVisitedRouteService.instance
         .restoreGuestRouteAtRoot();
@@ -173,8 +189,77 @@ Future<void> _bootstrap() async {
   debugPrint('WEB_TRACE bootstrap finished');
 }
 
+Future<void> _loadInitialRoute(User user) async {
+  final defaultRoute = switch (user.role) {
+    'CLIENT' => '/client/home',
+    'PROVIDER' => '/provider/home',
+    'DELIVERY_DRIVER' => '/delivery-driver/home',
+    'STORE_OWNER' => '/store-owner/home',
+    _ => '/client/home',
+  };
+  final savedRoute = await LastVisitedRouteService.instance.readInitialRoute(
+    userId: user.id,
+    role: user.role,
+  );
+  _initialRoute = user.role == 'CLIENT'
+      ? globalStoreCart.activeRoute ??
+            (_isClientStorefrontRoute(savedRoute)
+                ? defaultRoute
+                : savedRoute ?? defaultRoute)
+      : savedRoute ?? defaultRoute;
+}
+
+Future<String?> _resolveActiveClientFlowRoute(String userId) async {
+  return resolveClientStartupFlow(
+    hasActiveStoreOrder: () async {
+      final storeService = StoreService(
+        tokenProvider: () => globalAuthProvider.token,
+      );
+      try {
+        final orders = await storeService.getCustomerStoreOrders();
+        return orders.any((order) => order.isActive);
+      } finally {
+        storeService.dispose();
+      }
+    },
+    activeRideId: () async {
+      final serviceProvider = ServiceProvider(
+        () => globalAuthProvider.token,
+        userIdProvider: () => userId,
+      );
+      try {
+        var activeRide = await serviceProvider.restoreActiveService();
+        if (activeRide == null) {
+          await serviceProvider.loadServices().timeout(
+            serviceProvider.requestTimeout,
+          );
+          for (final request in serviceProvider.requests) {
+            if (isActiveServiceStatus(request.status)) {
+              activeRide = request;
+              break;
+            }
+          }
+        }
+        _startupActiveRideRequest = activeRide;
+        return activeRide?.id;
+      } finally {
+        serviceProvider.dispose();
+      }
+    },
+    onError: (error, stack) => AppLogger.warn(
+      'Main',
+      'Falha ao recuperar um fluxo ativo do cliente; continuando com a navegação normal.',
+      error: error,
+      stack: stack,
+    ),
+  );
+}
+
 /// Se o Firebase subiu (para o push ser inicializado depois do 1º frame).
 bool _firebaseOk = false;
+bool _dotenvLoaded = false;
+bool _globalAuthProviderCreated = false;
+bool _globalAuthProviderInitialized = false;
 
 /// Provider de autenticação global, inicializado no main antes do runApp
 /// (compartilhado entre o MultiProvider e o refreshListenable do GoRouter).
@@ -183,7 +268,8 @@ final StoreCart globalStoreCart = StoreCart(
   tokenProvider: () => globalAuthProvider.token,
 );
 String _initialRoute = '/client/home';
-bool _holdInitialClientHomeUntilRecovery = false;
+String? _pendingActiveClientFlowRoute;
+ServiceRequest? _startupActiveRideRequest;
 
 bool _isClientStorefrontRoute(String? route) {
   if (route == null) return false;
@@ -236,6 +322,12 @@ final _router = GoRouter(
     final auth = context.read<AuthProvider>();
     final loc = state.uri.path;
     if (loc.startsWith('/ride-share/')) return null;
+    final activeFlowRoute = _pendingActiveClientFlowRoute;
+    if (activeFlowRoute != null && auth.user?.role == 'CLIENT') {
+      if (loc != Uri.parse(activeFlowRoute).path) return activeFlowRoute;
+      _pendingActiveClientFlowRoute = null;
+      return null;
+    }
     final cart = context.read<StoreCart?>();
     if ((auth.user == null || auth.user?.role == 'CLIENT') &&
         cart?.blocksNavigationTo(state.uri) == true) {
@@ -369,6 +461,7 @@ final _router = GoRouter(
     GoRoute(
       path: '/client/home',
       builder: (context, state) {
+        final trackingRideId = state.uri.queryParameters['trackingRide'];
         final lat = double.tryParse(state.uri.queryParameters['rideLat'] ?? '');
         final lng = double.tryParse(state.uri.queryParameters['rideLng'] ?? '');
         final rideRequest = state.uri.queryParameters['rideRequest'];
@@ -378,10 +471,11 @@ final _router = GoRouter(
         final address =
             state.uri.queryParameters['rideAddress'] ??
             state.uri.queryParameters['rideName'];
-        final holdUntilStartupRecovery = _holdInitialClientHomeUntilRecovery;
-        _holdInitialClientHomeUntilRecovery = false;
         return ClientHomeScreen(
-          waitForStartupRecovery: holdUntilStartupRecovery,
+          initialTrackingRequest:
+              _startupActiveRideRequest?.id == trackingRideId
+              ? _startupActiveRideRequest
+              : null,
           openTransportRequest: rideCategory != null,
           initialRideCategory: rideCategory,
           initialDestination: lat == null || lng == null
@@ -404,11 +498,54 @@ final _router = GoRouter(
     ),
     GoRoute(
       path: '/client/favorite-driver',
-      builder: (context, state) => const DriverNetworkScreen(isProvider: false),
+      builder: (context, state) => const ClientFavoriteDriverScreen(),
     ),
     GoRoute(
       path: '/provider/network',
-      builder: (context, state) => const DriverNetworkScreen(isProvider: true),
+      builder: (context, state) => const DriverSocialScreen(),
+    ),
+    GoRoute(
+      path: '/provider/network/chat/:id',
+      builder: (context, state) {
+        final extra = state.extra is Map
+            ? Map<String, dynamic>.from(state.extra as Map)
+            : const <String, dynamic>{};
+        return ProviderTheme(
+          child: DriverSocialChatRoutePage(
+            conversationId: state.pathParameters['id']!,
+            isGroup: false,
+            title: extra['title']?.toString(),
+            counterpartProviderId: extra['counterpartProviderId']?.toString(),
+            counterpartAvatarUrl: extra['counterpartAvatarUrl']?.toString(),
+            returnToNetworkOnBack: extra['returnToNetworkOnBack'] != false,
+          ),
+        );
+      },
+    ),
+    GoRoute(
+      path: '/provider/network/group-chat/:id',
+      builder: (context, state) {
+        final extra = state.extra is Map
+            ? Map<String, dynamic>.from(state.extra as Map)
+            : const <String, dynamic>{};
+        return ProviderTheme(
+          child: DriverSocialChatRoutePage(
+            conversationId: state.pathParameters['id']!,
+            isGroup: true,
+            title: extra['title']?.toString(),
+            returnToNetworkOnBack: extra['returnToNetworkOnBack'] != false,
+          ),
+        );
+      },
+    ),
+    GoRoute(
+      path: '/provider/network/create-group',
+      builder: (context, state) =>
+          const ProviderTheme(child: CreateGroupPage()),
+    ),
+    GoRoute(
+      path: '/provider/social',
+      builder: (context, state) => const DriverSocialScreen(),
     ),
     GoRoute(
       path: '/client/trusted-contacts',
@@ -421,6 +558,13 @@ final _router = GoRouter(
     GoRoute(
       path: '/client/store-orders',
       builder: (context, state) => const StoreOrdersScreen(),
+    ),
+    GoRoute(
+      path: '/store-order-chat/:id/:channel',
+      builder: (context, state) => StoreOrderChatRoutePage(
+        orderId: state.pathParameters['id']!,
+        channel: state.pathParameters['channel']!,
+      ),
     ),
     GoRoute(
       path: '/client/verification',
@@ -446,6 +590,18 @@ final _router = GoRouter(
       path: '/client/ride-details/:id',
       builder: (context, state) =>
           RideStatusScreen(serviceId: state.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/client/ride-radar/:id',
+      builder: (context, state) =>
+          RideRadarScreen(serviceId: state.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/client/store-delivery-radar/:id',
+      builder: (context, state) => RideRadarScreen(
+        serviceId: state.pathParameters['id']!,
+        isStoreDelivery: true,
+      ),
     ),
     GoRoute(
       path: '/client/food',
@@ -573,13 +729,30 @@ final _router = GoRouter(
           const ProviderTheme(child: ProviderVerificationScreen()),
     ),
     GoRoute(
+      path: '/provider/vehicle-replacement',
+      builder: (context, state) => const ProviderTheme(
+        child: ProviderProfileScreen(vehicleReplacementOnly: true),
+      ),
+    ),
+    GoRoute(
+      path: '/provider/vehicle-replacement/documents',
+      builder: (context, state) => const ProviderTheme(
+        child: ProviderVerificationScreen(vehicleOnly: true),
+      ),
+    ),
+    GoRoute(
       path: '/provider/connect-onboarding',
       redirect: (context, state) => '/provider/home',
     ),
     GoRoute(
       path: '/provider/profile',
-      builder: (context, state) =>
-          const ProviderTheme(child: ProviderProfileScreen()),
+      builder: (context, state) => ProviderTheme(
+        child: ProviderProfileScreen(
+          vehicleReplacementOnly:
+              state.uri.queryParameters['editVehicle'] == 'true',
+          openAvatarEditor: state.uri.queryParameters['editAvatar'] == 'true',
+        ),
+      ),
     ),
     GoRoute(
       path: '/provider/point',
@@ -656,10 +829,14 @@ class _AppRoot extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: globalAuthProvider),
+        Provider<GpsTrackingService>.value(value: GpsTrackingService.shared),
         ChangeNotifierProvider(
           create: (context) {
             final auth = context.read<AuthProvider>();
-            return LocationProvider(tokenProvider: () => auth.token);
+            return LocationProvider(
+              gpsService: context.read<GpsTrackingService>(),
+              tokenProvider: () => auth.token,
+            );
           },
         ),
         ChangeNotifierProxyProvider<AuthProvider, StoreCart>(

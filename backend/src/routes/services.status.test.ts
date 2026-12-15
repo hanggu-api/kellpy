@@ -377,7 +377,8 @@ describe('provider vehicle approval', () => {
 });
 
 describe('service cancellation', () => {
-  it('allows the assigned provider to confirm arrival within 300 metres', async () => {
+  it('allows the assigned provider to confirm arrival within 80 metres', async () => {
+    vi.mocked(haversineKm).mockReset();
     const acceptedRide = {
       ...service,
       status: 'ACCEPTED',
@@ -397,7 +398,7 @@ describe('service cancellation', () => {
       userId: 'driver-user-1',
     } as never);
     prismaMock.prisma.providerLocation.findFirst.mockResolvedValueOnce(currentLocation as never);
-    vi.mocked(haversineKm).mockReturnValueOnce(0.22).mockReturnValueOnce(0.22);
+    vi.mocked(haversineKm).mockReturnValueOnce(0.07).mockReturnValueOnce(0.07);
     prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
 
     await withApi(async (url) => {
@@ -416,6 +417,42 @@ describe('service cancellation', () => {
         data: expect.objectContaining({ status: 'ARRIVED' }),
       }),
     );
+  });
+
+  it('rejects assigned-provider arrival beyond 80 metres', async () => {
+    vi.mocked(haversineKm).mockReset();
+    const acceptedRide = {
+      ...service,
+      status: 'ACCEPTED',
+      providerId: 'provider-1',
+    };
+    prismaMock.auth.userId = 'driver-user-1';
+    prismaMock.auth.role = 'PROVIDER';
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(
+      acceptedRide as never,
+    );
+    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
+      userId: 'driver-user-1',
+    } as never);
+    prismaMock.prisma.providerLocation.findFirst.mockResolvedValueOnce({
+      lat: -7.102,
+      lng: -48.2,
+      updatedAt: new Date(),
+    } as never);
+    vi.mocked(haversineKm).mockReturnValueOnce(0.081);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'ARRIVED' }),
+      });
+
+      expect(response.status).toBe(409);
+      expect((await response.json()).error).toContain('distante');
+    });
+
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
   });
 
   it('immediately dispatches to another driver when the assigned driver cancels before pickup', async () => {
@@ -826,7 +863,7 @@ describe('service cancellation', () => {
     },
   );
 
-  it('allows switching payment methods after the ride has completed but remains unpaid', async () => {
+  it('rejects passenger payment-method changes after an assigned ride is completed', async () => {
     const unpaidRide = {
       ...service,
       status: 'COMPLETED',
@@ -840,19 +877,7 @@ describe('service cancellation', () => {
       fareAdjustments: [],
       negotiations: [],
     };
-    const updatedRide = {
-      ...unpaidRide,
-      paymentMethod: 'CASH',
-      paymentStatus: 'PENDING',
-      paymentExternalId: null,
-    };
-    prismaMock.prisma.serviceRequest.findUnique
-      .mockResolvedValueOnce(unpaidRide as never)
-      .mockResolvedValueOnce(updatedRide as never)
-      .mockResolvedValueOnce(updatedRide as never);
-    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({
-      count: 1,
-    });
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(unpaidRide as never);
 
     await withApi(async (url) => {
       const response = await fetch(`${url}/service-1/payment-method`, {
@@ -861,27 +886,39 @@ describe('service cancellation', () => {
         body: JSON.stringify({ method: 'CASH' }),
       });
 
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({
-        status: 'COMPLETED',
-        paymentMethod: 'CASH',
-        paymentStatus: 'PENDING',
+        code: 'PAYMENT_METHOD_CHANGE_UNAVAILABLE',
       });
     });
 
-    expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          status: 'COMPLETED',
-          paymentMethod: 'PIX',
-          paymentStatus: { not: 'PAID' },
-        }),
-        data: expect.objectContaining({
-          paymentMethod: 'CASH',
-          paymentStatus: 'PENDING',
-        }),
-      }),
-    );
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('requires driver consent before a passenger can change an assigned Point ride to cash', async () => {
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce({
+      ...service,
+      status: 'IN_PROGRESS',
+      providerId: 'provider-1',
+      paymentMethod: 'MERCADOPAGO_POINT',
+      paymentStatus: 'PENDING',
+    } as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(`${url}/service-1/payment-method`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ method: 'CASH' }),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: 'PAYMENT_METHOD_CHANGE_UNAVAILABLE',
+      });
+    });
+
+    expect(prismaMock.prisma.paymentTransaction.findMany).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
   });
 
   it('rejects changing a ride to an unavailable card payment method', async () => {
@@ -936,7 +973,7 @@ describe('service cancellation', () => {
     expect(prismaMock.prisma.serviceRequest.findUnique).not.toHaveBeenCalled();
   });
 
-  it('cancels an active Stripe attempt before changing payment methods', async () => {
+  it('blocks changing an assigned ride while a Stripe payment attempt is still active', async () => {
     const unpaidRide = {
       ...service,
       status: 'COMPLETED',
@@ -983,26 +1020,15 @@ describe('service cancellation', () => {
         body: JSON.stringify({ method: 'CASH' }),
       });
 
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({
-        paymentMethod: 'CASH',
-        paymentStatus: 'PENDING',
+        code: 'PAYMENT_METHOD_CHANGE_UNAVAILABLE',
       });
     });
 
-    expect(retrieve).toHaveBeenCalledWith('pi-pending');
-    expect(cancel).toHaveBeenCalledWith(
-      'pi-pending',
-      { cancellation_reason: 'requested_by_customer' },
-      { idempotencyKey: 'ride:service-1:method-change:attempt-1' },
-    );
-    expect(prismaMock.tx.paymentTransaction.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: { in: ['attempt-1'] },
-        status: { in: ['PENDING', 'AUTHORIZED'] },
-      },
-      data: { status: 'FAILED' },
-    });
+    expect(retrieve).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
   });
 
   it('exposes the boarding PIN to the owning client after driver arrival', async () => {
@@ -1559,7 +1585,6 @@ describe('service cancellation', () => {
     const arrivedRide = {
       ...service,
       status: 'ARRIVED',
-      paymentStatus: 'PAID',
       providerId: 'provider-1',
       driverMovedAt: new Date(),
       driverAcceptedAt: new Date(),
@@ -1865,7 +1890,6 @@ describe('ride telemetry collection', () => {
     const arrivedRide = {
       ...service,
       status: 'ARRIVED',
-      paymentStatus: 'PAID',
       providerId: 'provider-1',
       startPin: '1234',
     };
@@ -1969,7 +1993,6 @@ describe('direct cancellation atomicity', () => {
     const arrivedRide = {
       ...service,
       status: 'ARRIVED',
-      paymentStatus: 'PAID',
       providerId: 'provider-1',
       suggestedPrice: 20,
       baseFare: 20,

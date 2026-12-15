@@ -17,7 +17,6 @@ binding = "PRIMARY_API"
 service = "uber-backend-staging"
 
 [vars]
-VPS_API_BASE_URL = "https://api-flowai.101service.com.br/api/v1"
 ALLOWED_ORIGINS = "http://localhost:3000,http://localhost:8080,http://127.0.0.1:3000,http://127.0.0.1:8080,https://velodireto-passageiro.pages.dev"
 
 [env.production]
@@ -38,5 +37,4 @@ binding = "PRIMARY_API"
 service = "uber-backend"
 
 [env.production.vars]
-VPS_API_BASE_URL = "https://api-flowai.101service.com.br/api/v1"
 ALLOWED_ORIGINS = "https://velodireto-passageiro.pages.dev"

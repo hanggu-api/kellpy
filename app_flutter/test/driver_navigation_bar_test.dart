@@ -61,6 +61,11 @@ void main() {
     expect(find.text('Entregador'), findsOneWidget);
     expect(find.text('Envie foto'), findsOneWidget);
     expect(find.byIcon(Icons.person_rounded), findsOneWidget);
+    expect(tester.widget<CircleAvatar>(find.byType(CircleAvatar)).radius, 38);
+    final cameraIcon = tester.widget<Icon>(
+      find.byIcon(Icons.photo_camera_outlined),
+    );
+    expect(cameraIcon.color, Colors.white);
     await tester.tap(find.byTooltip('Alterar foto do perfil'));
     expect(changedPhoto, isTrue);
   });

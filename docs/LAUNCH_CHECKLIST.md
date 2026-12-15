@@ -19,33 +19,22 @@ Atualizado em 10/09/2026 após o primeiro commit do repositório.
 - [x] Validações locais: lint, typecheck, testes backend, build backend,
       build do frontend, `flutter analyze`, `flutter test`, APK debug.
 
-## Deploy de sincronizacao executado em 10/09/2026 (VPS 104.251.211.12)
+## Backend Cloudflare
 
-- [x] Backup: `/opt/uber-irismar-backend-backup-20260910-1411.tar.gz` +
-      `.env.pre-deploy-20260910-1411` (nao versionados, ficam na VPS).
-- [x] Codigo sincronizado via `git bundle` a partir do repo local
-      (`dc677fc`), sem `git push` externo e sem tocar no `.env`.
-- [x] Migrations: `prisma migrate deploy` sem pendencias (11 aplicadas).
-- [x] Rebuild da imagem `uber-irismar-backend-api` — `dist` agora contem
-      o modulo Cognito (`awsVerification.js` com 6 referencias).
-- [x] Containers `api` e `simulator` recriados na imagem nova, ambos `Up`.
-- [x] Health local e publica (`https://opus.101service.com.br/api/v1/health`)
-      retornando `{"status":"ok","db":"ok"}`.
-- [x] Rollback disponivel: restaurar o tarball de backup + `.env.pre-deploy` +
-      `docker compose up -d --build` (procedimento padrao do README).
+- [x] Health check de produção respondeu `status: ok`.
+- [x] Exportação de produção D1 criada e verificada antes de qualquer escrita.
+- [ ] Completar a paridade entre contratos de API existentes e rotas Worker.
+- [ ] Validar migrações e dependências de dados D1 antes de remover o runtime antigo.
+- [ ] Publicar o Worker após testes, lint, typecheck e build; validar fluxos críticos.
+- [ ] Testar restauração do backup e plano de rollback.
 
 ## Pendente (exige recursos externos / decisão de negócio)
 
-Produção (infra):
+Produção (serviços externos):
 
-- [ ] Banco PostgreSQL exclusivo de produção + `DATABASE_URL`/`DIRECT_URL` reais.
-- [ ] Domínio HTTPS + `wss://` para API e painel admin.
-- [ ] Bucket Cloudflare R2 privado + API token limitado ao bucket; R2 fornece
-      criptografia AES-256 em repouso e TLS em trânsito.
 - [ ] Face Liveness AWS: Identity Pool + IAM role mínima para Rekognition/STS.
-- [ ] `JWT_SECRET` (>= 32 chars), chaves Google Maps e variáveis de produção.
-- [ ] Backup/restore testado, plano de rollback e monitoramento com alertas.
-- [ ] Observabilidade: métricas de latência/erros/despacho/WebSocket e cota Maps.
+- [ ] Segredos do Worker (JWT, Google Maps, Stripe e Mercado Pago) revisados por ambiente.
+- [ ] Backup/restore testado e monitoramento de latência, erros, despacho e WebSocket.
 
 App (lojas):
 

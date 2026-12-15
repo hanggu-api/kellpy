@@ -67,6 +67,21 @@ export type CustomerStoreOrderCancellationState = {
   pickedUp: boolean;
 };
 
+type StoreOrderCancellationNotification = {
+  type: string;
+  title: string;
+  body: string;
+  serviceId: string;
+  dedupeKey: string;
+  metadata: Record<string, unknown>;
+  extraData: Record<string, string>;
+};
+
+type StoreOrderCancellationNotificationHandler = (
+  userId: string,
+  notification: StoreOrderCancellationNotification,
+) => Promise<void>;
+
 const authorizationEndpoint = 'https://auth.mercadopago.com.br/authorization';
 const mercadoPagoApi = 'https://api.mercadopago.com';
 const oauthStateLifetimeMs = 10 * 60_000;
@@ -645,26 +660,45 @@ function paymentStatus(status: string | undefined): string {
 export function canCustomerCancelStoreOrder(
   order: CustomerStoreOrderCancellationState,
 ): boolean {
-  if (order.pickedUp) return false;
-  if (order.status === 'CANCELLATION_PENDING') return true;
+  return [
+    'PENDING',
+    'ACCEPTED',
+    'PREPARING',
+    'READY_FOR_PICKUP',
+    'OUT_FOR_DELIVERY',
+    'CANCELLATION_PENDING',
+  ].includes(order.status);
+}
 
-  const foodStore = ['food', 'restaurant'].includes(
-    String(order.storeType ?? '').trim().toLowerCase(),
-  );
-  if (foodStore) {
-    return order.status === 'PENDING' && order.paymentMethod === 'PIX';
-  }
-  return ['PENDING', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP'].includes(
-    order.status,
-  );
+function requiresStoreCancellationApproval(
+  order: CustomerStoreOrderCancellationState,
+): boolean {
+  if (order.status === 'PENDING') return false;
+  const pharmacy =
+    String(order.storeType ?? '').trim().toLowerCase() === 'pharmacy';
+  return !(pharmacy && !order.pickedUp);
 }
 
 async function finalizeCustomerStoreOrderCancellation(
   env: StoreMercadoPagoEnvironment,
   orderId: string,
   paymentStatusValue: 'FAILED' | 'REFUNDED' | null,
+  notifyUser?: StoreOrderCancellationNotificationHandler,
 ): Promise<void> {
   const now = new Date().toISOString();
+  const pickedUpAssignment = await env.DB.prepare(
+    `SELECT "courierId" FROM "StoreDeliveryAssignment"
+     WHERE "orderId"=? AND "status"='PICKED_UP' LIMIT 1`,
+  )
+    .bind(orderId)
+    .first<{ courierId: string }>();
+  const orderRecipient = await env.DB.prepare(
+    `SELECT o."userId",s."name" AS "storeName"
+     FROM "StoreOrder" o JOIN "Store" s ON s."id"=o."storeId"
+     WHERE o."id"=? LIMIT 1`,
+  )
+    .bind(orderId)
+    .first<{ userId: string; storeName: string }>();
   const statements = [];
   if (paymentStatusValue) {
     statements.push(
@@ -675,25 +709,71 @@ async function finalizeCustomerStoreOrderCancellation(
     );
     statements.push(
       env.DB.prepare(
-        `UPDATE "StoreOrder" SET "paymentStatus"=?,"status"='CANCELLED',"updatedAt"=?
+        `UPDATE "StoreOrder" SET "paymentStatus"=?,"status"='CANCELLED',
+         "cancellationRequestedFromStatus"=NULL,"updatedAt"=?
          WHERE "id"=? AND "status"='CANCELLATION_PENDING'`,
       ).bind(paymentStatusValue, now, orderId),
     );
   } else {
     statements.push(
       env.DB.prepare(
-        `UPDATE "StoreOrder" SET "status"='CANCELLED',"updatedAt"=?
+        `UPDATE "StoreOrder" SET "status"='CANCELLED',
+         "cancellationRequestedFromStatus"=NULL,"updatedAt"=?
          WHERE "id"=? AND "status"='CANCELLATION_PENDING'`,
       ).bind(now, orderId),
     );
   }
-  await env.DB.batch(statements);
-  await env.DB.prepare(
-    `UPDATE "StoreDeliveryAssignment" SET "status"='RELEASED',"updatedAt"=?
-     WHERE "orderId"=? AND "status" IN ('OFFERED','ASSIGNED')`,
-  )
-    .bind(now, orderId)
-    .run();
+  const orderUpdateIndex = paymentStatusValue ? 1 : 0;
+  statements.push(
+    env.DB.prepare(
+      `UPDATE "StoreDeliveryAssignment" SET "status"='RELEASED',"updatedAt"=?
+       WHERE "orderId"=? AND "status" IN ('OFFERED','ASSIGNED','PICKED_UP')
+         AND EXISTS (
+           SELECT 1 FROM "StoreOrder"
+           WHERE "id"=? AND "status"='CANCELLED' AND "updatedAt"=?
+         )`,
+    ).bind(now, orderId, orderId, now),
+  );
+  const results = await env.DB.batch(statements);
+  const cancelled = Number(results[orderUpdateIndex]?.meta.changes ?? 0) === 1;
+  if (cancelled && orderRecipient && notifyUser) {
+    try {
+      await notifyUser(orderRecipient.userId, {
+        type: 'STORE_ORDER_STATUS',
+        title: `Pedido ${orderRecipient.storeName}`,
+        body: 'O cancelamento do pedido foi confirmado.',
+        serviceId: orderId,
+        dedupeKey: `STORE_ORDER_STATUS:${orderId}:CANCELLED`,
+        metadata: { orderId, status: 'CANCELLED' },
+        extraData: { type: 'STORE_ORDER_STATUS', orderId, status: 'CANCELLED' },
+      });
+    } catch (error) {
+      console.error('Não foi possível avisar o cliente sobre o cancelamento', {
+        orderId,
+        userId: orderRecipient.userId,
+        error,
+      });
+    }
+  }
+  if (cancelled && pickedUpAssignment && notifyUser) {
+    try {
+      await notifyUser(pickedUpAssignment.courierId, {
+        type: 'STORE_ORDER_CANCELLATION_APPROVED',
+        title: 'Cancelamento aprovado pela loja',
+        body: 'Combine com a loja a devolução do pedido.',
+        serviceId: orderId,
+        dedupeKey: `STORE_ORDER_CANCELLATION_APPROVED:${orderId}`,
+        metadata: { orderId },
+        extraData: { type: 'STORE_ORDER_CANCELLATION_APPROVED', orderId },
+      });
+    } catch (error) {
+      console.error('Não foi possível avisar o entregador sobre o cancelamento', {
+        orderId,
+        courierId: pickedUpAssignment.courierId,
+        error,
+      });
+    }
+  }
 }
 
 async function cancelCustomerPixPayment(
@@ -701,6 +781,7 @@ async function cancelCustomerPixPayment(
   orderId: string,
   paymentRecord: StoreOrderCancellationPayment,
   json: JsonResponse,
+  notifyUser?: StoreOrderCancellationNotificationHandler,
 ): Promise<Response> {
   const connection = await connectionForStore(env, paymentRecord.storeId);
   if (!connection) {
@@ -760,11 +841,11 @@ async function cancelCustomerPixPayment(
     );
   }
   if (currentStatus === 'FAILED') {
-    await finalizeCustomerStoreOrderCancellation(env, orderId, 'FAILED');
+    await finalizeCustomerStoreOrderCancellation(env, orderId, 'FAILED', notifyUser);
     return jsonResponse(json, { status: 'CANCELLED', paymentStatus: 'FAILED' });
   }
   if (currentStatus === 'REFUNDED') {
-    await finalizeCustomerStoreOrderCancellation(env, orderId, 'REFUNDED');
+    await finalizeCustomerStoreOrderCancellation(env, orderId, 'REFUNDED', notifyUser);
     return jsonResponse(json, { status: 'CANCELLED', paymentStatus: 'REFUNDED' });
   }
 
@@ -817,7 +898,7 @@ async function cancelCustomerPixPayment(
       );
     }
     if (refund.status === 'approved') {
-      await finalizeCustomerStoreOrderCancellation(env, orderId, 'REFUNDED');
+      await finalizeCustomerStoreOrderCancellation(env, orderId, 'REFUNDED', notifyUser);
       return jsonResponse(json, { status: 'CANCELLED', paymentStatus: 'REFUNDED' });
     }
     return jsonResponse(
@@ -864,7 +945,7 @@ async function cancelCustomerPixPayment(
       202,
     );
   }
-  await finalizeCustomerStoreOrderCancellation(env, orderId, 'FAILED');
+  await finalizeCustomerStoreOrderCancellation(env, orderId, 'FAILED', notifyUser);
   return jsonResponse(json, { status: 'CANCELLED', paymentStatus: 'FAILED' });
 }
 
@@ -874,6 +955,7 @@ export async function handleCustomerStoreOrderCancellation(
   path: string,
   user: StoreMercadoPagoUser,
   json: JsonResponse,
+  notifyUser?: StoreOrderCancellationNotificationHandler,
 ): Promise<Response | null> {
   const match = path.match(/^\/client\/store-orders\/([^/]+)\/cancel$/);
   if (!match) return null;
@@ -886,6 +968,7 @@ export async function handleCustomerStoreOrderCancellation(
   const orderId = decodeURIComponent(match[1]!);
   const order = await env.DB.prepare(
     `SELECT o."id",o."storeId",o."status",o."paymentMethod",o."paymentStatus",
+            o."cancellationRequestedFromStatus",
             o."totalCents",s."type" AS "storeType",
             EXISTS(SELECT 1 FROM "StoreDeliveryAssignment" a
                    WHERE a."orderId"=o."id" AND a."status"='PICKED_UP')
@@ -901,6 +984,7 @@ export async function handleCustomerStoreOrderCancellation(
       status: string;
       paymentMethod: string;
       paymentStatus: string;
+      cancellationRequestedFromStatus: string | null;
       totalCents: number;
       storeType: string;
       pickedUp: number;
@@ -922,6 +1006,226 @@ export async function handleCustomerStoreOrderCancellation(
     );
   }
 
+  if (
+    order.status === 'CANCELLATION_PENDING' &&
+    order.cancellationRequestedFromStatus
+  ) {
+    return jsonResponse(
+      json,
+      {
+        status: 'CANCELLATION_PENDING',
+        cancellationApprovalRequired: true,
+        paymentStatus: order.paymentStatus,
+      },
+      202,
+    );
+  }
+
+  const approvalRequired =
+    order.status !== 'CANCELLATION_PENDING' &&
+    requiresStoreCancellationApproval({
+      status: order.status,
+      storeType: order.storeType,
+      paymentMethod: order.paymentMethod,
+      pickedUp: Boolean(order.pickedUp),
+    });
+  const payment = await env.DB.prepare(
+    `SELECT "id","storeId","providerPaymentId","idempotencyKey","amountCents"
+     FROM "StoreOrderPayment" WHERE "orderId"=? LIMIT 1`,
+  )
+    .bind(orderId)
+    .first<StoreOrderCancellationPayment>();
+  if (!approvalRequired && (
+    order.paymentMethod === 'PIX' &&
+    order.paymentStatus === 'PENDING' &&
+    !payment
+  )) {
+    return jsonResponse(
+      json,
+      { error: 'O Pix está sendo iniciado. Aguarde alguns segundos e tente novamente.' },
+      409,
+    );
+  }
+  if (!approvalRequired && order.paymentStatus === 'PAID' && (order.paymentMethod !== 'PIX' || !payment)) {
+    return jsonResponse(
+      json,
+      { error: 'Não foi possível iniciar o estorno. Entre em contato com o suporte.' },
+      409,
+    );
+  }
+  if (!approvalRequired && order.paymentStatus === 'DISPUTED') {
+    return jsonResponse(
+      json,
+      { error: 'Este pagamento precisa ser analisado pelo suporte.' },
+      409,
+    );
+  }
+
+  if (order.status !== 'CANCELLATION_PENDING') {
+    const reservation = await env.DB.prepare(
+      `UPDATE "StoreOrder" SET "status"='CANCELLATION_PENDING',
+         "cancellationRequestedFromStatus"=?,"updatedAt"=?
+       WHERE "id"=? AND "userId"=? AND "status"=?
+         AND (?=1 OR NOT EXISTS (
+           SELECT 1 FROM "StoreDeliveryAssignment" a
+           WHERE a."orderId"="StoreOrder"."id" AND a."status"='PICKED_UP'
+         ))`,
+    )
+      .bind(
+        approvalRequired ? order.status : null,
+        new Date().toISOString(),
+        orderId,
+        user.id,
+        order.status,
+        Number(approvalRequired),
+      )
+      .run();
+    if (Number(reservation.meta.changes ?? 0) !== 1) {
+      return jsonResponse(
+        json,
+        { error: 'O pedido mudou de status. Atualize e tente novamente.' },
+        409,
+      );
+    }
+    if (approvalRequired && notifyUser) {
+      try {
+        const storeAdmins = await env.DB.prepare(
+          `SELECT sa."userId" FROM "StoreAdmin" sa
+           JOIN "Store" s ON s."placeId"=sa."storeId"
+           WHERE s."id"=?`,
+        )
+          .bind(order.storeId)
+          .all<{ userId: string }>();
+        await Promise.all(
+          (storeAdmins.results ?? []).map(({ userId }) =>
+            notifyUser(userId, {
+              type: 'STORE_ORDER_CANCELLATION_REQUESTED',
+              title: 'Solicitação de cancelamento',
+              body: `O cliente solicitou cancelar o pedido ${orderId.slice(0, 8)}.`,
+              serviceId: orderId,
+              dedupeKey: `STORE_ORDER_CANCELLATION_REQUESTED:${orderId}:${userId}`,
+              metadata: { orderId, storeId: order.storeId },
+              extraData: {
+                type: 'STORE_ORDER_CANCELLATION_REQUESTED',
+                orderId,
+                storeId: order.storeId,
+              },
+            }),
+          ),
+        );
+      } catch (error) {
+        console.error('Não foi possível avisar a loja sobre o pedido de cancelamento', {
+          orderId,
+          storeId: order.storeId,
+          error,
+        });
+      }
+    }
+  }
+
+  if (order.paymentMethod === 'PIX' && payment) {
+    return cancelCustomerPixPayment(env, orderId, payment, json, notifyUser);
+  }
+  if (approvalRequired) {
+    return jsonResponse(
+      json,
+      {
+        status: 'CANCELLATION_PENDING',
+        cancellationApprovalRequired: true,
+        paymentStatus: order.paymentStatus,
+      },
+      202,
+    );
+  }
+  await finalizeCustomerStoreOrderCancellation(env, orderId, null, notifyUser);
+  return jsonResponse(json, { status: 'CANCELLED', paymentStatus: order.paymentStatus });
+}
+
+export async function handleStoreOrderCancellationDecision(
+  request: Request,
+  env: StoreMercadoPagoEnvironment,
+  storeId: string,
+  orderId: string,
+  json: JsonResponse,
+  notifyUser?: StoreOrderCancellationNotificationHandler,
+): Promise<Response> {
+  if (request.method !== 'PATCH') {
+    return jsonResponse(json, { error: 'Método não permitido.' }, 405);
+  }
+  const input = await readJsonObject(request);
+  const decision = input?.decision;
+  if (decision !== 'APPROVE' && decision !== 'REJECT') {
+    return jsonResponse(json, { error: 'Decisão de cancelamento inválida.' }, 400);
+  }
+  const order = await env.DB.prepare(
+    `SELECT "userId","status","paymentMethod","paymentStatus",
+            "cancellationRequestedFromStatus"
+     FROM "StoreOrder" WHERE "id"=? AND "storeId"=? LIMIT 1`,
+  )
+    .bind(orderId, storeId)
+    .first<{
+      userId: string;
+      status: string;
+      paymentMethod: string;
+      paymentStatus: string;
+      cancellationRequestedFromStatus: string | null;
+    }>();
+  if (!order) return jsonResponse(json, { error: 'Pedido não encontrado.' }, 404);
+  if (
+    order.status !== 'CANCELLATION_PENDING' ||
+    !order.cancellationRequestedFromStatus
+  ) {
+    return jsonResponse(
+      json,
+      { error: 'Este pedido não aguarda uma decisão de cancelamento da loja.' },
+      409,
+    );
+  }
+
+  if (decision === 'REJECT') {
+    const result = await env.DB.prepare(
+      `UPDATE "StoreOrder" SET "status"=?,
+         "cancellationRequestedFromStatus"=NULL,"updatedAt"=?
+       WHERE "id"=? AND "storeId"=? AND "status"='CANCELLATION_PENDING'
+         AND "cancellationRequestedFromStatus"=?`,
+    )
+      .bind(
+        order.cancellationRequestedFromStatus,
+        new Date().toISOString(),
+        orderId,
+        storeId,
+        order.cancellationRequestedFromStatus,
+      )
+      .run();
+    if (Number(result.meta.changes ?? 0) !== 1) {
+      return jsonResponse(json, { error: 'O pedido mudou. Atualize e tente novamente.' }, 409);
+    }
+    if (notifyUser) {
+      try {
+        await notifyUser(order.userId, {
+          type: 'STORE_ORDER_CANCELLATION_REJECTED',
+          title: 'Solicitação de cancelamento recusada',
+          body: 'A loja recusou o cancelamento. O pedido seguirá na etapa anterior.',
+          serviceId: orderId,
+          dedupeKey: `STORE_ORDER_CANCELLATION_REJECTED:${orderId}`,
+          metadata: { orderId, storeId },
+          extraData: { type: 'STORE_ORDER_CANCELLATION_REJECTED', orderId, storeId },
+        });
+      } catch (error) {
+        console.error('Não foi possível avisar o cliente sobre a recusa', {
+          orderId,
+          userId: order.userId,
+          error,
+        });
+      }
+    }
+    return jsonResponse(json, {
+      id: orderId,
+      status: order.cancellationRequestedFromStatus,
+      cancellationDecision: 'REJECTED',
+    });
+  }
+
   const payment = await env.DB.prepare(
     `SELECT "id","storeId","providerPaymentId","idempotencyKey","amountCents"
      FROM "StoreOrderPayment" WHERE "orderId"=? LIMIT 1`,
@@ -935,7 +1239,7 @@ export async function handleCustomerStoreOrderCancellation(
   ) {
     return jsonResponse(
       json,
-      { error: 'O Pix está sendo iniciado. Aguarde alguns segundos e tente novamente.' },
+      { error: 'O Pix está sendo iniciado. Aguarde e tente novamente.' },
       409,
     );
   }
@@ -953,32 +1257,30 @@ export async function handleCustomerStoreOrderCancellation(
       409,
     );
   }
-
-  if (order.status !== 'CANCELLATION_PENDING') {
-    const reservation = await env.DB.prepare(
-      `UPDATE "StoreOrder" SET "status"='CANCELLATION_PENDING',"updatedAt"=?
-       WHERE "id"=? AND "userId"=? AND "status"=?
-         AND NOT EXISTS (
-           SELECT 1 FROM "StoreDeliveryAssignment" a
-           WHERE a."orderId"="StoreOrder"."id" AND a."status"='PICKED_UP'
-         )`,
+  const approved = await env.DB.prepare(
+    `UPDATE "StoreOrder" SET "cancellationRequestedFromStatus"=NULL,"updatedAt"=?
+     WHERE "id"=? AND "storeId"=? AND "status"='CANCELLATION_PENDING'
+       AND "cancellationRequestedFromStatus"=?`,
+  )
+    .bind(
+      new Date().toISOString(),
+      orderId,
+      storeId,
+      order.cancellationRequestedFromStatus,
     )
-      .bind(new Date().toISOString(), orderId, user.id, order.status)
-      .run();
-    if (Number(reservation.meta.changes ?? 0) !== 1) {
-      return jsonResponse(
-        json,
-        { error: 'O pedido mudou de status. Atualize e tente novamente.' },
-        409,
-      );
-    }
+    .run();
+  if (Number(approved.meta.changes ?? 0) !== 1) {
+    return jsonResponse(json, { error: 'O pedido mudou. Atualize e tente novamente.' }, 409);
   }
-
   if (order.paymentMethod === 'PIX' && payment) {
-    return cancelCustomerPixPayment(env, orderId, payment, json);
+    return cancelCustomerPixPayment(env, orderId, payment, json, notifyUser);
   }
-  await finalizeCustomerStoreOrderCancellation(env, orderId, null);
-  return jsonResponse(json, { status: 'CANCELLED', paymentStatus: order.paymentStatus });
+  await finalizeCustomerStoreOrderCancellation(env, orderId, null, notifyUser);
+  return jsonResponse(json, {
+    id: orderId,
+    status: 'CANCELLED',
+    cancellationDecision: 'APPROVED',
+  });
 }
 
 function paymentSummary(
@@ -1373,6 +1675,7 @@ export async function handleStoreOrderPaymentWebhook(
   env: StoreMercadoPagoEnvironment,
   path: string,
   json: JsonResponse,
+  notifyUser?: StoreOrderCancellationNotificationHandler,
 ): Promise<Response | null> {
   if (path !== '/payments/webhooks/mercadopago/stores' || request.method !== 'POST') {
     return null;
@@ -1460,12 +1763,12 @@ export async function handleStoreOrderPaymentWebhook(
     ).bind(status, now, record.orderId),
   ]);
   if (status === 'REFUNDED') {
-    await env.DB.prepare(
-      `UPDATE "StoreOrder" SET "status"='CANCELLED',"updatedAt"=?
-       WHERE "id"=? AND "status"='CANCELLATION_PENDING'`,
-    )
-      .bind(now, record.orderId)
-      .run();
+    await finalizeCustomerStoreOrderCancellation(
+      env,
+      record.orderId,
+      'REFUNDED',
+      notifyUser,
+    );
   }
   return new Response(null, {
     status: 204,

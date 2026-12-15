@@ -43,7 +43,7 @@ describe('public ride tracking', () => {
   });
 
   it.each(['COMPLETED', 'CANCELLED'])(
-    'omits route and vehicle data after a %s ride',
+    'expires the share link after a %s ride',
     async (status) => {
       prismaMock.rideShareAccess.findFirst.mockResolvedValueOnce({
         serviceRequest: {
@@ -55,18 +55,17 @@ describe('public ride tracking', () => {
 
       await withApi(async (url) => {
         const response = await fetch(`${url}/track/${token}`);
-        expect(response.status).toBe(200);
+        expect(response.status).toBe(404);
         expect(await response.json()).toEqual({
-          id: 'ride-1',
-          status,
-          driver: null,
-          stops: [],
+          error: 'Link de acompanhamento inválido ou expirado.',
         });
+        expect(response.headers.get('cache-control')).toBe('no-store, private');
+        expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
       });
     },
   );
 
-  it('returns minimum live-trip data only for a valid, unexpired token', async () => {
+  it('returns only selected live-trip data for a valid, unexpired token', async () => {
     prismaMock.rideShareAccess.findFirst.mockResolvedValueOnce({
       serviceRequest: {
         id: 'ride-1',
@@ -84,7 +83,12 @@ describe('public ride tracking', () => {
           completedAt: null,
         }],
         provider: {
-          user: { name: 'Do not expose', avatarUrl: 'https://example.test/avatar' },
+          user: {
+            name: 'Driver name',
+            avatarUrl: 'https://example.test/avatar',
+            phone: '+15555550123',
+          },
+          vehicleType: 'carro',
           vehicleModel: 'Vehicle',
           vehicleColor: 'Blue',
           vehiclePlate: 'ABC123',
@@ -97,7 +101,11 @@ describe('public ride tracking', () => {
     await withApi(async (url) => {
       const response = await fetch(`${url}/track/${token}`);
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
+      expect(response.headers.get('cache-control')).toBe('no-store, private');
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+      const body = await response.json() as Record<string, unknown>;
+      expect(body).toEqual({
         id: 'ride-1',
         originAddress: 'Origin',
         originLat: 1,
@@ -108,14 +116,18 @@ describe('public ride tracking', () => {
         status: 'IN_PROGRESS',
         stops: [{ address: 'Stop', lat: 2, lng: 3, completed: false }],
         driver: {
-          vehicleModel: 'Vehicle',
-          vehicleColor: 'Blue',
-          vehiclePlate: 'ABC123',
+          name: 'Driver name',
+          avatarUrl: 'https://example.test/avatar',
+          vehicleType: 'carro',
           currentLat: 5,
           currentLng: 6,
           heading: 7,
         },
       });
+      expect(body.driver).not.toHaveProperty('vehicleModel');
+      expect(body.driver).not.toHaveProperty('vehicleColor');
+      expect(body.driver).not.toHaveProperty('vehiclePlate');
+      expect(body.driver).not.toHaveProperty('phone');
     });
     expect(prismaMock.rideShareAccess.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -13,12 +13,22 @@ migrations_dir = "cloudflare_migrations"
 binding = "ASSETS_BUCKET"
 bucket_name = "uber-assets"
 
+[images]
+binding = "IMAGES"
+
+[cache]
+enabled = true
+
 [ai]
 binding = "AI"
 
 [[durable_objects.bindings]]
 name = "RIDE_ROOMS"
 class_name = "RideRoom"
+
+[[services]]
+binding = "SELF"
+service = "uber-backend"
 
 [[migrations]]
 tag = "v1"
@@ -29,4 +39,4 @@ enabled = true
 head_sampling_rate = 1
 
 [triggers]
-crons = ["* * * * *"]
+crons = ["*/5 * * * *"]

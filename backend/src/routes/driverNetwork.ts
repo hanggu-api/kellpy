@@ -8,6 +8,7 @@ import { liveHub } from '../lib/ws';
 import { createRideNotification } from '../lib/notifications';
 import logger from '../lib/logger';
 import { createHash, randomBytes } from 'crypto';
+import { Prisma } from '@prisma/client';
 
 const router = Router();
 
@@ -88,7 +89,7 @@ const publicProviderSelect = {
   ratingAvg: true,
   ratingCount: true,
   bio: true,
-  user: { select: { id: true, name: true, avatarUrl: true } },
+  user: { select: { id: true, name: true, avatarUrl: true, createdAt: true } },
 } as const;
 
 const connectionInclude = {
@@ -97,15 +98,29 @@ const connectionInclude = {
   requestedByProvider: { select: { userId: true } },
 } as const;
 
-function publicProvider(provider: {
-  id: string;
-  vehicleType: string | null;
-  vehicleModel: string | null;
-  ratingAvg: number;
-  ratingCount: number;
-  bio: string | null;
-  user: { id: string; name: string; avatarUrl: string | null };
-}) {
+type PublicDriverStats = {
+  completedTrips: number;
+  passengerCount: number;
+  operatingCity: string | null;
+};
+
+function publicProvider(
+  provider: {
+    id: string;
+    vehicleType: string | null;
+    vehicleModel: string | null;
+    ratingAvg: number;
+    ratingCount: number;
+    bio: string | null;
+    user: {
+      id: string;
+      name: string;
+      avatarUrl: string | null;
+      createdAt: Date;
+    };
+  },
+  stats?: PublicDriverStats,
+) {
   return {
     id: provider.id,
     name: provider.user.name,
@@ -115,7 +130,114 @@ function publicProvider(provider: {
     ratingAvg: provider.ratingAvg,
     ratingCount: provider.ratingCount,
     bio: provider.bio,
+    ...(stats
+      ? {
+          ...stats,
+          registeredAt: provider.user.createdAt.toISOString(),
+        }
+      : {}),
   };
+}
+
+async function publicDriverStats(providerIds: string[]) {
+  const ids = [...new Set(providerIds)];
+  const stats = new Map<string, PublicDriverStats>();
+  for (const id of ids) {
+    stats.set(id, {
+      completedTrips: 0,
+      passengerCount: 0,
+      operatingCity: null,
+    });
+  }
+  if (ids.length === 0) return stats;
+
+  const [cityGroups, passengerGroups] = await Promise.all([
+    prisma.$queryRaw<Array<{
+      providerId: string;
+      city: string | null;
+      tripCount: bigint | number;
+      latestTripAt: Date | null;
+    }>>(Prisma.sql`
+      SELECT "providerId",MIN(TRIM("city")) AS "city",COUNT(*) AS "tripCount",
+             MAX("createdAt") AS "latestTripAt"
+      FROM "ServiceRequest"
+      WHERE "providerId" IN (${Prisma.join(ids)}) AND "status"='COMPLETED'
+      GROUP BY "providerId",LOWER(COALESCE(TRIM("city"),''))
+    `),
+    prisma.$queryRaw<Array<{
+      providerId: string;
+      passengerCount: bigint | number;
+    }>>(Prisma.sql`
+      SELECT "providerId",COUNT(DISTINCT "clientId") AS "passengerCount"
+      FROM "ServiceRequest"
+      WHERE "providerId" IN (${Prisma.join(ids)}) AND "status"='COMPLETED'
+      GROUP BY "providerId"
+    `),
+  ]);
+  const cityCandidates = new Map<
+    string,
+    Map<string, { city: string; trips: number; latestTripAt: number }>
+  >();
+
+  for (const group of cityGroups) {
+    const providerStats = stats.get(group.providerId);
+    if (!providerStats) continue;
+    providerStats.completedTrips += Number(group.tripCount);
+
+    const city = group.city?.trim() ?? '';
+    if (!city) continue;
+    addCityBucket(
+      cityCandidates,
+      group.providerId,
+      city,
+      Number(group.tripCount),
+      group.latestTripAt?.getTime() ?? 0,
+    );
+  }
+
+  for (const group of passengerGroups) {
+    const providerStats = stats.get(group.providerId);
+    if (providerStats) providerStats.passengerCount = Number(group.passengerCount);
+  }
+
+  for (const [providerId, candidates] of cityCandidates) {
+    const mostFrequentCity = [...candidates.values()].sort(
+      (left, right) =>
+        right.trips - left.trips ||
+        right.latestTripAt - left.latestTripAt ||
+        left.city.localeCompare(right.city, 'pt-BR'),
+    )[0];
+    const providerStats = stats.get(providerId);
+    if (providerStats && mostFrequentCity) {
+      providerStats.operatingCity = mostFrequentCity.city;
+    }
+  }
+  return stats;
+}
+
+function addCityBucket(
+  cityCandidates: Map<
+    string,
+    Map<string, { city: string; trips: number; latestTripAt: number }>
+  >,
+  providerId: string,
+  city: string,
+  trips: number,
+  latestTripAt: number,
+) {
+  const byCity = cityCandidates.get(providerId) ?? new Map();
+  const normalizedCity = city.toLocaleLowerCase('pt-BR');
+  const current = byCity.get(normalizedCity);
+  if (current) {
+    current.trips += trips;
+    if (latestTripAt > current.latestTripAt) {
+      current.city = city;
+      current.latestTripAt = latestTripAt;
+    }
+  } else {
+    byCity.set(normalizedCity, { city, trips, latestTripAt });
+  }
+  cityCandidates.set(providerId, byCity);
 }
 
 async function sendNetworkNotification(input: {
@@ -179,7 +301,8 @@ router.get('/drivers/search', requireRole('CLIENT', 'PROVIDER'), asyncHandler(as
     orderBy: { user: { name: 'asc' } },
     take: 30,
   });
-  res.json(providers.map(publicProvider));
+  const stats = await publicDriverStats(providers.map((provider) => provider.id));
+  res.json(providers.map((provider) => publicProvider(provider, stats.get(provider.id))));
 }));
 
 router.get('/favorite', requireRole('CLIENT'), asyncHandler(async (req, res) => {
@@ -245,6 +368,14 @@ router.get('/connections', requireRole('PROVIDER'), asyncHandler(async (req, res
     include: connectionInclude,
     orderBy: { createdAt: 'desc' },
   });
+  const counterpartProviders = connections.map((connection) =>
+    connection.firstProviderId === provider.id
+      ? connection.secondProvider
+      : connection.firstProvider,
+  );
+  const stats = await publicDriverStats(
+    counterpartProviders.map((counterpart) => counterpart.id),
+  );
   const mapped = connections.map((connection) => {
     const counterpart = connection.firstProviderId === provider.id
       ? connection.secondProvider
@@ -254,7 +385,7 @@ router.get('/connections', requireRole('PROVIDER'), asyncHandler(async (req, res
       status: connection.status,
       createdAt: connection.createdAt,
       requestedByMe: connection.requestedByProviderId === provider.id,
-      counterpart: publicProvider(counterpart),
+      counterpart: publicProvider(counterpart, stats.get(counterpart.id)),
     };
   });
   res.json({

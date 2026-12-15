@@ -44,16 +44,29 @@
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>comgooglemaps</string>
+		<string>waze</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>O Killpy usa a câmera para capturar a foto do motorista, a CNH/documentos e gravar o vídeo de vistoria do veículo.</string>
+	<string>O Killpy usa a câmera para encontrar o motorista durante o embarque e para capturar fotos e vídeos de vistoria.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>O Killpy acessa suas fotos para anexar a CNH/documentos e as fotos do veículo para verificação.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>O Killpy utiliza o microfone para gravar o áudio durante o vídeo de vistoria do veículo.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>O Killpy usa sua localização em segundo plano para atualizar os locais próximos quando você voltar ao app.</string>
+	<string>O Killpy usa sua localização durante corridas aceitas, inclusive em segundo plano, para compartilhar o trajeto e manter as instruções de navegação por voz.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>O Killpy usa sua localização para mostrar sua posição no mapa, gerar rotas guiadas por texto e voz durante corridas e indicar a direção aproximada do motorista no embarque.</string>
+	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
+	<dict>
+		<key>LocationAccuracyAuthorizationDescription</key>
+		<string>A navegação guiada do motorista exige localização precisa para orientar a rota e anunciar as próximas manobras.</string>
+	</dict>
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>audio</string>
 		<string>location</string>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>

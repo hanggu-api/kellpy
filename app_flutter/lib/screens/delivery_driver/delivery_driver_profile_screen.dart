@@ -3,18 +3,19 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import 'package:flowai/theme/app_appearance.dart';
 import '../../providers/auth_provider.dart';
+import '../../modules/media/media_selection_service.dart';
+import '../../modules/media/in_app_camera_page.dart';
 import '../../services/store_service.dart';
 import '../../services/verification_service.dart';
 import '../../theme/provider_theme.dart';
 import '../../utils/avatar_image.dart';
 import '../../widgets/app_ui/app_dialog.dart';
-import '../../widgets/delivery_driver_logout_dialog.dart';
 import '../../widgets/driver_profile_header.dart';
+import '../../widgets/logout_confirmation_dialog.dart';
 import '../../widgets/vehicle_form_fields.dart';
 
 class DeliveryDriverProfileScreen extends StatefulWidget {
@@ -42,7 +43,7 @@ class _DeliveryDriverProfileScreenState
   final _name = TextEditingController();
   final _email = TextEditingController();
   final _phone = TextEditingController();
-  final _picker = ImagePicker();
+  final _picker = MediaSelectionService();
   late final StoreService _storeService;
   late final VerificationService _verificationService;
 
@@ -131,11 +132,7 @@ class _DeliveryDriverProfileScreenState
   }
 
   Future<void> _logout() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const DeliveryDriverLogoutDialog(),
-    );
+    final confirmed = await showLogoutConfirmationDialog(context);
     if (confirmed != true || !mounted) return;
     setState(() => _loggingOut = true);
     await context.read<AuthProvider>().logout();
@@ -281,12 +278,19 @@ class _DeliveryDriverProfileScreenState
         await _saveAvatar('');
         return;
       }
-      final file = await _picker.pickImage(
-        source: action == 'camera' ? ImageSource.camera : ImageSource.gallery,
-        imageQuality: 60,
-        maxWidth: 512,
-        maxHeight: 512,
-      );
+      final file = action == 'camera'
+          ? await InAppCameraPage.capture(
+              context,
+              allowedModes: const {CameraCaptureMode.photo},
+              imageQuality: 60,
+              maxWidth: 512,
+              maxHeight: 512,
+            )
+          : await _picker.pickImage(
+              imageQuality: 60,
+              maxWidth: 512,
+              maxHeight: 512,
+            );
       if (file == null || !mounted) return;
       final bytes = await file.readAsBytes();
       if (bytes.isEmpty) throw StateError('A imagem selecionada está vazia.');
@@ -335,11 +339,8 @@ class _DeliveryDriverProfileScreenState
     });
     try {
       final file = video
-          ? await _picker.pickVideo(source: ImageSource.gallery)
-          : await _picker.pickImage(
-              source: ImageSource.gallery,
-              imageQuality: 85,
-            );
+          ? await _picker.pickVideo()
+          : await _picker.pickImage(imageQuality: 85);
       if (file == null) return;
       final contentType = file.mimeType?.isNotEmpty == true
           ? file.mimeType!

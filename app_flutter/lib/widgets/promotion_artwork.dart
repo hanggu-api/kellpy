@@ -3,7 +3,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:flowai/theme/app_appearance.dart';
@@ -11,6 +10,7 @@ import 'app_ui/app_dialog.dart';
 import '../constants/api_config.dart';
 import '../models/promotion_artwork_design.dart';
 import '../models/store.dart';
+import 'remote_asset_image.dart';
 
 enum _PromotionArtworkFormat { feed, story }
 
@@ -173,8 +173,10 @@ class _PromotionArtworkPageState extends State<PromotionArtworkPage> {
                                         ),
                                       ),
                                     ),
-                                    SvgPicture.asset(
-                                      _illustrationAsset(widget.product),
+                                    RemoteSvgImage(
+                                      assetPath: _illustrationAsset(
+                                        widget.product,
+                                      ),
                                       width: AppAppearance.layoutSize52,
                                       height: AppAppearance.layoutSize52,
                                       fit: BoxFit.contain,
@@ -814,8 +816,8 @@ class _PromotionArtworkCard extends StatelessWidget {
   }) {
     final centered = variant.isOdd;
     final imageSize = maxWidth * (family == 1 || variant == 3 ? 0.42 : 0.34);
-    final productImage = SvgPicture.asset(
-      _illustrationAsset(product),
+    final productImage = RemoteSvgImage(
+      assetPath: _illustrationAsset(product),
       fit: BoxFit.contain,
       width: imageSize,
       height: imageSize,

@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { Request, Response, NextFunction } from 'express';
-import type { Role } from '@prisma/client';
+import type { Role } from './legacyEnums';
 import { config } from './config';
 import { prisma } from './prisma';
 import { logger } from './logger';

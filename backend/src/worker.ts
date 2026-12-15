@@ -19,25 +19,48 @@ import {
   type PagarmeRecipientInput,
 } from './lib/pagarme';
 import {
-  buildPointOrderPayload,
-  isValidPointChargeAmount,
+  isPointTender,
+  isValidRidePointAmount,
   type PointTender,
 } from './lib/mercadoPagoPointOrder';
+import { createPointPaymentOrder } from './lib/paymentProcessor';
+import {
+  normalizePointPaymentStatus,
+  persistPointPayment,
+  pointPaymentOrderStatement,
+  pointPaymentStatusStatement,
+} from './lib/pointPaymentLedger';
 import { mercadoPagoSignatureManifest } from './lib/mercadoPagoSignature';
 import {
   defaultScreenLayout,
   HOME_LAYOUT_NATIVE_SLOTS,
   HOME_LAYOUT_NODE_TYPES,
+  canAccessScreen,
   isAllowedScreenAction,
   LAYOUT_MIN_APP_VERSION,
   LAYOUT_SCHEMA_VERSION,
   REQUIRED_CLIENT_HOME_SLOTS,
   SCREEN_REGISTRY,
   SCREEN_LAYOUT_NATIVE_SLOTS,
+  screenManifest,
   screenDefinition,
 } from './lib/screen_registry';
 import { normalizeAddressText } from './lib/addressFormat';
-import { isValidColor, isValidModelForBrand, isValidVehicleYear } from './lib/vehicleCatalog';
+import { haversineKm } from './lib/geo_math';
+import { allocateRideDebtPayment } from './lib/rideDebtLedger';
+import {
+  searchBoxRetrieve,
+  validSearchSession,
+} from './lib/mapbox_searchbox';
+import {
+  isValidColor,
+  isValidModelForBrand,
+  isValidVehicleYear,
+  vehicleBrandsByType,
+  vehicleColors,
+  vehicleModelsByBrand,
+  vehicleYears,
+} from './lib/vehicleCatalog';
 import { handleDriverNetworkRequest } from './driverNetworkWorker';
 import { handleDriverSocialRequest } from './driverSocialWorker';
 import { handleRideChatRequest } from './rideChatWorker';
@@ -45,26 +68,63 @@ import { prohibitedChatTerms } from './lib/chatModeration';
 import { handleAdminRequest } from './adminWorker';
 import { dispatchRideToDrivers, processDriverDispatchMaintenance, type DriverNotification } from './driverDispatchWorker';
 import { buildFcmMessage } from './lib/fcmPayload';
-import { handleStorefrontRequest } from './storefrontWorker';
+import {
+  getExploreTableColumns,
+  handleStorefrontRequest,
+} from './storefrontWorker';
 import {
   handleStoreMercadoPagoCallback,
   handleStoreOrderPaymentWebhook,
 } from './storeMercadoPagoWorker';
 import {
   handleStoreMercadoPagoPointCallback,
+  handleStoreMercadoPagoPointManagementRequest,
+  handleStoreOrderPointPaymentRequest,
+  handleStoreStandalonePointChargeRequest,
   handleStorePointPaymentWebhook,
+  storePointAccessContext,
 } from './storeMercadoPagoPointWorker';
+import {
+  handleIntegrationPointChargeRequest,
+  handlePaymentIntegrationManagementRequest,
+} from './paymentIntegrationWorker';
+import { handleProviderPointChargeRequest } from './providerPointChargeWorker';
 import { handleRecentHistoryRequest } from './recentHistoryWorker';
+import { handleServiceMarketplaceRequest } from './serviceMarketplaceWorker';
+import { handlePaymentWalletRequest } from './paymentWalletWorker';
+import {
+  noShowFeeCents,
+  pathDistanceMeters,
+  parseRideCancellationPolicy,
+  passengerCancellationFeeCents,
+  type RideCancellationPolicy,
+} from './lib/rideCancellationPolicy';
+import {
+  createLivenessSession,
+  getLivenessResult,
+  getTemporaryLivenessCredentials,
+  livenessConfigured,
+  livenessCredentialsConfigured,
+} from './awsLivenessWorker';
+import { serveImageVariant } from './lib/imageVariants';
+import {
+  liveLocationRoomName,
+  parseLiveLocationPoint,
+  verifyLiveLocationEffectsCallback,
+} from './lib/liveLocation';
 
 export interface Env {
   DB: D1Database;
   ASSETS_BUCKET: R2Bucket;
   AI: Ai;
   RIDE_ROOMS: DurableObjectNamespace;
+  SELF: Fetcher;
+  IMAGES?: ImagesBinding;
   JWT_SECRET: string;
   GOOGLE_MAPS_API_KEY?: string;
   GOOGLE_PLACES_API_KEY?: string;
   MAPBOX_ACCESS_TOKEN?: string;
+  TOMTOM_API_KEY?: string;
   MERCADOPAGO_ONLINE_ACCESS_TOKEN?: string;
   MERCADOPAGO_ONLINE_PUBLIC_KEY?: string;
   MERCADOPAGO_SAVED_CARD_ENABLED?: string;
@@ -84,15 +144,88 @@ export interface Env {
   MERCADOPAGO_POINT_VERBOSE_LOGS?: string;
   MERCADOPAGO_ENCRYPTION_KEY?: string;
   MERCADOPAGO_POINT_ENVIRONMENT?: string;
+  STRIPE_SECRET_KEY?: string;
+  RIDE_POINT_ONLY?: string;
   PUBLIC_RIDE_TRACKING_BASE_URL?: string;
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
   TWILIO_FROM_NUMBER?: string;
+  AWS_REGION?: string;
+  AWS_ACCESS_KEY_ID?: string;
+  AWS_SECRET_ACCESS_KEY?: string;
+  AWS_SESSION_TOKEN?: string;
+  COGNITO_IDENTITY_POOL_ID?: string;
+  COGNITO_DEVELOPER_PROVIDER_NAME?: string;
   CORS_ORIGIN?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
 }
 
+const APP_ASSET_MAX_BYTES = 10 * 1024 * 1024;
+const APP_ASSET_CONTENT_TYPES: Record<string, string> = {
+  '.avif': 'image/avif',
+  '.gif': 'image/gif',
+  '.jpeg': 'image/jpeg',
+  '.jpg': 'image/jpeg',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.webp': 'image/webp',
+};
+
+function isValidAppAssetKey(key: string): boolean {
+  return key.length <= 512 &&
+    !key.includes('\\') &&
+    !key.includes('\0') &&
+    key.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+function pharmacySearchCoordinates(params: URLSearchParams): {
+  lat: number;
+  lng: number;
+  radiusKm: number;
+} | null {
+  const latValue = params.get('lat');
+  const lngValue = params.get('lng');
+  const lat = Number(latValue);
+  const lng = Number(lngValue);
+  const radiusKm = Math.min(Number(params.get('radiusKm') ?? 30), 100);
+  if (
+    latValue === null ||
+    lngValue === null ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180 ||
+    !Number.isFinite(radiusKm) ||
+    radiusKm <= 0
+  ) {
+    return null;
+  }
+  return { lat, lng, radiusKm };
+}
+
+function encodeAppAssetKey(key: string): string {
+  return key.split('/').map(encodeURIComponent).join('/');
+}
+
 type PaymentCustomerRecord = { userId: string; externalCustomerId: string };
+type PredictionWithMetadata = { meta?: unknown };
+
+function samePredictionCoordinates(
+  first: PredictionWithMetadata,
+  second: PredictionWithMetadata,
+): boolean {
+  const firstMeta = first.meta as Record<string, unknown> | undefined;
+  const secondMeta = second.meta as Record<string, unknown> | undefined;
+  const firstLat = firstMeta?.lat;
+  const firstLng = firstMeta?.lng;
+  const secondLat = secondMeta?.lat;
+  const secondLng = secondMeta?.lng;
+  return firstLat != null && firstLng != null && secondLat != null && secondLng != null &&
+    Math.abs(Number(firstLat) - Number(secondLat)) < 0.0001 &&
+    Math.abs(Number(firstLng) - Number(secondLng)) < 0.0001;
+}
 type MercadoPagoCardRecord = {
   id?: string;
   last_four_digits?: string;
@@ -196,7 +329,7 @@ async function getOrCreatePaymentCustomer(env: Env, userId: string): Promise<{ e
     const response = await fetch('https://api.mercadopago.com/v1/customers', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}`,
+        Authorization: `Bearer ${env.MERCADOPAGO_ONLINE_ACCESS_TOKEN}`,
         'Content-Type': 'application/json',
         'X-Idempotency-Key': `customer:${userId}`,
       },
@@ -308,15 +441,19 @@ function allowedOrigin(request: Request, env: Env): string {
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
-  if (!configured.length) return '*';
   const requestOrigin = request.headers.get('Origin')?.trim() ?? '';
   if (requestOrigin && configured.includes(requestOrigin)) return requestOrigin;
-  return configured[0];
+  // Sem origem (curl, cron e chamadas internas), não há necessidade de
+  // habilitar CORS. Para origens não cadastradas, deixar o header ausente
+  // faz o navegador bloquear a resposta em vez de confiar em fallback.
+  return '';
 }
 
 const jsonHeaders = (request: Request, env: Env) => ({
   'Content-Type': 'application/json; charset=utf-8',
-  'Access-Control-Allow-Origin': allowedOrigin(request, env),
+  ...(allowedOrigin(request, env)
+    ? { 'Access-Control-Allow-Origin': allowedOrigin(request, env) }
+    : {}),
   'Access-Control-Allow-Headers': 'authorization, content-type, idempotency-key',
   'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS',
   Vary: 'Origin',
@@ -326,43 +463,235 @@ function googleMapsApiKey(env: Env): string | undefined {
   return env.GOOGLE_MAPS_API_KEY?.trim() || env.GOOGLE_PLACES_API_KEY?.trim() || undefined;
 }
 
-async function nominatimAddressPredictions(input: string) {
-  const nominatimUrl = new URL('https://nominatim.openstreetmap.org/search');
-  nominatimUrl.searchParams.set('format', 'jsonv2');
-  nominatimUrl.searchParams.set('addressdetails', '1');
-  nominatimUrl.searchParams.set('limit', '10');
-  nominatimUrl.searchParams.set('q', `${input}, Imperatriz, Maranhão, Brasil`);
-  const response = await fetch(nominatimUrl, {
-    headers: { 'User-Agent': 'Kelpy/1.0 (contato@velodireto.app)' },
-    signal: AbortSignal.timeout(8000),
-  });
+async function tomtomPlacePredictions(
+  input: string,
+  env: Env,
+  lat: number,
+  lng: number,
+  radius: number,
+  addressOnly: boolean,
+) {
+  const key = env.TOMTOM_API_KEY?.trim();
+  if (!key) throw new Error('TomTom API key is not configured');
+
+  const url = new URL(
+    `https://api.tomtom.com/search/2/search/${encodeURIComponent(input)}.json`,
+  );
+  url.searchParams.set('key', key);
+  url.searchParams.set('typeahead', 'true');
+  url.searchParams.set('limit', '10');
+  url.searchParams.set('countrySet', 'BR');
+  url.searchParams.set('idxSet', addressOnly ? 'Addr,Str' : 'Addr,Str,POI,Geo');
+  url.searchParams.set('language', 'pt-BR');
+  url.searchParams.set('lat', String(lat));
+  url.searchParams.set('lon', String(lng));
+  url.searchParams.set('radius', String(radius));
+
+  const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
   if (!response.ok) {
-    throw new Error(`Nominatim address autocomplete failed (HTTP ${response.status})`);
+    throw new Error(`TomTom address autocomplete failed (HTTP ${response.status})`);
   }
-  const places = (await response.json()) as Array<{
-    place_id?: number;
-    display_name?: string;
-    lat?: string;
-    lon?: string;
-    type?: string;
-  }>;
-  return places.flatMap((place) => {
-    const lat = Number(place.lat);
-    const lng = Number(place.lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
-    const description = place.display_name ? normalizeAddressText(place.display_name) : input;
+  const payload = (await response.json()) as {
+    results?: Array<{
+      id?: string;
+      type?: string;
+      poi?: { name?: string };
+      address?: {
+        streetName?: string;
+        freeformAddress?: string;
+        municipality?: string;
+        countrySubdivision?: string;
+      };
+      position?: { lat?: number; lon?: number };
+    }>;
+  };
+  if (!Array.isArray(payload.results)) {
+    throw new Error('TomTom address autocomplete returned an invalid response');
+  }
+
+  return payload.results.flatMap((place) => {
+    const resultLat = Number(place.position?.lat);
+    const resultLng = Number(place.position?.lon);
+    if (!Number.isFinite(resultLat) || !Number.isFinite(resultLng)) return [];
+    const distance = Math.round(distanceMeters(lat, lng, resultLat, resultLng));
+    if (distance > radius) return [];
+
+    const address = place.address;
+    const addressDescription = normalizeAddressText(
+      address?.freeformAddress ??
+        [address?.streetName, address?.municipality, address?.countrySubdivision]
+          .filter(Boolean)
+          .join(', '),
+    );
+    const poiName = place.poi?.name?.trim();
+    const description = [poiName, addressDescription].filter(Boolean).join(' - ');
+    if (!description) return [];
+    const mainText =
+      poiName ||
+      address?.streetName?.trim() ||
+      description.split(' - ')[0] ||
+      description;
+    const isPlace =
+      Boolean(poiName) || place.type?.toLowerCase() === 'poi';
+
     return [{
-      place_id: `nominatim:${place.place_id ?? `${lat}:${lng}`}`,
+      place_id: `tomtom:${place.id ?? `${resultLat}:${resultLng}`}`,
       description,
       structured_formatting: {
-        main_text: description.split(',')[0],
-        secondary_text: description.split(',').slice(1).join(',').trim(),
+        main_text: mainText,
+        secondary_text: description.startsWith(mainText)
+          ? description.slice(mainText.length).replace(/^[,\s-]+/, '')
+          : description,
       },
-      types: [place.type ?? 'address'],
-      source: 'nominatim',
-      meta: { lat, lng, kind: 'address' },
+      distance_meters: distance,
+      types: [place.type ?? (isPlace ? 'POI' : 'address')],
+      source: 'tomtom',
+      meta: {
+        lat: resultLat,
+        lng: resultLng,
+        kind: isPlace ? 'place' : 'address',
+        attributions: [{
+          provider: 'TomTom',
+          providerUri: 'https://www.tomtom.com/',
+        }],
+      },
     }];
   });
+}
+
+type LocalPlacePrediction = {
+  [key: string]: unknown;
+  place_id: string;
+  description: string;
+  structured_formatting: { main_text: string; secondary_text: string };
+  distance_meters: number;
+  types: string[];
+  source: 'catalog';
+  meta: Record<string, unknown> & { lat: number; lng: number; kind: 'place' };
+  actions: Record<string, unknown>;
+};
+
+async function localPlacePredictions(
+  env: Env,
+  input: string,
+  queryLat: number,
+  queryLng: number,
+  radius: number,
+): Promise<LocalPlacePrediction[]> {
+  const normalizedInput = input.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const like = `%${normalizedInput}%`;
+  const likeLower = `%${normalizedInput.toLowerCase()}%`;
+  try {
+    const local = (await env.DB.prepare(
+      `SELECT p.id, p.name, p.address, p.category, p.lat, p.lng, p.phone, p.website, p.openNow,
+               COALESCE(NULLIF(TRIM(s."heroImage"), ''), NULLIF(TRIM(s."coverImage"), ''))
+                 AS storeImageUrl
+       FROM "ImportedPlace" p
+       LEFT JOIN "Store" s ON s."placeId" = p.id AND s."status" = 'active'
+       WHERE (p.active = 1 OR p.active = '1')
+         AND (p.name LIKE ? OR p.address LIKE ? OR p.category LIKE ?
+           OR lower(p.name) LIKE ? OR lower(p.address) LIKE ? OR lower(p.category) LIKE ?)
+       LIMIT 50`,
+    )
+      .bind(like, like, like, likeLower, likeLower, likeLower)
+      .all()) as { results?: Array<Record<string, unknown>> };
+    return (local.results ?? [])
+      .filter(
+        (place) =>
+          Number.isFinite(Number(place.lat)) &&
+          Number.isFinite(Number(place.lng)) &&
+          Math.abs(Number(place.lat) - queryLat) <= radius / 111000 + 0.05,
+      )
+      .map((place) => {
+        const lat = Number(place.lat);
+        const lng = Number(place.lng);
+        const phone = place.phone != null && String(place.phone).trim()
+          ? String(place.phone)
+          : null;
+        const website = place.website != null && String(place.website).trim()
+          ? String(place.website)
+          : null;
+        const openRaw = place.openNow;
+        const digits = phone?.replace(/\D/g, '') ?? '';
+        return {
+          place_id: `catalog:place:${String(place.id)}`,
+          description: `${String(place.name)}, ${String(place.address ?? '')}`.replace(/,\s*$/, ''),
+          structured_formatting: {
+            main_text: String(place.name),
+            secondary_text: String(place.address ?? ''),
+          },
+          distance_meters: Math.round(distanceMeters(queryLat, queryLng, lat, lng)),
+          types: [String(place.category ?? 'establishment')],
+          source: 'catalog' as const,
+          meta: {
+            lat,
+            lng,
+            kind: 'place' as const,
+            phone,
+            website,
+            storeImageUrl: place.storeImageUrl ?? null,
+            openNow: openRaw == null || openRaw === ''
+              ? null
+              : Number(openRaw) === 1 || openRaw === true || openRaw === '1',
+          },
+          actions: {
+            rideHere: true,
+            ...(digits.length >= 10
+              ? {
+                  whatsapp: `https://wa.me/${digits.startsWith('55') ? digits : `55${digits}`}`,
+                }
+              : {}),
+            ...(phone ? { phone } : {}),
+            ...(website ? { websiteUrl: website } : {}),
+          },
+        };
+      })
+      .sort((a, b) => {
+        const lower = normalizedInput.toLowerCase();
+        const aPrefix = a.structured_formatting.main_text.toLowerCase().startsWith(lower) ? 0 : 1;
+        const bPrefix = b.structured_formatting.main_text.toLowerCase().startsWith(lower) ? 0 : 1;
+        return aPrefix - bPrefix || a.distance_meters - b.distance_meters;
+      })
+      .slice(0, 10);
+  } catch (error) {
+    console.warn('Local place autocomplete unavailable', {
+      error: error instanceof Error ? error.message : 'unknown',
+    });
+    return [];
+  }
+}
+
+function mergePlacePredictions<
+  TLocal extends { place_id: string; meta?: unknown },
+  TRemote extends { place_id: string; meta?: unknown },
+>(local: TLocal[], remote: TRemote[]): Array<TLocal | TRemote> {
+  const uniqueLocal = local
+    .filter(
+      (place, index, all) =>
+        index ===
+        all.findIndex(
+          (candidate) =>
+            candidate.place_id === place.place_id ||
+            samePredictionCoordinates(candidate, place),
+        ),
+    );
+  const uniqueRemote = remote.filter(
+    (place, index, all) =>
+      !uniqueLocal.some(
+        (candidate) =>
+          candidate.place_id === place.place_id ||
+          samePredictionCoordinates(candidate, place),
+      ) &&
+      index ===
+        all.findIndex(
+          (candidate) =>
+            candidate.place_id === place.place_id ||
+            samePredictionCoordinates(candidate, place),
+        ),
+  );
+  const preferredLocal = uniqueLocal.slice(0, 2);
+  const preferredRemote = uniqueRemote.slice(0, 10 - preferredLocal.length);
+  return [...preferredLocal, ...preferredRemote];
 }
 
 function json(request: Request, env: Env, body: unknown, status = 200) {
@@ -370,6 +699,254 @@ function json(request: Request, env: Env, body: unknown, status = 200) {
     status,
     headers: jsonHeaders(request, env),
   });
+}
+
+function publicJson(
+  request: Request,
+  env: Env,
+  body: unknown,
+  status = 200,
+  maxAgeSeconds = 60,
+) {
+  const response = json(request, env, body, status);
+  if (status >= 200 && status < 300) {
+    response.headers.set(
+      'Cache-Control',
+      `public, s-maxage=${maxAgeSeconds}, stale-while-revalidate=300`,
+    );
+  }
+  return response;
+}
+
+type RidePointPaymentContext = {
+  id: string;
+  clientId: string;
+  category: string;
+  pointTender: PointTender;
+  paymentStatus: string;
+  finalAmount: number | null;
+};
+
+type RidePointPaymentTransaction = {
+  id: string;
+  idempotencyKey: string;
+  amount: number;
+  externalId: string | null;
+  providerPayload: string | null;
+  status: string;
+};
+
+async function persistRidePointPayment(
+  env: Env,
+  service: RidePointPaymentContext,
+  transaction: RidePointPaymentTransaction,
+  provider: PointProviderRecord,
+): Promise<void> {
+  const providerPayload = transaction.providerPayload
+    ? JSON.parse(transaction.providerPayload) as Record<string, unknown>
+    : {};
+  const storedProviderKey = providerPayload.providerIdempotencyKey;
+  const now = new Date().toISOString();
+  const amountCents = Math.round(Number(transaction.amount) * 100);
+  await persistPointPayment(env.DB, {
+    id: transaction.id,
+    ownerType: 'PROVIDER',
+    ownerId: provider.id,
+    source: 'RIDE',
+    referenceId: service.id,
+    payerId: service.clientId,
+    destinationAccountId: provider.mercadoPagoPointAccountId ?? '',
+    terminalId: provider.mercadoPagoPointDeviceId ?? '',
+    totalAmountCents: amountCents,
+    currency: 'BRL',
+    platformFeeCents: 0,
+    receiverAmountCents: amountCents,
+    pointTender: service.pointTender,
+    description: `Corrida Kelpy ${service.category}`,
+    idempotencyScope: `ride:${provider.id}`,
+    idempotencyKey: transaction.idempotencyKey,
+    providerIdempotencyKey:
+      typeof storedProviderKey === 'string'
+        ? storedProviderKey
+        : `legacy-ride:${transaction.id}`,
+    providerOrderId: transaction.externalId,
+    status: normalizePointPaymentStatus(transaction.status),
+    paidAt: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+async function reconcileRidePointOrder(
+  request: Request,
+  env: Env,
+  service: RidePointPaymentContext,
+  transaction: RidePointPaymentTransaction & { externalId: string },
+  provider: PointProviderRecord,
+): Promise<
+  | { orderId: string; amount: number; paymentStatus: string }
+  | Response
+> {
+  const amountCents = Math.round(Number(transaction.amount) * 100);
+  if (
+    !isValidRidePointAmount(amountCents) ||
+    amountCents !== Math.round(Number(service.finalAmount) * 100)
+  ) {
+    return json(
+      request,
+      env,
+      {
+        code: 'POINT_ORDER_INTEGRITY_FAILED',
+        error: 'Não foi possível validar a cobrança Point.',
+      },
+      409,
+    );
+  }
+
+  let accessToken: string;
+  try {
+    accessToken = await pointProviderAccessToken(env, provider);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'MERCADOPAGO_PROVIDER_NOT_CONNECTED') {
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_TERMINAL_NOT_CONFIGURED',
+          error: 'Este motorista ainda não conectou a conta Mercado Pago.',
+        },
+        409,
+      );
+    }
+    throw error;
+  }
+
+  let orderResponse: Response;
+  try {
+    orderResponse = await fetch(
+      `https://api.mercadopago.com/v1/orders/${encodeURIComponent(transaction.externalId)}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+  } catch (error) {
+    console.error('Falha ao consultar status da cobrança Point', {
+      serviceId: service.id,
+      message: error instanceof Error ? error.message : 'unknown_error',
+    });
+    return json(
+      request,
+      env,
+      {
+        code: 'POINT_ORDER_STATUS_UNAVAILABLE',
+        error: 'Não foi possível confirmar o pagamento na maquininha.',
+      },
+      502,
+    );
+  }
+  if (!orderResponse.ok) {
+    return json(
+      request,
+      env,
+      {
+        code: 'POINT_ORDER_STATUS_UNAVAILABLE',
+        error: 'Não foi possível confirmar o pagamento na maquininha.',
+      },
+      502,
+    );
+  }
+
+  let orderResult: unknown;
+  try {
+    orderResult = await orderResponse.json();
+  } catch {
+    return json(
+      request,
+      env,
+      {
+        code: 'POINT_ORDER_STATUS_UNAVAILABLE',
+        error: 'Não foi possível confirmar o pagamento na maquininha.',
+      },
+      502,
+    );
+  }
+  if (typeof orderResult !== 'object' || orderResult === null) {
+    return json(
+      request,
+      env,
+      {
+        code: 'POINT_ORDER_STATUS_UNAVAILABLE',
+        error: 'Não foi possível confirmar o pagamento na maquininha.',
+      },
+      502,
+    );
+  }
+
+  const order = orderResult as MercadoPagoOrder;
+  const orderAmount = Number(order.transactions?.payments?.[0]?.amount);
+  if (
+    order.id !== transaction.externalId ||
+    order.external_reference !== service.id ||
+    !Number.isFinite(orderAmount) ||
+    Math.round(orderAmount * 100) !== amountCents
+  ) {
+    console.error('Integridade da order Point inválida', {
+      serviceId: service.id,
+      orderId: transaction.externalId,
+    });
+    return json(
+      request,
+      env,
+      {
+        code: 'POINT_ORDER_INTEGRITY_FAILED',
+        error: 'Não foi possível validar a cobrança Point.',
+      },
+      502,
+    );
+  }
+
+  const paymentStatus = paymentStatusFromOrder(order);
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare(
+      'UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=?',
+    ).bind(
+      paymentStatus,
+      JSON.stringify(mercadoPagoOrderForStorage(order)),
+      now,
+      transaction.id,
+    ),
+    env.DB.prepare(
+      'UPDATE "ServiceRequest" SET "paymentStatus"=?,"paymentGateway"=?,"paymentExternalId"=?,"paidAt"=?,"updatedAt"=? WHERE "id"=? AND "paymentMethod"=?',
+    ).bind(
+      paymentStatus,
+      'MERCADOPAGO',
+      transaction.externalId,
+      paymentStatus === 'PAID' ? now : null,
+      now,
+      service.id,
+      'MERCADOPAGO_POINT',
+    ),
+    pointPaymentStatusStatement(env.DB, {
+      id: transaction.id,
+      status: normalizePointPaymentStatus(paymentStatus),
+      paidAt: paymentStatus === 'PAID' ? now : null,
+      updatedAt: now,
+    }),
+  ]);
+  if (paymentStatus === 'PAID') await postRidePlatformFee(env, service.id);
+  if (paymentStatus !== service.paymentStatus) {
+    await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', {
+      serviceId: service.id,
+      paymentStatus,
+    });
+  }
+  return {
+    orderId: transaction.externalId,
+    amount: amountCents / 100,
+    paymentStatus,
+  };
 }
 
 type AppAppearanceConfig = {
@@ -399,15 +976,15 @@ const APP_APPEARANCE_DEFAULTS: Record<'CLIENT' | 'PROVIDER', AppAppearanceConfig
     buttonHeight: 52,
   },
   PROVIDER: {
-    primary: '#000000',
+    primary: '#4B67CA',
     background: '#FFFFFF',
     surface: '#FFFFFF',
     text: '#111111',
     muted: '#6B6B6B',
     border: '#FFFFFF',
-    buttonRadius: 14,
+    buttonRadius: 16,
     cardRadius: 22,
-    inputRadius: 14,
+    inputRadius: 16,
     buttonHeight: 52,
   },
 };
@@ -506,6 +1083,8 @@ function providerDistanceKm(first: { lat: number; lng: number }, second: { lat: 
   return distanceMeters(first.lat, first.lng, second.lat, second.lng) / 1000;
 }
 
+const providerHistoryRoutePointLimit = 2000;
+
 const shareableRideStatuses = new Set(['PENDING', 'OFFERED', 'ACCEPTED', 'MISSED_PICKUP', 'ARRIVED', 'IN_PROGRESS']);
 
 function publicRideTrackingBaseUrl(env: Env): string | null {
@@ -531,7 +1110,7 @@ async function createRideShareAccess(env: Env, serviceRequestId: string): Promis
     VALUES (?,?,?,?,?)
   `,
   )
-    .bind(crypto.randomUUID(), serviceRequestId, tokenHash, new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString(), now.toISOString())
+    .bind(crypto.randomUUID(), serviceRequestId, tokenHash, '9999-12-31T23:59:59.999Z', now.toISOString())
     .run();
   return `${baseUrl}/ride-share/${encodeURIComponent(token)}`;
 }
@@ -823,7 +1402,7 @@ async function pointProviderAccessToken(env: Env, provider: PointProviderRecord)
 }
 
 function estimateFareKm(distanceKm: number, category?: string): number {
-  // Mesma tarifa do backend Express (backend/src/lib/fare.ts): base 5.5 + 1.65/km, mínimo 8.
+  // Tarifa do serviço: base 5.5 + 1.65/km, mínimo 8.
   const cat = String(category ?? '')
     .trim()
     .toLowerCase();
@@ -1031,6 +1610,199 @@ async function createFareQuoteToken(env: Env, claims: Record<string, unknown>): 
   return `${payload}.${encode(new Uint8Array(signature))}`;
 }
 
+type RideFareQuoteClaims = {
+  version: 1;
+  cancellationPolicy: RideCancellationPolicy;
+  clientId: string;
+  category: 'carro' | 'moto';
+  originAddress: string;
+  originLat: number;
+  originLng: number;
+  destAddress: string;
+  destLat: number;
+  destLng: number;
+  paymentMethod: 'CASH' | 'CARD' | 'MERCADOPAGO_POINT' | 'MERCADOPAGO_CARD';
+  baseFare: number;
+  pendingCancellationFee: number;
+  pendingCardFareBalance: number;
+  amount: number;
+  distanceM: number;
+  durationS: number;
+  routePolyline: string | null;
+  issuedAt: number;
+  expiresAt: number;
+};
+
+function isRideFareQuoteClaims(value: unknown, now: number): value is RideFareQuoteClaims {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const claims = value as Record<string, unknown>;
+  const cancellationPolicy =
+    claims.cancellationPolicy && typeof claims.cancellationPolicy === 'object' && !Array.isArray(claims.cancellationPolicy)
+      ? parseRideCancellationPolicy(claims.cancellationPolicy as Record<string, unknown>)
+      : null;
+  const numericValues = [
+    claims.originLat,
+    claims.originLng,
+    claims.destLat,
+    claims.destLng,
+    claims.baseFare,
+    claims.pendingCancellationFee,
+    claims.pendingCardFareBalance,
+    claims.amount,
+    claims.distanceM,
+    claims.durationS,
+    claims.issuedAt,
+    claims.expiresAt,
+  ];
+  return claims.version === 1 &&
+    cancellationPolicy !== null &&
+    typeof claims.clientId === 'string' &&
+    claims.clientId.length > 0 &&
+    (claims.category === 'carro' || claims.category === 'moto') &&
+    ['CASH', 'CARD', 'MERCADOPAGO_POINT', 'MERCADOPAGO_CARD'].includes(String(claims.paymentMethod)) &&
+    typeof claims.originAddress === 'string' &&
+    typeof claims.destAddress === 'string' &&
+    (claims.routePolyline === null ||
+      (typeof claims.routePolyline === 'string' && claims.routePolyline.length <= 20_000)) &&
+    numericValues.every((value) => typeof value === 'number' && Number.isFinite(value)) &&
+    Number(claims.originLat) >= -90 && Number(claims.originLat) <= 90 &&
+    Number(claims.destLat) >= -90 && Number(claims.destLat) <= 90 &&
+    Number(claims.originLng) >= -180 && Number(claims.originLng) <= 180 &&
+    Number(claims.destLng) >= -180 && Number(claims.destLng) <= 180 &&
+    Number(claims.baseFare) >= 0 &&
+    Number(claims.pendingCancellationFee) >= 0 &&
+    Number(claims.pendingCardFareBalance) >= 0 &&
+    Number(claims.amount) >= 0 &&
+    Math.round(Number(claims.amount) * 100) === Math.round(
+      (Number(claims.baseFare) +
+        Number(claims.pendingCancellationFee) +
+        Number(claims.pendingCardFareBalance)) * 100,
+    ) &&
+    Number.isSafeInteger(claims.distanceM) && Number(claims.distanceM) >= 0 &&
+    Number.isSafeInteger(claims.durationS) && Number(claims.durationS) >= 0 &&
+    Number(claims.issuedAt) <= now + 30_000 &&
+    Number(claims.expiresAt) > now &&
+    Number(claims.expiresAt) - Number(claims.issuedAt) <= 5 * 60_000;
+}
+
+async function verifyRideFareQuoteToken(env: Env, token: string): Promise<RideFareQuoteClaims | null> {
+  if (!env.JWT_SECRET || token.length > 32_768) return null;
+  const [payload, encodedSignature, extra] = token.split('.');
+  if (
+    !payload ||
+    !encodedSignature ||
+    extra !== undefined ||
+    !/^[A-Za-z0-9_-]+$/.test(payload) ||
+    !/^[A-Za-z0-9_-]+$/.test(encodedSignature)
+  ) {
+    return null;
+  }
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(env.JWT_SECRET),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    );
+    const valid = await crypto.subtle.verify(
+      { name: 'HMAC', hash: 'SHA-256' },
+      key,
+      decodeBase64Url(encodedSignature),
+      new TextEncoder().encode(payload),
+    );
+    if (!valid) return null;
+    const claims: unknown = JSON.parse(
+      new TextDecoder().decode(decodeBase64Url(payload)),
+    );
+    return isRideFareQuoteClaims(claims, Date.now()) ? claims : null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyVerificationAssetDownloadToken(
+  env: Env,
+  token: string,
+): Promise<{ assetId: string; userId: string; expiresAt: number } | null> {
+  if (!env.JWT_SECRET || token.length > 4096) return null;
+  const [payload, encodedSignature, extra] = token.split('.');
+  if (
+    !payload ||
+    !encodedSignature ||
+    extra !== undefined ||
+    !/^[A-Za-z0-9_-]+$/.test(payload) ||
+    !/^[A-Za-z0-9_-]+$/.test(encodedSignature)
+  ) return null;
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(env.JWT_SECRET),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    );
+    if (!await crypto.subtle.verify(
+      { name: 'HMAC', hash: 'SHA-256' },
+      key,
+      decodeBase64Url(encodedSignature),
+      new TextEncoder().encode(payload),
+    )) return null;
+    const claims: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(payload)));
+    if (!claims || typeof claims !== 'object' || Array.isArray(claims)) return null;
+    const value = claims as Record<string, unknown>;
+    if (
+      typeof value.assetId !== 'string' ||
+      typeof value.userId !== 'string' ||
+      typeof value.expiresAt !== 'number' ||
+      value.expiresAt <= Date.now() ||
+      value.expiresAt > Date.now() + 2 * 60_000
+    ) return null;
+    return {
+      assetId: value.assetId,
+      userId: value.userId,
+      expiresAt: value.expiresAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function downloadOwnerVerificationAsset(
+  request: Request,
+  env: Env,
+  token: string,
+): Promise<Response> {
+  const claims = await verifyVerificationAssetDownloadToken(env, token);
+  if (!claims) return json(request, env, { error: 'Link do documento expirado ou inválido' }, 401);
+  const asset = await env.DB.prepare(`
+    SELECT a."s3Key",a."contentType",a."sizeBytes"
+    FROM "VerificationAsset" a
+    JOIN "VerificationCase" c ON c."id"=a."caseId"
+    JOIN "User" u ON u."id"=c."userId"
+    WHERE a."id"=? AND c."userId"=? AND u."role"='PROVIDER'
+      AND a."replacesAssetId" IS NULL AND a."supersededByAssetId" IS NULL
+      AND a."reviewStatus"<>'SUPERSEDED'
+  `).bind(claims.assetId, claims.userId)
+    .first<{ s3Key: string; contentType: string; sizeBytes: number }>();
+  if (!asset) return json(request, env, { error: 'Arquivo de verificação não encontrado' }, 404);
+  const object = await env.ASSETS_BUCKET.get(asset.s3Key);
+  if (
+    !object ||
+    object.size !== Number(asset.sizeBytes) ||
+    object.httpMetadata?.contentType !== asset.contentType
+  ) return json(request, env, { error: 'Arquivo de verificação indisponível' }, 404);
+  return new Response(object.body, {
+    headers: {
+      'Content-Type': asset.contentType,
+      'Content-Length': String(object.size),
+      'Content-Disposition': 'inline',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
 function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
   const normalized = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (value.length % 4)) % 4);
   const binary = atob(normalized);
@@ -1050,7 +1822,7 @@ async function mercadoPagoOrderRequest(env: Env, path: string, idempotencyKey: s
   return fetch(`https://api.mercadopago.com/v1/orders${path}`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}`,
+      Authorization: `Bearer ${env.MERCADOPAGO_ONLINE_ACCESS_TOKEN}`,
       'Content-Type': 'application/json',
       'X-Idempotency-Key': idempotencyKey,
     },
@@ -1070,6 +1842,1080 @@ async function postDeferredCardFareBalance(env: Env, serviceId: string, clientId
       clientId,
     ),
   ]);
+}
+
+async function postRidePlatformFee(env: Env, serviceId: string): Promise<void> {
+  const service = await env.DB.prepare(
+    'SELECT s."providerId",s."status",s."paymentStatus",s."cancellationPolicySnapshot",p."userId" AS "providerUserId" FROM "ServiceRequest" s JOIN "Provider" p ON p."id"=s."providerId" WHERE s."id"=?',
+  )
+    .bind(serviceId)
+    .first<{
+      providerId: string;
+      providerUserId: string;
+      status: string;
+      paymentStatus: string;
+      cancellationPolicySnapshot: string | null;
+    }>();
+  if (!service || service.status !== 'COMPLETED' || service.paymentStatus !== 'PAID') return;
+  const policy = policySnapshotFromService(service);
+  if (!policy || policy.platformFeeCents <= 0) return;
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    'INSERT OR IGNORE INTO "RideFinancialLedger" ("id","serviceRequestId","entryType","debtorUserId","creditorProviderId","amountCents","status","createdAt","updatedAt") VALUES (?,?,?,?,NULL,?,\'PENDING\',?,?)',
+  )
+    .bind(
+      crypto.randomUUID(),
+      serviceId,
+      'DRIVER_PLATFORM_FEE_DEBT',
+      service.providerUserId,
+      policy.platformFeeCents,
+      now,
+      now,
+    )
+    .run();
+  await applyDriverPlatformCredits(env, service.providerUserId);
+}
+
+type RideDebtEntryRow = {
+  id: string;
+  amountCents: number;
+  paidCents: number;
+};
+
+type RideDebtPaymentRow = {
+  id: string;
+  debtorUserId: string;
+  creditorProviderId: string | null;
+  paymentType: string;
+  amountCents: number;
+  status: string;
+  idempotencyKey: string;
+  externalId: string | null;
+  providerPayload: string | null;
+  createdAt: string;
+};
+
+type RideDebtMercadoPagoPayment = {
+  id?: string | number;
+  status?: string;
+  status_detail?: string;
+  external_reference?: string;
+  transaction_amount?: number;
+  transaction_amount_refunded?: number;
+  currency_id?: string;
+  collector_id?: string | number;
+  point_of_interaction?: {
+    transaction_data?: {
+      qr_code?: string;
+      qr_code_base64?: string;
+      date_of_expiration?: string;
+    };
+  };
+};
+
+async function rideDebtEntries(
+  env: Env,
+  debtorUserId: string,
+  entryType: string,
+  creditorProviderId: string | null,
+): Promise<RideDebtEntryRow[]> {
+  const creditorFilter = creditorProviderId === null
+    ? 'l."creditorProviderId" IS NULL'
+    : 'l."creditorProviderId"=?';
+  const statement = env.DB.prepare(
+    `SELECT l."id",l."amountCents",COALESCE(SUM(CASE WHEN p."status"='PAID' THEN a."amountCents" ELSE 0 END),0) AS "paidCents"
+     FROM "RideFinancialLedger" l
+     LEFT JOIN "RideDebtPaymentAllocation" a ON a."ledgerEntryId"=l."id"
+     LEFT JOIN "RideDebtPayment" p ON p."id"=a."paymentId"
+     WHERE l."debtorUserId"=? AND l."entryType"=? AND l."status" IN ('PENDING','PAID') AND ${creditorFilter}
+     GROUP BY l."id"
+     HAVING l."amountCents">COALESCE(SUM(CASE WHEN p."status"='PAID' THEN a."amountCents" ELSE 0 END),0)
+     ORDER BY l."createdAt" ASC,l."id" ASC`,
+  );
+  const result = creditorProviderId === null
+    ? await statement.bind(debtorUserId, entryType).all<RideDebtEntryRow>()
+    : await statement.bind(debtorUserId, entryType, creditorProviderId).all<RideDebtEntryRow>();
+  return (result.results ?? []).map((row) => ({
+    id: row.id,
+    amountCents: Number(row.amountCents),
+    paidCents: Number(row.paidCents),
+  }));
+}
+
+async function rideDebtOutstandingTotal(
+  env: Env,
+  debtorUserId: string,
+  entryType: string,
+): Promise<number> {
+  const result = await env.DB.prepare(
+    `SELECT COALESCE(SUM(l."amountCents"-COALESCE(paid."paidCents",0)),0) AS "amountCents"
+     FROM "RideFinancialLedger" l
+     LEFT JOIN (
+       SELECT a."ledgerEntryId",SUM(a."amountCents") AS "paidCents"
+       FROM "RideDebtPaymentAllocation" a
+       JOIN "RideDebtPayment" p ON p."id"=a."paymentId" AND p."status"='PAID'
+       GROUP BY a."ledgerEntryId"
+     ) paid ON paid."ledgerEntryId"=l."id"
+     WHERE l."debtorUserId"=? AND l."entryType"=? AND l."status" IN ('PENDING','PAID')`,
+  )
+    .bind(debtorUserId, entryType)
+    .first<{ amountCents: number }>();
+  return Math.max(0, Number(result?.amountCents ?? 0));
+}
+
+async function rideDebtAvailableDriverCreditCents(env: Env, debtorUserId: string): Promise<number> {
+  const result = await env.DB.prepare(
+    `SELECT COALESCE(SUM(p."amountCents"-COALESCE(a."allocatedCents",0)),0) AS "creditCents"
+     FROM "RideDebtPayment" p
+     LEFT JOIN (
+       SELECT "paymentId",SUM("amountCents") AS "allocatedCents"
+       FROM "RideDebtPaymentAllocation" GROUP BY "paymentId"
+     ) a ON a."paymentId"=p."id"
+     WHERE p."debtorUserId"=? AND p."paymentType"='DRIVER_PLATFORM_FEE' AND p."status"='PAID'`,
+  )
+    .bind(debtorUserId)
+    .first<{ creditCents: number }>();
+  return Math.max(0, Number(result?.creditCents ?? 0));
+}
+
+async function applyDriverPlatformCredits(env: Env, debtorUserId: string): Promise<void> {
+  const [creditResult, debtEntries] = await Promise.all([
+    env.DB.prepare(
+      `SELECT p."id",p."amountCents",COALESCE(SUM(a."amountCents"),0) AS "allocatedCents"
+       FROM "RideDebtPayment" p
+       LEFT JOIN "RideDebtPaymentAllocation" a ON a."paymentId"=p."id"
+       WHERE p."debtorUserId"=? AND p."paymentType"='DRIVER_PLATFORM_FEE' AND p."status"='PAID'
+       GROUP BY p."id" HAVING p."amountCents">COALESCE(SUM(a."amountCents"),0)
+       ORDER BY p."createdAt" ASC,p."id" ASC`,
+    )
+      .bind(debtorUserId)
+      .all<{ id: string; amountCents: number; allocatedCents: number }>(),
+    rideDebtEntries(env, debtorUserId, 'DRIVER_PLATFORM_FEE_DEBT', null),
+  ]);
+  const credits = (creditResult.results ?? []).map((row) => ({
+    id: row.id,
+    remainingCents: Number(row.amountCents) - Number(row.allocatedCents),
+  }));
+  const debts = debtEntries.map((row) => ({
+    id: row.id,
+    remainingCents: row.amountCents - row.paidCents,
+  }));
+  const allocations: Array<{ paymentId: string; ledgerEntryId: string; amountCents: number }> = [];
+  for (const credit of credits) {
+    for (const debt of debts) {
+      if (credit.remainingCents === 0) break;
+      if (debt.remainingCents === 0) continue;
+      const amountCents = Math.min(credit.remainingCents, debt.remainingCents);
+      allocations.push({
+        paymentId: credit.id,
+        ledgerEntryId: debt.id,
+        amountCents,
+      });
+      credit.remainingCents -= amountCents;
+      debt.remainingCents -= amountCents;
+    }
+  }
+  if (allocations.length === 0) return;
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    ...allocations.map(({ paymentId, ledgerEntryId, amountCents }) =>
+      env.DB.prepare(
+        'INSERT OR IGNORE INTO "RideDebtPaymentAllocation" ("paymentId","ledgerEntryId","amountCents") VALUES (?,?,?)',
+      ).bind(paymentId, ledgerEntryId, amountCents),
+    ),
+    env.DB.prepare(
+      `UPDATE "RideFinancialLedger" SET "status"=CASE
+         WHEN "amountCents"<=(
+           SELECT COALESCE(SUM(a."amountCents"),0)
+           FROM "RideDebtPaymentAllocation" a
+           JOIN "RideDebtPayment" p ON p."id"=a."paymentId" AND p."status"='PAID'
+           WHERE a."ledgerEntryId"="RideFinancialLedger"."id"
+         ) THEN 'PAID' ELSE 'PENDING' END,"updatedAt"=?
+       WHERE "debtorUserId"=? AND "entryType"='DRIVER_PLATFORM_FEE_DEBT' AND "status" IN ('PENDING','PAID')`,
+    ).bind(now, debtorUserId),
+  ]);
+}
+
+async function updateRideDebtPaymentStatus(
+  env: Env,
+  payment: RideDebtPaymentRow,
+  status: 'PAID' | 'FAILED' | 'REFUNDED' | 'PENDING',
+  providerPayload: string,
+): Promise<void> {
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE "RideDebtPayment" SET "status"=?,"providerPayload"=?,"updatedAt"=?
+       WHERE "id"=? AND "status" IN ('PENDING','PROCESSING')`,
+    ).bind(status, providerPayload, now, payment.id),
+    env.DB.prepare(
+      `UPDATE "RideFinancialLedger" SET "status"=CASE
+         WHEN "amountCents"<=(
+           SELECT COALESCE(SUM(a."amountCents"),0)
+           FROM "RideDebtPaymentAllocation" a
+           JOIN "RideDebtPayment" p ON p."id"=a."paymentId" AND p."status"='PAID'
+           WHERE a."ledgerEntryId"="RideFinancialLedger"."id"
+         ) THEN 'PAID' ELSE 'PENDING' END,"updatedAt"=?
+       WHERE "id" IN (SELECT "ledgerEntryId" FROM "RideDebtPaymentAllocation" WHERE "paymentId"=?)`,
+    ).bind(now, payment.id),
+  ]);
+  if (status === 'PAID' && payment.paymentType === 'DRIVER_PLATFORM_FEE') {
+    await applyDriverPlatformCredits(env, payment.debtorUserId);
+  }
+}
+
+function rideDebtPaymentStatus(
+  payment: RideDebtMercadoPagoPayment,
+): 'PAID' | 'FAILED' | 'REFUNDED' | 'PENDING' {
+  if (payment.status === 'approved') return 'PAID';
+  if (['refunded', 'charged_back'].includes(payment.status ?? '')) return 'REFUNDED';
+  if (['rejected', 'cancelled', 'canceled', 'expired'].includes(payment.status ?? '')) return 'FAILED';
+  return 'PENDING';
+}
+
+function rideDebtPaymentResponse(payment: RideDebtPaymentRow) {
+  const stored = payment.providerPayload
+    ? JSON.parse(payment.providerPayload) as Record<string, unknown>
+    : {};
+  const qrCode = typeof stored.qrCode === 'string' ? stored.qrCode : null;
+  const qrCodeBase64 = typeof stored.qrCodeBase64 === 'string' ? stored.qrCodeBase64 : null;
+  const expiresAt = typeof stored.expiresAt === 'string' ? stored.expiresAt : null;
+  return {
+    id: payment.id,
+    paymentType: payment.paymentType,
+    amountCents: Number(payment.amountCents),
+    status: payment.status,
+    qrCode,
+    qrCodeBase64,
+    expiresAt,
+  };
+}
+
+async function rideDebtPaymentAccess(
+  env: Env,
+  payment: RideDebtPaymentRow,
+): Promise<{ accessToken: string; expectedCollectorId: string | null }> {
+  if (payment.paymentType === 'DRIVER_PLATFORM_FEE') {
+    if (!env.MERCADOPAGO_ONLINE_ACCESS_TOKEN) {
+      throw new Error('RIDE_DEBT_PLATFORM_PAYMENT_NOT_CONFIGURED');
+    }
+    return {
+      accessToken: env.MERCADOPAGO_ONLINE_ACCESS_TOKEN,
+      expectedCollectorId: null,
+    };
+  }
+  if (payment.paymentType !== 'PASSENGER_CANCELLATION' || !payment.creditorProviderId) {
+    throw new Error('RIDE_DEBT_PAYMENT_RECEIVER_INVALID');
+  }
+  const provider = await env.DB.prepare(
+    'SELECT "id","mercadoPagoPointAccountId","mercadoPagoPointCredentialsEncrypted","mercadoPagoPointDeviceId" FROM "Provider" WHERE "id"=?',
+  )
+    .bind(payment.creditorProviderId)
+    .first<PointProviderRecord>();
+  if (!provider?.mercadoPagoPointAccountId || !provider.mercadoPagoPointCredentialsEncrypted) {
+    throw new Error('RIDE_DEBT_DRIVER_ACCOUNT_NOT_CONNECTED');
+  }
+  return {
+    accessToken: await pointProviderAccessToken(env, provider),
+    expectedCollectorId: provider.mercadoPagoPointAccountId,
+  };
+}
+
+function storedRideDebtPaymentPayload(payment: RideDebtMercadoPagoPayment) {
+  return {
+    status: payment.status ?? null,
+    statusDetail: payment.status_detail ?? null,
+    externalReference: payment.external_reference ?? null,
+    collectorId: payment.collector_id == null ? null : String(payment.collector_id),
+    qrCode: payment.point_of_interaction?.transaction_data?.qr_code ?? null,
+    qrCodeBase64: payment.point_of_interaction?.transaction_data?.qr_code_base64 ?? null,
+    expiresAt: payment.point_of_interaction?.transaction_data?.date_of_expiration ?? null,
+  };
+}
+
+async function syncRideDebtPayment(
+  env: Env,
+  payment: RideDebtPaymentRow,
+): Promise<RideDebtPaymentRow> {
+  if (!payment.externalId) return payment;
+  const credentials = await rideDebtPaymentAccess(env, payment);
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://api.mercadopago.com/v1/payments/${encodeURIComponent(payment.externalId)}`,
+      {
+        headers: { Authorization: `Bearer ${credentials.accessToken}` },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+  } catch (error) {
+    console.error('Falha ao consultar pagamento de dívida da corrida', {
+      paymentId: payment.id,
+      error,
+    });
+    throw new Error('RIDE_DEBT_PAYMENT_LOOKUP_FAILED');
+  }
+  if (!response.ok) {
+    console.error('Mercado Pago recusou consulta de dívida da corrida', {
+      paymentId: payment.id,
+      status: response.status,
+    });
+    throw new Error('RIDE_DEBT_PAYMENT_LOOKUP_FAILED');
+  }
+  let remote: RideDebtMercadoPagoPayment;
+  try {
+    remote = (await response.json()) as RideDebtMercadoPagoPayment;
+  } catch (error) {
+    console.error('Resposta inválida ao consultar dívida da corrida', {
+      paymentId: payment.id,
+      error,
+    });
+    throw new Error('RIDE_DEBT_PAYMENT_RESPONSE_INVALID');
+  }
+  if (
+    String(remote.id ?? '') !== payment.externalId ||
+    remote.external_reference !== payment.id ||
+    Math.round(Number(remote.transaction_amount) * 100) !== Number(payment.amountCents) ||
+    remote.currency_id !== 'BRL' ||
+    (credentials.expectedCollectorId != null &&
+      String(remote.collector_id ?? '') !== credentials.expectedCollectorId)
+  ) {
+    console.error('Pagamento consultado não corresponde à dívida da corrida', {
+      paymentId: payment.id,
+      externalId: payment.externalId,
+    });
+    throw new Error('RIDE_DEBT_PAYMENT_MISMATCH');
+  }
+  const status = rideDebtPaymentStatus(remote);
+  const payload = JSON.stringify(storedRideDebtPaymentPayload(remote));
+  await updateRideDebtPaymentStatus(env, payment, status, payload);
+  const updated = await env.DB.prepare(
+    'SELECT "id","debtorUserId","creditorProviderId","paymentType","amountCents","status","idempotencyKey","externalId","providerPayload","createdAt" FROM "RideDebtPayment" WHERE "id"=?',
+  )
+    .bind(payment.id)
+    .first<RideDebtPaymentRow>();
+  if (!updated) throw new Error('RIDE_DEBT_PAYMENT_NOT_FOUND_AFTER_SYNC');
+  return updated;
+}
+
+async function createRideDebtPixPayment(
+  request: Request,
+  env: Env,
+  payment: RideDebtPaymentRow,
+): Promise<RideDebtPaymentRow | Response> {
+  const credentials = await rideDebtPaymentAccess(env, payment);
+  const payer = await env.DB.prepare('SELECT "email","name" FROM "User" WHERE "id"=?')
+    .bind(payment.debtorUserId)
+    .first<{ email: string | null; name: string }>();
+  if (!payer?.email) {
+    return json(
+      request,
+      env,
+      { code: 'RIDE_DEBT_PAYER_EMAIL_REQUIRED', error: 'Adicione um e-mail ao perfil para gerar o Pix.' },
+      409,
+    );
+  }
+  const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
+  const idempotencyKey = `ride-debt:${payment.id}`;
+  let response: Response;
+  try {
+    response = await fetch('https://api.mercadopago.com/v1/payments', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${credentials.accessToken}`,
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify({
+        transaction_amount: Number((payment.amountCents / 100).toFixed(2)),
+        description: payment.paymentType === 'DRIVER_PLATFORM_FEE'
+          ? 'Taxa da plataforma VeloDireto'
+          : 'Taxa de cancelamento de viagem VeloDireto',
+        payment_method_id: 'pix',
+        external_reference: payment.id,
+        date_of_expiration: expiresAt,
+        payer: {
+          email: payer.email,
+          first_name: payer.name.trim().split(/\s+/)[0] || undefined,
+        },
+        ...(env.MERCADOPAGO_POINT_WEBHOOK_URL
+          ? { notification_url: env.MERCADOPAGO_POINT_WEBHOOK_URL }
+          : {}),
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    console.error('Falha ao iniciar pagamento Pix da dívida da corrida', {
+      paymentId: payment.id,
+      error,
+    });
+    return json(
+      request,
+      env,
+      { code: 'RIDE_DEBT_PAYMENT_UNCERTAIN', error: 'Não foi possível confirmar a criação do Pix. Tente consultar o pagamento novamente.' },
+      502,
+    );
+  }
+  if (!response.ok) {
+    console.error('Mercado Pago recusou Pix da dívida da corrida', {
+      paymentId: payment.id,
+      status: response.status,
+    });
+    if (response.status < 500) {
+      await updateRideDebtPaymentStatus(
+        env,
+        payment,
+        'FAILED',
+        JSON.stringify({ errorStatus: response.status }),
+      );
+    }
+    return json(
+      request,
+      env,
+      { code: 'RIDE_DEBT_PAYMENT_CREATION_FAILED', error: 'O Mercado Pago não conseguiu gerar o Pix.' },
+      502,
+    );
+  }
+  let remote: RideDebtMercadoPagoPayment;
+  try {
+    remote = (await response.json()) as RideDebtMercadoPagoPayment;
+  } catch (error) {
+    console.error('Resposta inválida ao criar Pix da dívida da corrida', {
+      paymentId: payment.id,
+      error,
+    });
+    return json(
+      request,
+      env,
+      { code: 'RIDE_DEBT_PAYMENT_RESPONSE_INVALID', error: 'O Mercado Pago retornou uma resposta inválida.' },
+      502,
+    );
+  }
+  const externalId = String(remote.id ?? '');
+  const qrCode = remote.point_of_interaction?.transaction_data?.qr_code;
+  if (!externalId || !qrCode) {
+    console.error('Pix da dívida da corrida sem identificador ou código QR', {
+      paymentId: payment.id,
+    });
+    return json(
+      request,
+      env,
+      { code: 'RIDE_DEBT_PAYMENT_RESPONSE_INVALID', error: 'O Mercado Pago não retornou os dados do Pix.' },
+      502,
+    );
+  }
+  if (
+    remote.external_reference !== payment.id ||
+    Math.round(Number(remote.transaction_amount) * 100) !== Number(payment.amountCents) ||
+    remote.currency_id !== 'BRL' ||
+    (credentials.expectedCollectorId != null &&
+      String(remote.collector_id ?? '') !== credentials.expectedCollectorId)
+  ) {
+    console.error('Pix criado para a dívida da corrida não corresponde ao recebedor ou valor', {
+      paymentId: payment.id,
+      externalId,
+    });
+    await env.DB.prepare(
+      'UPDATE "RideDebtPayment" SET "externalId"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=?',
+    )
+      .bind(externalId, JSON.stringify(storedRideDebtPaymentPayload(remote)), new Date().toISOString(), payment.id)
+      .run();
+    return json(
+      request,
+      env,
+      { code: 'RIDE_DEBT_PAYMENT_MISMATCH', error: 'Não foi possível validar o recebedor ou valor do Pix.' },
+      502,
+    );
+  }
+  const status = rideDebtPaymentStatus(remote);
+  const payload = JSON.stringify(storedRideDebtPaymentPayload(remote));
+  await env.DB.prepare(
+    'UPDATE "RideDebtPayment" SET "externalId"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=?',
+  )
+    .bind(externalId, payload, new Date().toISOString(), payment.id)
+    .run();
+  await updateRideDebtPaymentStatus(env, payment, status, payload);
+  const updated = await env.DB.prepare(
+    'SELECT "id","debtorUserId","creditorProviderId","paymentType","amountCents","status","idempotencyKey","externalId","providerPayload","createdAt" FROM "RideDebtPayment" WHERE "id"=?',
+  )
+    .bind(payment.id)
+    .first<RideDebtPaymentRow>();
+  if (!updated) throw new Error('RIDE_DEBT_PAYMENT_NOT_FOUND_AFTER_CREATE');
+  return updated;
+}
+
+function rideDebtPaymentErrorResponse(
+  request: Request,
+  env: Env,
+  error: unknown,
+): Response | null {
+  if (!(error instanceof Error)) return null;
+  switch (error.message) {
+    case 'RIDE_DEBT_PLATFORM_PAYMENT_NOT_CONFIGURED':
+    case 'RIDE_DEBT_DRIVER_ACCOUNT_NOT_CONNECTED':
+    case 'MERCADOPAGO_PROVIDER_NOT_CONNECTED':
+    case 'MERCADOPAGO_NOT_CONFIGURED':
+    case 'MERCADOPAGO_TOKEN_REFRESH_FAILED':
+    case 'MERCADOPAGO_TOKEN_REFRESH_INVALID':
+      return json(
+        request,
+        env,
+        {
+          code: 'RIDE_DEBT_PAYMENT_RECEIVER_NOT_READY',
+          error: 'A conta de recebimento ainda não está pronta para gerar este Pix.',
+        },
+        503,
+      );
+    case 'RIDE_DEBT_PAYMENT_LOOKUP_FAILED':
+    case 'RIDE_DEBT_PAYMENT_RESPONSE_INVALID':
+      return json(
+        request,
+        env,
+        {
+          code: error.message,
+          error: 'Não foi possível confirmar o pagamento. Tente novamente.',
+        },
+        502,
+      );
+    case 'RIDE_DEBT_PAYMENT_MISMATCH':
+      return json(
+        request,
+        env,
+        {
+          code: error.message,
+          error: 'O pagamento não corresponde à dívida ou à conta de recebimento.',
+        },
+        409,
+      );
+    default:
+      return null;
+  }
+}
+
+type RideCancellationServiceRecord = {
+  id: string;
+  clientId: string;
+  providerId: string | null;
+  status: string;
+  paymentMethod: string;
+  paymentGateway: string | null;
+  paymentStatus: string;
+  finalAmount: number | null;
+};
+
+type RideRefundCredentials = {
+  accessToken: string;
+  expectedCollectorId: string | null;
+};
+
+type RideRefundTarget = {
+  paymentTransactionId: string;
+  paymentId: string;
+  amountCents: number;
+  refundCents: number;
+  status: 'PAID' | 'REFUNDED';
+  credentials: RideRefundCredentials;
+};
+
+async function rideRefundCredentials(
+  env: Env,
+  service: RideCancellationServiceRecord,
+): Promise<RideRefundCredentials> {
+  if (service.paymentMethod === 'MERCADOPAGO_POINT') {
+    if (!service.providerId) throw new Error('RIDE_REFUND_PROVIDER_NOT_CONNECTED');
+    const provider = await env.DB.prepare(
+      'SELECT "id","mercadoPagoPointAccountId","mercadoPagoPointCredentialsEncrypted","mercadoPagoPointDeviceId" FROM "Provider" WHERE "id"=?',
+    )
+      .bind(service.providerId)
+      .first<PointProviderRecord>();
+    if (!provider?.mercadoPagoPointAccountId || !provider.mercadoPagoPointCredentialsEncrypted) {
+      throw new Error('RIDE_REFUND_PROVIDER_NOT_CONNECTED');
+    }
+    return {
+      accessToken: await pointProviderAccessToken(env, provider),
+      expectedCollectorId: provider.mercadoPagoPointAccountId,
+    };
+  }
+  if (
+    service.paymentMethod === 'MERCADOPAGO_CARD' ||
+    service.paymentMethod === 'PIX' ||
+    (service.paymentMethod === 'CARD' && service.paymentGateway !== 'PAGARME')
+  ) {
+    if (!env.MERCADOPAGO_ONLINE_ACCESS_TOKEN) {
+      throw new Error('RIDE_REFUND_PROVIDER_NOT_CONFIGURED');
+    }
+    return {
+      accessToken: env.MERCADOPAGO_ONLINE_ACCESS_TOKEN,
+      expectedCollectorId: null,
+    };
+  }
+  throw new Error('RIDE_REFUND_UNSUPPORTED_GATEWAY');
+}
+
+async function rideRefundTarget(
+  env: Env,
+  service: RideCancellationServiceRecord,
+): Promise<RideRefundTarget> {
+  const transaction = await env.DB.prepare(
+    `SELECT "id","amount","externalId" FROM "PaymentTransaction"
+     WHERE "serviceRequestId"=? AND "method"=? AND "status" IN ('PAID','REFUNDED')
+     ORDER BY "updatedAt" DESC LIMIT 1`,
+  )
+    .bind(service.id, service.paymentMethod)
+    .first<{ id: string; amount: number; externalId: string | null }>();
+  if (!transaction?.externalId) throw new Error('RIDE_REFUND_PAYMENT_NOT_FOUND');
+  const credentials = await rideRefundCredentials(env, service);
+  let orderResponse: Response;
+  try {
+    orderResponse = await fetch(
+      `https://api.mercadopago.com/v1/orders/${encodeURIComponent(transaction.externalId)}`,
+      {
+        headers: { Authorization: `Bearer ${credentials.accessToken}` },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+  } catch (error) {
+    console.error('Falha ao consultar pagamento da corrida para estorno', {
+      serviceId: service.id,
+      error,
+    });
+    throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  }
+  if (!orderResponse.ok) throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  let order: MercadoPagoOrder;
+  try {
+    order = (await orderResponse.json()) as MercadoPagoOrder;
+  } catch (error) {
+    console.error('Resposta inválida ao consultar pagamento da corrida para estorno', {
+      serviceId: service.id,
+      error,
+    });
+    throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  }
+  const orderStatus = paymentStatusFromOrder(order);
+  const payment = order.transactions?.payments?.[0];
+  const paymentId = String(payment?.id ?? '');
+  const amountCents = Math.round(Number(payment?.amount ?? transaction.amount) * 100);
+  if (
+    String(order.id ?? '') !== transaction.externalId ||
+    order.external_reference !== service.id ||
+    !paymentId ||
+    !Number.isSafeInteger(amountCents) ||
+    amountCents <= 0 ||
+    amountCents !== Math.round(Number(transaction.amount) * 100)
+  ) {
+    throw new Error('RIDE_REFUND_PAYMENT_MISMATCH');
+  }
+  if (orderStatus !== 'PAID' && orderStatus !== 'REFUNDED') {
+    throw new Error('RIDE_REFUND_PAYMENT_NOT_PAID');
+  }
+  let paymentResponse: Response;
+  try {
+    paymentResponse = await fetch(
+      `https://api.mercadopago.com/v1/payments/${encodeURIComponent(paymentId)}`,
+      {
+        headers: { Authorization: `Bearer ${credentials.accessToken}` },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+  } catch (error) {
+    console.error('Falha ao validar recebedor do pagamento da corrida', {
+      serviceId: service.id,
+      error,
+    });
+    throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  }
+  if (!paymentResponse.ok) throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  let remote: RideDebtMercadoPagoPayment;
+  try {
+    remote = (await paymentResponse.json()) as RideDebtMercadoPagoPayment;
+  } catch (error) {
+    console.error('Resposta inválida ao validar recebedor do pagamento da corrida', {
+      serviceId: service.id,
+      error,
+    });
+    throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  }
+  if (
+    String(remote.id ?? '') !== paymentId ||
+    remote.external_reference !== service.id ||
+    Math.round(Number(remote.transaction_amount) * 100) !== amountCents ||
+    remote.currency_id !== 'BRL' ||
+    !['approved', 'refunded'].includes(remote.status ?? '') ||
+    (credentials.expectedCollectorId != null &&
+      String(remote.collector_id ?? '') !== credentials.expectedCollectorId)
+  ) {
+    throw new Error('RIDE_REFUND_PAYMENT_MISMATCH');
+  }
+  const refundedCents = Math.round(Number(remote.transaction_amount_refunded ?? 0) * 100);
+  if (!Number.isSafeInteger(refundedCents) || refundedCents < 0 || refundedCents > amountCents) {
+    throw new Error('RIDE_REFUND_PAYMENT_MISMATCH');
+  }
+  const isRefunded =
+    remote.status === 'refunded' || refundedCents >= amountCents;
+  return {
+    paymentTransactionId: transaction.id,
+    paymentId,
+    amountCents,
+    refundCents: isRefunded ? 0 : amountCents - refundedCents,
+    status: isRefunded ? 'REFUNDED' : 'PAID',
+    credentials,
+  };
+}
+
+async function requestRidePaymentRefund(
+  env: Env,
+  service: RideCancellationServiceRecord,
+): Promise<{ target: RideRefundTarget; approved: boolean }> {
+  const target = await rideRefundTarget(env, service);
+  if (target.status === 'REFUNDED' || target.refundCents === 0) {
+    return { target, approved: true };
+  }
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://api.mercadopago.com/v1/payments/${encodeURIComponent(target.paymentId)}/refunds`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${target.credentials.accessToken}`,
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': `ride:${service.id}:driver-cancellation-refund`,
+        },
+        body: JSON.stringify({ amount: Number((target.refundCents / 100).toFixed(2)) }),
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+  } catch (error) {
+    console.error('Falha ao solicitar estorno da corrida', {
+      serviceId: service.id,
+      error,
+    });
+    throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  }
+  if (!response.ok) {
+    console.error('Mercado Pago recusou estorno da corrida', {
+      serviceId: service.id,
+      status: response.status,
+    });
+    throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  }
+  let refund: { id?: string | number; payment_id?: string | number; amount?: number; status?: string };
+  try {
+    refund = (await response.json()) as typeof refund;
+  } catch (error) {
+    console.error('Resposta inválida ao solicitar estorno da corrida', {
+      serviceId: service.id,
+      error,
+    });
+    throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  }
+  if (
+    String(refund.payment_id ?? '') !== target.paymentId ||
+    Math.round(Number(refund.amount) * 100) !== target.refundCents ||
+    !['approved', 'pending'].includes(refund.status ?? '')
+  ) {
+    throw new Error('RIDE_REFUND_PROVIDER_RESPONSE_INVALID');
+  }
+  return { target, approved: refund.status === 'approved' };
+}
+
+async function loadRideCancellationService(
+  env: Env,
+  serviceId: string,
+): Promise<RideCancellationServiceRecord | null> {
+  return env.DB.prepare(
+    `SELECT "id","clientId","providerId","status","paymentMethod","paymentGateway","paymentStatus","finalAmount"
+     FROM "ServiceRequest" WHERE "id"=?`,
+  )
+    .bind(serviceId)
+    .first<RideCancellationServiceRecord>();
+}
+
+async function cancelPendingRidePayment(
+  env: Env,
+  service: RideCancellationServiceRecord,
+): Promise<boolean> {
+  if (service.paymentStatus === 'PAID' || service.paymentStatus === 'REFUNDED') return false;
+  if (service.paymentMethod === 'CARD') {
+    return releaseRideCardAuthorization(env, service.id);
+  }
+  if (
+    !['PENDING', 'AUTHORIZED'].includes(service.paymentStatus) ||
+    !['PIX', 'MERCADOPAGO_POINT'].includes(service.paymentMethod)
+  ) {
+    return true;
+  }
+  const transaction = await env.DB.prepare(
+    `SELECT "id","externalId" FROM "PaymentTransaction"
+     WHERE "serviceRequestId"=? AND "method"=? AND "status" IN ('PENDING','AUTHORIZED')
+     ORDER BY "updatedAt" DESC LIMIT 1`,
+  )
+    .bind(service.id, service.paymentMethod)
+    .first<{ id: string; externalId: string | null }>();
+  if (!transaction?.externalId) return false;
+  const credentials = await rideRefundCredentials(env, service);
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://api.mercadopago.com/v1/orders/${encodeURIComponent(transaction.externalId)}/cancel`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${credentials.accessToken}`,
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': `ride:${service.id}:cancel-pending-payment`,
+        },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+  } catch (error) {
+    console.error('Falha ao cancelar pagamento pendente da corrida', {
+      serviceId: service.id,
+      error,
+    });
+    throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  }
+  if (!response.ok) return false;
+  const order = (await response.json()) as MercadoPagoOrder;
+  const status = paymentStatusFromOrder(order);
+  if (!['FAILED', 'REFUNDED'].includes(status)) return false;
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare(
+      'UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=? AND "status" IN (?,?)',
+    ).bind(status, JSON.stringify(mercadoPagoOrderForStorage(order)), now, transaction.id, 'PENDING', 'AUTHORIZED'),
+    env.DB.prepare(
+      'UPDATE "ServiceRequest" SET "paymentStatus"=?,"updatedAt"=? WHERE "id"=? AND "paymentStatus" IN (?,?)',
+    ).bind(status, now, service.id, 'PENDING', 'AUTHORIZED'),
+  ]);
+  return true;
+}
+
+async function finalizeDriverRideCancellation(input: {
+  env: Env;
+  service: RideCancellationServiceRecord;
+  proposalId: string;
+  cancelledBy: string;
+  cancellationReason?: string;
+  expectedProposalStatus: string;
+  paymentTransactionId?: string;
+  paymentStatus?: string;
+}): Promise<boolean> {
+  const now = new Date().toISOString();
+  const statements = [
+    input.env.DB.prepare(
+      `UPDATE "ServiceRequest" SET "status"='CANCELLED',"cancelledBy"=?,"cancellationReason"=?,
+       "cancellationFee"=0,"paymentStatus"=COALESCE(?,"paymentStatus"),"updatedAt"=?
+       WHERE "id"=? AND "status"='IN_PROGRESS'
+       AND EXISTS (SELECT 1 FROM "RideCancellationProposal" WHERE "id"=? AND "status"=?)`,
+    ).bind(
+      input.cancelledBy,
+      input.cancellationReason ?? 'Cancelamento durante a viagem acordado com o passageiro',
+      input.paymentStatus ?? null,
+      now,
+      input.service.id,
+      input.proposalId,
+      input.expectedProposalStatus,
+    ),
+    input.env.DB.prepare(
+      `UPDATE "RideCancellationProposal" SET "status"='CANCELLED',
+       "cashConfirmedAt"=CASE WHEN ?='CASH_RETURNED' THEN ? ELSE "cashConfirmedAt" END,"updatedAt"=?
+       WHERE "id"=? AND "status"=? AND EXISTS
+         (SELECT 1 FROM "ServiceRequest" WHERE "id"=? AND "status"='CANCELLED')`,
+    ).bind(
+      input.expectedProposalStatus,
+      now,
+      now,
+      input.proposalId,
+      input.expectedProposalStatus,
+      input.service.id,
+    ),
+    input.env.DB.prepare(
+      `INSERT OR IGNORE INTO "SupportTicket"
+       ("id","userId","serviceRequestId","eventKey","subject","message","status","createdAt","updatedAt")
+       SELECT ?,?,?,?,'Mediação de cancelamento durante a viagem',?,'OPEN',?,?
+       WHERE EXISTS (
+         SELECT 1 FROM "ServiceRequest" WHERE "id"=? AND "status"='CANCELLED'
+       )`,
+    ).bind(
+      crypto.randomUUID(),
+      input.service.clientId,
+      input.service.id,
+      `RIDE_DRIVER_IN_PROGRESS_CANCEL:${input.service.id}`,
+      `O motorista solicitou o cancelamento durante a viagem. Motivo informado: ${input.cancellationReason ?? 'Não informado'}. A devolução foi tratada conforme a forma de pagamento; solicito mediação e revisão do caso.`,
+      now,
+      now,
+      input.service.id,
+    ),
+  ];
+  if (input.paymentTransactionId) {
+    statements.push(
+      input.env.DB.prepare(
+        'UPDATE "PaymentTransaction" SET "status"=\'REFUNDED\',"updatedAt"=? WHERE "id"=? AND "serviceRequestId"=?',
+      ).bind(now, input.paymentTransactionId, input.service.id),
+    );
+  } else if (
+    input.paymentStatus === 'REFUNDED' &&
+    ['CASH', 'DIRECT'].includes(input.service.paymentMethod)
+  ) {
+    statements.push(
+      input.env.DB.prepare(
+        'UPDATE "PaymentTransaction" SET "status"=\'REFUNDED\',"updatedAt"=? WHERE "serviceRequestId"=? AND "method"=? AND "status"=\'PAID\'',
+      ).bind(now, input.service.id, input.service.paymentMethod),
+    );
+  }
+  const results = await input.env.DB.batch(statements);
+  if (results[0]?.meta.changes !== 1 || results[1]?.meta.changes !== 1) return false;
+  await Promise.all([
+    publishRideEvent(input.env.RIDE_ROOMS, input.service.id, 'service:status', {
+      serviceId: input.service.id,
+      status: 'CANCELLED',
+    }),
+    saveNotification(input.env, input.service.clientId, {
+      type: 'RIDE_CANCELLED',
+      title: 'Viagem cancelada',
+      body: 'O cancelamento foi confirmado e o pagamento foi devolvido.',
+      serviceId: input.service.id,
+      dedupeKey: `RIDE_DRIVER_CANCELLED:${input.service.id}`,
+    }),
+  ]);
+  return true;
+}
+
+async function syncDriverRideCancellationRefund(
+  env: Env,
+  serviceId: string,
+): Promise<void> {
+  const proposal = await env.DB.prepare(
+    `SELECT "id","refundPaymentId","amountCents","reason","updatedAt" FROM "RideCancellationProposal"
+     WHERE "serviceRequestId"=? AND "status"='REFUND_PENDING' ORDER BY "createdAt" DESC LIMIT 1`,
+  )
+    .bind(serviceId)
+    .first<{
+      id: string;
+      refundPaymentId: string | null;
+      amountCents: number;
+      reason: string;
+      updatedAt: string;
+    }>();
+  if (!proposal || Date.now() - Date.parse(proposal.updatedAt) < 15_000) return;
+  if (!proposal.refundPaymentId || proposal.amountCents <= 0) {
+    throw new Error('RIDE_REFUND_PAYMENT_MISMATCH');
+  }
+  const service = await loadRideCancellationService(env, serviceId);
+  if (!service || !service.providerId) throw new Error('RIDE_REFUND_PAYMENT_MISMATCH');
+  const credentials = await rideRefundCredentials(env, service);
+  const checkedAt = new Date().toISOString();
+  await env.DB.prepare(
+    'UPDATE "RideCancellationProposal" SET "updatedAt"=? WHERE "id"=? AND "status"=?',
+  )
+    .bind(checkedAt, proposal.id, 'REFUND_PENDING')
+    .run();
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://api.mercadopago.com/v1/payments/${encodeURIComponent(proposal.refundPaymentId)}`,
+      {
+        headers: { Authorization: `Bearer ${credentials.accessToken}` },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+  } catch (error) {
+    console.error('Falha ao consultar confirmação do estorno da corrida', {
+      serviceId,
+      error,
+    });
+    throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  }
+  if (!response.ok) throw new Error('RIDE_REFUND_PROVIDER_UNAVAILABLE');
+  const payment = (await response.json()) as RideDebtMercadoPagoPayment;
+  const refunded =
+    payment.status === 'refunded' ||
+    Math.round(Number(payment.transaction_amount_refunded ?? 0) * 100) >= proposal.amountCents;
+  if (
+    String(payment.id ?? '') !== proposal.refundPaymentId ||
+    payment.external_reference !== service.id ||
+    Math.round(Number(payment.transaction_amount) * 100) !== proposal.amountCents ||
+    payment.currency_id !== 'BRL' ||
+    (credentials.expectedCollectorId != null &&
+      String(payment.collector_id ?? '') !== credentials.expectedCollectorId)
+  ) {
+    throw new Error('RIDE_REFUND_PAYMENT_MISMATCH');
+  }
+  if (refunded) {
+    const transaction = await env.DB.prepare(
+      'SELECT "id" FROM "PaymentTransaction" WHERE "serviceRequestId"=? AND "method"=? AND "externalId" IS NOT NULL ORDER BY "updatedAt" DESC LIMIT 1',
+    )
+      .bind(service.id, service.paymentMethod)
+      .first<{ id: string }>();
+    const providerUser = await env.DB.prepare('SELECT "userId" FROM "Provider" WHERE "id"=?')
+      .bind(service.providerId)
+      .first<{ userId: string }>();
+    if (!providerUser) throw new Error('RIDE_REFUND_PAYMENT_MISMATCH');
+    const finalized = await finalizeDriverRideCancellation({
+      env,
+      service,
+      proposalId: proposal.id,
+      cancelledBy: providerUser.userId,
+      cancellationReason: proposal.reason,
+      expectedProposalStatus: 'REFUND_PENDING',
+      paymentTransactionId: transaction?.id,
+      paymentStatus: 'REFUNDED',
+    });
+    if (!finalized) throw new Error('RIDE_REFUND_PAYMENT_MISMATCH');
+  }
+}
+
+function rideRefundErrorResponse(
+  request: Request,
+  env: Env,
+  error: unknown,
+): Response | null {
+  if (!(error instanceof Error)) return null;
+  switch (error.message) {
+    case 'RIDE_REFUND_UNSUPPORTED_GATEWAY':
+      return json(
+        request,
+        env,
+        {
+          code: error.message,
+          error: 'Este pagamento precisa de mediação do suporte; a corrida não foi encerrada.',
+        },
+        409,
+      );
+    case 'RIDE_REFUND_PROVIDER_NOT_CONNECTED':
+    case 'RIDE_REFUND_PROVIDER_NOT_CONFIGURED':
+    case 'MERCADOPAGO_PROVIDER_NOT_CONNECTED':
+    case 'MERCADOPAGO_NOT_CONFIGURED':
+    case 'MERCADOPAGO_TOKEN_REFRESH_FAILED':
+    case 'MERCADOPAGO_TOKEN_REFRESH_INVALID':
+      return json(
+        request,
+        env,
+        { code: error.message, error: 'Não foi possível acessar a conta que recebeu o pagamento.' },
+        503,
+      );
+    case 'RIDE_REFUND_PAYMENT_NOT_FOUND':
+    case 'RIDE_REFUND_PAYMENT_NOT_PAID':
+    case 'RIDE_REFUND_PAYMENT_MISMATCH':
+    case 'RIDE_REFUND_PROVIDER_RESPONSE_INVALID':
+      return json(
+        request,
+        env,
+        { code: error.message, error: 'Não foi possível validar o pagamento e o estorno.' },
+        409,
+      );
+    case 'RIDE_REFUND_PROVIDER_UNAVAILABLE':
+      return json(
+        request,
+        env,
+        { code: error.message, error: 'O Mercado Pago não confirmou o estorno. Tente novamente.' },
+        502,
+      );
+    default:
+      return null;
+  }
 }
 
 async function releaseRideCardAuthorization(env: Env, serviceId: string): Promise<boolean> {
@@ -1106,7 +2952,11 @@ async function releaseRideCardAuthorization(env: Env, serviceId: string): Promis
   }
   const order = (await response.json()) as MercadoPagoOrder;
   const cancellationStatus = gateway === 'PAGARME' ? pagarmePaymentStatus(order) : paymentStatusFromOrder(order as MercadoPagoOrder);
-  if ((gateway === 'PAGARME' && cancellationStatus !== 'FAILED') || (gateway !== 'PAGARME' && !order.id)) {
+  const cancellationConfirmed =
+    gateway === 'PAGARME'
+      ? cancellationStatus === 'FAILED'
+      : Boolean(order.id) && ['FAILED', 'REFUNDED'].includes(cancellationStatus);
+  if (!cancellationConfirmed) {
     console.error('Resposta inválida ao liberar pré-autorização da corrida', { serviceId, gateway });
     return false;
   }
@@ -1142,8 +2992,10 @@ async function currentUser(
   sessionVersion: number;
   sessionId?: string;
 }> {
-  const url = new URL(request.url);
-  const token = request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '') ?? url.searchParams.get('token') ?? undefined;
+  // Tokens de sessão nunca devem trafegar na URL: podem parar em histórico,
+  // logs, analytics e cabeçalho Referer. Compartilhamento público usa seus
+  // próprios tokens/rotas e não passa por currentUser().
+  const token = request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '') ?? undefined;
   if (!token)
     throw new Response(JSON.stringify({ error: 'Sessao expirada' }), {
       status: 401,
@@ -1356,16 +3208,24 @@ type PlaceProfileRow = {
   coverImage: string | null;
 };
 
-const placeProfileSelect = `
-  SELECT p."id",p."googlePlaceId",p."name",p."address",p."lat",p."lng",
-    p."category",p."categoryName",p."categoryType",p."phone",p."website",
-    p."openingHours",p."openNow",p."active",p."temporarilyClosed",
-    p."description",p."imageUrl",p."totalScore",p."reviewsCount",
-    p."googleFoodUrl",p."menu",s."whatsapp",
-    s."description" AS "storeDescription",s."heroImage",s."coverImage"
-  FROM "ImportedPlace" p
-  LEFT JOIN "Store" s ON s."placeId"=p."id" AND s."status"='active'
-`;
+async function buildPlaceProfileSelect(env: Env): Promise<string> {
+  const placeColumns = await getExploreTableColumns(env.DB, "ImportedPlace");
+  const optionalPlaceColumn = (column: string) =>
+    placeColumns.has(column) ? `p."${column}"` : `NULL AS "${column}"`;
+
+  return `
+    SELECT p."id",p."googlePlaceId",p."name",p."address",p."lat",p."lng",
+      p."category",${optionalPlaceColumn("categoryName")},${optionalPlaceColumn("categoryType")},
+      p."phone",p."website",p."openingHours",p."openNow",p."active",
+      ${optionalPlaceColumn("temporarilyClosed")},${optionalPlaceColumn("description")},
+      ${optionalPlaceColumn("imageUrl")},${optionalPlaceColumn("totalScore")},
+      ${optionalPlaceColumn("reviewsCount")},${optionalPlaceColumn("googleFoodUrl")},
+      ${optionalPlaceColumn("menu")},s."whatsapp",
+      s."description" AS "storeDescription",s."heroImage",s."coverImage"
+    FROM "ImportedPlace" p
+    LEFT JOIN "Store" s ON s."placeId"=p."id" AND s."status"='active'
+  `;
+}
 
 function normalizedPlaceName(value: string): string {
   return value
@@ -1413,19 +3273,20 @@ async function findPlaceProfile(
   const catalogMatch = /^catalog:place:(.+)$/.exec(placeId);
   const candidateId = catalogMatch?.[1] ?? placeId;
   const activeFilter = includeInactive ? '' : ' AND p."active"=1';
+  const profileSelect = await buildPlaceProfileSelect(env);
   const byId = await env.DB.prepare(
-    `${placeProfileSelect} WHERE p."id"=?${activeFilter} LIMIT 1`,
+    `${profileSelect} WHERE p."id"=?${activeFilter} LIMIT 1`,
   ).bind(candidateId).first<PlaceProfileRow>();
   if (byId) return byId;
 
   const byGoogleId = await env.DB.prepare(
-    `${placeProfileSelect} WHERE p."googlePlaceId"=?${activeFilter} LIMIT 1`,
+    `${profileSelect} WHERE p."googlePlaceId"=?${activeFilter} LIMIT 1`,
   ).bind(placeId).first<PlaceProfileRow>();
   if (byGoogleId) return byGoogleId;
 
   if (name && lat !== null && lng !== null) {
     const nearby = await env.DB.prepare(
-      `${placeProfileSelect}
+      `${profileSelect}
        WHERE 1=1${activeFilter}
          AND p."lat" BETWEEN ? AND ?
          AND p."lng" BETWEEN ? AND ?
@@ -1447,7 +3308,7 @@ async function findPlaceProfile(
 
   if (name) {
     return env.DB.prepare(
-      `${placeProfileSelect}
+      `${profileSelect}
        WHERE 1=1${activeFilter} AND lower(trim(p."name"))=lower(trim(?))
        LIMIT 1`,
     ).bind(name).first<PlaceProfileRow>();
@@ -1705,6 +3566,212 @@ async function saveNotification(
   });
 }
 
+async function processLiveLocationSideEffects(
+  env: Env,
+  input: {
+    scopeType: 'RIDE' | 'STORE_DELIVERY';
+    trackingId: string;
+    userId: string;
+  },
+): Promise<void> {
+  const now = new Date().toISOString();
+  if (input.scopeType === 'RIDE') {
+    const ride = await env.DB.prepare(
+      `SELECT s."id",s."clientId",s."originLat",s."originLng",
+              s."originAddress",s."destAddress",s."finalAmount",
+              s."suggestedPrice",s."status",s."driverStartLat",
+              s."driverStartLng",s."driverMovedAt",p."id" AS "providerId",
+              p."vehicleType",p."vehicleModel",p."vehicleColor",p."vehiclePlate"
+       FROM "ServiceRequest" s
+       JOIN "Provider" p ON p."id"=s."providerId"
+       WHERE s."id"=? AND p."userId"=?
+         AND s."status" IN ('ACCEPTED','MISSED_PICKUP','ARRIVED','IN_PROGRESS')
+       LIMIT 1`,
+    )
+      .bind(input.trackingId, input.userId)
+      .first<{
+        id: string;
+        clientId: string;
+        originLat: number;
+        originLng: number;
+        originAddress: string;
+        destAddress: string | null;
+        finalAmount: number | null;
+        suggestedPrice: number | null;
+        status: string;
+        driverStartLat: number | null;
+        driverStartLng: number | null;
+        driverMovedAt: string | null;
+        providerId: string;
+        vehicleType: string | null;
+        vehicleModel: string | null;
+        vehicleColor: string | null;
+        vehiclePlate: string | null;
+      }>();
+    if (!ride) return;
+
+    const location = await env.DB.prepare(
+      'SELECT "lat","lng" FROM "ProviderLocation" WHERE "providerId"=?',
+    )
+      .bind(ride.providerId)
+      .first<{ lat: number; lng: number }>();
+    if (!location) return;
+
+    if (ride.driverStartLat == null || ride.driverStartLng == null) {
+      await env.DB.prepare(
+        'UPDATE "ServiceRequest" SET "driverStartLat"=?,"driverStartLng"=?,"updatedAt"=? WHERE "id"=? AND "driverStartLat" IS NULL AND "driverStartLng" IS NULL',
+      )
+        .bind(location.lat, location.lng, now, ride.id)
+        .run();
+    } else if (
+      ride.driverMovedAt == null &&
+      distanceMeters(
+        ride.driverStartLat,
+        ride.driverStartLng,
+        location.lat,
+        location.lng,
+      ) >= 50
+    ) {
+      await env.DB.prepare(
+        'UPDATE "ServiceRequest" SET "driverMovedAt"=?,"updatedAt"=? WHERE "id"=? AND "driverMovedAt" IS NULL AND "status" IN (?,?,?,?)',
+      )
+        .bind(
+          now,
+          now,
+          ride.id,
+          'ACCEPTED',
+          'MISSED_PICKUP',
+          'ARRIVED',
+          'IN_PROGRESS',
+        )
+        .run();
+    }
+
+    if (!['ACCEPTED', 'MISSED_PICKUP'].includes(ride.status)) return;
+    const distanceToPickup = distanceMeters(
+      location.lat,
+      location.lng,
+      ride.originLat,
+      ride.originLng,
+    );
+    const vehicle = {
+      vehicleType: ride.vehicleType,
+      vehicleModel: ride.vehicleModel,
+      vehicleColor: ride.vehicleColor,
+      vehiclePlate: ride.vehiclePlate,
+    };
+    const amount = ride.finalAmount ?? ride.suggestedPrice ?? undefined;
+    const notifications =
+      distanceToPickup <= 100
+        ? [
+            {
+              type: 'RIDE_DRIVER_500M',
+              title: 'Motorista a 500 metros',
+              body: 'Seu motorista está a aproximadamente 500 metros do local de embarque.',
+              dedupeKey: `RIDE_DRIVER_500M:${ride.id}`,
+            },
+            {
+              type: 'RIDE_DRIVER_100M',
+              title: 'Motorista a 100 metros',
+              body: 'Seu motorista está a aproximadamente 100 metros do local de embarque.',
+              dedupeKey: `RIDE_DRIVER_100M:${ride.id}`,
+            },
+          ]
+        : distanceToPickup <= 500
+          ? [
+              {
+                type: 'RIDE_DRIVER_500M',
+                title: 'Motorista a 500 metros',
+                body: 'Seu motorista está a aproximadamente 500 metros do local de embarque.',
+                dedupeKey: `RIDE_DRIVER_500M:${ride.id}`,
+              },
+            ]
+          : [];
+    await Promise.all(
+      notifications.map((notification) =>
+        saveNotification(env, ride.clientId, {
+          ...notification,
+          serviceId: ride.id,
+          amount,
+          vehicle,
+          metadata: {
+            distanceMeters: Math.round(distanceToPickup),
+            originAddress: ride.originAddress,
+            destinationAddress: ride.destAddress,
+          },
+          extraData: {
+            distanceMeters: String(Math.round(distanceToPickup)),
+            vehicleType: ride.vehicleType ?? '',
+            vehicleModel: ride.vehicleModel ?? '',
+            vehicleColor: ride.vehicleColor ?? '',
+            vehiclePlate: ride.vehiclePlate ?? '',
+            price: amount == null ? '' : String(amount),
+            destination: ride.destAddress ?? '',
+          },
+        }),
+      ),
+    );
+    return;
+  }
+
+  const [delivery, location] = await Promise.all([
+    env.DB.prepare(
+      `SELECT a."id",a."proximityNotifiedAt",o."userId",
+              o."deliveryDestinationLat",o."deliveryDestinationLng"
+       FROM "StoreDeliveryAssignment" a
+       JOIN "StoreOrder" o ON o."id"=a."orderId"
+       WHERE a."orderId"=? AND a."courierId"=? AND a."status"='PICKED_UP'
+         AND o."status"='OUT_FOR_DELIVERY'
+       LIMIT 1`,
+    )
+      .bind(input.trackingId, input.userId)
+      .first<{
+        id: string;
+        proximityNotifiedAt: string | null;
+        userId: string;
+        deliveryDestinationLat: number | null;
+        deliveryDestinationLng: number | null;
+      }>(),
+    env.DB.prepare(
+      'SELECT "lat","lng" FROM "StoreDeliveryCourierLocation" WHERE "courierId"=?',
+    )
+      .bind(input.userId)
+      .first<{ lat: number; lng: number }>(),
+  ]);
+  if (
+    !delivery ||
+    !location ||
+    delivery.proximityNotifiedAt ||
+    delivery.deliveryDestinationLat == null ||
+    delivery.deliveryDestinationLng == null ||
+    distanceMeters(
+      location.lat,
+      location.lng,
+      delivery.deliveryDestinationLat,
+      delivery.deliveryDestinationLng,
+    ) > 500
+  ) {
+    return;
+  }
+  const changed = await env.DB.prepare(
+    `UPDATE "StoreDeliveryAssignment" SET "proximityNotifiedAt"=?,"updatedAt"=?
+     WHERE "id"=? AND "proximityNotifiedAt" IS NULL AND "status"='PICKED_UP'`,
+  )
+    .bind(now, now, delivery.id)
+    .run();
+  if (changed.meta.changes) {
+    await saveNotification(env, delivery.userId, {
+      type: 'STORE_DELIVERY_NEARBY',
+      title: 'Seu pedido está chegando',
+      body: 'O entregador está a menos de 500 metros.',
+      serviceId: input.trackingId,
+      dedupeKey: `STORE_DELIVERY_NEARBY:${input.trackingId}`,
+      metadata: { orderId: input.trackingId },
+      extraData: { type: 'STORE_DELIVERY_NEARBY', orderId: input.trackingId },
+    });
+  }
+}
+
 async function saveDriverNotification(env: Env, userId: string, notification: DriverNotification): Promise<void> {
   await saveNotification(env, userId, {
     type: notification.type,
@@ -1794,30 +3861,116 @@ const transitions: Record<string, string[]> = {
 };
 const TERMINAL_STATUSES = ['COMPLETED', 'CANCELLED'];
 
-// Mesmas guardas do backend Express (`lib/servicePolicy.ts` + `lib/serviceStatus.ts`).
+// Guardas de política e estado do serviço.
 // Sem isto o passageiro da corrida — que passa na checagem de acesso — auto-avançava
 // ACCEPTED -> COMPLETED sozinho, sem motorista, sem PIN e sem proximity.
-const ARRIVAL_RADIUS_KM = 0.3;
+const ARRIVAL_RADIUS_KM = 0.08;
 const LOCATION_FRESHNESS_MS = 90_000;
-const REQUIRED_PROVIDER_ASSETS = ['ID_FRONT', 'ID_BACK', 'VEHICLE_PHOTO', 'VEHICLE_VIDEO'];
+const REQUIRED_PROVIDER_ASSETS = [
+  'ID_FRONT',
+  'ID_BACK',
+  'VEHICLE_DOCUMENT',
+  'VEHICLE_PHOTO',
+  'VEHICLE_VIDEO',
+];
+const REQUIRED_DELIVERY_DRIVER_ASSETS = [
+  'ID_FRONT',
+  'ID_BACK',
+  'VEHICLE_PHOTO',
+  'VEHICLE_VIDEO',
+];
+const VERIFICATION_IMAGE_CONTENT_TYPES = [
+  'image/avif',
+  'image/bmp',
+  'image/gif',
+  'image/heic',
+  'image/heif',
+  'image/jpeg',
+  'image/png',
+  'image/tiff',
+  'image/webp',
+];
 const VERIFICATION_ASSET_LIMITS: Record<string, { maxBytes: number; contentTypes: string[] }> = {
   ID_FRONT: {
     maxBytes: 10 * 1024 * 1024,
-    contentTypes: ['image/jpeg', 'image/png', 'application/pdf'],
+    contentTypes: [...VERIFICATION_IMAGE_CONTENT_TYPES, 'application/pdf'],
   },
   ID_BACK: {
     maxBytes: 10 * 1024 * 1024,
-    contentTypes: ['image/jpeg', 'image/png', 'application/pdf'],
+    contentTypes: [...VERIFICATION_IMAGE_CONTENT_TYPES, 'application/pdf'],
+  },
+  VEHICLE_DOCUMENT: {
+    maxBytes: 10 * 1024 * 1024,
+    contentTypes: [...VERIFICATION_IMAGE_CONTENT_TYPES, 'application/pdf'],
   },
   VEHICLE_PHOTO: {
     maxBytes: 10 * 1024 * 1024,
-    contentTypes: ['image/jpeg', 'image/png'],
+    contentTypes: VERIFICATION_IMAGE_CONTENT_TYPES,
   },
   VEHICLE_VIDEO: {
     maxBytes: 100 * 1024 * 1024,
     contentTypes: ['video/mp4', 'video/quicktime'],
   },
 };
+
+function verificationAssetSignatureMatches(
+  contentType: string,
+  bytes: Uint8Array,
+): boolean {
+  const ascii = (offset: number, length: number) =>
+    String.fromCharCode(...bytes.slice(offset, offset + length));
+  if (contentType === 'image/jpeg') {
+    return bytes.length >= 3 &&
+      bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (contentType === 'image/png') {
+    return bytes.length >= 8 &&
+      ascii(0, 8) === '\x89PNG\r\n\x1a\n';
+  }
+  if (contentType === 'image/webp') {
+    return bytes.length >= 12 &&
+      ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP';
+  }
+  if (contentType === 'image/gif') {
+    return bytes.length >= 6 &&
+      (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a');
+  }
+  if (contentType === 'image/bmp') {
+    return bytes.length >= 14 && ascii(0, 2) === 'BM';
+  }
+  if (contentType === 'image/tiff') {
+    return bytes.length >= 4 &&
+      ((ascii(0, 2) === 'II' &&
+          (bytes[2] === 0x2a || bytes[2] === 0x2b) &&
+          bytes[3] === 0) ||
+        (ascii(0, 2) === 'MM' &&
+          bytes[2] === 0 &&
+          (bytes[3] === 0x2a || bytes[3] === 0x2b)));
+  }
+  if (contentType === 'application/pdf') {
+    return bytes.length >= 5 && ascii(0, 5) === '%PDF-';
+  }
+  if (
+    bytes.length < 12 ||
+    ascii(4, 4) !== 'ftyp' ||
+    !['image/avif', 'image/heic', 'image/heif'].includes(contentType)
+  ) {
+    return false;
+  }
+  const brands = new Set<string>();
+  for (let offset = 8; offset + 4 <= bytes.length; offset += 4) {
+    brands.add(ascii(offset, 4));
+  }
+  if (contentType === 'image/avif') {
+    return brands.has('avif') || brands.has('avis');
+  }
+  if (contentType === 'image/heic') {
+    return ['heic', 'heix', 'hevc', 'hevx'].some((brand) =>
+      brands.has(brand),
+    );
+  }
+  return ['heif', 'heis', 'mif1', 'msf1'].some((brand) => brands.has(brand));
+}
 // Mesmas constantes de `routes/services.ts` (linhas 37-38): 2 min grátis e
 // R$ 0,10 por minuto excedente.
 const WAITING_FREE_MINUTES = 2;
@@ -1847,28 +4000,27 @@ function canChangeServiceStatus(input: {
   return false;
 }
 
-/**
- * Política de cancelamento do passageiro, espelhando
- * `lib/cancellationPolicy.ts`. Sem isto o Worker cobrava 0 em qualquer
- * cancelamento e o motorista não recebia a compensação combinada.
- */
-function cancellationFee(input: {
-  actor: string;
-  current: string;
-  driverMovedAt: string | null;
-  driverAcceptedAt: string | null;
-  distanceKm: number;
-  total: number;
-}): number {
-  if (input.actor !== 'CLIENT') return 0;
-  if (input.current === 'IN_PROGRESS') return Math.round(Math.max(0, input.total) * 100) / 100;
-  if (input.current !== 'ACCEPTED' && input.current !== 'ARRIVED') return 0;
-  if (input.current === 'ACCEPTED' && !input.driverMovedAt) return 0;
-  const elapsedMinutes = input.driverAcceptedAt ? Math.max(0, (Date.now() - Date.parse(input.driverAcceptedAt)) / 60_000) : 0;
-  // R$ 1,50 de partida + R$ 0,60/km + R$ 0,10/min, limitado a 30% da corrida.
-  const calculated = 1.5 + Math.max(0, input.distanceKm) * 0.6 + elapsedMinutes * 0.1;
-  const cap = input.total > 0 ? input.total * 0.3 : 5;
-  return Math.round(Math.min(calculated, cap, 12) * 100) / 100;
+async function loadRideCancellationPolicy(env: Env): Promise<RideCancellationPolicy | null> {
+  const row = await env.DB.prepare('SELECT * FROM "RideCancellationPolicy" WHERE "id"=1')
+    .first<Record<string, unknown>>();
+  if (!row) return null;
+  const policy = parseRideCancellationPolicy(row);
+  if (!policy) console.error('Configuração da política de cancelamento inválida');
+  return policy;
+}
+
+function policySnapshotFromService(row: {
+  cancellationPolicySnapshot?: string | null;
+}): RideCancellationPolicy | null {
+  if (!row.cancellationPolicySnapshot) return null;
+  try {
+    const snapshot: unknown = JSON.parse(row.cancellationPolicySnapshot);
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return null;
+    return parseRideCancellationPolicy(snapshot as Record<string, unknown>);
+  } catch (error) {
+    console.error('Snapshot da política de cancelamento inválido', error);
+    return null;
+  }
 }
 
 /** PIN de embarque de 4 dígitos, exibido ao passageiro e exigido do motorista. */
@@ -1909,7 +4061,7 @@ async function notifiedDriversFor(env: Env, serviceId: string): Promise<Array<Re
   const placeholders = providerIds.map(() => '?').join(',');
   const providers = await env.DB.prepare(
      `SELECT p."id", p."vehicleType", p."vehicleModel", p."vehicleColor",
-          u."name", u."avatarUrl"
+          COALESCE(NULLIF(p."displayName",''),u."name") AS "name", u."avatarUrl"
        FROM "Provider" p
        JOIN "User" u ON u."id" = p."userId"
       WHERE p."id" IN (${placeholders})`,
@@ -1926,14 +4078,47 @@ async function notifiedDriversFor(env: Env, serviceId: string): Promise<Array<Re
   }));
 }
 
+async function activeRideCancellationProposal(
+  env: Env,
+  serviceId: string,
+): Promise<Record<string, unknown> | null> {
+  const proposal = await env.DB.prepare(
+    `SELECT "id","status","reason","amountCents","createdAt","updatedAt","acceptedAt","cashReturnedAt","cashConfirmedAt"
+     FROM "RideCancellationProposal" WHERE "serviceRequestId"=?
+       AND "status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED')
+     ORDER BY "createdAt" DESC LIMIT 1`,
+  )
+    .bind(serviceId)
+    .first<Record<string, unknown>>();
+  return proposal
+    ? {
+        id: proposal.id,
+        status: proposal.status,
+        reason: proposal.reason,
+        amountCents: Number(proposal.amountCents ?? 0),
+        createdAt: proposal.createdAt,
+        updatedAt: proposal.updatedAt,
+        acceptedAt: proposal.acceptedAt,
+        cashReturnedAt: proposal.cashReturnedAt,
+        cashConfirmedAt: proposal.cashConfirmedAt,
+      }
+    : null;
+}
+
 async function serializeService(env: Env, serviceId: string, user: { id: string; role: string }): Promise<Record<string, unknown> | null> {
   const row = await env.DB.prepare('SELECT * FROM "ServiceRequest" WHERE "id" = ?').bind(serviceId).first<Record<string, unknown>>();
   if (!row) return null;
+  const cancellationProposal = await activeRideCancellationProposal(env, serviceId);
   const providerId = typeof row.providerId === 'string' ? row.providerId : null;
-  if (!providerId) return redactStartPin(row, user);
+  if (!providerId) {
+    return {
+      ...redactStartPin(row, user),
+      cancellationProposal,
+    };
+  }
 
   const provider = await env.DB.prepare(
-    'SELECT p."id", p."userId", p."vehicleType", p."vehicleModel", p."vehicleColor", p."vehiclePlate", u."name" FROM "Provider" p JOIN "User" u ON u."id"=p."userId" WHERE p."id"=?',
+    'SELECT p."id", p."userId", p."vehicleType", p."vehicleModel", p."vehicleColor", p."vehiclePlate", COALESCE(NULLIF(p."displayName",\'\'),u."name") AS "name" FROM "Provider" p JOIN "User" u ON u."id"=p."userId" WHERE p."id"=?',
   )
     .bind(providerId)
     .first<Record<string, unknown>>();
@@ -1962,6 +4147,7 @@ async function serializeService(env: Env, serviceId: string, user: { id: string;
   const serialized = redactStartPin(row, user);
   return {
     ...serialized,
+    cancellationProposal,
     assignedDriver: provider
       ? {
       id: provider.id,
@@ -2032,7 +4218,7 @@ const SCREEN_BLOCK_TYPES = new Set([
 
 /**
  * Faixas aceitas pelo bloco `offer_modal`. Espelha `OFFER_MODAL_LIMITS` do
- * backend Express: um `mapFlex` fora da faixa quebraria o Column e deixaria a
+ * uma chave `mapFlex` fora da faixa quebraria o Column e deixaria a
  * tela do motorista sem mapa nem card.
  */
 const OFFER_MODAL_LIMITS: Record<string, { min: number; max: number }> = {
@@ -2160,7 +4346,7 @@ function defaultProviderLayout() {
       type: 'offer_modal',
       order: 40,
       title: 'Modal de oferta',
-      // Card 60% / mapa 40% (6:4), espelhando o backend Express.
+      // Card 60% / mapa 40% (6:4).
       props: {
         mapFlex: 4,
         cardFlex: 6,
@@ -2200,6 +4386,14 @@ function parseJsonObject(value: unknown): Record<string, unknown> {
     }
   }
   return {};
+}
+
+function parseStringRecord(value: unknown): Record<string, string> {
+  const record: Record<string, string> = {};
+  for (const [key, item] of Object.entries(parseJsonObject(value))) {
+    if (typeof item === 'string') record[key] = item;
+  }
+  return record;
 }
 
 type SearchAnalysis = {
@@ -2326,6 +4520,184 @@ async function analyzeSearchQuery(env: Env, query: string): Promise<SearchAnalys
   }
 }
 
+type LearningIndexRow = {
+  term: string;
+  intent: string;
+  weight: number;
+  hits: number;
+};
+
+type LearningAnalysis = {
+  originalQuery: string;
+  correctedQuery: string;
+  intent: string | null;
+  suggestions: string[];
+  confidence: number;
+  matchedTerm: string | null;
+  source: 'index' | 'heuristic' | 'none';
+};
+
+const LEARNING_INTENTS: Record<string, { keyword: string; suggestions: string[] }> = {
+  sorveteria: { keyword: 'sorveteria', suggestions: ['sorveteria', 'geladaria', 'açaí', 'doces'] },
+  farmacia: { keyword: 'farmácia', suggestions: ['farmácia', 'drogaria', 'hospital', 'clínica'] },
+  shopping: { keyword: 'shopping', suggestions: ['shopping', 'centro comercial', 'lojas'] },
+  restaurante: { keyword: 'restaurante', suggestions: ['restaurante', 'lanchonete', 'pizzaria', 'padaria'] },
+  posto: { keyword: 'posto de gasolina', suggestions: ['posto de gasolina', 'combustível', 'gasolina'] },
+  supermercado: { keyword: 'supermercado', suggestions: ['supermercado', 'mercado', 'hortifruti'] },
+  hotel: { keyword: 'hotel', suggestions: ['hotel', 'pousada', 'hospedagem'] },
+  banco: { keyword: 'banco', suggestions: ['banco', 'caixa eletrônico', 'lotérica'] },
+  escola: { keyword: 'escola', suggestions: ['escola', 'faculdade', 'creche'] },
+  academia: { keyword: 'academia', suggestions: ['academia', 'crossfit', 'pilates'] },
+  beleza: { keyword: 'salão de beleza', suggestions: ['salão de beleza', 'barbearia', 'estética'] },
+  petshop: { keyword: 'pet shop', suggestions: ['pet shop', 'veterinária', 'banho e tosa'] },
+  oficina: { keyword: 'oficina', suggestions: ['oficina', 'auto peças', 'borracharia'] },
+};
+
+function learningSimilarity(left: string, right: string): number {
+  const grams = (term: string) => {
+    const padded = `  ${term} `;
+    return new Set(Array.from({ length: Math.max(0, padded.length - 2) }, (_, index) => padded.slice(index, index + 3)));
+  };
+  const leftGrams = grams(left);
+  const rightGrams = grams(right);
+  let intersection = 0;
+  for (const gram of leftGrams) if (rightGrams.has(gram)) intersection += 1;
+  const union = leftGrams.size + rightGrams.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+function learningLevenshtein(left: string, right: string): number {
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= left.length; row += 1) {
+    const current = [row];
+    for (let column = 1; column <= right.length; column += 1) {
+      current[column] = Math.min(
+        current[column - 1]! + 1,
+        previous[column]! + 1,
+        previous[column - 1]! + (left[row - 1] === right[column - 1] ? 0 : 1),
+      );
+    }
+    previous = current;
+  }
+  return previous[right.length]!;
+}
+
+async function analyzeLearningQuery(
+  env: Env,
+  rawQuery: string,
+  userId: string,
+): Promise<LearningAnalysis> {
+  const originalQuery = rawQuery.trim();
+  const normalized = normalizeSearchText(originalQuery);
+  const tokens = normalized.split(' ').filter((token) => token.length >= 3);
+  const neutral: LearningAnalysis = {
+    originalQuery,
+    correctedQuery: originalQuery,
+    intent: null,
+    suggestions: [],
+    confidence: 0,
+    matchedTerm: null,
+    source: 'none',
+  };
+  if (!tokens.length) return neutral;
+
+  try {
+    const exact = await env.DB.prepare(
+      `SELECT "term","intent","weight","hits" FROM "SearchIndexEntry"
+       WHERE "term" IN (${tokens.map(() => '?').join(',')})
+       ORDER BY "weight" DESC,"hits" DESC LIMIT 20`,
+    )
+      .bind(...tokens)
+      .all<LearningIndexRow>();
+    let best: { entry: LearningIndexRow; score: number } | null = exact.results?.[0]
+      ? { entry: exact.results[0], score: 1 }
+      : null;
+
+    if (!best) {
+      const candidates = await env.DB.prepare(
+        'SELECT "term","intent","weight","hits" FROM "SearchIndexEntry" ORDER BY "weight" DESC,"hits" DESC LIMIT 400',
+      ).all<LearningIndexRow>();
+      for (const token of tokens) {
+        for (const entry of candidates.results ?? []) {
+          let score = 0;
+          if (entry.term.startsWith(token) || token.startsWith(entry.term)) {
+            score = 0.75 + 0.2 * (Math.min(entry.term.length, token.length) / Math.max(entry.term.length, token.length));
+          } else {
+            const distance = learningLevenshtein(token, entry.term);
+            const maxLength = Math.max(token.length, entry.term.length);
+            if (distance <= 2 && maxLength >= 5) {
+              score = Math.max(score, 0.72 + 0.15 * (1 - distance / maxLength));
+            }
+            const similarity = learningSimilarity(token, entry.term);
+            if (similarity >= 0.45) score = Math.max(score, similarity);
+          }
+          score += Math.min(entry.weight, 20) * 0.004;
+          if (score > 0.55 && (!best || score > best.score)) best = { entry, score };
+        }
+      }
+    }
+
+    let analysis: LearningAnalysis;
+    if (best) {
+      const intent = best.entry.intent;
+      const catalog = LEARNING_INTENTS[intent];
+      analysis = {
+        originalQuery,
+        correctedQuery: catalog?.keyword ?? best.entry.term,
+        intent,
+        suggestions: catalog?.suggestions ?? [],
+        confidence: Math.min(1, Number(best.score.toFixed(3))),
+        matchedTerm: best.entry.term,
+        source: 'index',
+      };
+    } else {
+      const match = Object.entries(LEARNING_INTENTS).find(([, catalog]) => {
+        const keyword = normalizeSearchText(catalog.keyword);
+        return keyword && (normalized.includes(keyword) || keyword.includes(normalized));
+      });
+      if (match) {
+        const [intent, catalog] = match;
+        const matchedTerm = normalizeSearchText(catalog.keyword);
+        analysis = {
+          originalQuery,
+          correctedQuery: catalog.keyword,
+          intent,
+          suggestions: catalog.suggestions,
+          confidence: 0.6,
+          matchedTerm,
+          source: 'heuristic',
+        };
+      } else {
+        analysis = neutral;
+      }
+    }
+
+    try {
+      await env.DB.prepare(
+        'INSERT INTO "SearchQueryLog" ("id","userId","rawQuery","normalizedQuery","correctedQuery","intent","confidence","resultCount","createdAt") VALUES (?,?,?,?,?,?,?,?,?)',
+      )
+        .bind(
+          crypto.randomUUID(),
+          userId,
+          originalQuery.slice(0, 300),
+          normalized.slice(0, 300),
+          analysis.correctedQuery.slice(0, 300),
+          analysis.intent,
+          analysis.confidence,
+          analysis.suggestions.length,
+          new Date().toISOString(),
+        )
+        .run();
+    } catch (error) {
+      console.warn('não foi possível registrar a consulta NLP', error);
+    }
+    return analysis;
+  } catch (error) {
+    console.warn('análise NLP de aprendizado indisponível', error);
+    return neutral;
+  }
+}
+
 async function learnFromSelection(env: Env, query: string, intent: string, label: string): Promise<void> {
   const terms = [...new Set(`${normalizeSearchText(query)} ${normalizeSearchText(label)}`.split(' ').filter((term) => term.length >= 3))];
   if (!terms.length) return;
@@ -2368,6 +4740,14 @@ function withLayoutContract<T extends Record<string, unknown>>(
     schemaVersion: LAYOUT_SCHEMA_VERSION,
     minAppVersion: LAYOUT_MIN_APP_VERSION,
   };
+}
+
+function withScreenManifest<T extends Record<string, unknown>>(
+  layout: T,
+  key: string,
+) {
+  const screen = screenDefinition(key);
+  return screen ? { ...layout, manifest: screenManifest(screen) } : layout;
 }
 
 function parseHomeLayoutDocument(
@@ -2519,21 +4899,38 @@ function parseScreenLayoutDocument(raw: string | null, key: string) {
  * A Home ainda aceita blocos legados; documentos inválidos falham para que o
  * app escolha o último documento válido em cache ou o fallback local.
  */
+function logD1Metric(label: string, startedAt: number, result: { meta?: Record<string, unknown> }, returnedRows?: number) {
+  const meta = result.meta ?? {};
+  console.info('d1.query', {
+    label,
+    durationMs: Date.now() - startedAt,
+    rowsRead: meta.rows_read ?? null,
+    rowsWritten: meta.rows_written ?? null,
+    returnedRows: returnedRows ?? null,
+  });
+}
+
 async function readHomeLayout(env: Env, audience: LayoutAudienceKey, includeDisabled = false) {
   const key = audience === 'CLIENT' ? 'client_home' : 'provider_home';
+  const layoutStartedAt = Date.now();
   const layout = await env.DB.prepare(
     'SELECT "id","key","title","version","updatedAt","document" FROM "HomeLayout" WHERE "key"=? AND "active"=1 AND "audience" IN (?, \'BOTH\') ORDER BY "updatedAt" DESC LIMIT 1',
   )
     .bind(key, audience)
     .first<LayoutRow>();
+  // D1 `.first()` não expõe o objeto meta; registramos o retorno sem inventar
+  // rows_read. Consultas `.all()` abaixo expõem a métrica completa.
+  logD1Metric('home_layout', layoutStartedAt, { meta: {} }, layout ? 1 : 0);
   if (!layout) return defaultHomeLayout(audience);
 
   const enabledFilter = includeDisabled ? '' : ' AND "enabled"=1';
+  const blocksStartedAt = Date.now();
   const blocks = await env.DB.prepare(
     `SELECT "id","type","order","enabled","title","props","visibleWhen" FROM "HomeBlock" WHERE "layoutId"=?${enabledFilter} ORDER BY "order" ASC`,
   )
     .bind(layout.id)
     .all<BlockRow>();
+  logD1Metric('home_blocks', blocksStartedAt, blocks, blocks.results?.length ?? 0);
 
   const rows = blocks.results ?? [];
   const document = parseHomeLayoutDocument(layout.document, audience);
@@ -2621,14 +5018,173 @@ async function readScreenLayout(env: Env, key: string, includeDisabled = false) 
   }
 }
 
-async function route(request: Request, env: Env): Promise<Response> {
+async function route(
+  request: Request,
+  env: Env,
+  executionContext?: ExecutionContext,
+): Promise<Response> {
+  const scheduleDispatchBroadcast = (task: Promise<unknown>) => {
+    executionContext?.waitUntil(task);
+  };
   const url = new URL(request.url);
-  const path = url.pathname.replace(/^\/api\/v1/, '').replace(/^\/functions\/v1\/api/, '') || '/';
+  const requestedPath =
+    url.pathname.replace(/^\/api\/v1/, '').replace(/^\/functions\/v1\/api/, '') || '/';
+  const context = url.searchParams.get('context');
+  const storeId = url.searchParams.get('storeId');
+  const storePointPath =
+    context === 'merchant' && storeId
+      ? `/provider/stores/${encodeURIComponent(storeId)}/mercadopago-point`
+      : null;
+  const driverPointPath =
+    context === 'driver' ? '/payments/mercadopago-point/provider' : null;
+  const pointAccountPath = storePointPath ?? driverPointPath;
+  const pointAccountAction =
+    pointAccountPath && requestedPath === '/payment-accounts/me/connect' && request.method === 'POST'
+      ? `${pointAccountPath}/connect`
+      : pointAccountPath && requestedPath === '/payment-accounts/me/disconnect' && request.method === 'POST'
+        ? `${pointAccountPath}/disconnect`
+        : pointAccountPath && requestedPath === '/payment-accounts/me/terminals' && request.method === 'GET'
+          ? `${pointAccountPath}/devices`
+          : pointAccountPath && requestedPath === '/payment-accounts/me/terminals/select' && request.method === 'POST'
+            ? `${pointAccountPath}/device/selection`
+            : pointAccountPath && requestedPath === '/payment-accounts/me/terminals/activate' && request.method === 'POST'
+              ? `${pointAccountPath}/${context === 'driver' ? 'device' : 'device/activation'}`
+              : driverPointPath && requestedPath === '/payment-accounts/me/terminals/deactivate' && request.method === 'POST'
+                ? `${driverPointPath}/device/deactivate`
+                : null;
+  const path = pointAccountAction ?? requestedPath;
+  if (path === '/internal/live-location-effects') {
+    if (request.method !== 'POST') {
+      return json(request, env, { error: 'Método não permitido.' }, 405);
+    }
+    const body = await request.text();
+    const timestamp = request.headers.get('x-live-location-timestamp') ?? '';
+    const signature = request.headers.get('x-live-location-signature') ?? '';
+    if (
+      body.length > 2_048 ||
+      !(await verifyLiveLocationEffectsCallback(
+        env.JWT_SECRET,
+        timestamp,
+        body,
+        signature,
+      ))
+    ) {
+      return json(request, env, { error: 'Callback interno inválido.' }, 401);
+    }
+    let input: Record<string, unknown>;
+    try {
+      input = JSON.parse(body) as Record<string, unknown>;
+    } catch {
+      return json(request, env, { error: 'Payload interno inválido.' }, 400);
+    }
+    if (
+      (input.scopeType !== 'RIDE' &&
+        input.scopeType !== 'STORE_DELIVERY') ||
+      typeof input.trackingId !== 'string' ||
+      !input.trackingId ||
+      typeof input.userId !== 'string' ||
+      !input.userId
+    ) {
+      return json(request, env, { error: 'Payload interno inválido.' }, 400);
+    }
+
+    const effects = processLiveLocationSideEffects(env, {
+      scopeType: input.scopeType,
+      trackingId: input.trackingId,
+      userId: input.userId,
+    }).catch((error: unknown) => {
+      console.error('Live-location side effects failed', {
+        scopeType: input.scopeType,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    });
+    if (executionContext) executionContext.waitUntil(effects);
+    else await effects;
+    return json(request, env, { accepted: true });
+  }
   if (request.method === 'OPTIONS')
     return new Response(null, {
       status: 204,
-      headers: jsonHeaders(request, env),
+      headers: {
+        ...jsonHeaders(request, env),
+        'Cache-Control': 'no-store, private',
+      },
     });
+  if (path === '/verification/assets/download' && request.method === 'GET') {
+    return downloadOwnerVerificationAsset(
+      request,
+      env,
+      url.searchParams.get('token') ?? '',
+    );
+  }
+  if (
+    (path === '/payments/connect/return' || path === '/payments/connect/return/') &&
+    request.method === 'GET'
+  ) {
+    return new Response(
+      '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Verificacao Stripe atualizada - Kelpy</title><body><main><h1>Verificacao Stripe atualizada</h1><p>Volte ao Kelpy para consultar o status da sua conta e dos repasses.</p><a href="flowai:///provider/connect-onboarding">Voltar ao app Kelpy</a></main></body></html>',
+      {
+        headers: {
+          'Cache-Control': 'no-store',
+          'Content-Type': 'text/html; charset=utf-8',
+        },
+      },
+    );
+  }
+  if (
+    (path === '/payments/connect/refresh' || path === '/payments/connect/refresh/') &&
+    request.method === 'GET'
+  ) {
+    return new Response(
+      '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Continue a verificacao Stripe - Kelpy</title><body><main><h1>Continue a verificacao Stripe</h1><p>Este link expirou. Volte ao Kelpy e gere um novo link para continuar.</p><a href="flowai:///provider/connect-onboarding">Voltar ao app Kelpy</a></main></body></html>',
+      {
+        headers: {
+          'Cache-Control': 'no-store',
+          'Content-Type': 'text/html; charset=utf-8',
+        },
+      },
+    );
+  }
+  if (path === '/payments' || path.startsWith('/payments/')) {
+    const configuredRidePointOnly = env.RIDE_POINT_ONLY?.trim().toLowerCase();
+    if (
+      configuredRidePointOnly !== undefined &&
+      configuredRidePointOnly !== 'true' &&
+      configuredRidePointOnly !== 'false'
+    ) {
+      return json(
+        request,
+        env,
+        { error: 'RIDE_POINT_ONLY deve ser true ou false' },
+        500,
+      );
+    }
+    const pointOnly = configuredRidePointOnly !== 'false';
+    const isPointRoute =
+      path === '/payments/mercadopago-point' ||
+      path.startsWith('/payments/mercadopago-point/');
+    const isLegacyWebhook = path.startsWith('/payments/webhooks/stripe');
+    const isConnectReturn =
+      path === '/payments/connect/return' ||
+      path === '/payments/connect/refresh';
+    if (
+      pointOnly &&
+      !isPointRoute &&
+      !isLegacyWebhook &&
+      !isConnectReturn
+    ) {
+      return json(
+        request,
+        env,
+        {
+          code: 'STRIPE_FLOW_RETIRED',
+          error:
+            'Os fluxos Stripe foram desativados. Use pagamento presencial pela Point.',
+        },
+        410,
+      );
+    }
+  }
   if (path === '/' || path === '/health')
     return json(request, env, {
       status: 'ok',
@@ -2677,6 +5233,79 @@ async function route(request: Request, env: Env): Promise<Response> {
     path,
     (responseBody, status = 200) =>
       json(request, env, responseBody, status),
+    async (orderId) => {
+      const transaction = await env.DB.prepare(
+        'SELECT "id","serviceRequestId","idempotencyKey","status","amount","externalId","providerPayload" FROM "PaymentTransaction" WHERE "externalId"=? AND "method"=? LIMIT 1',
+      )
+        .bind(orderId, 'MERCADOPAGO_POINT')
+        .first<{
+          id: string;
+          serviceRequestId: string;
+          idempotencyKey: string;
+          status: string;
+          amount: number;
+          externalId: string;
+          providerPayload: string | null;
+        }>();
+      if (!transaction) return null;
+
+      const service = await env.DB.prepare(
+        'SELECT "id","providerId","clientId","category","pointTender","paymentMethod","paymentStatus","finalAmount" FROM "ServiceRequest" WHERE "id"=?',
+      )
+        .bind(transaction.serviceRequestId)
+        .first<{
+          id: string;
+          providerId: string | null;
+          clientId: string;
+          category: string;
+          pointTender: PointTender;
+          paymentMethod: string;
+          paymentStatus: string;
+          finalAmount: number | null;
+        }>();
+      if (!service || service.paymentMethod !== 'MERCADOPAGO_POINT') {
+        console.error('Corrida Point não encontrada para a ordem recebida', {
+          orderId,
+          serviceId: transaction.serviceRequestId,
+        });
+        return json(
+          request,
+          env,
+          { error: 'Não foi possível localizar a corrida desta cobrança Point.' },
+          503,
+        );
+      }
+
+      const provider = service.providerId
+        ? await env.DB.prepare(
+            'SELECT "id","userId","mercadoPagoPointAccountId","mercadoPagoPointCredentialsEncrypted","mercadoPagoPointDeviceId" FROM "Provider" WHERE "id"=?',
+          )
+            .bind(service.providerId)
+            .first<PointProviderRecord>()
+        : null;
+      if (!provider) {
+        console.error('Motorista da corrida Point não encontrado para a ordem recebida', {
+          orderId,
+          serviceId: service.id,
+        });
+        return json(
+          request,
+          env,
+          { error: 'Não foi possível localizar o motorista desta cobrança Point.' },
+          503,
+        );
+      }
+
+      const reconciliation = await reconcileRidePointOrder(
+        request,
+        env,
+        service,
+        transaction,
+        provider,
+      );
+      if (reconciliation instanceof Response) return reconciliation;
+      return json(request, env, { received: true }, 200);
+    },
   );
   if (storePointPaymentWebhook) return storePointPaymentWebhook;
 
@@ -2706,7 +5335,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         headers: jsonHeaders(request, env),
       });
     const orderResponse = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(dataId)}`, {
-      headers: { Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}` },
+      headers: { Authorization: `Bearer ${env.MERCADOPAGO_ONLINE_ACCESS_TOKEN}` },
     });
     if (!orderResponse.ok)
       return new Response(null, {
@@ -2743,10 +5372,14 @@ async function route(request: Request, env: Env): Promise<Response> {
           order.external_reference,
         ),
       ]);
+      if (paymentStatus === 'PAID') await postRidePlatformFee(env, order.external_reference);
     }
     return new Response(null, {
       status: 204,
-      headers: jsonHeaders(request, env),
+  headers: {
+    ...jsonHeaders(request, env),
+    'Cache-Control': 'no-store, private',
+  },
     });
   }
   const storeOAuthCallback = await handleStoreMercadoPagoCallback(
@@ -2764,6 +5397,17 @@ async function route(request: Request, env: Env): Promise<Response> {
     path,
     (responseBody, status = 200) =>
       json(request, env, responseBody, status),
+    async (userId, notification) => {
+      await saveNotification(env, userId, {
+        type: notification.type,
+        title: notification.title,
+        body: notification.body,
+        serviceId: notification.serviceId,
+        dedupeKey: notification.dedupeKey,
+        metadata: notification.metadata,
+        extraData: notification.extraData,
+      });
+    },
   );
   if (storePaymentWebhook) return storePaymentWebhook;
 
@@ -3379,6 +6023,17 @@ async function route(request: Request, env: Env): Promise<Response> {
       },
     });
   }
+  if (
+    (path === '/vehicle-catalog' || path === '/vehicle-catalog/') &&
+    request.method === 'GET'
+  ) {
+    return json(request, env, {
+      brandsByType: vehicleBrandsByType,
+      modelsByBrand: vehicleModelsByBrand,
+      colors: vehicleColors,
+      years: vehicleYears(),
+    });
+  }
   if (path === '/services/pricing-config' && request.method === 'GET') {
     return json(request, env, {
       rideFarePocCents: 0,
@@ -3393,15 +6048,19 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   if (path === '/ws') {
     const serviceId = url.searchParams.get('serviceId');
+    const scopeType = url.searchParams.get('scopeType') ?? 'RIDE';
     if (!serviceId || request.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
       return json(request, env, { error: 'serviceId e WebSocket obrigatorios' }, 400);
+    if (scopeType !== 'RIDE' && scopeType !== 'STORE_DELIVERY')
+      return json(request, env, { error: 'tipo de rastreamento invalido' }, 400);
     // A autorização de pertinência acontece no Durable Object, que valida o JWT
     // e decide o close code (1008) que o app Flutter interpreta como sessão
     // encerrada. Aqui só propagamos a rota; repetir o gate aqui devolveria 403
     // HTTP e o cliente entraria em laço de reconexão sem nunca receber o 1008.
     const forwardParams = new URLSearchParams(url.searchParams);
     forwardParams.set('serviceId', serviceId);
-    const id = env.RIDE_ROOMS.idFromName(serviceId);
+    forwardParams.set('scopeType', scopeType);
+    const id = env.RIDE_ROOMS.idFromName(liveLocationRoomName(scopeType, serviceId));
     return env.RIDE_ROOMS.get(id).fetch(new Request(`${url.origin}/room?${forwardParams.toString()}`, request));
   }
   if (path === '/ws/dispatch') {
@@ -3448,15 +6107,28 @@ async function route(request: Request, env: Env): Promise<Response> {
         }
       }
       const layout = await readScreenLayout(env, key, includeDisabled);
-      return json(request, env, layout.source === 'none' && !includeDisabled ? withLayoutContract(defaultScreenLayout(key)) : layout);
+      const fallback = defaultScreenLayout(key);
+      return json(request, env, withScreenManifest(
+        layout.source === 'none' && !includeDisabled && fallback
+          ? withLayoutContract(fallback)
+          : layout,
+        key,
+      ));
     }
   }
 
   const publicTrackMatch = path.match(/^\/public\/track\/([^/]+)$/);
   if (publicTrackMatch && request.method === 'GET') {
+    const publicTrackingJson = (data: unknown, status = 200) => {
+      const response = json(request, env, data, status);
+      response.headers.set('Cache-Control', 'no-store, private');
+      response.headers.set('Referrer-Policy', 'no-referrer');
+      response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+      return response;
+    };
     const token = publicTrackMatch[1];
     if (!/^[a-f0-9]{64}$/i.test(token)) {
-      return json(request, env, { error: 'Link de acompanhamento inválido ou expirado.' }, 404);
+      return publicTrackingJson({ error: 'Link de acompanhamento inválido ou expirado.' }, 404);
     }
     const tokenHashBytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
     const tokenHash = Array.from(tokenHashBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -3464,11 +6136,14 @@ async function route(request: Request, env: Env): Promise<Response> {
       `
       SELECT sr."id",sr."originAddress",sr."originLat",sr."originLng",
              sr."destAddress",sr."destLat",sr."destLng",sr."status",
-             p."id" AS "driverId",p."vehicleModel",p."vehicleColor",p."vehiclePlate",
+             p."id" AS "driverId",p."vehicleType",
+             COALESCE(NULLIF(p."displayName",''),u."name") AS "driverName",
+             u."avatarUrl" AS "driverAvatarUrl",
              pl."lat" AS "currentLat",pl."lng" AS "currentLng",pl."heading"
       FROM "RideShareAccess" rsa
       JOIN "ServiceRequest" sr ON sr."id"=rsa."serviceRequestId"
       LEFT JOIN "Provider" p ON p."id"=sr."providerId"
+      LEFT JOIN "User" u ON u."id"=p."userId"
       LEFT JOIN "ProviderLocation" pl ON pl."providerId"=p."id"
       WHERE rsa."tokenHash"=? AND rsa."expiresAt">? AND rsa."revokedAt" IS NULL
       LIMIT 1
@@ -3485,25 +6160,23 @@ async function route(request: Request, env: Env): Promise<Response> {
         destLng: number | null;
         status: string;
         driverId: string | null;
-        vehicleModel: string | null;
-        vehicleColor: string | null;
-        vehiclePlate: string | null;
+        driverName: string | null;
+        driverAvatarUrl: string | null;
+        vehicleType: string | null;
         currentLat: number | null;
         currentLng: number | null;
         heading: number | null;
       }>();
     if (!ride) {
-      return json(request, env, { error: 'Link de acompanhamento inválido ou expirado.' }, 404);
+      return publicTrackingJson({ error: 'Link de acompanhamento inválido ou expirado.' }, 404);
     }
     if (ride.status === 'COMPLETED' || ride.status === 'CANCELLED') {
-      const response = json(request, env, {
-        id: ride.id,
-        status: ride.status,
-        driver: null,
-        stops: [],
-      });
-      response.headers.set('Cache-Control', 'no-store, private');
-      return response;
+      await env.DB.prepare(
+        'UPDATE "RideShareAccess" SET "expiresAt"=? WHERE "tokenHash"=?',
+      )
+        .bind(new Date().toISOString(), tokenHash)
+        .run();
+      return publicTrackingJson({ error: 'Link de acompanhamento inválido ou expirado.' }, 404);
     }
     const stops = await env.DB.prepare(
       `
@@ -3519,7 +6192,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         lng: number;
         completedAt: string | null;
       }>();
-    const response = json(request, env, {
+    return publicTrackingJson({
       id: ride.id,
       originAddress: ride.originAddress,
       originLat: ride.originLat,
@@ -3538,16 +6211,14 @@ async function route(request: Request, env: Env): Promise<Response> {
         ride.driverId == null
           ? null
           : {
-              vehicleModel: ride.vehicleModel,
-              vehicleColor: ride.vehicleColor,
-              vehiclePlate: ride.vehiclePlate,
+              name: ride.driverName,
+              avatarUrl: ride.driverAvatarUrl,
+              vehicleType: ride.vehicleType,
               currentLat: ride.currentLat,
               currentLng: ride.currentLng,
               heading: ride.heading,
             },
     });
-    response.headers.set('Cache-Control', 'no-store, private');
-    return response;
   }
 
   const storeEventMatch = path.match(/^\/geo\/stores\/([^/]+)\/events$/);
@@ -3695,18 +6366,126 @@ async function route(request: Request, env: Env): Promise<Response> {
     );
   }
   if (
-    request.method === 'GET' &&
-    (/^\/stores\/[^/]+(?:\/catalog)?$/.test(path) ||
-      path === '/dish-illustrations' ||
-      path === '/places/explore' ||
-    path === '/stores/pharmacy-products/search' ||
-    path === '/stores/food-products/search')
+    path === '/places/autocomplete' &&
+    request.method === 'GET'
   ) {
-    const publicStorefrontResponse = await handleStorefrontRequest(
+    const latValue = url.searchParams.get('lat');
+    const lngValue = url.searchParams.get('lng');
+    const lat = Number(latValue);
+    const lng = Number(lngValue);
+    const radiusKmValue = url.searchParams.get('radiusKm');
+    const radiusKm = radiusKmValue === null ? 10 : Number(radiusKmValue);
+    const limitValue = url.searchParams.get('limit');
+    const limit = limitValue === null ? 20 : Number(limitValue);
+    const query = (url.searchParams.get('q') ?? '').trim();
+    const category = url.searchParams.get('category');
+    if (
+      latValue === null ||
+      lngValue === null ||
+      !Number.isFinite(lat) ||
+      lat < -90 ||
+      lat > 90 ||
+      !Number.isFinite(lng) ||
+      lng < -180 ||
+      lng > 180 ||
+      !Number.isFinite(radiusKm) ||
+      radiusKm < 0.01 ||
+      radiusKm > 100 ||
+      !Number.isFinite(limit) ||
+      limit < 1 ||
+      limit > 50 ||
+      query.length > 100
+    ) {
+      return json(request, env, {
+        error: 'Parâmetros inválidos',
+        details: { formErrors: [], fieldErrors: {} },
+      }, 400);
+    }
+
+    const conditions = ['"active"=1', '"cityContext"=?'];
+    const bindings: unknown[] = ['Imperatriz-MA'];
+    if (query) {
+      conditions.push('("name" LIKE ? OR "address" LIKE ? OR "category" LIKE ?)');
+      bindings.push(`%${query}%`, `%${query}%`, `%${query}%`);
+    }
+    if (category) {
+      conditions.push('"category"=?');
+      bindings.push(category);
+    }
+    const searchPattern = query ? `%${query}%` : '%';
+    bindings.push(searchPattern, searchPattern, Math.floor(limit));
+    const result = await env.DB.prepare(
+      `SELECT "id","name","address","neighborhood","city","state","postcode",
+              "lat","lng","category","phone","website","openingHours","source",
+              "cityContext","active","createdAt","updatedAt"
+       FROM "ImportedPlace"
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY CASE WHEN ? != '%' AND "name" LIKE ? THEN 0 ELSE 1 END,
+                "name"
+       LIMIT ?`,
+    )
+      .bind(...bindings)
+      .all<Record<string, unknown>>();
+    const places = (result.results ?? [])
+      .map((place) => ({
+        ...place,
+        active: Boolean(place.active),
+        distanceKm: haversineKm(
+          { lat, lng },
+          { lat: Number(place.lat), lng: Number(place.lng) },
+        ),
+      }))
+      .filter((place) => Number(place.distanceKm) <= radiusKm)
+      .sort((left, right) => Number(left.distanceKm) - Number(right.distanceKm))
+      .slice(0, Math.floor(limit))
+      .map((place) => ({
+        ...place,
+        distanceKm: Math.round(Number(place.distanceKm) * 1000) / 1000,
+      }));
+    return json(request, env, places);
+  }
+  if (path === '/places/categories' && request.method === 'GET') {
+    const result = await env.DB.prepare(
+      `SELECT "category",COUNT(*) AS "count"
+       FROM "ImportedPlace"
+       WHERE "active"=1 AND "cityContext"='Imperatriz-MA'
+       GROUP BY "category" ORDER BY "count" DESC`,
+    ).all<{ category: string; count: number }>();
+    return json(
       request,
       env,
+      (result.results ?? []).map((row) => ({
+        category: row.category,
+        count: Number(row.count),
+      })),
+    );
+  }
+  if (
+    request.method === 'GET' &&
+    (/^\/stores\/[^/]+(?:\/catalog)?$/.test(path) ||
+      /^\/client\/food-products\/[^/]+\/comments$/.test(path) ||
+      path === '/dish-illustrations' ||
+      path === '/places/explore' ||
+      path === '/stores/pharmacy-products/search' ||
+      path === '/stores/food-products/search' ||
+      /^\/stores\/food-products\/[^/]+\/combo-recommendations$/.test(path))
+  ) {
+    let storefrontUser = { id: '', role: 'PUBLIC' };
+    if (
+      /^\/client\/food-products\/[^/]+\/comments$/.test(path) &&
+      request.headers.has('Authorization')
+    ) {
+      try {
+        storefrontUser = await currentUser(request, env);
+      } catch (error) {
+        if (!(error instanceof Response) || error.status !== 401) throw error;
+      }
+    }
+    const publicStorefrontResponse = await handleStorefrontRequest(
+      request,
+      env as unknown as Parameters<typeof handleStorefrontRequest>[1],
       path,
-      { id: '', role: 'PUBLIC' },
+      storefrontUser,
       (responseBody, status = 200) =>
         json(request, env, responseBody, status),
     );
@@ -3731,6 +6510,19 @@ async function route(request: Request, env: Env): Promise<Response> {
       return json(request, env, { error: 'Imagem não encontrada.' }, 404);
     }
     const origin = request.headers.get('Origin');
+    const variantResponse = await serveImageVariant(
+      request,
+      env.IMAGES,
+      object.body,
+      {
+        contentType:
+          object.httpMetadata?.contentType ?? 'application/octet-stream',
+        cacheControl: 'public, max-age=31536000, immutable',
+        origin,
+      },
+      executionContext,
+    );
+    if (variantResponse) return variantResponse;
     return new Response(object.body, {
       headers: {
         'Content-Type': object.httpMetadata?.contentType ?? 'application/octet-stream',
@@ -3745,9 +6537,12 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (storeImageMatch && request.method === 'GET') {
     const imageUrl = `${new URL(request.url).origin}/api/v1/store-images/${storeImageMatch[1]}`;
     const store = await env.DB.prepare(
-      `SELECT 1 FROM "Store" WHERE "logoImage"=? LIMIT 1`,
+      `SELECT 1 FROM "Store" WHERE "logoImage"=?
+       UNION ALL
+       SELECT 1 FROM "StoreProduct" WHERE "imageUrl"=?
+       LIMIT 1`,
     )
-      .bind(imageUrl)
+      .bind(imageUrl, imageUrl)
       .first();
     if (!store) {
       return json(request, env, { error: 'Imagem não encontrada.' }, 404);
@@ -3758,10 +6553,171 @@ async function route(request: Request, env: Env): Promise<Response> {
       return json(request, env, { error: 'Imagem não encontrada.' }, 404);
     }
     const origin = request.headers.get('Origin');
+    const variantResponse = await serveImageVariant(
+      request,
+      env.IMAGES,
+      object.body,
+      {
+        contentType:
+          object.httpMetadata?.contentType ?? 'application/octet-stream',
+        cacheControl: 'public, max-age=31536000, immutable',
+        origin,
+      },
+      executionContext,
+    );
+    if (variantResponse) return variantResponse;
     return new Response(object.body, {
       headers: {
         'Content-Type': object.httpMetadata?.contentType ?? 'application/octet-stream',
         'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+        'Access-Control-Allow-Origin': origin ?? '*',
+        Vary: 'Origin',
+      },
+    });
+  }
+  const storeMediaMatch = path.match(/^\/store-media\/([0-9a-f-]{36})$/i);
+  if (storeMediaMatch && request.method === 'GET') {
+    const mediaUrl = `${new URL(request.url).origin}/api/v1/store-media/${storeMediaMatch[1]}`;
+    const media = await env.DB.prepare(
+      `SELECT "objectKey" FROM "StoreProductMedia" WHERE "url"=? LIMIT 1`,
+    )
+      .bind(mediaUrl)
+      .first<{ objectKey: string | null }>();
+    const commentMedia = await env.DB.prepare(
+      `SELECT "attachmentObjectKey" FROM "StoreProductComment"
+       WHERE "attachmentObjectKey"=? LIMIT 1`,
+    )
+      .bind(`store-comment-media/${storeMediaMatch[1]}`)
+      .first<{ attachmentObjectKey: string | null }>();
+    const objectKey = media?.objectKey ?? commentMedia?.attachmentObjectKey;
+    if (!objectKey) {
+      return json(request, env, { error: 'Mídia não encontrada.' }, 404);
+    }
+
+    const key = objectKey;
+    const metadata = await env.ASSETS_BUCKET.head(key);
+    if (!metadata) {
+      return json(request, env, { error: 'Mídia não encontrada.' }, 404);
+    }
+    const rangeHeader = request.headers.get('Range');
+    let range: { offset: number; length: number; end: number } | null = null;
+    if (rangeHeader !== null) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (!match || (!match[1] && !match[2])) {
+        return new Response(null, {
+          status: 416,
+          headers: { 'Content-Range': `bytes */${metadata.size}` },
+        });
+      }
+      const start = match[1] ? Number(match[1]) : null;
+      const requestedEnd = match[2] ? Number(match[2]) : null;
+      const offset =
+        start === null
+          ? Math.max(metadata.size - requestedEnd!, 0)
+          : start;
+      const end =
+        start === null
+          ? metadata.size - 1
+          : Math.min(requestedEnd ?? metadata.size - 1, metadata.size - 1);
+      if (
+        !Number.isSafeInteger(offset) ||
+        !Number.isSafeInteger(end) ||
+        offset < 0 ||
+        offset >= metadata.size ||
+        end < offset
+      ) {
+        return new Response(null, {
+          status: 416,
+          headers: { 'Content-Range': `bytes */${metadata.size}` },
+        });
+      }
+      range = { offset, length: end - offset + 1, end };
+    }
+
+    const object = range
+      ? await env.ASSETS_BUCKET.get(key, {
+          range: { offset: range.offset, length: range.length },
+        })
+      : await env.ASSETS_BUCKET.get(key);
+    if (!object) {
+      return json(request, env, { error: 'Mídia não encontrada.' }, 404);
+    }
+    const origin = request.headers.get('Origin');
+    if (!range) {
+      const variantResponse = await serveImageVariant(
+        request,
+        env.IMAGES,
+        object.body,
+        {
+          contentType:
+            object.httpMetadata?.contentType ?? 'application/octet-stream',
+          cacheControl: 'public, max-age=31536000, immutable',
+          origin,
+        },
+        executionContext,
+      );
+      if (variantResponse) return variantResponse;
+    }
+    const headers = new Headers({
+      'Content-Type': object.httpMetadata?.contentType ?? 'application/octet-stream',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+      'Accept-Ranges': 'bytes',
+      'Access-Control-Allow-Origin': origin ?? '*',
+      'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+      Vary: 'Origin',
+    });
+    headers.set('Content-Length', String(range?.length ?? metadata.size));
+    if (range) {
+      headers.set(
+        'Content-Range',
+        `bytes ${range.offset}-${range.end}/${metadata.size}`,
+      );
+    }
+    return new Response(object.body, {
+      status: range ? 206 : 200,
+      headers,
+    });
+  }
+  const appAssetMatch = path.match(/^\/app-assets\/v1\/(.+)$/);
+  if (appAssetMatch && request.method === 'GET') {
+    let key: string;
+    try {
+      key = decodeURIComponent(appAssetMatch[1]!);
+    } catch {
+      return json(request, env, { error: 'Chave de imagem inválida.' }, 400);
+    }
+    if (!isValidAppAssetKey(key)) {
+      return json(request, env, { error: 'Chave de imagem inválida.' }, 400);
+    }
+    const asset = await env.DB.prepare(
+      'SELECT "objectKey","contentType" FROM "AppAsset" WHERE "key"=? LIMIT 1',
+    ).bind(key).first<{ objectKey: string; contentType: string }>();
+    if (!asset) {
+      return json(request, env, { error: 'Imagem não encontrada.' }, 404);
+    }
+    const object = await env.ASSETS_BUCKET.get(asset.objectKey);
+    if (!object) {
+      return json(request, env, { error: 'Imagem não encontrada.' }, 404);
+    }
+    const origin = request.headers.get('Origin');
+    const variantResponse = await serveImageVariant(
+      request,
+      env.IMAGES,
+      object.body,
+      {
+        contentType: asset.contentType,
+        cacheControl: 'public, max-age=300, must-revalidate',
+        origin,
+      },
+      executionContext,
+    );
+    if (variantResponse) return variantResponse;
+    return new Response(object.body, {
+      headers: {
+        'Content-Type': asset.contentType,
+        'Cache-Control': 'public, max-age=300, must-revalidate',
         'X-Content-Type-Options': 'nosniff',
         'Access-Control-Allow-Origin': origin ?? '*',
         Vary: 'Origin',
@@ -3779,14 +6735,512 @@ async function route(request: Request, env: Env): Promise<Response> {
       }
     }
     try {
-      return json(request, env, await readHomeLayout(env, audience, includeDisabled));
+      const layout = await readHomeLayout(env, audience, includeDisabled);
+      return includeDisabled
+        ? json(request, env, layout)
+        : publicJson(request, env, layout, 200, 60);
     } catch (error) {
       console.error('layout indisponível', error);
       return json(request, env, { error: 'Layout temporariamente indisponível' }, 503);
     }
   }
+  if (path === '/app-links/resolve' && request.method === 'GET') {
+    const key = (url.searchParams.get('key') ?? '').trim();
+    if (!/^[a-z0-9_.-]{3,80}$/i.test(key)) {
+      return json(request, env, { error: 'Chave de link inválida.' }, 400);
+    }
+    const link = await env.DB.prepare(
+      'SELECT "key","sourcePath","targetPath","targetQuery","enabled" FROM "AppRouteLink" WHERE "key"=? LIMIT 1',
+    ).bind(key).first<{
+      key: string;
+      sourcePath: string;
+      targetPath: string;
+      targetQuery: string;
+      enabled: number;
+    }>();
+    if (!link || link.enabled !== 1) {
+      return json(request, env, { error: 'Link não encontrado.' }, 404);
+    }
+    let configuredQuery: Record<string, unknown> = {};
+    try {
+      configuredQuery = JSON.parse(link.targetQuery || '{}') as Record<string, unknown>;
+    } catch {
+      configuredQuery = {};
+    }
+    const target = new URL(link.targetPath, 'https://app.local');
+    for (const [name, value] of Object.entries(configuredQuery)) {
+      if (typeof value === 'string') target.searchParams.set(name, value);
+    }
+    url.searchParams.forEach((value, name) => {
+      if (name !== 'key') target.searchParams.set(name, value);
+    });
+    return json(request, env, {
+      key: link.key,
+      sourcePath: link.sourcePath,
+      targetPath: `${target.pathname}${target.search}`,
+      enabled: true,
+    });
+  }
+  if (path === '/app-links' && request.method === 'GET') {
+    const result = await env.DB.prepare(
+      'SELECT "key","sourcePath","targetPath","targetQuery","audience","enabled" FROM "AppRouteLink" WHERE "enabled"=1 ORDER BY "key" ASC',
+    ).all<{
+      key: string;
+      sourcePath: string;
+      targetPath: string;
+      targetQuery: string;
+      audience: string;
+      enabled: number;
+    }>();
+    return publicJson(
+      request,
+      env,
+      (result.results ?? []).map((link) => ({
+        key: link.key,
+        sourcePath: link.sourcePath,
+        targetPath: link.targetPath,
+        targetQuery: parseStringRecord(link.targetQuery),
+        audience: link.audience,
+        enabled: link.enabled === 1,
+      })),
+    );
+  }
+
+  const integrationPointChargeResponse = await handleIntegrationPointChargeRequest(
+    request,
+    env,
+    path,
+    {
+      providerPointContext: async (providerId) => {
+        const provider = await env.DB.prepare(
+          `SELECT "id","mercadoPagoPointAccountId",
+                  "mercadoPagoPointCredentialsEncrypted","mercadoPagoPointDeviceId"
+           FROM "Provider" WHERE "id"=?`,
+        )
+          .bind(providerId)
+          .first<PointProviderRecord>();
+        if (
+          !provider?.mercadoPagoPointAccountId ||
+          !provider.mercadoPagoPointCredentialsEncrypted ||
+          !provider.mercadoPagoPointDeviceId
+        ) {
+          throw new Error("MERCADOPAGO_PROVIDER_NOT_CONNECTED");
+        }
+        return {
+          accessToken: await pointProviderAccessToken(env, provider),
+          destinationAccountId: provider.mercadoPagoPointAccountId,
+          terminalId: provider.mercadoPagoPointDeviceId,
+        };
+      },
+      storePointContext: (storeId) => storePointAccessContext(env, storeId),
+    },
+    (responseBody, status = 200) =>
+      json(request, env, responseBody, status),
+  );
+  if (integrationPointChargeResponse) return integrationPointChargeResponse;
 
   const user = await currentUser(request, env);
+
+  const serviceMarketplaceResponse = await handleServiceMarketplaceRequest(
+    request,
+    env,
+    user,
+    (responseBody, status = 200) =>
+      json(request, env, responseBody, status),
+    async (userId, notification) => {
+      await saveNotification(env, userId, notification);
+    },
+  );
+  if (serviceMarketplaceResponse) return serviceMarketplaceResponse;
+
+  const appLinkMatch = path.match(/^\/app-links\/([^/]+)$/);
+  if (appLinkMatch && request.method === 'PUT') {
+    if (user.role !== 'ADMIN') {
+      return json(request, env, { error: 'Acesso negado.' }, 403);
+    }
+    const key = decodeURIComponent(appLinkMatch[1]!);
+    const input = await body(request);
+    const sourcePath = input.sourcePath;
+    const targetPath = input.targetPath;
+    const targetQuery = input.targetQuery ?? {};
+    const audience = input.audience ?? 'PUBLIC';
+    const enabled = input.enabled ?? true;
+    const description = input.description;
+    const audiences = ['PUBLIC', 'CLIENT', 'PROVIDER', 'STORE_OWNER', 'DELIVERY_DRIVER'];
+    const validPath = (value: unknown) =>
+      typeof value === 'string' && /^\/[^\s]{1,200}$/.test(value);
+    const validTargetQuery =
+      typeof targetQuery === 'object' &&
+      targetQuery !== null &&
+      !Array.isArray(targetQuery) &&
+      Object.values(targetQuery).every((value) => typeof value === 'string');
+    if (
+      !/^[a-z0-9_.-]{3,80}$/i.test(key) ||
+      !validPath(sourcePath) ||
+      !validPath(targetPath) ||
+      !validTargetQuery ||
+      typeof audience !== 'string' ||
+      !audiences.includes(audience) ||
+      typeof enabled !== 'boolean' ||
+      (description !== undefined &&
+        description !== null &&
+        (typeof description !== 'string' || description.length > 300))
+    ) {
+      return json(request, env, { error: 'Dados inválidos.' }, 400);
+    }
+    const existing = await env.DB.prepare(
+      'SELECT "id","createdAt" FROM "AppRouteLink" WHERE "key"=? LIMIT 1',
+    )
+      .bind(key)
+      .first<{ id: string; createdAt: string }>();
+    const now = new Date().toISOString();
+    const id = existing?.id ?? crypto.randomUUID();
+    await env.DB.prepare(
+      `INSERT INTO "AppRouteLink"
+        ("id","key","sourcePath","targetPath","targetQuery","audience","enabled","description","createdAt","updatedAt")
+       VALUES (?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT("key") DO UPDATE SET
+         "sourcePath"=excluded."sourcePath",
+         "targetPath"=excluded."targetPath",
+         "targetQuery"=excluded."targetQuery",
+         "audience"=excluded."audience",
+         "enabled"=excluded."enabled",
+         "description"=excluded."description",
+         "updatedAt"=excluded."updatedAt"`,
+    )
+      .bind(
+        id,
+        key,
+        sourcePath,
+        targetPath,
+        JSON.stringify(targetQuery),
+        audience,
+        enabled ? 1 : 0,
+        description ?? null,
+        existing?.createdAt ?? now,
+        now,
+      )
+      .run();
+    return json(request, env, {
+      id,
+      key,
+      sourcePath,
+      targetPath,
+      targetQuery,
+      audience,
+      enabled,
+      description: description ?? null,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    });
+  }
+
+  if (path === '/import/places' && request.method === 'POST') {
+    const input = await body(request);
+    const importedPlaces = input.places;
+    const category = String(input.category ?? 'imported');
+    const city = String(input.city ?? 'Imperatriz-MA');
+    if (!Array.isArray(importedPlaces) || importedPlaces.length === 0) {
+      return json(request, env, { error: 'places é obrigatório' }, 400);
+    }
+    if (importedPlaces.length > 500) {
+      return json(request, env, { error: 'Máximo 500 lugares por importação' }, 400);
+    }
+
+    let imported = 0;
+    let skipped = 0;
+    const errors: string[] = [];
+    for (const value of importedPlaces) {
+      const place =
+        typeof value === 'object' && value !== null && !Array.isArray(value)
+          ? value as Record<string, unknown>
+          : {};
+      const placeName = typeof place.name === 'string' ? place.name : 'Sem nome';
+      const lat = Number(place.lat);
+      const lng = Number(place.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        errors.push(`Coordenadas inválidas: ${placeName}`);
+        skipped += 1;
+        continue;
+      }
+      if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        errors.push(`Coordenadas fora do range: ${placeName}`);
+        skipped += 1;
+        continue;
+      }
+
+      const now = new Date().toISOString();
+      try {
+        await env.DB.prepare(
+          `INSERT INTO "ImportedPlace"
+            ("id","name","address","neighborhood","city","postcode","lat","lng",
+             "category","phone","website","openingHours","source","cityContext","updatedAt")
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+          .bind(
+            crypto.randomUUID(),
+            typeof place.name === 'string' ? place.name.slice(0, 300) : 'Sem nome',
+            typeof place.address === 'string' ? place.address.slice(0, 500) : '',
+            typeof place.neighborhood === 'string' ? place.neighborhood.slice(0, 200) : null,
+            typeof place.city === 'string' ? place.city.slice(0, 200) : city,
+            typeof place.postcode === 'string' ? place.postcode.slice(0, 20) : null,
+            lat,
+            lng,
+            typeof place.category === 'string' ? place.category.slice(0, 100) : category,
+            typeof place.phone === 'string' ? place.phone.slice(0, 50) : null,
+            typeof place.website === 'string' ? place.website.slice(0, 500) : null,
+            typeof place.opening_hours === 'string' ? place.opening_hours.slice(0, 300) : null,
+            typeof place.source === 'string' ? place.source : 'import',
+            city,
+            now,
+          )
+          .run();
+        imported += 1;
+      } catch (error) {
+        errors.push(
+          `${placeName}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        skipped += 1;
+      }
+    }
+    console.info('Places import', {
+      category,
+      imported,
+      skipped,
+      errors: errors.length,
+    });
+    return json(
+      request,
+      env,
+      { imported, skipped, errors: errors.slice(0, 20), total: importedPlaces.length },
+      201,
+    );
+  }
+  if (path === '/import/places/stats' && request.method === 'GET') {
+    const [total, categories] = await Promise.all([
+      env.DB.prepare('SELECT COUNT(*) AS total FROM "ImportedPlace"')
+        .first<{ total: number }>(),
+      env.DB.prepare(
+        'SELECT "category",COUNT(*) AS count FROM "ImportedPlace" GROUP BY "category" ORDER BY count DESC',
+      ).all<{ category: string; count: number }>(),
+    ]);
+    return json(request, env, {
+      total: Number(total?.total ?? 0),
+      byCategory: (categories.results ?? []).map((row) => ({
+        category: row.category,
+        _count: { id: Number(row.count) },
+      })),
+    });
+  }
+  if (path === '/import/places/nearby' && request.method === 'GET') {
+    const latValue = url.searchParams.get('lat');
+    const lngValue = url.searchParams.get('lng');
+    const lat = Number(latValue);
+    const lng = Number(lngValue);
+    const radius = Number(url.searchParams.get('radius') ?? 5000);
+    const category = url.searchParams.get('category') ?? '';
+    if (
+      latValue === null ||
+      lngValue === null ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180 ||
+      !Number.isFinite(radius) ||
+      radius <= 0
+    ) {
+      return json(request, env, { error: 'Coordenadas inválidas' }, 400);
+    }
+    const conditions = [
+      '"lat" BETWEEN ? AND ?',
+      '"lng" BETWEEN ? AND ?',
+    ];
+    const bindings: unknown[] = [lat - 0.5, lat + 0.5, lng - 0.5, lng + 0.5];
+    if (category) {
+      conditions.push('"category"=?');
+      bindings.push(category);
+    }
+    const result = await env.DB.prepare(
+      `SELECT "id","googlePlaceId","name","address","neighborhood","city","state",
+              "postcode","lat","lng","category","phone","website","openingHours",
+              "openNow","source","cityContext","active","updatedAt"
+       FROM "ImportedPlace"
+       WHERE ${conditions.join(' AND ')} ORDER BY "name" ASC LIMIT 50`,
+    )
+      .bind(...bindings)
+      .all<Record<string, unknown>>();
+    const places = (result.results ?? [])
+      .map((place) => ({
+        ...place,
+        distanceM: Math.round(
+          haversineKm(
+            { lat, lng },
+            { lat: Number(place.lat), lng: Number(place.lng) },
+          ) * 1000,
+        ),
+      }))
+      .filter((place) => Number(place.distanceM) <= radius)
+      .sort((left, right) => Number(left.distanceM) - Number(right.distanceM));
+    return json(request, env, { places, total: places.length });
+  }
+  if (path === '/import/places/ai-suggest' && request.method === 'GET') {
+    const query = url.searchParams.get('q')?.trim() ?? '';
+    if (query.length < 3) {
+      return json(request, env, { error: 'Query muito curta' }, 400);
+    }
+    if (!env.AI) {
+      return json(request, env, {
+        message: 'Cloudflare AI não disponível',
+        fallback: true,
+      });
+    }
+    return json(request, env, await analyzeSearchQuery(env, query));
+  }
+
+  if (path === '/admin/app-assets' && request.method === 'GET') {
+    if (user.role !== 'ADMIN') {
+      return json(request, env, { error: 'Acesso restrito a administradores.' }, 403);
+    }
+    const rows = await env.DB.prepare(
+      'SELECT "key","contentType","sizeBytes","updatedAt" FROM "AppAsset" ORDER BY "key" ASC',
+    ).all<Record<string, unknown>>();
+    return json(request, env, {
+      assets: (rows.results ?? []).map((row) => ({
+        key: row.key,
+        contentType: row.contentType,
+        sizeBytes: Number(row.sizeBytes ?? 0),
+        updatedAt: row.updatedAt,
+        url: `/api/v1/app-assets/v1/${encodeAppAssetKey(String(row.key))}`,
+      })),
+    });
+  }
+
+  const adminAppAssetMatch = path.match(/^\/admin\/app-assets\/(.+)$/);
+  if (adminAppAssetMatch && (request.method === 'PUT' || request.method === 'DELETE')) {
+    if (user.role !== 'ADMIN') {
+      return json(request, env, { error: 'Acesso restrito a administradores.' }, 403);
+    }
+    let key: string;
+    try {
+      key = decodeURIComponent(adminAppAssetMatch[1]!);
+    } catch {
+      return json(request, env, { error: 'Chave de imagem inválida.' }, 400);
+    }
+    if (!isValidAppAssetKey(key)) {
+      return json(request, env, { error: 'Chave de imagem inválida.' }, 400);
+    }
+    const objectKey = `app-assets/v1/${key}`;
+    if (request.method === 'DELETE') {
+      await env.ASSETS_BUCKET.delete(objectKey);
+      await env.DB.prepare('DELETE FROM "AppAsset" WHERE "key"=?').bind(key).run();
+      return new Response(null, { status: 204 });
+    }
+    const contentType = (request.headers.get('Content-Type') ?? '')
+      .split(';')[0]!
+      .trim()
+      .toLowerCase();
+    const extension = key.slice(key.lastIndexOf('.')).toLowerCase();
+    if (!APP_ASSET_CONTENT_TYPES[extension] ||
+        APP_ASSET_CONTENT_TYPES[extension] !== contentType) {
+      return json(request, env, { error: 'Formato de imagem incompatível com a chave.' }, 415);
+    }
+    if (!request.body) {
+      return json(request, env, { error: 'Corpo da imagem ausente.' }, 400);
+    }
+    const declaredSize = Number(request.headers.get('Content-Length'));
+    if (Number.isFinite(declaredSize) && declaredSize > APP_ASSET_MAX_BYTES) {
+      return json(request, env, { error: 'A imagem excede o limite de 10 MB.' }, 413);
+    }
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.length === 0) {
+      return json(request, env, { error: 'O arquivo de imagem está vazio.' }, 400);
+    }
+    if (bytes.length > APP_ASSET_MAX_BYTES) {
+      return json(request, env, { error: 'A imagem excede o limite de 10 MB.' }, 413);
+    }
+    const uploaded = await env.ASSETS_BUCKET.put(objectKey, bytes, {
+      httpMetadata: { contentType },
+    });
+    if (!uploaded) {
+      return json(request, env, { error: 'Falha ao salvar a imagem.' }, 500);
+    }
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      `INSERT INTO "AppAsset" ("key","objectKey","contentType","sizeBytes","updatedAt")
+       VALUES (?,?,?,?,?)
+       ON CONFLICT("key") DO UPDATE SET
+         "objectKey"=excluded."objectKey",
+         "contentType"=excluded."contentType",
+         "sizeBytes"=excluded."sizeBytes",
+         "updatedAt"=excluded."updatedAt"`,
+    ).bind(key, objectKey, contentType, uploaded.size, now).run();
+    return json(request, env, {
+      key,
+      contentType,
+      sizeBytes: uploaded.size,
+      updatedAt: now,
+      url: `/api/v1/app-assets/v1/${encodeAppAssetKey(key)}`,
+    });
+  }
+
+  const paymentWalletResponse = await handlePaymentWalletRequest(
+    request,
+    env,
+    path,
+    user,
+    (responseBody, status = 200) =>
+      json(request, env, responseBody, status),
+  );
+  if (paymentWalletResponse) return paymentWalletResponse;
+  const providerPointChargeResponse = await handleProviderPointChargeRequest(
+    request,
+    env,
+    path,
+    user,
+    {
+      pointContext: async (providerId) => {
+        const provider = await env.DB.prepare(
+          `SELECT "id","mercadoPagoPointAccountId",
+                  "mercadoPagoPointCredentialsEncrypted","mercadoPagoPointDeviceId"
+           FROM "Provider" WHERE "id"=?`,
+        )
+          .bind(providerId)
+          .first<PointProviderRecord>();
+        if (
+          !provider?.mercadoPagoPointAccountId ||
+          !provider.mercadoPagoPointCredentialsEncrypted
+        ) {
+          throw new Error('MERCADOPAGO_PROVIDER_NOT_CONNECTED');
+        }
+        if (!provider.mercadoPagoPointDeviceId) {
+          throw new Error('POINT_TERMINAL_NOT_CONFIGURED');
+        }
+        return {
+          accessToken: await pointProviderAccessToken(env, provider),
+          destinationAccountId: provider.mercadoPagoPointAccountId,
+          terminalId: provider.mercadoPagoPointDeviceId,
+        };
+      },
+    },
+    (responseBody, status = 200) =>
+      json(request, env, responseBody, status),
+  );
+  if (providerPointChargeResponse) return providerPointChargeResponse;
+
+  const paymentIntegrationManagementResponse =
+    await handlePaymentIntegrationManagementRequest(
+      request,
+      env,
+      path,
+      user,
+      (responseBody, status = 200) =>
+        json(request, env, responseBody, status),
+    );
+  if (paymentIntegrationManagementResponse) {
+    return paymentIntegrationManagementResponse;
+  }
   if (path === '/users/me/last-route' && request.method === 'GET') {
     const saved = await env.DB.prepare(
       'SELECT "route","updatedAt" FROM "UserLastVisitedRoute" WHERE "userId"=?',
@@ -3825,9 +7279,41 @@ async function route(request: Request, env: Env): Promise<Response> {
       json(request, env, responseBody, status),
   );
   if (recentHistoryResponse) return recentHistoryResponse;
+  const storePointManagementResponse =
+    await handleStoreMercadoPagoPointManagementRequest(
+      request,
+      env,
+      path,
+      user,
+      (responseBody, status = 200) =>
+        json(request, env, responseBody, status),
+    );
+  if (storePointManagementResponse) return storePointManagementResponse;
+  const storeOrderPointPaymentResponse =
+    await handleStoreOrderPointPaymentRequest(
+      request,
+      env,
+      path,
+      user,
+      (responseBody, status = 200) =>
+        json(request, env, responseBody, status),
+    );
+  if (storeOrderPointPaymentResponse) return storeOrderPointPaymentResponse;
+  const storeStandalonePointChargeResponse =
+    await handleStoreStandalonePointChargeRequest(
+      request,
+      env,
+      path,
+      user,
+      (responseBody, status = 200) =>
+        json(request, env, responseBody, status),
+    );
+  if (storeStandalonePointChargeResponse) {
+    return storeStandalonePointChargeResponse;
+  }
   const storefrontResponse = await handleStorefrontRequest(
     request,
-    env,
+    env as unknown as Parameters<typeof handleStorefrontRequest>[1],
     path,
     user,
     (responseBody, status = 200) =>
@@ -4026,6 +7512,27 @@ async function route(request: Request, env: Env): Promise<Response> {
         409,
       );
     }
+    const cancellationDebtCents = await rideDebtOutstandingTotal(
+      env,
+      user.id,
+      'PASSENGER_CANCELLATION_DEBT',
+    );
+    if (cancellationDebtCents > 0) {
+      return json(
+        request,
+        env,
+        {
+          code: 'PENDING_RIDE_DEBT',
+          error: 'Pague as taxas de cancelamento pendentes por Pix antes de solicitar outra viagem.',
+          amountCents: cancellationDebtCents,
+        },
+        409,
+      );
+    }
+    const cancellationPolicy = await loadRideCancellationPolicy(env);
+    if (!cancellationPolicy) {
+      return json(request, env, { code: 'RIDE_CANCELLATION_POLICY_UNAVAILABLE', error: 'A política de viagens está indisponível.' }, 503);
+    }
     if (paymentMethod === 'MERCADOPAGO_POINT' && !mercadoPagoPointPaymentsEnabled(env)) {
       return json(
         request,
@@ -4066,6 +7573,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     const issuedAt = Date.now();
     const fareQuoteToken = await createFareQuoteToken(env, {
       version: 1,
+      cancellationPolicy,
       clientId: user.id,
       category,
       originAddress,
@@ -4089,6 +7597,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       baseFare,
       pendingCancellationFee,
       pendingCardFareBalance,
+      cancellationPolicy,
       amount,
       distanceM,
       durationS: route.durationS,
@@ -4189,11 +7698,31 @@ async function route(request: Request, env: Env): Promise<Response> {
         );
       }
     }
+    if (service.paymentStatus === 'PAID' || service.status === 'CANCELLED') {
+      return json(
+        request,
+        env,
+        {
+          code: 'PAYMENT_METHOD_CHANGE_UNAVAILABLE',
+          error: 'A forma de pagamento não pode ser alterada neste estado da corrida.',
+        },
+        409,
+      );
+    }
+    if (service.paymentMethod === method) {
+      const serialized = await serializeService(env, service.id, user);
+      return serialized ? json(request, env, serialized) : json(request, env, { error: 'Corrida não encontrada' }, 404);
+    }
+    const legacyDeclinedCardAtPickup =
+      service.providerId != null &&
+      service.status === 'ARRIVED' &&
+      service.paymentMethod === 'CARD' &&
+      service.paymentStatus === 'FAILED' &&
+      method === 'CASH';
     if (
-      service.paymentStatus === 'PAID' ||
-      service.status === 'CANCELLED' ||
-      service.paymentMethod === 'CARD' ||
-      service.paymentExternalId
+      (service.providerId != null && !legacyDeclinedCardAtPickup) ||
+      (service.paymentMethod === 'CARD' && !legacyDeclinedCardAtPickup) ||
+      (service.paymentExternalId && !legacyDeclinedCardAtPickup)
     ) {
       return json(
         request,
@@ -4205,10 +7734,6 @@ async function route(request: Request, env: Env): Promise<Response> {
         409,
       );
           }
-    if (service.paymentMethod === method) {
-      const serialized = await serializeService(env, service.id, user);
-      return serialized ? json(request, env, serialized) : json(request, env, { error: 'Corrida não encontrada' }, 404);
-        }
     const now = new Date().toISOString();
     const requeue = !service.providerId && ['PAYMENT_AUTHORIZING', 'PENDING', 'OFFERED'].includes(service.status);
     const updated = await env.DB.prepare(
@@ -4250,6 +7775,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         .run();
       await dispatchRideToDrivers(env, service.id, (userId, notification) => saveDriverNotification(env, userId, notification), {
         fallbackOnly: true,
+        scheduleBroadcast: scheduleDispatchBroadcast,
       });
     }
     await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment-method', {
@@ -4297,7 +7823,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       env,
       service.id,
       (userId, notification) => saveDriverNotification(env, userId, notification),
-      { fallbackOnly: true },
+      { fallbackOnly: true, scheduleBroadcast: scheduleDispatchBroadcast },
     );
     return json(
       request,
@@ -4321,6 +7847,71 @@ async function route(request: Request, env: Env): Promise<Response> {
       .first();
     if (!profile) return json(request, env, { error: 'Usuario nao encontrado' }, 404);
     return json(request, env, profile);
+  }
+  if (path === '/auth/me' && request.method === 'DELETE') {
+    const input = request.body ? await body(request) : {};
+    const password = typeof input.password === 'string' ? input.password : '';
+    if (!password) {
+      return json(request, env, { error: 'Digite sua senha para excluir a conta' }, 400);
+    }
+    const account = await env.DB.prepare(
+      `SELECT u."passwordHash",p."id" AS "providerId"
+       FROM "User" u LEFT JOIN "Provider" p ON p."userId"=u."id"
+       WHERE u."id"=?`,
+    )
+      .bind(user.id)
+      .first<{ passwordHash: string; providerId: string | null }>();
+    if (!account) {
+      return json(request, env, { error: 'Usuario nao encontrado' }, 404);
+    }
+    if (!(await passwordMatches(password, account.passwordHash))) {
+      return json(request, env, { error: 'Senha incorreta' }, 401);
+    }
+
+    const now = new Date().toISOString();
+    const anonymizedPassword = await passwordHash(`deleted:${crypto.randomUUID()}`);
+    const statements = [
+      env.DB.prepare(
+        `UPDATE "ServiceRequest"
+         SET "status"='CANCELLED',"cancelledBy"=?,
+             "cancellationReason"='Conta excluida pelo titular',"updatedAt"=?
+         WHERE ("clientId"=? OR "providerId"=?)
+           AND "status" IN ('PENDING','OFFERED','ACCEPTED','ARRIVED','IN_PROGRESS')`,
+      ).bind(user.id, now, user.id, account.providerId),
+    ];
+    if (account.providerId) {
+      statements.push(
+        env.DB.prepare(
+          'UPDATE "Provider" SET "active"=0,"available"=0,"updatedAt"=? WHERE "id"=?',
+        ).bind(now, account.providerId),
+        env.DB.prepare(
+          'UPDATE "ProviderService" SET "active"=0,"updatedAt"=? WHERE "providerId"=?',
+        ).bind(now, account.providerId),
+      );
+    }
+    statements.push(
+      env.DB.prepare(
+        `UPDATE "User"
+         SET "name"='Conta excluida',"email"=NULL,"phone"=NULL,
+             "passwordHash"=?,"active"=0,
+             "sessionVersion"="sessionVersion"+1,"updatedAt"=?
+         WHERE "id"=? AND "active"=1`,
+      ).bind(anonymizedPassword, now, user.id),
+    );
+    const results = await env.DB.batch(statements);
+    const accountUpdate = results[results.length - 1] as D1Result | undefined;
+    if ((accountUpdate?.meta?.changes ?? 0) !== 1) {
+      return json(request, env, { error: 'Conta não pôde ser excluída. Tente novamente.' }, 409);
+    }
+    await env.DB.prepare(
+      'INSERT INTO "AuditLog" ("id","actorId","action","entityType","entityId","createdAt") VALUES (?,?,?,?,?,?)',
+    )
+      .bind(crypto.randomUUID(), user.id, 'ACCOUNT_DELETED', 'User', user.id, now)
+      .run();
+    return new Response(null, {
+      status: 204,
+      headers: jsonHeaders(request, env),
+    });
   }
   if (path === '/auth/logout' && request.method === 'POST') {
     if (user.sessionId) {
@@ -4451,13 +8042,13 @@ async function route(request: Request, env: Env): Promise<Response> {
   const rideChatResponse = await handleRideChatRequest(
     path,
     request,
-    env,
+    env as unknown as Parameters<typeof handleRideChatRequest>[2],
     user,
     (payload, status = 200) => json(request, env, payload, status),
     (serviceId, event, data) => publishRideEvent(env.RIDE_ROOMS, serviceId, event, data),
     async (userId, notification) => {
       try {
-        return await saveNotification(env, userId, notification);
+        return (await saveNotification(env, userId, notification)).accepted;
       } catch (error) {
         console.error('Falha ao persistir push do chat', {
           serviceId: notification.serviceId,
@@ -4472,10 +8063,32 @@ async function route(request: Request, env: Env): Promise<Response> {
   const socialResponse = await handleDriverSocialRequest(
     path,
     request,
-    env,
+    env as unknown as Parameters<typeof handleDriverSocialRequest>[2],
     user,
     (payload, status = 200) => json(request, env, payload, status),
     (userId, event, data) => publishRideEvent(env.RIDE_ROOMS, `dispatch:${userId}`, event, data),
+    async (userId, notification) => {
+      try {
+        await saveNotification(env, userId, {
+          type: notification.type,
+          title: notification.title,
+          body: notification.body,
+          dedupeKey: `DRIVER_GROUP_MESSAGE:${notification.groupId}:${notification.messageId}:${userId}`,
+          metadata: { groupId: notification.groupId },
+          extraData: {
+            screen: 'driver_group_chat',
+            groupId: notification.groupId,
+            audience: 'PROVIDER',
+          },
+        });
+      } catch (error) {
+        console.warn('Falha ao notificar mensagem do grupo de motoristas', {
+          groupId: notification.groupId,
+          recipientId: userId,
+          error,
+        });
+      }
+    },
   );
   if (socialResponse) return socialResponse;
   const networkResponse = await handleDriverNetworkRequest(
@@ -4492,7 +8105,14 @@ async function route(request: Request, env: Env): Promise<Response> {
           body: notification.body,
           dedupeKey: notification.dedupeKey,
           metadata: { connectionId: notification.connectionId },
-          extraData: { connectionId: notification.connectionId },
+          extraData:
+            notification.type === 'DRIVER_MESSAGE'
+              ? {
+                  screen: 'driver_direct_chat',
+                  conversationId: notification.connectionId,
+                  audience: 'PROVIDER',
+                }
+              : { connectionId: notification.connectionId },
         });
       } catch (error) {
         console.warn('Falha ao registrar notificação da rede de motoristas', {
@@ -4570,7 +8190,9 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === '/notifications' && request.method === 'GET') {
-    const rows = await env.DB.prepare('SELECT * FROM "Notification" WHERE "userId"=? ORDER BY "createdAt" DESC LIMIT 100')
+    const rows = await env.DB.prepare(
+      'SELECT "id","type","readAt","metadata","vehicleType","vehicleModel","vehicleColor","vehiclePlate","title","body","amount","createdAt" FROM "Notification" WHERE "userId"=? ORDER BY "createdAt" DESC LIMIT 100',
+    )
       .bind(user.id)
       .all();
     return json(request, env, rows.results ?? []);
@@ -4658,12 +8280,18 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
     const screen = screenDefinition(key);
     if (!screen) return json(request, env, { error: 'Tela sem definição SDUI' }, 404);
-    if (screen.audience !== 'PUBLIC' && user.role !== 'ADMIN' && user.role !== screen.audience) {
+    if (!canAccessScreen(screen, user.role)) {
       return json(request, env, { error: 'Acesso negado' }, 403);
     }
     const includeDisabled = url.searchParams.get('includeDisabled') === 'true' && user.role === 'ADMIN';
     const layout = await readScreenLayout(env, key, includeDisabled);
-    return json(request, env, layout.source === 'none' && !includeDisabled ? withLayoutContract(defaultScreenLayout(key)) : layout);
+    const fallback = defaultScreenLayout(key);
+    return json(request, env, withScreenManifest(
+      layout.source === 'none' && !includeDisabled && fallback
+        ? withLayoutContract(fallback)
+        : layout,
+      key,
+    ));
   }
 
   if (path === '/layout/screen' && request.method === 'PUT') {
@@ -5089,18 +8717,108 @@ async function route(request: Request, env: Env): Promise<Response> {
   const ridePointOrderMatch = path.match(
     /^\/payments\/mercadopago-point\/rides\/([^/]+)\/point-order$/,
   );
+  if (ridePointOrderMatch && request.method === 'GET') {
+    const serviceId = decodeURIComponent(ridePointOrderMatch[1]!);
+    const service = await env.DB.prepare(
+      'SELECT "id","providerId","clientId","status","category","pointTender","paymentMethod","paymentStatus","finalAmount" FROM "ServiceRequest" WHERE "id"=?',
+    )
+      .bind(serviceId)
+      .first<{
+        id: string;
+        providerId: string | null;
+        clientId: string;
+        status: string;
+        category: string;
+        pointTender: PointTender;
+        paymentMethod: string;
+        paymentStatus: string;
+        finalAmount: number | null;
+      }>();
+    if (!service || service.paymentMethod !== 'MERCADOPAGO_POINT') {
+      return json(request, env, { error: 'Corrida não encontrada' }, 404);
+    }
+
+    const provider = service.providerId
+      ? await env.DB.prepare(
+          'SELECT "id","userId","mercadoPagoPointAccountId","mercadoPagoPointCredentialsEncrypted","mercadoPagoPointDeviceId" FROM "Provider" WHERE "id"=?',
+        )
+          .bind(service.providerId)
+          .first<PointProviderRecord>()
+      : null;
+    if (
+      service.clientId !== user.id &&
+      provider?.userId !== user.id
+    ) {
+      return json(request, env, { error: 'Corrida não encontrada' }, 404);
+    }
+
+    const transaction = await env.DB.prepare(
+      'SELECT "id","idempotencyKey","status","amount","externalId","providerPayload" FROM "PaymentTransaction" WHERE "serviceRequestId"=? AND "method"=? ORDER BY "createdAt" DESC LIMIT 1',
+    )
+      .bind(service.id, 'MERCADOPAGO_POINT')
+      .first<{
+        id: string;
+        idempotencyKey: string;
+        status: string;
+        amount: number;
+        externalId: string | null;
+        providerPayload: string | null;
+      }>();
+    if (service.paymentStatus === 'PAID' || !transaction?.externalId) {
+      return json(request, env, {
+        serviceId: service.id,
+        orderId: transaction?.externalId ?? null,
+        amount: service.finalAmount,
+        paymentStatus: service.paymentStatus,
+      });
+    }
+    if (['FAILED', 'REFUNDED'].includes(transaction.status)) {
+      return json(request, env, {
+        serviceId: service.id,
+        orderId: transaction.externalId,
+        amount: transaction.amount,
+        paymentStatus: transaction.status,
+      });
+    }
+
+    if (!provider) {
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_ORDER_INTEGRITY_FAILED',
+          error: 'Não foi possível validar a cobrança Point.',
+        },
+        409,
+      );
+    }
+
+    const reconciliation = await reconcileRidePointOrder(
+      request,
+      env,
+      service,
+      { ...transaction, externalId: transaction.externalId },
+      provider,
+    );
+    if (reconciliation instanceof Response) return reconciliation;
+    return json(request, env, {
+      serviceId: service.id,
+      ...reconciliation,
+    });
+  }
   if (ridePointOrderMatch && request.method === 'POST') {
     if (user.role !== 'PROVIDER') {
       return json(request, env, { error: 'Acesso negado' }, 403);
     }
     const serviceId = decodeURIComponent(ridePointOrderMatch[1]!);
     const service = await env.DB.prepare(
-      'SELECT "id","providerId","status","paymentMethod","paymentStatus","finalAmount","category","startPin","pointTender" FROM "ServiceRequest" WHERE "id"=?',
+      'SELECT "id","providerId","clientId","status","paymentMethod","paymentStatus","finalAmount","category","startPin","pointTender" FROM "ServiceRequest" WHERE "id"=?',
     )
       .bind(serviceId)
       .first<{
         id: string;
         providerId: string | null;
+        clientId: string;
         status: string;
         paymentMethod: string;
         paymentStatus: string;
@@ -5150,8 +8868,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         return json(request, env, { error: 'PIN de embarque inválido' }, 400);
       }
     }
-    const pointTender = service.pointTender as PointTender;
-    if (!['PIX', 'DEBIT', 'CREDIT'].includes(pointTender)) {
+    if (!isPointTender(service.pointTender)) {
       console.error('Forma de pagamento Point inválida na corrida', service.id);
       return json(
         request,
@@ -5160,8 +8877,18 @@ async function route(request: Request, env: Env): Promise<Response> {
         409,
       );
     }
+    const pointTender = service.pointTender;
+    const paymentContext: RidePointPaymentContext = {
+      id: service.id,
+      clientId: service.clientId,
+      category: service.category,
+      pointTender,
+      paymentStatus: service.paymentStatus,
+      finalAmount: service.finalAmount,
+    };
     const terminalId = provider.mercadoPagoPointDeviceId;
-    if (!terminalId) {
+    const destinationAccountId = provider.mercadoPagoPointAccountId;
+    if (!terminalId || !destinationAccountId) {
       return json(
         request,
         env,
@@ -5173,13 +8900,13 @@ async function route(request: Request, env: Env): Promise<Response> {
       );
     }
     const amountCents = Math.round(Number(service.finalAmount) * 100);
-    if (!isValidPointChargeAmount(amountCents)) {
+    if (!isValidRidePointAmount(amountCents)) {
       return json(
         request,
         env,
         {
-          code: 'POINT_MARKETPLACE_FEE_EXCEEDS_AMOUNT',
-          error: 'O valor da corrida deve ser maior que a comissão da plataforma.',
+          code: 'POINT_AMOUNT_INVALID',
+          error: 'O valor da corrida deve ser maior que zero.',
         },
         409,
       );
@@ -5227,71 +8954,23 @@ async function route(request: Request, env: Env): Promise<Response> {
       );
     }
     if (transaction?.externalId) {
-      const orderResponse = await fetch(
-        `https://api.mercadopago.com/v1/orders/${encodeURIComponent(transaction.externalId)}`,
-        {
-          headers: { Authorization: `Bearer ${accessToken}` },
-          signal: AbortSignal.timeout(15_000),
-        },
+      const externalTransaction: RidePointPaymentTransaction & {
+        externalId: string;
+      } = {
+        ...transaction,
+        externalId: transaction.externalId,
+      };
+      const reconciliation = await reconcileRidePointOrder(
+        request,
+        env,
+        paymentContext,
+        externalTransaction,
+        provider,
       );
-      if (!orderResponse.ok) {
-        return json(
-          request,
-          env,
-          {
-            code: 'POINT_ORDER_STATUS_UNAVAILABLE',
-            error: 'Não foi possível confirmar o pagamento na maquininha.',
-          },
-          502,
-        );
-      }
-      const order = (await orderResponse.json()) as MercadoPagoOrder;
-      const orderAmount = Number(order.transactions?.payments?.[0]?.amount);
-      if (
-        order.external_reference !== service.id ||
-        !Number.isFinite(orderAmount) ||
-        Math.round(orderAmount * 100) !== amountCents
-      ) {
-        console.error('Integridade da order Point inválida', {
-          serviceId: service.id,
-          orderId: transaction.externalId,
-        });
-        return json(
-          request,
-          env,
-          { code: 'POINT_ORDER_INTEGRITY_FAILED', error: 'Não foi possível validar a cobrança Point.' },
-          502,
-        );
-      }
-      const paymentStatus = paymentStatusFromOrder(order);
-      const now = new Date().toISOString();
-      await env.DB.batch([
-        env.DB.prepare(
-          'UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=?',
-        ).bind(paymentStatus, JSON.stringify(mercadoPagoOrderForStorage(order)), now, transaction.id),
-        env.DB.prepare(
-          'UPDATE "ServiceRequest" SET "paymentStatus"=?,"paymentGateway"=?,"paymentExternalId"=?,"paidAt"=?,"updatedAt"=? WHERE "id"=? AND "paymentMethod"=?',
-        ).bind(
-          paymentStatus,
-          'MERCADOPAGO',
-          transaction.externalId,
-          paymentStatus === 'PAID' ? now : null,
-          now,
-          service.id,
-          'MERCADOPAGO_POINT',
-        ),
-      ]);
-      if (paymentStatus !== 'PENDING') {
-        await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', {
-          serviceId: service.id,
-          paymentStatus,
-        });
-      }
+      if (reconciliation instanceof Response) return reconciliation;
       return json(request, env, {
         serviceId: service.id,
-        orderId: transaction.externalId,
-        amount: amountCents / 100,
-        paymentStatus,
+        ...reconciliation,
       });
     }
 
@@ -5363,47 +9042,89 @@ async function route(request: Request, env: Env): Promise<Response> {
         .run();
     }
 
-    const orderResponse = await fetch('https://api.mercadopago.com/v1/orders', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-        'X-Idempotency-Key': providerIdempotencyKey,
-      },
-      body: JSON.stringify(
-        buildPointOrderPayload({
-          serviceId: service.id,
-          category: service.category,
-          amountCents,
-          terminalId,
-          pointTender,
-        }),
-      ),
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!orderResponse.ok) {
-      if (orderResponse.status >= 400 && orderResponse.status < 500) {
-        const now = new Date().toISOString();
-        await env.DB.batch([
-          env.DB.prepare(
-            'UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=?',
-          ).bind(
-            'FAILED',
-            JSON.stringify({ provider: 'mercadopago_point', error: `http_${orderResponse.status}` }),
-            now,
-            transaction.id,
-          ),
-          env.DB.prepare(
-            'UPDATE "ServiceRequest" SET "paymentStatus"=?,"updatedAt"=? WHERE "id"=? AND "paymentMethod"=?',
-          ).bind('FAILED', now, service.id, 'MERCADOPAGO_POINT'),
-        ]);
+    try {
+      await persistRidePointPayment(
+        env,
+        paymentContext,
+        transaction,
+        provider,
+      );
+    } catch (error) {
+      if (error instanceof Error && error.message === 'POINT_PAYMENT_TERMINAL_BUSY') {
         return json(
           request,
           env,
-          { code: 'POINT_ORDER_REJECTED', error: 'O Mercado Pago recusou a cobrança Point.' },
-          502,
+          {
+            code: 'POINT_CHARGE_PENDING',
+            error: 'Já existe uma cobrança pendente nesta maquininha.',
+          },
+          409,
         );
       }
+      throw error;
+    }
+    const pointOrderResult = await createPointPaymentOrder({
+      accessToken,
+      idempotencyKey: providerIdempotencyKey,
+      intent: {
+        source: 'RIDE',
+        referenceId: service.id,
+        payerId: service.clientId,
+        destinationAccountId,
+        totalAmountCents: amountCents,
+        currency: 'BRL',
+        pointTender,
+        allocations: [{
+          receiverAccountId: destinationAccountId,
+          amountCents,
+        }],
+      },
+      terminalId,
+      description: `Corrida Kelpy ${service.category}`,
+      expiresIn: 'PT16M',
+    });
+    if (pointOrderResult.kind === 'rejected') {
+      const diagnostic = {
+        httpStatus: pointOrderResult.httpStatus,
+        requestId: pointOrderResult.requestId,
+        ...pointOrderResult.diagnostic,
+      };
+      console.error('Mercado Pago recusou cobrança Point', {
+        serviceId: service.id,
+        ...diagnostic,
+      });
+      const now = new Date().toISOString();
+      await env.DB.batch([
+        env.DB.prepare(
+          'UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=?',
+        ).bind(
+          'FAILED',
+          JSON.stringify({
+            provider: 'mercadopago_point',
+            error: `http_${pointOrderResult.httpStatus}`,
+            diagnostic,
+          }),
+          now,
+          transaction.id,
+        ),
+        env.DB.prepare(
+          'UPDATE "ServiceRequest" SET "paymentStatus"=?,"updatedAt"=? WHERE "id"=? AND "paymentMethod"=?',
+        ).bind('FAILED', now, service.id, 'MERCADOPAGO_POINT'),
+        pointPaymentStatusStatement(env.DB, {
+          id: transaction.id,
+          status: 'FAILED',
+          paidAt: null,
+          updatedAt: now,
+        }),
+      ]);
+      return json(
+        request,
+        env,
+        { code: 'POINT_ORDER_REJECTED', error: 'O Mercado Pago recusou a cobrança Point.' },
+        502,
+      );
+    }
+    if (pointOrderResult.kind === 'uncertain') {
       return json(
         request,
         env,
@@ -5414,15 +9135,21 @@ async function route(request: Request, env: Env): Promise<Response> {
         502,
       );
     }
-
-    const order = (await orderResponse.json()) as MercadoPagoOrder;
-    const orderAmount = Number(order.transactions?.payments?.[0]?.amount);
-    if (
-      !order.id ||
-      order.external_reference !== service.id ||
-      !Number.isFinite(orderAmount) ||
-      Math.round(orderAmount * 100) !== amountCents
-    ) {
+    if (pointOrderResult.kind === 'unsupported_split') {
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_MULTI_RECIPIENT_SPLIT_UNSUPPORTED',
+          error: 'A divisão entre múltiplos recebedores ainda não está configurada para cobranças Point.',
+        },
+        409,
+      );
+    }
+    if (pointOrderResult.kind === 'invalid_request') {
+      throw new Error('Invalid server-created Point payment request');
+    }
+    if (pointOrderResult.kind === 'invalid_response') {
       console.error('Resposta de criação da order Point inválida', { serviceId: service.id });
       return json(
         request,
@@ -5431,6 +9158,8 @@ async function route(request: Request, env: Env): Promise<Response> {
         502,
       );
     }
+
+    const order = pointOrderResult.order;
     const paymentStatus = paymentStatusFromOrder(order);
     const now = new Date().toISOString();
     await env.DB.batch([
@@ -5454,7 +9183,15 @@ async function route(request: Request, env: Env): Promise<Response> {
         service.id,
         'MERCADOPAGO_POINT',
       ),
+      pointPaymentOrderStatement(env.DB, {
+        id: transaction.id,
+        providerOrderId: order.id,
+        status: normalizePointPaymentStatus(paymentStatus),
+        paidAt: paymentStatus === 'PAID' ? now : null,
+        updatedAt: now,
+      }),
     ]);
+    if (paymentStatus === 'PAID') await postRidePlatformFee(env, service.id);
     if (paymentStatus !== 'PENDING') {
       await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', {
         serviceId: service.id,
@@ -5467,6 +9204,747 @@ async function route(request: Request, env: Env): Promise<Response> {
       amount: amountCents / 100,
       paymentStatus,
     }, 201);
+  }
+  const pointPaymentMethodMatch = path.match(
+    /^\/payments\/mercadopago-point\/rides\/([^/]+)\/(payment-method|cash-fallback|cash-fallback-response)$/,
+  );
+  if (pointPaymentMethodMatch && request.method === 'POST') {
+    const operation = pointPaymentMethodMatch[2]!;
+    const isResponse = operation === 'cash-fallback-response';
+    const isLegacyCashFallback = operation === 'cash-fallback';
+    const input = isLegacyCashFallback ? {} : await body(request);
+    const targetMethod = isLegacyCashFallback ? 'CASH' : input.method;
+    const targetPointTender = input.pointTender;
+    if (isResponse && typeof input.accept !== 'boolean') {
+      return json(request, env, { error: 'Informe se aceita receber em dinheiro.' }, 400);
+    }
+    if (
+      !isResponse &&
+      targetMethod !== 'CASH' &&
+      targetMethod !== 'MERCADOPAGO_POINT'
+    ) {
+      return json(
+        request,
+        env,
+        { error: 'Selecione débito na Point ou dinheiro.' },
+        400,
+      );
+    }
+    if (
+      !isResponse &&
+      targetMethod === 'MERCADOPAGO_POINT' &&
+      targetPointTender !== 'DEBIT'
+    ) {
+      return json(
+        request,
+        env,
+        { error: 'A troca para a maquininha está disponível para cartão de débito.' },
+        400,
+      );
+    }
+    if (user.role !== (isResponse ? 'CLIENT' : 'PROVIDER')) {
+      return json(request, env, { error: 'Acesso negado' }, 403);
+    }
+    const serviceId = decodeURIComponent(pointPaymentMethodMatch[1]!);
+    const service = await env.DB.prepare(
+      'SELECT "id","clientId","providerId","status","paymentMethod","pointTender","paymentStatus","finalAmount","pointCashFallbackStatus","pointCashFallbackRespondedAt" FROM "ServiceRequest" WHERE "id"=?',
+    )
+      .bind(serviceId)
+      .first<{
+        id: string;
+        clientId: string;
+        providerId: string | null;
+        status: string;
+        paymentMethod: string;
+        pointTender: string | null;
+        paymentStatus: string;
+        finalAmount: number | null;
+        pointCashFallbackStatus: string | null;
+        pointCashFallbackRespondedAt: string | null;
+      }>();
+    if (
+      !service ||
+      (isResponse
+        ? service.clientId !== user.id
+        : !service.providerId)
+    ) {
+      return json(request, env, { error: 'Corrida não encontrada' }, 404);
+    }
+    if (
+      (isResponse
+        ? !['IN_PROGRESS', 'COMPLETED'].includes(service.status)
+        : service.status !== 'IN_PROGRESS') ||
+      service.paymentMethod !== 'MERCADOPAGO_POINT' &&
+      !(service.paymentMethod === 'CASH' && service.pointCashFallbackStatus === 'ACCEPTED')
+    ) {
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_CASH_FALLBACK_UNAVAILABLE',
+          error: 'A troca de pagamento só está disponível para corridas Point em andamento ou concluídas.',
+        },
+        409,
+      );
+    }
+    if (!isResponse) {
+      const provider = await env.DB.prepare(
+        'SELECT "userId" FROM "Provider" WHERE "id"=?',
+      )
+        .bind(service.providerId)
+        .first<{ userId: string }>();
+      if (!provider || provider.userId !== user.id) {
+        return json(request, env, { error: 'Corrida não encontrada' }, 404);
+      }
+      if (
+        service.paymentMethod === 'CASH' &&
+        service.pointCashFallbackStatus === 'ACCEPTED'
+      ) {
+        if (targetMethod !== 'CASH') {
+          return json(
+            request,
+            env,
+            {
+              code: 'POINT_CASH_FALLBACK_UNAVAILABLE',
+              error: 'Uma corrida já alterada para dinheiro não pode voltar para a Point.',
+            },
+            409,
+          );
+        }
+        return json(request, env, {
+          serviceId: service.id,
+          paymentMethod: 'CASH',
+          paymentStatus: service.paymentStatus,
+          pointCashFallbackStatus: 'ACCEPTED',
+        });
+      }
+      if (service.paymentMethod !== 'MERCADOPAGO_POINT') {
+        return json(
+          request,
+          env,
+          {
+            code: 'POINT_CASH_FALLBACK_UNAVAILABLE',
+            error: 'A troca só está disponível para corridas pagas pela Point.',
+          },
+          409,
+        );
+      }
+      if (service.paymentStatus === 'PAID') {
+        return json(
+          request,
+          env,
+          {
+            code: 'POINT_PAYMENT_ALREADY_APPROVED',
+            error: 'A cobrança Point já foi aprovada. Não registre outro pagamento.',
+          },
+          409,
+        );
+      }
+      if (!['PENDING', 'FAILED', 'REFUNDED'].includes(service.paymentStatus)) {
+        return json(
+          request,
+          env,
+          {
+            code: 'POINT_CASH_FALLBACK_UNAVAILABLE',
+            error: 'O estado do pagamento não permite trocar o meio de pagamento.',
+          },
+          409,
+        );
+      }
+      if (
+        targetMethod === 'MERCADOPAGO_POINT' &&
+        service.pointTender === 'DEBIT' &&
+        service.pointCashFallbackStatus == null
+      ) {
+        return json(request, env, {
+          serviceId: service.id,
+          paymentMethod: 'MERCADOPAGO_POINT',
+          pointTender: 'DEBIT',
+          paymentStatus: service.paymentStatus,
+          pointCashFallbackStatus: null,
+        });
+      }
+      if (
+        service.pointCashFallbackStatus != null &&
+        !['REQUESTED', 'PROCESSING', 'DECLINED'].includes(
+          service.pointCashFallbackStatus,
+        )
+      ) {
+        return json(
+          request,
+          env,
+          {
+            code: 'POINT_CASH_FALLBACK_UNAVAILABLE',
+            error: 'Esta corrida não permite outra troca de meio de pagamento.',
+          },
+          409,
+        );
+      }
+    }
+
+    if (
+      service.paymentStatus === 'PAID' ||
+      service.pointCashFallbackStatus === 'BLOCKED'
+    ) {
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_PAYMENT_ALREADY_APPROVED',
+          error: 'A cobrança Point já foi aprovada. Não registre outro pagamento.',
+        },
+        409,
+      );
+    }
+    if (input.accept === false) {
+      if (service.pointCashFallbackStatus !== 'REQUESTED') {
+        return json(
+          request,
+          env,
+          {
+            code: 'POINT_CASH_FALLBACK_UNAVAILABLE',
+            error: 'Esta solicitação de troca de pagamento não está mais disponível.',
+          },
+          409,
+        );
+      }
+      const declinedAt = new Date().toISOString();
+      const declined = await env.DB.prepare(
+        'UPDATE "ServiceRequest" SET "pointCashFallbackStatus"=?,"pointCashFallbackRespondedAt"=?,"updatedAt"=? WHERE "id"=? AND "clientId"=? AND "paymentMethod"=? AND "paymentStatus" IN (?,?,?) AND "pointCashFallbackStatus"=?',
+      )
+        .bind(
+          'DECLINED',
+          declinedAt,
+          declinedAt,
+          service.id,
+          user.id,
+          'MERCADOPAGO_POINT',
+          'PENDING',
+          'FAILED',
+          'REFUNDED',
+          'REQUESTED',
+        )
+        .run();
+      if (declined.meta.changes !== 1) {
+        return json(
+          request,
+          env,
+          {
+            code: 'POINT_CASH_FALLBACK_UNAVAILABLE',
+            error: 'O estado do pagamento mudou. Atualize a corrida.',
+          },
+          409,
+        );
+      }
+      await env.DB.prepare(
+        'INSERT INTO "AuditLog" ("id","actorId","action","entityType","entityId","metadata","createdAt") VALUES (?,?,?,?,?,?,?)',
+      )
+        .bind(
+          crypto.randomUUID(),
+          user.id,
+          'POINT_CASH_FALLBACK_DECLINED',
+          'ServiceRequest',
+          service.id,
+          JSON.stringify({ paymentMethod: 'MERCADOPAGO_POINT' }),
+          declinedAt,
+        )
+        .run();
+      await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment-cash-fallback', {
+        serviceId: service.id,
+        pointCashFallbackStatus: 'DECLINED',
+      });
+      return json(request, env, {
+        serviceId: service.id,
+        paymentMethod: 'MERCADOPAGO_POINT',
+        paymentStatus: service.paymentStatus,
+        pointCashFallbackStatus: 'DECLINED',
+      });
+    }
+    if (
+      service.paymentMethod === 'CASH' &&
+      service.pointCashFallbackStatus === 'ACCEPTED'
+    ) {
+      return json(request, env, {
+        serviceId: service.id,
+        paymentMethod: 'CASH',
+        paymentStatus: service.paymentStatus,
+        pointCashFallbackStatus: 'ACCEPTED',
+      });
+    }
+    const canStartDriverChange =
+      !isResponse &&
+      [
+        null,
+        'REQUESTED',
+        'DECLINED',
+      ].includes(service.pointCashFallbackStatus);
+    if (
+      service.pointCashFallbackStatus !== 'REQUESTED' &&
+      service.pointCashFallbackStatus !== 'PROCESSING' &&
+      !canStartDriverChange
+    ) {
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_CASH_FALLBACK_UNAVAILABLE',
+          error: 'A troca de pagamento não está mais disponível para esta corrida.',
+        },
+        409,
+      );
+    }
+    const now = new Date().toISOString();
+    const staleProcessing =
+      service.pointCashFallbackStatus === 'PROCESSING' &&
+      service.pointCashFallbackRespondedAt != null &&
+      Date.now() - Date.parse(service.pointCashFallbackRespondedAt) > 2 * 60_000;
+    if (service.pointCashFallbackStatus === 'PROCESSING' && !staleProcessing) {
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_CASH_FALLBACK_UNAVAILABLE',
+          error: 'A troca de pagamento já está sendo processada. Aguarde e atualize a corrida.',
+        },
+        409,
+      );
+    }
+    const actorColumn = isResponse ? '"clientId"' : '"providerId"';
+    const actorId = isResponse ? user.id : service.providerId!;
+    const allowedRideStatuses = isResponse
+      ? ['IN_PROGRESS', 'COMPLETED']
+      : ['IN_PROGRESS'];
+    const fallbackStatusPredicate =
+      service.pointCashFallbackStatus == null
+        ? '"pointCashFallbackStatus" IS NULL'
+        : '"pointCashFallbackStatus"=?';
+    const processingTimestampPredicate = staleProcessing
+      ? 'AND "pointCashFallbackRespondedAt"=?'
+      : '';
+    const claimValues: unknown[] = [
+      now,
+      now,
+      service.id,
+      actorId,
+      ...allowedRideStatuses,
+      'MERCADOPAGO_POINT',
+      'PENDING',
+      'FAILED',
+      'REFUNDED',
+    ];
+    if (service.pointCashFallbackStatus != null) {
+      claimValues.push(service.pointCashFallbackStatus);
+    }
+    if (staleProcessing) {
+      claimValues.push(service.pointCashFallbackRespondedAt);
+    }
+    const claim = await env.DB.prepare(
+      `UPDATE "ServiceRequest" SET "pointCashFallbackStatus"='PROCESSING',"pointCashFallbackRespondedAt"=?,"updatedAt"=?
+       WHERE "id"=? AND ${actorColumn}=? AND "status" IN (${allowedRideStatuses.map(() => '?').join(',')})
+         AND "paymentMethod"=? AND "paymentStatus" IN (?,?,?)
+         AND ${fallbackStatusPredicate} ${processingTimestampPredicate}`,
+    )
+      .bind(...claimValues)
+      .run();
+    if (claim.meta.changes !== 1) {
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_CASH_FALLBACK_UNAVAILABLE',
+          error: 'A troca de pagamento está sendo processada ou já foi concluída.',
+        },
+        409,
+      );
+    }
+    await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment-cash-fallback', {
+      serviceId: service.id,
+      pointCashFallbackStatus: 'PROCESSING',
+    });
+    const resetRequest = async () => {
+      const resetAt = new Date().toISOString();
+      const resetStatus = isResponse ? 'REQUESTED' : null;
+      await env.DB.prepare(
+        'UPDATE "ServiceRequest" SET "pointCashFallbackStatus"=?,"pointCashFallbackRespondedAt"=NULL,"updatedAt"=? WHERE "id"=? AND "pointCashFallbackStatus"=?',
+      )
+        .bind(resetStatus, resetAt, service.id, 'PROCESSING')
+        .run();
+      await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment-cash-fallback', {
+        serviceId: service.id,
+        pointCashFallbackStatus: resetStatus,
+      });
+    };
+    const pointTransaction = await env.DB.prepare(
+      'SELECT "id","status","externalId" FROM "PaymentTransaction" WHERE "serviceRequestId"=? AND "method"=? ORDER BY "createdAt" DESC LIMIT 1',
+    )
+      .bind(service.id, 'MERCADOPAGO_POINT')
+      .first<{ id: string; status: string; externalId: string | null }>();
+    const markBlocked = async (order?: MercadoPagoOrder) => {
+      const blockedAt = new Date().toISOString();
+      const statements = [
+        env.DB.prepare(
+          'UPDATE "ServiceRequest" SET "pointCashFallbackStatus"=?,"pointCashFallbackRespondedAt"=?,"updatedAt"=? WHERE "id"=? AND "pointCashFallbackStatus"=?',
+        ).bind('BLOCKED', blockedAt, blockedAt, service.id, 'PROCESSING'),
+      ];
+      if (pointTransaction && order) {
+        const orderStatus = paymentStatusFromOrder(order);
+        statements.push(
+          env.DB.prepare(
+            'UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=?',
+          ).bind(
+            orderStatus,
+            JSON.stringify(mercadoPagoOrderForStorage(order)),
+            blockedAt,
+            pointTransaction.id,
+          ),
+          env.DB.prepare(
+            'UPDATE "ServiceRequest" SET "paymentStatus"=?,"paymentGateway"=?,"paymentExternalId"=?,"paidAt"=?,"updatedAt"=? WHERE "id"=? AND "paymentMethod"=?',
+          ).bind(
+            orderStatus,
+            'MERCADOPAGO',
+            order.id,
+            orderStatus === 'PAID' ? blockedAt : null,
+            blockedAt,
+            service.id,
+            'MERCADOPAGO_POINT',
+          ),
+        );
+      }
+      await env.DB.batch(statements);
+      await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment-cash-fallback', {
+        serviceId: service.id,
+        pointCashFallbackStatus: 'BLOCKED',
+      });
+    };
+    if (service.paymentStatus === 'PAID' || pointTransaction?.status === 'PAID') {
+      await markBlocked();
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_PAYMENT_ALREADY_APPROVED',
+          error: 'A cobrança Point já foi aprovada. Não registre outro pagamento.',
+        },
+        409,
+      );
+    }
+    if (
+      pointTransaction &&
+      !pointTransaction.externalId &&
+      ['PENDING', 'AUTHORIZED'].includes(pointTransaction.status)
+    ) {
+      await resetRequest();
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_ORDER_RESULT_UNCERTAIN',
+          error: 'A cobrança Point ainda pode estar em processamento. Atualize o status antes de trocar o meio de pagamento.',
+        },
+        409,
+      );
+    }
+    let confirmedOrderStatus: string | null = null;
+    if (pointTransaction?.externalId) {
+      const provider = service.providerId
+        ? await env.DB.prepare(
+            'SELECT "id","userId","mercadoPagoPointAccountId","mercadoPagoPointCredentialsEncrypted","mercadoPagoPointDeviceId" FROM "Provider" WHERE "id"=?',
+          )
+            .bind(service.providerId)
+            .first<PointProviderRecord>()
+        : null;
+      if (!provider) {
+        await resetRequest();
+        return json(
+          request,
+          env,
+          { code: 'POINT_ORDER_STATUS_UNAVAILABLE', error: 'Não foi possível confirmar a cobrança Point desta corrida.' },
+          409,
+        );
+      }
+      let accessToken: string;
+      try {
+        accessToken = await pointProviderAccessToken(env, provider);
+      } catch (error) {
+        await resetRequest();
+        const accessError = pointProviderAccessError(request, env, error);
+        if (accessError) return accessError;
+        throw error;
+      }
+      const amountCents = Math.round(Number(service.finalAmount) * 100);
+      if (!isValidRidePointAmount(amountCents)) {
+        await resetRequest();
+        return json(
+          request,
+          env,
+          { code: 'POINT_CASH_FALLBACK_AMOUNT_INVALID', error: 'O valor final da corrida não está disponível para confirmar o pagamento.' },
+          409,
+        );
+      }
+      const loadOrder = async (): Promise<{ response: Response; order: MercadoPagoOrder | null }> => {
+        const response = await fetch(
+          `https://api.mercadopago.com/v1/orders/${encodeURIComponent(pointTransaction.externalId!)}`,
+          { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15_000) },
+        );
+        if (!response.ok) return { response, order: null };
+        try {
+          return { response, order: (await response.json()) as MercadoPagoOrder };
+        } catch {
+          return { response, order: null };
+        }
+      };
+      let current: { response: Response; order: MercadoPagoOrder | null };
+      try {
+        current = await loadOrder();
+      } catch (error) {
+        await resetRequest();
+        console.warn('Falha ao consultar ordem Point antes da troca de meio de pagamento', {
+          serviceId: service.id,
+          orderId: pointTransaction.externalId,
+          error,
+        });
+        return json(
+          request,
+          env,
+          { code: 'POINT_ORDER_STATUS_UNAVAILABLE', error: 'Não foi possível confirmar o estado da cobrança Point. Tente novamente.' },
+          502,
+        );
+      }
+      const isValidOrder = (order: MercadoPagoOrder | null) => {
+        const orderAmount = Number(order?.transactions?.payments?.[0]?.amount);
+        return Boolean(
+          order &&
+          order.external_reference === service.id &&
+          (!order.currency_id || order.currency_id === 'BRL') &&
+          Number.isFinite(orderAmount) &&
+          Math.round(orderAmount * 100) === amountCents,
+        );
+      };
+      if (!current.response.ok || !isValidOrder(current.order)) {
+        await resetRequest();
+        return json(
+          request,
+          env,
+          {
+            code: current.response.ok ? 'POINT_ORDER_INTEGRITY_FAILED' : 'POINT_ORDER_STATUS_UNAVAILABLE',
+            error: 'Não foi possível validar a cobrança Point. O pagamento em dinheiro não foi registrado.',
+          },
+          502,
+        );
+      }
+      if (paymentStatusFromOrder(current.order!) === 'PAID') {
+        await markBlocked(current.order!);
+        return json(
+          request,
+          env,
+          { code: 'POINT_PAYMENT_ALREADY_APPROVED', error: 'A cobrança Point já foi aprovada. Não registre outro pagamento.' },
+          409,
+        );
+      }
+      confirmedOrderStatus = String(current.order!.status ?? '').toLowerCase();
+      if (!['canceled', 'cancelled', 'expired', 'failed', 'refunded'].includes(confirmedOrderStatus)) {
+        const digest = new Uint8Array(
+          await crypto.subtle.digest(
+            'SHA-256',
+            new TextEncoder().encode(`point-cancel:${provider.id}:${pointTransaction.externalId}`),
+          ),
+        );
+        const idempotencyKey = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+        try {
+          await fetch(
+            `https://api.mercadopago.com/v1/orders/${encodeURIComponent(pointTransaction.externalId)}/cancel`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'X-Idempotency-Key': idempotencyKey,
+              },
+              signal: AbortSignal.timeout(15_000),
+            },
+          );
+        } catch (error) {
+          console.warn('Cancelamento da ordem Point não foi confirmado', {
+            serviceId: service.id,
+            orderId: pointTransaction.externalId,
+            error,
+          });
+        }
+        let verified: { response: Response; order: MercadoPagoOrder | null };
+        try {
+          verified = await loadOrder();
+        } catch (error) {
+          await resetRequest();
+          console.warn('Falha ao confirmar cancelamento da ordem Point', {
+            serviceId: service.id,
+            orderId: pointTransaction.externalId,
+            error,
+          });
+          return json(
+            request,
+            env,
+            { code: 'POINT_ORDER_CANCELLATION_UNCONFIRMED', error: 'O cancelamento da cobrança Point não pôde ser confirmado. Tente novamente.' },
+            502,
+          );
+        }
+        if (!verified.response.ok || !isValidOrder(verified.order)) {
+          await resetRequest();
+          return json(
+            request,
+            env,
+            {
+              code: verified.response.ok ? 'POINT_ORDER_INTEGRITY_FAILED' : 'POINT_ORDER_CANCELLATION_UNCONFIRMED',
+              error: 'Não foi possível validar o cancelamento da cobrança Point. O pagamento em dinheiro não foi registrado.',
+            },
+            502,
+          );
+        }
+        if (paymentStatusFromOrder(verified.order!) === 'PAID') {
+          await markBlocked(verified.order!);
+          return json(
+            request,
+            env,
+            { code: 'POINT_PAYMENT_ALREADY_APPROVED', error: 'A cobrança Point foi aprovada antes do cancelamento. Não registre outro pagamento.' },
+            409,
+          );
+        }
+        confirmedOrderStatus = String(verified.order!.status ?? '').toLowerCase();
+        if (!['canceled', 'cancelled', 'expired', 'failed', 'refunded'].includes(confirmedOrderStatus)) {
+          await resetRequest();
+          return json(
+            request,
+            env,
+            { code: 'POINT_ORDER_CANCELLATION_UNCONFIRMED', error: 'O Mercado Pago ainda não confirmou o cancelamento. O pagamento em dinheiro não foi registrado.' },
+            409,
+          );
+        }
+      }
+    } else if (pointTransaction && !['FAILED', 'REFUNDED'].includes(pointTransaction.status)) {
+      await resetRequest();
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_ORDER_RESULT_UNCERTAIN',
+          error: 'A cobrança Point ainda pode estar em processamento. Atualize o status antes de trocar o meio de pagamento.',
+        },
+        409,
+      );
+    }
+
+    const acceptedAt = new Date().toISOString();
+    const nextPaymentMethod = isResponse ? 'CASH' : targetMethod as string;
+    const nextPointTender =
+      nextPaymentMethod === 'MERCADOPAGO_POINT'
+        ? 'DEBIT'
+        : service.pointTender ?? 'PIX';
+    const nextFallbackStatus =
+      nextPaymentMethod === 'CASH' ? 'ACCEPTED' : null;
+    const acceptedStatements = [];
+    if (pointTransaction && ['PENDING', 'AUTHORIZED', 'FAILED'].includes(pointTransaction.status)) {
+      acceptedStatements.push(
+        env.DB.prepare(
+          'UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=?,"updatedAt"=? WHERE "id"=? AND "status" IN (?,?,?)',
+        ).bind(
+          'FAILED',
+          JSON.stringify({
+            provider: 'mercadopago_point',
+            ...(pointTransaction.externalId ? { orderId: pointTransaction.externalId } : {}),
+            orderStatus: confirmedOrderStatus ?? 'not_created',
+            cancellationConfirmed: true,
+          }),
+          acceptedAt,
+          pointTransaction.id,
+          'PENDING',
+          'AUTHORIZED',
+          'FAILED',
+        ),
+      );
+    }
+    const serviceUpdateValues: unknown[] = [
+      nextPaymentMethod,
+      nextPointTender,
+      nextFallbackStatus,
+      nextFallbackStatus == null ? null : acceptedAt,
+      acceptedAt,
+      service.id,
+      actorId,
+      ...allowedRideStatuses,
+      'MERCADOPAGO_POINT',
+      'PENDING',
+      'FAILED',
+      'REFUNDED',
+      pointTransaction ? 1 : 0,
+      pointTransaction?.id ?? '',
+      'FAILED',
+      'REFUNDED',
+    ];
+    acceptedStatements.push(
+      env.DB.prepare(
+        `UPDATE "ServiceRequest" SET "paymentMethod"=?,"pointTender"=?,"paymentGateway"=NULL,
+           "paymentStatus"='PENDING',"paidAt"=NULL,"paymentExternalId"=NULL,
+           "pointCashFallbackStatus"=?,"pointCashFallbackRespondedAt"=?,"updatedAt"=?
+         WHERE "id"=? AND ${actorColumn}=? AND "status" IN (${allowedRideStatuses.map(() => '?').join(',')})
+           AND "paymentMethod"=? AND "paymentStatus" IN (?,?,?)
+           AND "pointCashFallbackStatus"='PROCESSING'
+           AND (?=0 OR EXISTS (SELECT 1 FROM "PaymentTransaction" WHERE "id"=? AND "status" IN (?,?)))`,
+      ).bind(...serviceUpdateValues),
+    );
+    const acceptedResults = await env.DB.batch(acceptedStatements);
+    const serviceUpdateResult = acceptedResults[acceptedResults.length - 1];
+    if (!serviceUpdateResult || serviceUpdateResult.meta.changes !== 1) {
+      await resetRequest();
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_CASH_FALLBACK_STATE_CHANGED',
+          error: 'O estado do pagamento mudou. Atualize a corrida antes de tentar novamente.',
+        },
+        409,
+      );
+    }
+    const auditAction = isResponse
+      ? 'POINT_CASH_FALLBACK_ACCEPTED'
+      : nextPaymentMethod === 'CASH'
+      ? 'POINT_CASH_FALLBACK_PROVIDER_CHANGED'
+      : 'POINT_TENDER_CHANGED_BY_PROVIDER';
+    await env.DB.prepare(
+      'INSERT INTO "AuditLog" ("id","actorId","action","entityType","entityId","metadata","createdAt") VALUES (?,?,?,?,?,?,?)',
+    )
+      .bind(
+        crypto.randomUUID(),
+        user.id,
+        auditAction,
+        'ServiceRequest',
+        service.id,
+        JSON.stringify({
+          fromPaymentMethod: 'MERCADOPAGO_POINT',
+          fromPointTender: service.pointTender,
+          toPaymentMethod: nextPaymentMethod,
+          toPointTender: nextPointTender,
+          amount: service.finalAmount,
+          pointOrderId: pointTransaction?.externalId ?? null,
+        }),
+        acceptedAt,
+      )
+      .run();
+    await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment-cash-fallback', {
+      serviceId: service.id,
+      pointCashFallbackStatus: nextFallbackStatus,
+    });
+    await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment-method', {
+      serviceId: service.id,
+      paymentMethod: nextPaymentMethod,
+      paymentStatus: 'PENDING',
+      pointTender: nextPointTender,
+    });
+    return json(request, env, {
+      serviceId: service.id,
+      paymentMethod: nextPaymentMethod,
+      pointTender: nextPointTender,
+      paymentStatus: 'PENDING',
+      pointCashFallbackStatus: nextFallbackStatus,
+    });
   }
   if (path === '/payments/mercadopago-card/availability' && request.method === 'GET') {
     if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
@@ -5985,6 +10463,7 @@ async function route(request: Request, env: Env): Promise<Response> {
           'UPDATE "ServiceRequest" SET "paymentStatus"=?,"paymentGateway"=?,"paymentExternalId"=?,"paidAt"=?,"updatedAt"=? WHERE "id"=? AND "paymentMethod"=?',
         ).bind(paymentStatus, 'MERCADOPAGO', paymentId, paymentStatus === 'PAID' ? now : null, now, service.id, 'MERCADOPAGO_CARD'),
       ]);
+      if (paymentStatus === 'PAID') await postRidePlatformFee(env, service.id);
       if (paymentStatus !== 'PENDING') {
         await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', {
           serviceId: service.id,
@@ -6041,6 +10520,7 @@ async function route(request: Request, env: Env): Promise<Response> {
           'UPDATE "ServiceRequest" SET "paymentStatus"=?,"paymentGateway"=?,"paymentExternalId"=?,"paidAt"=?,"updatedAt"=? WHERE "id"=? AND "paymentMethod"=?',
         ).bind(paymentStatus, 'MERCADOPAGO', transaction.externalId, paymentStatus === 'PAID' ? now : null, now, service.id, 'MERCADOPAGO_CARD'),
       ]);
+      if (paymentStatus === 'PAID') await postRidePlatformFee(env, service.id);
       if (paymentStatus !== 'PENDING') {
         await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', {
           serviceId: service.id,
@@ -6224,6 +10704,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         'UPDATE "ServiceRequest" SET "paymentStatus"=?,"paymentGateway"=?,"paymentExternalId"=?,"paidAt"=?,"updatedAt"=? WHERE "id"=? AND "paymentMethod"=?',
       ).bind(paymentStatus, 'MERCADOPAGO', paymentId, paymentStatus === 'PAID' ? now : null, now, service.id, 'MERCADOPAGO_CARD'),
     ]);
+    if (paymentStatus === 'PAID') await postRidePlatformFee(env, service.id);
     if (paymentStatus !== 'PENDING') {
       await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', {
         serviceId: service.id,
@@ -6344,7 +10825,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       .first<{ externalCustomerId: string }>();
     if (!customer) return json(request, env, { cards: [] });
     const response = await fetch(`https://api.mercadopago.com/v1/customers/${encodeURIComponent(customer.externalCustomerId)}/cards`, {
-      headers: { Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}` },
+      headers: { Authorization: `Bearer ${env.MERCADOPAGO_ONLINE_ACCESS_TOKEN}` },
     });
     if (!response.ok) return json(request, env, { error: 'Não foi possível consultar os cartões salvos' }, 502);
     const cards = (await response.json()) as MercadoPagoCardRecord[];
@@ -6363,7 +10844,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       const response = await fetch(`https://api.mercadopago.com/v1/customers/${encodeURIComponent(customer.externalCustomerId)}/cards`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}`,
+          Authorization: `Bearer ${env.MERCADOPAGO_ONLINE_ACCESS_TOKEN}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ token: input.token }),
@@ -6391,7 +10872,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || !Number.isFinite(radiusKm)) {
       return json(request, env, { error: 'Coordenadas inválidas' }, 400);
     }
-    // Presença fresca (≤ 2 min), igual ao backend Express (H3 + haversine).
+    // Presença fresca (≤ 2 min), validada por H3 + haversine.
     const freshSince = new Date(Date.now() - 2 * 60 * 1000).toISOString();
     // Pré-filtro por bounding box no D1 (não há função geodésica em SQL);
     // o corte fino por haversine acontece em JS depois da consulta.
@@ -6399,7 +10880,8 @@ async function route(request: Request, env: Env): Promise<Response> {
     const lngDelta = radiusKm / (111.32 * Math.max(0.01, Math.cos((lat * Math.PI) / 180)));
     const rowsResult = await env.DB.prepare(
       `
-      SELECT p."id" AS id, u."name" AS name, p."vehicleType" AS vehicleType,
+      SELECT p."id" AS id, COALESCE(NULLIF(p."displayName",''),u."name") AS name,
+             p."vehicleType" AS vehicleType,
              pl."lat" AS lat, pl."lng" AS lng
         FROM "ProviderLocation" pl
         JOIN "Provider" p ON p."id" = pl."providerId"
@@ -6448,9 +10930,29 @@ async function route(request: Request, env: Env): Promise<Response> {
       .sort((a, b) => a.distanceKm - b.distanceKm);
     return json(request, env, nearby);
   }
-  if (path === '/ai/analyze' && request.method === 'GET') {
+  if (
+    (path === '/ai/analyze' || path === '/learning/analyze') &&
+    request.method === 'GET'
+  ) {
     const query = url.searchParams.get('q')?.trim() ?? '';
-    if (query.length < 2 || query.length > 300) return json(request, env, { error: 'Query inválida' }, 400);
+    if (query.length < 2 || query.length > 300) {
+      return json(
+        request,
+        env,
+        {
+          error:
+            path === '/learning/analyze'
+              ? query.length < 2
+                ? 'Query muito curta'
+                : 'Query muito longa'
+              : 'Query inválida',
+        },
+        400,
+      );
+    }
+    if (path === '/learning/analyze') {
+      return json(request, env, await analyzeLearningQuery(env, query, user.id));
+    }
     const analysis = await analyzeSearchQuery(env, query);
     try {
       await env.DB.prepare(
@@ -6473,7 +10975,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
     return json(request, env, analysis);
   }
-  if (path === '/ai/search' && request.method === 'GET') {
+  if ((path === '/ai/search' || path === '/learning/search') && request.method === 'GET') {
     const query = url.searchParams.get('q')?.trim() ?? '';
     const lat = Number(url.searchParams.get('lat') ?? -5.5266);
     const lng = Number(url.searchParams.get('lng') ?? -47.4777);
@@ -6624,7 +11126,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
     const result = await env.DB.prepare(
       `
-      SELECT "id","name","address","neighborhood","city","state","postcode","lat","lng","category","phone","website","openingHours","openNow","source"
+      SELECT "id","name","address","neighborhood","lat","lng","category"
         FROM "ImportedPlace" WHERE ${conditions.join(' AND ')} LIMIT 1000
     `,
     )
@@ -6642,6 +11144,21 @@ async function route(request: Request, env: Env): Promise<Response> {
         distanceKm: Math.round(place.distanceKm * 1000) / 1000,
       }));
     return json(request, env, places);
+  }
+  const foodPlaceMatch = path.match(/^\/food\/([^/]+)$/);
+  if (foodPlaceMatch && request.method === 'GET') {
+      const place = await env.DB.prepare(
+        'SELECT "id","name","address","neighborhood","postcode" AS "zipCode","category","phone","whatsapp","website","instagram","openingHours","source" AS "sourceUrl","active" FROM "ImportedPlace" WHERE "id"=? AND "active"=1 LIMIT 1',
+      )
+        .bind(decodeURIComponent(foodPlaceMatch[1]!))
+        .first<Record<string, unknown>>();
+      if (!place) {
+        return json(request, env, { error: 'Estabelecimento não encontrado' }, 404);
+      }
+      return json(request, env, {
+        ...place,
+        active: Boolean(place.active),
+      });
   }
   if (path === '/learning/feedback' && request.method === 'POST') {
     const input = await body(request);
@@ -6789,19 +11306,26 @@ async function route(request: Request, env: Env): Promise<Response> {
         503,
       );
     }
+    const input = await body(request);
+    const cancellationCheckout =
+      input.purpose === 'PASSENGER_MIDRIDE_CANCELLATION' &&
+      service.status === 'IN_PROGRESS';
     const nearDestination =
       service.destLat != null &&
       service.destLng != null &&
       service.driverLat != null &&
       service.driverLng != null &&
       distanceMeters(service.destLat, service.destLng, service.driverLat, service.driverLng) <= 500;
-    const pixAllowed = service.paymentMethod === 'PIX' && (service.status === 'COMPLETED' || nearDestination);
-    const cardAllowed = service.paymentMethod === 'CARD' && service.status === 'COMPLETED';
+    const pixAllowed =
+      service.paymentMethod === 'PIX' &&
+      (service.status === 'COMPLETED' || nearDestination || cancellationCheckout);
+    const cardAllowed =
+      service.paymentMethod === 'CARD' &&
+      (service.status === 'COMPLETED' || cancellationCheckout);
     if ((!pixAllowed && !cardAllowed) || !['PIX', 'CARD'].includes(service.paymentMethod))
       return json(request, env, { error: 'Corrida não liberada para pagamento' }, 409);
     if (service.paymentStatus === 'PAID' || !service.finalAmount || service.finalAmount <= 0)
       return json(request, env, { error: 'Pagamento indisponível' }, 409);
-    const input = await body(request);
     const idempotencyKey = (request.headers.get('Idempotency-Key') ?? `ride:${service.id}:checkout`).trim();
     if (idempotencyKey.length < 8 || idempotencyKey.length > 100) return json(request, env, { error: 'Idempotency-Key inválida' }, 400);
     const isCardPayment = service.paymentMethod === 'CARD';
@@ -6886,6 +11410,7 @@ async function route(request: Request, env: Env): Promise<Response> {
           ]);
           if (paymentStatus === 'PAID') {
             await postDeferredCardFareBalance(env, service.id, service.clientId, Number(service.finalAmount) - captureCents / 100);
+            await postRidePlatformFee(env, service.id);
             await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', {
               serviceId: service.id,
               paymentStatus,
@@ -6936,6 +11461,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         ]);
         if (paymentStatus === 'PAID') {
           await postDeferredCardFareBalance(env, service.id, service.clientId, Number(service.finalAmount) - Number(authorization.amount));
+          await postRidePlatformFee(env, service.id);
           await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:payment', {
             serviceId: service.id,
             paymentStatus,
@@ -7016,7 +11542,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     const response = await fetch('https://api.mercadopago.com/v1/orders', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${env.MERCADO_PAGO_ACCESS_TOKEN}`,
+        Authorization: `Bearer ${env.MERCADOPAGO_ONLINE_ACCESS_TOKEN}`,
         'Content-Type': 'application/json',
         'X-Idempotency-Key': idempotencyKey,
       },
@@ -7080,35 +11606,159 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
   if (path === '/support/tickets' && request.method === 'POST') {
     const input = await body(request);
-    if (!input.subject || !input.message) return json(request, env, { error: 'Assunto e mensagem são obrigatórios' }, 400);
+    if (
+      typeof input.subject !== 'string' ||
+      !input.subject.trim() ||
+      input.subject.length > 200 ||
+      typeof input.message !== 'string' ||
+      !input.message.trim() ||
+      input.message.length > 5000
+    ) {
+      return json(request, env, { error: 'Informe assunto e mensagem válidos.' }, 400);
+    }
+    const serviceRequestId =
+      typeof input.serviceRequestId === 'string' ? input.serviceRequestId.trim() : '';
+    if (serviceRequestId) {
+      const service = await env.DB.prepare(
+        'SELECT "clientId","providerId" FROM "ServiceRequest" WHERE "id"=?',
+      )
+        .bind(serviceRequestId)
+        .first<{ clientId: string; providerId: string | null }>();
+      const provider = user.role === 'PROVIDER'
+        ? await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId"=?')
+            .bind(user.id)
+            .first<{ id: string }>()
+        : null;
+      if (
+        !service ||
+        (user.role !== 'ADMIN' &&
+          service.clientId !== user.id &&
+          service.providerId !== provider?.id)
+      ) {
+        return json(request, env, { error: 'Corrida não encontrada.' }, 404);
+      }
+    }
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     await env.DB.prepare(
-      'INSERT INTO "SupportTicket" ("id","userId","subject","message","status","createdAt","updatedAt") VALUES (?,?,?,?,?,?,?)',
+      'INSERT INTO "SupportTicket" ("id","userId","serviceRequestId","subject","message","status","createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?)',
     )
-      .bind(id, user.id, input.subject, input.message, 'OPEN', now, now)
+      .bind(
+        id,
+        user.id,
+        serviceRequestId || null,
+        input.subject.trim(),
+        input.message.trim(),
+        'OPEN',
+        now,
+        now,
+      )
       .run();
     return json(request, env, await env.DB.prepare('SELECT * FROM "SupportTicket" WHERE "id"=?').bind(id).first(), 201);
   }
   const pharmacyMedicine = path.match(/^\/pharmacies\/medicines\/([^/]+)\/nearby$/);
   if (pharmacyMedicine && request.method === 'GET') {
-    const result = await env.DB.prepare(
-      'SELECT p.*, s."price", s."inStock" FROM "Pharmacy" p JOIN "PharmacyStock" s ON s."pharmacyId"=p."id" WHERE s."medicineId"=? AND s."inStock"=1 LIMIT 50',
+    const coordinates = pharmacySearchCoordinates(url.searchParams);
+    if (!coordinates) {
+      return json(request, env, { error: 'Coordenadas inválidas' }, 400);
+    }
+    const { lat, lng, radiusKm } = coordinates;
+
+    const medicine = await env.DB.prepare(
+      'SELECT * FROM "Medicine" WHERE "id"=? LIMIT 1',
     )
       .bind(pharmacyMedicine[1])
-      .all();
-    return json(request, env, result.results);
+      .first<Record<string, unknown>>();
+    if (!medicine) {
+      return json(request, env, { error: 'Remédio não encontrado' }, 404);
+    }
+    const [stockResult, pharmacyResult] = await Promise.all([
+      env.DB.prepare(
+        'SELECT * FROM "PharmacyStock" WHERE "medicineId"=? AND "inStock"=1',
+      )
+        .bind(pharmacyMedicine[1])
+        .all<Record<string, unknown>>(),
+      env.DB.prepare(
+        'SELECT * FROM "Pharmacy" ORDER BY "name" ASC LIMIT 50',
+      ).all<Record<string, unknown>>(),
+    ]);
+    const stocks = stockResult.results ?? [];
+    const pharmacies = (pharmacyResult.results ?? [])
+      .filter((pharmacy) => Boolean(pharmacy.open))
+      .map((pharmacy) => {
+        const distanceKm = Math.round(
+          haversineKm(
+            { lat, lng },
+            { lat: Number(pharmacy.lat), lng: Number(pharmacy.lng) },
+          ) * 100,
+        ) / 100;
+        const stock = stocks.find((item) => item.pharmacyId === pharmacy.id);
+        return {
+          pharmacy: {
+            ...pharmacy,
+            is24h: Boolean(pharmacy.is24h),
+            open: Boolean(pharmacy.open),
+            distanceKm,
+          },
+          price:
+            stock?.price == null ? null : Number(stock.price),
+          availability: stock ? 'in_stock' : 'unconfirmed',
+          distanceKm,
+        };
+      })
+      .filter((offer) => offer.distanceKm <= radiusKm)
+      .sort((left, right) => left.distanceKm - right.distanceKm);
+    return json(request, env, { medicine, pharmacies });
   }
   if (path === '/pharmacies/medicines' && request.method === 'GET') {
-    const q = new URL(request.url).searchParams.get('q') ?? '';
-    const result = await env.DB.prepare('SELECT * FROM "Medicine" WHERE "active"=1 AND "name" LIKE ? ORDER BY "name" LIMIT 50')
+    const q = url.searchParams.get('q')?.trim() ?? '';
+    if (q.length < 2) return json(request, env, []);
+    const result = await env.DB.prepare('SELECT * FROM "Medicine" WHERE "active"=1 AND "name" LIKE ? ORDER BY "name" LIMIT 10')
       .bind(`%${q}%`)
       .all();
     return json(request, env, result.results);
   }
   if (path === '/pharmacies/nearby' && request.method === 'GET') {
-    const result = await env.DB.prepare('SELECT * FROM "Pharmacy" WHERE "open"=1 ORDER BY "name" LIMIT 100').all();
-    return json(request, env, result.results);
+    const coordinates = pharmacySearchCoordinates(url.searchParams);
+    if (!coordinates) {
+      return json(request, env, { error: 'Coordenadas inválidas' }, 400);
+    }
+    const { lat, lng, radiusKm } = coordinates;
+    const result = await env.DB.prepare(
+      'SELECT * FROM "Pharmacy" WHERE "open"=1 ORDER BY "name" LIMIT 100',
+    ).all<Record<string, unknown>>();
+    const pharmacies = (result.results ?? [])
+      .map((pharmacy) => ({
+        ...pharmacy,
+        is24h: Boolean(pharmacy.is24h),
+        open: Boolean(pharmacy.open),
+        distanceKm: Math.round(
+          haversineKm(
+            { lat, lng },
+            { lat: Number(pharmacy.lat), lng: Number(pharmacy.lng) },
+          ) * 100,
+        ) / 100,
+      }))
+      .filter((pharmacy) => Number(pharmacy.distanceKm) <= radiusKm)
+      .sort((left, right) => Number(left.distanceKm) - Number(right.distanceKm));
+    return json(request, env, pharmacies);
+  }
+  const pharmacyDetail = path.match(/^\/pharmacies\/([^/]+)$/);
+  if (pharmacyDetail && request.method === 'GET') {
+    const pharmacy = await env.DB.prepare(
+      'SELECT * FROM "Pharmacy" WHERE "id"=? LIMIT 1',
+    )
+      .bind(pharmacyDetail[1])
+      .first<Record<string, unknown>>();
+    if (!pharmacy) {
+      return json(request, env, { error: 'Farmácia não encontrada' }, 404);
+    }
+    return json(request, env, {
+      ...pharmacy,
+      is24h: Boolean(pharmacy.is24h),
+      open: Boolean(pharmacy.open),
+      medicines: [],
+    });
   }
   if (path === '/geo/reverse' && request.method === 'GET') {
     const params = new URL(request.url).searchParams;
@@ -7180,13 +11830,70 @@ async function route(request: Request, env: Env): Promise<Response> {
     ) {
       return json(request, env, { error: 'Coordenadas inválidas' }, 400);
     }
-    if (profile !== null && profile !== 'driving') {
+    if (profile !== null && profile !== 'driving' && profile !== 'walking') {
       return json(request, env, { error: 'Perfil de rota inválido' }, 400);
     }
     const directDistanceM = distanceMeters(originLat, originLng, destLat, destLng);
     const maxRouteDistanceM = Math.max(directDistanceM * 8, directDistanceM + 5000);
     const origin = `${originLng},${originLat}`;
     const destination = `${destLng},${destLat}`;
+    if (profile === 'walking') {
+      const token = env.MAPBOX_ACCESS_TOKEN?.trim();
+      if (!token) {
+        return json(request, env, { error: 'Rota pedestre indisponível' }, 503);
+      }
+      const mapboxUrl = new URL(
+        `https://api.mapbox.com/directions/v5/mapbox/walking/${origin};${destination}`,
+      );
+      mapboxUrl.searchParams.set('access_token', token);
+      mapboxUrl.searchParams.set('geometries', 'geojson');
+      mapboxUrl.searchParams.set('overview', 'full');
+      mapboxUrl.searchParams.set('steps', 'false');
+      const response = await fetch(mapboxUrl, {
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!response.ok) {
+        return json(request, env, { error: 'Rota pedestre indisponível' }, 502);
+      }
+      const data = (await response.json()) as {
+        routes?: Array<{
+          distance?: number;
+          duration?: number;
+          geometry?: { coordinates?: Array<[number, number]> };
+        }>;
+      };
+      const route = data.routes?.[0];
+      const distanceM = route?.distance;
+      const durationS = route?.duration;
+      const points =
+        route?.geometry?.coordinates?.map(([lng, lat]) => ({ lat, lng })) ?? [];
+      if (
+        !route ||
+        typeof distanceM !== 'number' ||
+        !Number.isFinite(distanceM) ||
+        distanceM <= 0 ||
+        distanceM > maxRouteDistanceM ||
+        typeof durationS !== 'number' ||
+        !Number.isFinite(durationS) ||
+        durationS <= 0 ||
+        points.length < 2 ||
+        !points.every(
+          (point) =>
+            Number.isFinite(point.lat) &&
+            Number.isFinite(point.lng) &&
+            Math.abs(point.lat) <= 90 &&
+            Math.abs(point.lng) <= 180,
+        )
+      ) {
+        return json(request, env, { error: 'Rota pedestre não encontrada' }, 404);
+      }
+      return json(request, env, {
+        distanceM,
+        durationS,
+        points,
+        provider: 'mapbox',
+      });
+    }
     const response = await fetch(
       `https://router.project-osrm.org/route/v1/driving/${origin};${destination}?overview=full&geometries=geojson`,
       { headers: { 'User-Agent': 'Kelpy-Cloudflare/1.0' } },
@@ -7292,8 +11999,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       return json(request, env, { error: 'Erro ao carregar foto Street View' }, 502);
     }
   }
-  // Autocomplete de lugares é público (como no Express: optionalAuth) —
-  // catálogo local + Google; exige auth apenas nas rotas autenticadas abaixo.
+  // Autocomplete usa o catálogo local e TomTom como único provedor externo.
   if (path === '/geo/places/autocomplete' && request.method === 'GET') {
     const params = new URL(request.url).searchParams;
     const input = (params.get('input') ?? '').trim();
@@ -7301,339 +12007,57 @@ async function route(request: Request, env: Env): Promise<Response> {
     const queryLat = Number(params.get('lat') ?? '-5.5266');
     const queryLng = Number(params.get('lng') ?? '-47.4777');
     const radius = Math.min(Math.max(Number(params.get('radius') ?? '50000') || 50000, 1000), 50000);
-    if (params.get('kind') === 'address') {
-      const apiKey = googleMapsApiKey(env);
-      const sessionToken = params.get('sessionToken')?.trim();
-      if (apiKey) {
-        try {
-          const googleResponse = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Goog-Api-Key': apiKey,
-              'X-Goog-FieldMask': [
-                'suggestions.placePrediction.placeId',
-                'suggestions.placePrediction.text',
-                'suggestions.placePrediction.structuredFormat',
-                'suggestions.placePrediction.types',
-              ].join(','),
-            },
-            body: JSON.stringify({
-              input: `${input}, Imperatriz - MA`,
-              languageCode: 'pt-BR',
-              includedRegionCodes: ['br'],
-              locationBias: {
-                circle: {
-                  center: { latitude: queryLat, longitude: queryLng },
-                  radius,
-                },
-              },
-              ...(sessionToken ? { sessionToken } : {}),
-            }),
-            signal: AbortSignal.timeout(8000),
-          });
-          if (!googleResponse.ok) {
-            console.warn('Google address autocomplete failed; trying OpenStreetMap', {
-              status: googleResponse.status,
-            });
-          } else {
-            const payload = (await googleResponse.json()) as {
-              suggestions?: Array<{
-                placePrediction?: {
-                  placeId?: string;
-                  text?: { text?: string };
-                  structuredFormat?: {
-                    mainText?: { text?: string };
-                    secondaryText?: { text?: string };
-                  };
-                  types?: string[];
-                };
-              }>;
-            };
-            const predictions = (payload.suggestions ?? []).flatMap(({ placePrediction: place }) => {
-              if (!place?.placeId) return [];
-              return [{
-                place_id: place.placeId,
-                description: place.text?.text ?? '',
-                structured_formatting: {
-                  main_text: place.structuredFormat?.mainText?.text ?? place.text?.text ?? '',
-                  secondary_text: place.structuredFormat?.secondaryText?.text ?? '',
-                },
-                types: place.types ?? [],
-                source: 'google',
-                meta: {
-                  kind: 'address',
-                  ...(sessionToken ? { sessionToken } : {}),
-                },
-              }];
-            });
-            if (predictions.length) {
-              return json(request, env, {
-                predictions,
-                provider: 'google',
-                nlp: { kind: 'address', category: null, confidence: 1, source: 'google' },
-                notice: null,
-              });
-            }
-          }
-        } catch (error) {
-          console.warn('Google address autocomplete failed; trying OpenStreetMap', {
-            error: error instanceof Error ? error.message : 'unknown',
-          });
-        }
-      }
-      try {
-        const predictions = await nominatimAddressPredictions(input);
-        return json(request, env, {
-          predictions,
-          provider: 'nominatim',
-          nlp: { kind: 'address', category: null, confidence: 0.7, source: 'nominatim' },
-          notice: null,
-        });
-      } catch (error) {
-        console.error('Address autocomplete unavailable from Google and OpenStreetMap', {
-          error: error instanceof Error ? error.message : 'unknown',
-        });
-        return json(request, env, { error: 'Busca de endereços indisponível' }, 502);
-      }
+    const addressMode = params.get('kind') === 'address';
+    const sessionToken = params.get('sessionToken')?.trim() || crypto.randomUUID();
+    if (!validSearchSession(sessionToken)) {
+      return json(request, env, { error: 'Sessão de busca inválida' }, 400);
     }
-    // Busca sem acento: o D1 usa LIKE binário (case-sensitive); sem
-    // normalizar, "farmácia" (app) não casa com "Farmacia" (catálogo).
-    const normalizedInput = input.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const like = `%${normalizedInput}%`;
-    const likeLower = `%${normalizedInput.toLowerCase()}%`;
-    let localPredictions: Array<Record<string, unknown>> = [];
+    const localPredictions = await localPlacePredictions(
+      env,
+      input,
+      queryLat,
+      queryLng,
+      radius,
+    );
+    if (!env.TOMTOM_API_KEY?.trim()) {
+      console.error('TomTom autocomplete is not configured');
+      return json(request, env, { error: 'Busca TomTom não configurada' }, 503);
+    }
+
     try {
-      const local = (await env.DB.prepare(
-        `SELECT p.id, p.name, p.address, p.category, p.lat, p.lng, p.phone, p.website, p.openNow,
-                 COALESCE(NULLIF(TRIM(s."heroImage"), ''), NULLIF(TRIM(s."coverImage"), ''),
-                          NULLIF(TRIM(p."imageUrl"), '')) AS storeImageUrl
-         FROM "ImportedPlace" p
-         LEFT JOIN "Store" s ON s."placeId" = p.id AND s."status" = 'active'
-         WHERE (p.active = 1 OR p.active = '1')
-           AND (p.name LIKE ? OR p.address LIKE ? OR p.category LIKE ?
-             OR lower(p.name) LIKE ? OR lower(p.address) LIKE ? OR lower(p.category) LIKE ?)
-         LIMIT 50`,
-      )
-        .bind(like, like, like, likeLower, likeLower, likeLower)
-        .all()) as { results?: Array<Record<string, unknown>> };
-      localPredictions = (local.results ?? [])
-        .filter(
-          (place) =>
-            Number.isFinite(Number(place.lat)) &&
-            Number.isFinite(Number(place.lng)) &&
-            Math.abs(Number(place.lat) - queryLat) <= radius / 111000 + 0.05,
-        )
-        .map((place) => {
-          const lat = Number(place.lat);
-          const lng = Number(place.lng);
-        const phone = place.phone != null && String(place.phone).trim() ? String(place.phone) : null;
-        const website = place.website != null && String(place.website).trim() ? String(place.website) : null;
-        const openRaw = place.openNow;
-        const digits = phone?.replace(/\D/g, '') ?? '';
-        return {
-          place_id: `catalog:place:${String(place.id)}`,
-          description: `${String(place.name)}, ${String(place.address ?? '')}`.replace(/,\s*$/, ''),
-            structured_formatting: {
-              main_text: String(place.name),
-              secondary_text: String(place.address ?? ''),
-            },
-          distance_meters: Math.round(distanceMeters(queryLat, queryLng, lat, lng)),
-            types: [String(place.category ?? 'establishment')],
-            source: 'catalog',
-          meta: {
-              lat,
-              lng,
-              kind: 'place',
-              phone,
-              website,
-              storeImageUrl: place.storeImageUrl ?? null,
-              openNow: openRaw == null || openRaw === '' ? null : Number(openRaw) === 1 || openRaw === true || openRaw === '1',
-          },
-          actions: {
-            rideHere: true,
-              ...(digits.length >= 10
-                ? {
-                    whatsapp: `https://wa.me/${digits.startsWith('55') ? digits : `55${digits}`}`,
-                  }
-                : {}),
-            ...(phone ? { phone } : {}),
-            ...(website ? { websiteUrl: website } : {}),
-          },
-        };
-        })
-        .sort((a, b) => {
-        // Prefixo do nome primeiro ("farma…" antes de "…farma…"), depois distância.
-        const lower = normalizedInput.toLowerCase();
-        const aPrefix = String(a.structured_formatting.main_text).toLowerCase().startsWith(lower) ? 0 : 1;
-        const bPrefix = String(b.structured_formatting.main_text).toLowerCase().startsWith(lower) ? 0 : 1;
-          return aPrefix - bPrefix || a.distance_meters - b.distance_meters;
-        })
-        .slice(0, 10);
-      if (localPredictions.length >= 10) {
-        return json(request, env, {
-          predictions: localPredictions,
-          provider: 'catalog',
-          nlp: {
-            kind: 'place',
-            category: String((localPredictions[0] as { types: string[] }).types[0] ?? 'establishment'),
-            confidence: 1,
-            source: 'catalog',
-          },
-          notice: null,
-        });
-      }
-    } catch {
-      /* catálogo pode não existir em instalações antigas; segue para o Google */
-    }
-    // Fallback sem chave: o autocomplete continua funcional usando Nominatim
-    // quando o catálogo local não possui o lugar e o Google não está configurado.
-    const apiKey = googleMapsApiKey(env);
-    if (!apiKey) {
-      const nominatimUrl = new URL('https://nominatim.openstreetmap.org/search');
-      nominatimUrl.searchParams.set('format', 'jsonv2');
-      nominatimUrl.searchParams.set('addressdetails', '1');
-      nominatimUrl.searchParams.set('limit', '10');
-      nominatimUrl.searchParams.set('q', `${input}, Imperatriz, Maranhão, Brasil`);
-      const nominatimResponse = await fetch(nominatimUrl, {
-        headers: { 'User-Agent': 'Kelpy/1.0 (contato@velodireto.app)' },
-      });
-      if (!nominatimResponse.ok) return json(request, env, { predictions: [], provider: 'nominatim' });
-      const places = (await nominatimResponse.json()) as Array<{
-        place_id?: number;
-        display_name?: string;
-        lat?: string;
-        lon?: string;
-        type?: string;
-      }>;
-      const predictions = places.flatMap((place) => {
-        const lat = Number(place.lat);
-        const lng = Number(place.lon);
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
-        const description = place.display_name ? normalizeAddressText(place.display_name) : input;
-        return [
-          {
-          place_id: `nominatim:${place.place_id ?? `${lat}:${lng}`}`,
-          description,
-            structured_formatting: {
-              main_text: description.split(',')[0],
-              secondary_text: description.split(',').slice(1).join(',').trim(),
-            },
-          types: [place.type ?? 'place'],
-          source: 'nominatim',
-          meta: { lat, lng, kind: 'place' },
-          },
-        ];
-      });
-      const merged = [...localPredictions, ...predictions]
-        .filter(
-          (place, index, all) =>
-            index ===
-            all.findIndex(
-              (candidate) =>
-                candidate.place_id === place.place_id ||
-                (candidate.meta?.lat != null &&
-                  candidate.meta?.lng != null &&
-                  place.meta?.lat != null &&
-                  place.meta?.lng != null &&
-                  Math.abs(Number(candidate.meta.lat) - Number(place.meta.lat)) < 0.0001 &&
-                  Math.abs(Number(candidate.meta.lng) - Number(place.meta.lng)) < 0.0001),
-            ),
-        )
-        .slice(0, 10);
+      const remotePredictions = await tomtomPlacePredictions(
+        input,
+        env,
+        queryLat,
+        queryLng,
+        radius,
+        addressMode,
+      );
+      const predictions = mergePlacePredictions(localPredictions, remotePredictions);
+      const provider = localPredictions.length
+        ? remotePredictions.length
+          ? 'catalog+tomtom'
+          : 'catalog'
+        : 'tomtom';
       return json(request, env, {
-        predictions: merged,
-        provider: localPredictions.length ? 'catalog+nominatim' : 'nominatim',
+        predictions,
         nlp: {
-          kind: 'place',
-          category: null,
-          confidence: 0.7,
-          source: 'nominatim',
+          kind: addressMode ? 'address' : 'place',
+          category: addressMode
+            ? null
+            : localPredictions[0]?.types[0] ?? null,
+          confidence: 0.9,
+          source: 'tomtom',
         },
+        provider,
         notice: null,
       });
+    } catch (error) {
+      console.error('TomTom autocomplete failed', {
+        error: error instanceof Error ? error.message : 'unknown',
+      });
+      return json(request, env, { error: 'Busca TomTom indisponível' }, 502);
     }
-    const localQuery = `${input}, Imperatriz - MA`;
-    const sessionToken = params.get('sessionToken')?.trim();
-    const googleResponse = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask': 'suggestions.placePrediction',
-      },
-      body: JSON.stringify({
-        input: localQuery,
-        languageCode: 'pt-BR',
-        includedRegionCodes: ['br'],
-        locationBias: {
-          circle: {
-            center: { latitude: queryLat, longitude: queryLng },
-            radius,
-          },
-        },
-        ...(sessionToken ? { sessionToken } : {}),
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!googleResponse.ok) return json(request, env, { error: 'Google Places indisponível' }, 502);
-    const payload = (await googleResponse.json()) as {
-      suggestions?: Array<{
-        placePrediction?: {
-          placeId?: string;
-          text?: { text?: string };
-          structuredFormat?: {
-            mainText?: { text?: string };
-            secondaryText?: { text?: string };
-          };
-          types?: string[];
-        };
-      }>;
-    };
-    const remotePredictions = (payload.suggestions ?? []).flatMap((item) => {
-      const place = item.placePrediction;
-      if (!place?.placeId) return [];
-      return [
-        {
-        place_id: place.placeId,
-        description: place.text?.text ?? '',
-        structured_formatting: {
-          main_text: place.structuredFormat?.mainText?.text ?? place.text?.text ?? '',
-          secondary_text: place.structuredFormat?.secondaryText?.text ?? '',
-        },
-        types: place.types ?? [],
-        source: 'google',
-        meta: { kind: 'address', ...(sessionToken ? { sessionToken } : {}) },
-        },
-      ];
-    });
-    const predictions = [...localPredictions, ...remotePredictions]
-      .filter(
-        (place, index, all) =>
-          index ===
-          all.findIndex(
-            (candidate) =>
-              candidate.place_id === place.place_id ||
-              (candidate.meta?.lat != null &&
-                candidate.meta?.lng != null &&
-                place.meta?.lat != null &&
-                place.meta?.lng != null &&
-                Math.abs(Number(candidate.meta.lat) - Number(place.meta.lat)) < 0.0001 &&
-                Math.abs(Number(candidate.meta.lng) - Number(place.meta.lng)) < 0.0001),
-          ),
-      )
-      .slice(0, 10);
-    return json(request, env, {
-      predictions,
-      provider: localPredictions.length ? 'catalog+google' : 'google',
-      nlp: {
-        kind: 'address',
-        category: null,
-        confidence: 0,
-        source: 'literal',
-      },
-      notice: null,
-    });
   }
   if (path === '/geo/places/details' && request.method === 'GET') {
     const placeId = new URL(request.url).searchParams.get('placeId') ?? '';
@@ -7657,6 +12081,30 @@ async function route(request: Request, env: Env): Promise<Response> {
         lng: Number(row.lng),
         address: normalizeAddressText(row.address ? `${row.name}, ${row.address}` : row.name),
       });
+    }
+    const mapboxMatch = placeId.match(/^mapbox:(.+)$/);
+    if (mapboxMatch) {
+      const token = env.MAPBOX_ACCESS_TOKEN?.trim();
+      if (!token?.startsWith('pk.')) {
+        return json(request, env, { error: 'Mapbox Search Box não configurado' }, 503);
+      }
+      const sessionToken = new URL(request.url).searchParams.get('sessionToken')?.trim() ?? '';
+      if (!validSearchSession(sessionToken)) {
+        return json(request, env, { error: 'Sessão de busca inválida' }, 400);
+      }
+      try {
+        const details = await searchBoxRetrieve(
+          `mapbox:${mapboxMatch[1]}`,
+          sessionToken,
+          token,
+        );
+        if (!details) {
+          return json(request, env, { error: 'Detalhes do endereço não encontrados' }, 404);
+        }
+        return json(request, env, { ...details, provider: 'mapbox' });
+      } catch {
+        return json(request, env, { error: 'Não foi possível consultar o endereço na Mapbox' }, 502);
+      }
     }
     const apiKey = googleMapsApiKey(env);
     if (!apiKey) return json(request, env, { error: 'Google Places indisponível' }, 400);
@@ -7921,12 +12369,13 @@ async function route(request: Request, env: Env): Promise<Response> {
       `
       SELECT p."id",p."userId",p."bio",p."serviceAreaRadiusKm",p."ratingAvg",p."ratingCount",
              p."available",p."active",p."createdAt",p."updatedAt",p."vehicleType",
+             COALESCE(NULLIF(p."displayName",''),u."name") AS "displayName",
              p."vehicleBrand",p."vehicleModel",p."vehicleColor",p."vehicleYear",p."vehiclePlate",
              p."vehicleVerificationStatus",p."vehicleVerificationRejectionReason",
              p."vehicleVerificationReviewedAt",p."mercadoPagoAccountId",
              p."mercadoPagoConnectedAt",p."mercadoPagoPointDeviceId",
              p."mercadoPagoPointAccountId",p."mercadoPagoPointConnectedAt",
-             p."stripeAccountId",p."demoFaceVerifiedAt",
+             p."stripeAccountId",p."demoFaceVerifiedAt",p."navigationApp",
              u."name",u."email",u."phone",u."avatarUrl"
       FROM "Provider" p
       JOIN "User" u ON u."id"=p."userId"
@@ -8746,6 +13195,75 @@ async function route(request: Request, env: Env): Promise<Response> {
     response.headers.set('Cache-Control', 'no-store, private');
     return response;
   }
+  const providerHistoryDetailMatch = path.match(/^\/providers\/history\/([^/]+)$/);
+  if (providerHistoryDetailMatch && request.method === 'GET') {
+    if (user.role !== 'PROVIDER') return json(request, env, { error: 'Acesso negado' }, 403);
+    const serviceRequestId = providerHistoryDetailMatch[1];
+    const service = await env.DB.prepare(
+      `
+      SELECT sr."pinVerifiedAt",sr."updatedAt"
+      FROM "ServiceRequest" sr
+      JOIN "Provider" p ON p."id"=sr."providerId"
+      WHERE sr."id"=? AND p."userId"=?
+    `,
+    )
+      .bind(serviceRequestId, user.id)
+      .first<{ pinVerifiedAt: string | null; updatedAt: string }>();
+    if (!service) return json(request, env, { error: 'Viagem não encontrada' }, 404);
+
+    const startedAfter = service.pinVerifiedAt;
+    const completedBy = service.updatedAt;
+    const validInterval =
+      startedAfter != null &&
+      Number.isFinite(Date.parse(startedAfter)) &&
+      Number.isFinite(Date.parse(completedBy)) &&
+      Date.parse(completedBy) >= Date.parse(startedAfter);
+    const locations = validInterval
+      ? await env.DB.prepare(
+          `
+          SELECT rl."lat",rl."lng",rl."capturedAt"
+          FROM "RideLocation" rl
+          WHERE rl."serviceRequestId"=? AND rl."userId"=? AND rl."role"='PROVIDER'
+            AND rl."capturedAt">=? AND rl."capturedAt"<=?
+          ORDER BY rl."capturedAt" ASC
+          LIMIT ?
+        `,
+        )
+          .bind(
+            serviceRequestId,
+            user.id,
+            startedAfter,
+            completedBy,
+            providerHistoryRoutePointLimit,
+          )
+          .all<{ lat: number; lng: number; capturedAt: string }>()
+      : { results: [] };
+    const routePoints = locations.results ?? [];
+    let distanceKm = 0;
+    for (let index = 1; index < routePoints.length; index++) {
+      distanceKm += providerDistanceKm(routePoints[index - 1], routePoints[index]);
+    }
+
+    const firstPoint = routePoints[0];
+    const lastPoint = routePoints[routePoints.length - 1];
+    const elapsedMs =
+      firstPoint && lastPoint
+        ? Date.parse(lastPoint.capturedAt) - Date.parse(firstPoint.capturedAt)
+        : Number.NaN;
+    const response = json(request, env, {
+      serviceRequestId,
+      routePoints,
+      distanceKm: routePoints.length >= 2 ? distanceKm : null,
+      durationSeconds:
+        routePoints.length >= 2 && Number.isFinite(elapsedMs) && elapsedMs > 0
+          ? Math.round(elapsedMs / 1000)
+          : null,
+      startedAt: firstPoint?.capturedAt ?? null,
+      completedAt: lastPoint?.capturedAt ?? null,
+    });
+    response.headers.set('Cache-Control', 'no-store, private');
+    return response;
+  }
   if (path === '/providers/history' && request.method === 'GET') {
     if (user.role !== 'PROVIDER') return json(request, env, { error: 'Acesso negado' }, 403);
     const before = new URL(request.url).searchParams.get('before');
@@ -8754,25 +13272,31 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
     const provider = await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId"=?').bind(user.id).first<{ id: string }>();
     if (!provider) return json(request, env, { error: 'Perfil de motorista não encontrado' }, 404);
+    const cursorClause = before === null ? '' : ' AND sr."createdAt"<?';
+    const cursorBindings = before === null ? [provider.id] : [provider.id, before];
     const rides = await env.DB.prepare(
       `
-      SELECT sr.*,
+      SELECT sr."id",sr."status",sr."originAddress",sr."destAddress",sr."createdAt",
+        sr."paymentStatus",sr."finalAmount",sr."suggestedPrice",sr."acceptedOfferId",
         (SELECT so."price" FROM "ServiceOffer" so
          WHERE so."id"=sr."acceptedOfferId" AND so."status"='ACCEPTED'
          LIMIT 1) AS "_acceptedOfferPrice"
       FROM "ServiceRequest" sr
-      WHERE sr."providerId"=? AND (? IS NULL OR sr."createdAt"<?)
+      WHERE sr."providerId"=?${cursorClause}
       ORDER BY sr."createdAt" DESC,sr."id" DESC
       LIMIT 50
     `,
     )
-      .bind(provider.id, before, before)
+      .bind(...cursorBindings)
       .all<Record<string, unknown>>();
     return json(
       request,
       env,
       (rides.results ?? []).map((ride) => {
-        const { _acceptedOfferPrice: acceptedOfferPrice, ...data } = ride;
+        const data = { ...ride };
+        const acceptedOfferPrice = data._acceptedOfferPrice;
+        delete data._acceptedOfferPrice;
+        delete data.acceptedOfferId;
         const suggestedPrice = data.suggestedPrice == null ? null : Number(data.suggestedPrice);
         return {
           ...data,
@@ -8791,10 +13315,24 @@ async function route(request: Request, env: Env): Promise<Response> {
     const normalizedDayStart = dayStart == null ? null : new Date(dayStart).toISOString();
     const provider = await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId"=?').bind(user.id).first<{ id: string }>();
     if (!provider) return json(request, env, { error: 'Perfil de motorista não encontrado' }, 404);
-    const offers = await env.DB.prepare(
+    const earnings = await env.DB.prepare(
       `
-      SELECT so."id" AS "offerId",so."price",sr."acceptedOfferId",sr."paymentStatus",
-             sr."updatedAt",sr."finalAmount",sr."id" AS "serviceRequestId"
+      SELECT COUNT(*) AS "completedTrips",
+        COALESCE(SUM(CASE WHEN sr."paymentStatus"='PAID'
+          THEN CAST(ROUND(COALESCE(sr."finalAmount",so."price",0)*100) AS INTEGER)
+          ELSE 0 END),0) AS "paidCents",
+        COALESCE(SUM(CASE WHEN sr."paymentStatus"='PAID' THEN 0
+          ELSE CAST(ROUND(COALESCE(sr."finalAmount",so."price",0)*100) AS INTEGER)
+          END),0) AS "pendingCents",
+        COALESCE(SUM(CASE WHEN ? IS NOT NULL AND sr."updatedAt">=?
+          THEN 1 ELSE 0 END),0) AS "todayCompletedTrips",
+        COALESCE(SUM(CASE WHEN ? IS NOT NULL AND sr."updatedAt">=?
+          THEN CAST(ROUND(COALESCE(sr."finalAmount",so."price",0)*(1-?)*100) AS INTEGER)
+          ELSE 0 END),0) AS "todayNetCents",
+        COALESCE(SUM(CASE WHEN ? IS NOT NULL AND sr."updatedAt">=?
+          AND sr."paymentStatus"='PAID'
+          THEN CAST(ROUND(COALESCE(sr."finalAmount",so."price",0)*100) AS INTEGER)
+          ELSE 0 END),0) AS "todayReceivedCents"
       FROM "ServiceOffer" so
       JOIN "ServiceRequest" sr ON sr."id"=so."serviceRequestId"
       WHERE so."providerId"=? AND so."status"='ACCEPTED'
@@ -8802,34 +13340,29 @@ async function route(request: Request, env: Env): Promise<Response> {
         AND sr."acceptedOfferId"=so."id"
     `,
     )
-      .bind(provider.id, provider.id)
-      .all<Record<string, unknown>>();
-    const completedRides = offers.results ?? [];
-    const todayRides =
-      normalizedDayStart == null
-        ? []
-        : completedRides.filter((ride) => Date.parse(String(ride.updatedAt)) >= Date.parse(normalizedDayStart));
-    let paidCents = 0;
-    let pendingCents = 0;
-    let completedTrips = 0;
-    let todayNetCents = 0;
-    let todayReceivedCents = 0;
-    for (const ride of completedRides) {
-      const fare = Number(ride.finalAmount ?? ride.price ?? 0);
-      const cents = Math.round(fare * 100);
-      completedTrips++;
-      if (ride.paymentStatus === 'PAID') paidCents += cents;
-      else pendingCents += cents;
-    }
-    for (const ride of todayRides) {
-      const fare = Number(ride.finalAmount ?? ride.price ?? 0);
-      todayNetCents += Math.round(fare * (1 - providerPlatformFeeRate) * 100);
-      if (ride.paymentStatus === 'PAID') todayReceivedCents += Math.round(fare * 100);
-    }
+      .bind(
+        normalizedDayStart,
+        normalizedDayStart,
+        normalizedDayStart,
+        normalizedDayStart,
+        providerPlatformFeeRate,
+        normalizedDayStart,
+        normalizedDayStart,
+        provider.id,
+        provider.id,
+      )
+      .first<Record<string, number>>();
+    if (!earnings) throw new Error('Falha ao calcular os ganhos do prestador');
+    const paidCents = Number(earnings.paidCents);
+    const pendingCents = Number(earnings.pendingCents);
+    const completedTrips = Number(earnings.completedTrips);
+    const todayCompletedTrips = Number(earnings.todayCompletedTrips);
+    const todayNetCents = Number(earnings.todayNetCents);
+    const todayReceivedCents = Number(earnings.todayReceivedCents);
     let todayTrackedTrips = 0;
     let todayWorkedSeconds = 0;
     let todayDistanceKm = 0;
-    if (normalizedDayStart != null && todayRides.length > 0) {
+    if (normalizedDayStart != null && todayCompletedTrips > 0) {
       const locations = await env.DB.prepare(
         `
         SELECT rl."serviceRequestId",rl."lat",rl."lng",rl."capturedAt"
@@ -8874,7 +13407,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       completedTrips,
       todayNet: todayNetCents / 100,
       todayReceived: todayReceivedCents / 100,
-      todayCompletedTrips: todayRides.length,
+      todayCompletedTrips,
       todayTrackedTrips,
       todayWorkedSeconds,
       todayDistanceKm: Math.round(todayDistanceKm * 100) / 100,
@@ -8886,6 +13419,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     const input = await body(request);
     const allowedFields: Record<string, string> = {
       bio: 'bio',
+      displayName: 'displayName',
       serviceAreaRadiusKm: 'serviceAreaRadiusKm',
       vehicleType: 'vehicleType',
       vehicleBrand: 'vehicleBrand',
@@ -8893,9 +13427,14 @@ async function route(request: Request, env: Env): Promise<Response> {
       vehicleColor: 'vehicleColor',
       vehicleYear: 'vehicleYear',
       vehiclePlate: 'vehiclePlate',
+      navigationApp: 'navigationApp',
     };
     if (
       (input.bio !== undefined && (typeof input.bio !== 'string' || input.bio.length > 500)) ||
+      (input.displayName !== undefined &&
+        (typeof input.displayName !== 'string' ||
+          input.displayName.trim().length < 2 ||
+          input.displayName.trim().length > 120)) ||
       (input.serviceAreaRadiusKm !== undefined &&
         (typeof input.serviceAreaRadiusKm !== 'number' ||
           !Number.isFinite(input.serviceAreaRadiusKm) ||
@@ -8912,7 +13451,11 @@ async function route(request: Request, env: Env): Promise<Response> {
           input.vehicleColor.length > 40 ||
           !isValidColor(input.vehicleColor))) ||
       (input.vehicleYear !== undefined && (typeof input.vehicleYear !== 'string' || !isValidVehicleYear(input.vehicleYear))) ||
-      (input.vehiclePlate !== undefined && (typeof input.vehiclePlate !== 'string' || !/^[A-Za-z0-9-]{4,10}$/.test(input.vehiclePlate)))
+      (input.vehiclePlate !== undefined && (typeof input.vehiclePlate !== 'string' || !/^[A-Za-z0-9-]{4,10}$/.test(input.vehiclePlate))) ||
+      (input.navigationApp !== undefined &&
+        input.navigationApp !== null &&
+        (typeof input.navigationApp !== 'string' ||
+          !['inApp', 'googleMaps', 'waze', 'appleMaps'].includes(input.navigationApp)))
     ) {
       return json(request, env, { error: 'Dados do perfil ou veículo inválidos' }, 400);
     }
@@ -8933,7 +13476,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     );
     const now = new Date().toISOString();
     const updates = fields.map(([, column]) => `"${column}"=?`);
-    const values = fields.map(([key]) => input[key]);
+    const values = fields.map(([key]) =>
+      key === 'displayName' ? (input[key] as string).trim() : input[key],
+    );
     updates.push('"updatedAt"=?');
     values.push(now);
     if (vehicleChanged) {
@@ -8947,6 +13492,15 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
     values.push(user.id);
     const statements = [env.DB.prepare(`UPDATE "Provider" SET ${updates.join(',')} WHERE "userId"=?`).bind(...values)];
+    if (vehicleChanged) {
+      statements.push(env.DB.prepare(`
+        UPDATE "VerificationAsset" SET "reviewStatus"='SUPERSEDED',
+          "reviewReason"=NULL,"reviewedAt"=?,"updatedAt"=?
+        WHERE "caseId"=(SELECT "id" FROM "VerificationCase" WHERE "userId"=?)
+          AND "type" IN ('VEHICLE_DOCUMENT','VEHICLE_PHOTO','VEHICLE_VIDEO')
+          AND "reviewStatus"<>'SUPERSEDED'
+      `).bind(now, now, user.id));
+    }
     if (typeof input.vehicleType === 'string') {
       const existingService = await env.DB.prepare('SELECT "id" FROM "ProviderService" WHERE "providerId"=? AND "category"=? LIMIT 1')
         .bind(provider.id, input.vehicleType)
@@ -9073,17 +13627,36 @@ async function route(request: Request, env: Env): Promise<Response> {
     const provider = await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId" = ?').bind(user.id).first<{ id: string }>();
     if (!provider) return json(request, env, { error: 'Perfil de prestador não encontrado' }, 404);
     const input = await body(request);
-    const lat = Number(input.lat);
-    const lng = Number(input.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    const now = new Date().toISOString();
+    const capturedAt = typeof input.capturedAt === 'string' ? input.capturedAt : now;
+    const capturedAtMs = Date.parse(capturedAt);
+    const rawSequence = input.sequence;
+    const sequence = Number.isSafeInteger(rawSequence) ? rawSequence : capturedAtMs;
+    const streamId = typeof input.streamId === 'string' ? input.streamId : `legacy:${user.id}`;
+    const accuracyM = input.accuracyM == null ? 100 : Number(input.accuracyM);
+    const speedMps = input.speedMps == null
+      ? input.speedKmh == null ? undefined : Number(input.speedKmh) / 3.6
+      : Number(input.speedMps);
+    const headingDeg = input.headingDeg == null
+      ? input.heading == null ? undefined : Number(input.heading)
+      : Number(input.headingDeg);
+    const locationPoint = parseLiveLocationPoint({
+      scopeType: 'RIDE',
+      trackingId: 'provider-presence',
+      role: 'PROVIDER',
+      streamId,
+      sequence,
+      capturedAt,
+      lat: Number(input.lat),
+      lng: Number(input.lng),
+      accuracyM,
+      ...(speedMps === undefined ? {} : { speedMps }),
+      ...(headingDeg === undefined ? {} : { headingDeg }),
+    });
+    if (!locationPoint) {
       return json(request, env, { error: 'Coordenadas inválidas' }, 400);
     }
-    const now = new Date().toISOString();
-    await env.DB.prepare(
-      'INSERT INTO "ProviderLocation" ("id","providerId","lat","lng","heading","speedKmh","updatedAt") VALUES (?,?,?,?,?,?,?) ON CONFLICT("providerId") DO UPDATE SET "lat"=excluded."lat","lng"=excluded."lng","heading"=excluded."heading","speedKmh"=excluded."speedKmh","updatedAt"=excluded."updatedAt"',
-    )
-      .bind(crypto.randomUUID(), provider.id, lat, lng, input.heading ?? null, input.speedKmh ?? null, now)
-      .run();
+    let recommendedIntervalSeconds = 15;
     const activeRide = await env.DB.prepare(
       `
       SELECT s."id",s."clientId",s."originLat",s."originLng",s."originAddress",
@@ -9115,14 +13688,142 @@ async function route(request: Request, env: Env): Promise<Response> {
         vehicleColor: string | null;
         vehiclePlate: string | null;
       }>();
+    if (activeRide?.status === 'ARRIVED') {
+      const savedLocation = await env.DB.prepare(
+        'SELECT * FROM "ProviderLocation" WHERE "providerId" = ?',
+      )
+        .bind(provider.id)
+        .first();
+      return json(request, env, {
+        ...(savedLocation ?? {}),
+        locationFrozen: true,
+        recommendedIntervalSeconds: 30,
+      });
+    }
+    let shouldPersistRideLocation = false;
+    if (activeRide) {
+      const livePoint = parseLiveLocationPoint({
+        ...locationPoint,
+        trackingId: activeRide.id,
+      });
+      if (!livePoint) {
+        return json(request, env, { error: 'Localização da corrida inválida ou expirada' }, 400);
+      }
+      let liveResponse: Response;
+      try {
+        const room = env.RIDE_ROOMS.get(
+          env.RIDE_ROOMS.idFromName(liveLocationRoomName('RIDE', activeRide.id)),
+        );
+        liveResponse = await room.fetch('https://ride-room/location', {
+          method: 'POST',
+          body: JSON.stringify({ ...livePoint, userId: user.id }),
+        });
+      } catch (error) {
+        console.error('Falha ao encaminhar localização ao RideRoom', error);
+        return json(request, env, { error: 'Canal ao vivo indisponível; tente novamente' }, 502);
+      }
+      if (!liveResponse.ok) {
+        console.error('RideRoom rejeitou localização', liveResponse.status, await liveResponse.text());
+        return json(request, env, { error: 'Canal ao vivo rejeitou a localização' }, 502);
+      }
+      const liveResult = await liveResponse.json() as {
+        accepted?: boolean;
+        duplicate?: boolean;
+        frozen?: boolean;
+        shouldPersist?: boolean;
+        recommendedIntervalSeconds?: number;
+      };
+      if (liveResult.frozen) {
+        const savedLocation = await env.DB.prepare(
+          'SELECT * FROM "ProviderLocation" WHERE "providerId" = ?',
+        )
+          .bind(provider.id)
+          .first();
+        return json(request, env, {
+          ...(savedLocation ?? {}),
+          locationFrozen: true,
+          recommendedIntervalSeconds: 30,
+        });
+      }
+      recommendedIntervalSeconds =
+        typeof liveResult.recommendedIntervalSeconds === 'number' &&
+        Number.isFinite(liveResult.recommendedIntervalSeconds)
+        ? Math.max(1, Math.min(15, Math.floor(liveResult.recommendedIntervalSeconds)))
+        : 5;
+      if (!liveResult.accepted && !liveResult.duplicate) {
+        return json(request, env, { error: 'Localização fora de ordem' }, 409);
+      }
+      shouldPersistRideLocation = liveResult.shouldPersist === true;
+    }
+    const locationUpdate = activeRide
+      ? await env.DB.prepare(
+          `INSERT INTO "ProviderLocation" ("id","providerId","lat","lng","heading","speedKmh","updatedAt")
+           SELECT ?,?,?,?,?,?,?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM "ServiceRequest" WHERE "id"=? AND "status"='ARRIVED'
+           )
+           ON CONFLICT("providerId") DO UPDATE SET "lat"=excluded."lat","lng"=excluded."lng","heading"=excluded."heading","speedKmh"=excluded."speedKmh","updatedAt"=excluded."updatedAt"`,
+        )
+          .bind(
+            crypto.randomUUID(),
+            provider.id,
+            locationPoint.lat,
+            locationPoint.lng,
+            locationPoint.headingDeg ?? null,
+            locationPoint.speedMps == null ? null : locationPoint.speedMps * 3.6,
+            locationPoint.capturedAt,
+            activeRide.id,
+          )
+          .run()
+      : await env.DB.prepare(
+          'INSERT INTO "ProviderLocation" ("id","providerId","lat","lng","heading","speedKmh","updatedAt") VALUES (?,?,?,?,?,?,?) ON CONFLICT("providerId") DO UPDATE SET "lat"=excluded."lat","lng"=excluded."lng","heading"=excluded."heading","speedKmh"=excluded."speedKmh","updatedAt"=excluded."updatedAt"',
+        )
+          .bind(
+            crypto.randomUUID(),
+            provider.id,
+            locationPoint.lat,
+            locationPoint.lng,
+            locationPoint.headingDeg ?? null,
+            locationPoint.speedMps == null ? null : locationPoint.speedMps * 3.6,
+            locationPoint.capturedAt,
+          )
+          .run();
+    if (activeRide && locationUpdate.meta.changes !== 1) {
+      const savedLocation = await env.DB.prepare(
+        'SELECT * FROM "ProviderLocation" WHERE "providerId" = ?',
+      )
+        .bind(provider.id)
+        .first();
+      return json(request, env, {
+        ...(savedLocation ?? {}),
+        locationFrozen: true,
+        recommendedIntervalSeconds: 30,
+      });
+    }
+    if (activeRide && shouldPersistRideLocation) {
+      await env.DB.prepare(
+        'INSERT OR IGNORE INTO "RideLocation" ("id","serviceRequestId","userId","role","lat","lng","capturedAt","receivedAt") VALUES (?,?,?,?,?,?,?,?)',
+      )
+        .bind(
+          crypto.randomUUID(),
+          activeRide.id,
+          user.id,
+          'PROVIDER',
+          locationPoint.lat,
+          locationPoint.lng,
+          locationPoint.capturedAt,
+          now,
+        )
+        .run();
+    }
     if (activeRide) {
       if (activeRide.driverStartLat == null || activeRide.driverStartLng == null) {
         await env.DB.prepare(
           'UPDATE "ServiceRequest" SET "driverStartLat"=?,"driverStartLng"=?,"updatedAt"=? WHERE "id"=? AND "driverStartLat" IS NULL AND "driverStartLng" IS NULL',
         )
-          .bind(lat, lng, now, activeRide.id)
+          .bind(locationPoint.lat, locationPoint.lng, now, activeRide.id)
           .run();
-      } else if (activeRide.driverMovedAt == null && distanceMeters(activeRide.driverStartLat, activeRide.driverStartLng, lat, lng) >= 50) {
+      } else if (activeRide.driverMovedAt == null && distanceMeters(activeRide.driverStartLat, activeRide.driverStartLng, locationPoint.lat, locationPoint.lng) >= 50) {
         await env.DB.prepare(
           'UPDATE "ServiceRequest" SET "driverMovedAt"=?,"updatedAt"=? WHERE "id"=? AND "driverMovedAt" IS NULL AND "status" IN (?,?,?,?)',
         )
@@ -9130,7 +13831,7 @@ async function route(request: Request, env: Env): Promise<Response> {
           .run();
       }
       if (['ACCEPTED', 'MISSED_PICKUP'].includes(activeRide.status)) {
-        const distanceToPickup = distanceMeters(lat, lng, activeRide.originLat, activeRide.originLng);
+        const distanceToPickup = distanceMeters(locationPoint.lat, locationPoint.lng, activeRide.originLat, activeRide.originLng);
         const vehicle = {
           vehicleType: activeRide.vehicleType,
           vehicleModel: activeRide.vehicleModel,
@@ -9189,18 +13890,16 @@ async function route(request: Request, env: Env): Promise<Response> {
           ),
         );
       }
-      await publishRideEvent(env.RIDE_ROOMS, activeRide.id, 'location:update', {
-        serviceId: activeRide.id,
-        providerId: provider.id,
-        role: 'PROVIDER',
-        lat,
-        lng,
-        heading: input.heading == null ? null : Number(input.heading),
-        speedKmh: input.speedKmh == null ? null : Number(input.speedKmh),
-        updatedAt: now,
-      });
     }
-    return json(request, env, await env.DB.prepare('SELECT * FROM "ProviderLocation" WHERE "providerId" = ?').bind(provider.id).first());
+    const savedLocation = await env.DB.prepare(
+      'SELECT * FROM "ProviderLocation" WHERE "providerId" = ?',
+    )
+      .bind(provider.id)
+      .first();
+    return json(request, env, {
+      ...(savedLocation ?? {}),
+      recommendedIntervalSeconds,
+    });
   }
   if (path === '/providers/active-requests' && request.method === 'GET') {
     const provider = await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId"=? AND "active"=1')
@@ -9291,10 +13990,19 @@ async function route(request: Request, env: Env): Promise<Response> {
     const key = uploadMatch[1];
     if (!key.startsWith(`verification/${user.id}/`)) return json(request, env, { error: 'Upload não autorizado' }, 403);
     const asset = await env.DB.prepare(
-      'SELECT a."contentType",a."sizeBytes" FROM "VerificationAsset" a JOIN "VerificationCase" c ON c."id"=a."caseId" WHERE a."s3Key"=? AND c."userId"=?',
+      `SELECT a."id",a."caseId",a."contentType",a."sizeBytes",a."replacesAssetId",a."type"
+       FROM "VerificationAsset" a JOIN "VerificationCase" c ON c."id"=a."caseId"
+       WHERE a."s3Key"=? AND c."userId"=?`,
     )
       .bind(key, user.id)
-      .first<{ contentType: string; sizeBytes: number }>();
+      .first<{
+        id: string;
+        caseId: string;
+        type: string;
+        contentType: string;
+        sizeBytes: number;
+        replacesAssetId: string | null;
+      }>();
     if (!asset) return json(request, env, { error: 'Upload não encontrado' }, 404);
     const contentLength = request.headers.get('content-length');
     if (
@@ -9327,18 +14035,196 @@ async function route(request: Request, env: Env): Promise<Response> {
         400,
       );
     }
+    if (asset.replacesAssetId) {
+      const now = new Date().toISOString();
+      const results = await env.DB.batch([
+        env.DB.prepare(`
+          UPDATE "VerificationAsset" SET "supersededByAssetId"=?,"updatedAt"=?
+          WHERE "id"=? AND "reviewStatus"='REJECTED' AND "supersededByAssetId" IS NULL
+        `).bind(asset.id, now, asset.replacesAssetId),
+        env.DB.prepare(`
+          UPDATE "VerificationAsset" SET "replacesAssetId"=NULL,"reviewStatus"='PENDING',
+            "reviewReason"=NULL,"reviewedAt"=NULL,"updatedAt"=?
+          WHERE "id"=? AND "replacesAssetId"=?
+            AND EXISTS (
+              SELECT 1 FROM "VerificationAsset" old
+              WHERE old."id"=? AND old."supersededByAssetId"=?
+            )
+        `).bind(now, asset.id, asset.replacesAssetId, asset.replacesAssetId, asset.id),
+      ]);
+      if (results[0]?.meta.changes !== 1 || results[1]?.meta.changes !== 1) {
+        await env.ASSETS_BUCKET.delete(key);
+        return json(request, env, { error: 'O documento recusado não está mais disponível para substituição' }, 409);
+      }
+      if (asset.type.startsWith('ID_')) {
+        await env.DB.prepare(`
+          UPDATE "VerificationCase" SET "status"='PENDING',"reviewedAt"=NULL,
+            "rejectionReason"=NULL,"updatedAt"=? WHERE "id"=?
+        `).bind(now, asset.caseId).run();
+      } else if (user.role === 'PROVIDER') {
+        await env.DB.prepare(`
+          UPDATE "Provider" SET "available"=0,"vehicleVerificationStatus"='PENDING',
+            "vehicleVerificationReviewedAt"=NULL,"vehicleVerificationRejectionReason"=NULL,
+            "updatedAt"=? WHERE "userId"=?
+        `).bind(now, user.id).run();
+      } else {
+        await env.DB.prepare(`
+          UPDATE "StoreDeliveryCourier" SET "available"=0,"vehicleVerificationStatus"='PENDING',
+            "vehicleVerificationReviewedAt"=NULL,"vehicleVerificationRejectionReason"=NULL
+          WHERE "userId"=?
+        `).bind(user.id).run();
+      }
+    }
     return json(request, env, { key }, 201);
+  }
+  if (path === '/verification/client/liveness/session' && request.method === 'POST') {
+    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
+    const input = await body(request);
+    if (input.consent !== true)
+      return json(request, env, { error: 'Consentimento facial obrigatório' }, 400);
+    if (!livenessConfigured(env))
+      return json(request, env, { error: 'Verificação facial ainda não configurada' }, 503);
+
+    const existing = await env.DB.prepare(
+      'SELECT "id","status" FROM "VerificationCase" WHERE "userId"=?',
+    )
+      .bind(user.id)
+      .first<{ id: string; status: string }>();
+    if (existing?.status === 'APPROVED')
+      return json(request, env, { error: 'Verificação facial já aprovada' }, 409);
+
+    const sessionId = await createLivenessSession(env, crypto.randomUUID());
+    const verificationId = existing?.id ?? crypto.randomUUID();
+    const now = new Date().toISOString();
+    const saved = await env.DB.prepare(
+      `INSERT INTO "VerificationCase"
+       ("id","userId","status","faceSessionId","faceConfidence","consentAt","rejectionReason","createdAt","updatedAt")
+       VALUES (?,?,?, ?,NULL,?,NULL,?,?)
+       ON CONFLICT("userId") DO UPDATE SET
+         "status"='PENDING',"faceSessionId"=excluded."faceSessionId","faceConfidence"=NULL,
+         "consentAt"=excluded."consentAt","rejectionReason"=NULL,"updatedAt"=excluded."updatedAt"
+       WHERE "VerificationCase"."status"!='APPROVED'`,
+    )
+      .bind(verificationId, user.id, 'PENDING', sessionId, now, now, now)
+      .run();
+    if (saved.meta?.changes === 0)
+      return json(request, env, { error: 'Verificação facial já aprovada' }, 409);
+
+    await env.DB.prepare(
+      'INSERT INTO "AuditLog" ("id","actorId","action","entityType","entityId","createdAt") VALUES (?,?,?,?,?,?)',
+    )
+      .bind(
+        crypto.randomUUID(),
+        user.id,
+        'FACE_LIVENESS_STARTED',
+        'VerificationCase',
+        verificationId,
+        now,
+      )
+      .run();
+    return json(
+      request,
+      env,
+      { verificationId, sessionId, status: 'PENDING' },
+      201,
+    );
+  }
+  if (
+    path === '/verification/client/liveness/credentials' &&
+    request.method === 'GET'
+  ) {
+    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
+    if (!livenessCredentialsConfigured(env))
+      return json(
+        request,
+        env,
+        { error: 'Credenciais temporárias de liveness ainda não configuradas' },
+        503,
+      );
+
+    const credentials = await getTemporaryLivenessCredentials(env, user.id);
+    await env.DB.prepare(
+      'INSERT INTO "AuditLog" ("id","actorId","action","entityType","metadata","createdAt") VALUES (?,?,?,?,?,?)',
+    )
+      .bind(
+        crypto.randomUUID(),
+        user.id,
+        'FACE_LIVENESS_CREDENTIALS_ISSUED',
+        'VerificationCase',
+        JSON.stringify({
+          expiresAt: credentials.expiration,
+          region: credentials.region,
+        }),
+        new Date().toISOString(),
+      )
+      .run();
+    return json(request, env, credentials);
+  }
+  const livenessResultMatch = path.match(
+    /^\/verification\/client\/liveness\/([^/]+)$/,
+  );
+  if (livenessResultMatch && request.method === 'GET') {
+    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
+    if (!livenessConfigured(env))
+      return json(request, env, { error: 'Verificação facial ainda não configurada' }, 503);
+    const sessionId = decodeURIComponent(livenessResultMatch[1]!);
+    const verification = await env.DB.prepare(
+      'SELECT "id","faceSessionId" FROM "VerificationCase" WHERE "userId"=? AND "faceSessionId"=?',
+    )
+      .bind(user.id, sessionId)
+      .first<{ id: string; faceSessionId: string }>();
+    if (!verification)
+      return json(request, env, { error: 'Sessão de verificação não encontrada' }, 404);
+
+    const result = await getLivenessResult(env, sessionId);
+    const confidence = result.Confidence ?? null;
+    const status =
+      result.Status === 'SUCCEEDED' && confidence !== null && confidence >= 85
+        ? 'APPROVED'
+        : result.Status === 'FAILED' || result.Status === 'EXPIRED'
+          ? 'REJECTED'
+          : 'PENDING';
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      'UPDATE "VerificationCase" SET "status"=?,"faceConfidence"=?,"updatedAt"=? WHERE "id"=? AND "userId"=? AND "faceSessionId"=?',
+    )
+      .bind(status, confidence, now, verification.id, user.id, sessionId)
+      .run();
+    if (status !== 'PENDING') {
+      await env.DB.prepare(
+        'INSERT INTO "AuditLog" ("id","actorId","action","entityType","entityId","metadata","createdAt") VALUES (?,?,?,?,?,?,?)',
+      )
+        .bind(
+          crypto.randomUUID(),
+          user.id,
+          status === 'APPROVED'
+            ? 'FACE_LIVENESS_APPROVED'
+            : 'FACE_LIVENESS_REJECTED',
+          'VerificationCase',
+          verification.id,
+          JSON.stringify({ confidence }),
+          now,
+        )
+        .run();
+    }
+    return json(request, env, { status, confidence });
   }
   if (path === '/verification/me' && request.method === 'GET') {
     const result = await env.DB.prepare(
       `SELECT c.*,
-      (SELECT json_group_array(json_object('type',a."type"))
-       FROM "VerificationAsset" a WHERE a."caseId"=c."id") AS assets
+      (SELECT json_group_array(json_object(
+        'id',a."id",'type',a."type",'contentType',a."contentType",
+        'reviewStatus',a."reviewStatus",'reviewReason',a."reviewReason",
+        'reviewedAt',a."reviewedAt",'createdAt',a."createdAt"
+      ))
+       FROM "VerificationAsset" a
+       WHERE a."caseId"=c."id" AND a."replacesAssetId" IS NULL
+         AND a."supersededByAssetId" IS NULL AND a."reviewStatus"<>'SUPERSEDED') AS assets
       FROM "VerificationCase" c WHERE c."userId"=?`,
     )
       .bind(user.id)
       .first();
-    const courier = user.role === 'DELIVERY_DRIVER'
+    const vehicleProfile = user.role === 'DELIVERY_DRIVER'
       ? await env.DB.prepare(
           `SELECT "vehicleType","vehicleBrand","vehicleModel","vehicleColor","vehicleYear",
                   "vehiclePlate","vehicleVerificationStatus",
@@ -9347,27 +14233,129 @@ async function route(request: Request, env: Env): Promise<Response> {
         )
           .bind(user.id)
           .first<Record<string, unknown>>()
-      : null;
+      : user.role === 'PROVIDER'
+        ? await env.DB.prepare(
+            `SELECT "vehicleType","vehicleBrand","vehicleModel","vehicleColor","vehicleYear",
+                    "vehiclePlate","vehicleVerificationStatus",
+                    "vehicleVerificationRejectionReason","vehicleVerificationReviewedAt"
+             FROM "Provider" WHERE "userId"=?`,
+          )
+            .bind(user.id)
+            .first<Record<string, unknown>>()
+        : null;
     return json(request, env, {
       configured: true,
       status: result?.status ?? null,
       consentAt: result?.consentAt ?? null,
       reviewedAt: result?.reviewedAt ?? null,
       rejectionReason: result?.rejectionReason ?? null,
-      vehicleVerificationStatus: courier?.vehicleVerificationStatus ?? null,
-      vehicleVerificationRejectionReason: courier?.vehicleVerificationRejectionReason ?? null,
-      vehicleVerificationReviewedAt: courier?.vehicleVerificationReviewedAt ?? null,
-      vehicle: courier ? {
-        vehicleType: courier.vehicleType ?? '',
-        vehicleBrand: courier.vehicleBrand ?? '',
-        vehicleModel: courier.vehicleModel ?? '',
-        vehicleColor: courier.vehicleColor ?? '',
-        vehicleYear: courier.vehicleYear ?? '',
-        vehiclePlate: courier.vehiclePlate ?? '',
+      vehicleVerificationStatus: vehicleProfile?.vehicleVerificationStatus ?? null,
+      vehicleVerificationRejectionReason: vehicleProfile?.vehicleVerificationRejectionReason ?? null,
+      vehicleVerificationReviewedAt: vehicleProfile?.vehicleVerificationReviewedAt ?? null,
+      vehicle: vehicleProfile ? {
+        vehicleType: vehicleProfile.vehicleType ?? '',
+        vehicleBrand: vehicleProfile.vehicleBrand ?? '',
+        vehicleModel: vehicleProfile.vehicleModel ?? '',
+        vehicleColor: vehicleProfile.vehicleColor ?? '',
+        vehicleYear: vehicleProfile.vehicleYear ?? '',
+        vehiclePlate: vehicleProfile.vehiclePlate ?? '',
       } : null,
       assets: result?.assets ? JSON.parse(String(result.assets)) : [],
-      requiredAssets: ['ID_FRONT', 'ID_BACK', 'VEHICLE_PHOTO', 'VEHICLE_VIDEO'],
+      requiredAssets: user.role === 'PROVIDER'
+        ? REQUIRED_PROVIDER_ASSETS
+        : REQUIRED_DELIVERY_DRIVER_ASSETS,
     });
+  }
+  const verificationAssetPreviewMatch = path.match(
+    /^\/verification\/provider\/assets\/([A-Za-z0-9_-]+)\/content$/,
+  );
+  if (verificationAssetPreviewMatch && request.method === 'GET') {
+    if (user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Acesso negado' }, 403);
+    }
+    const asset = await env.DB.prepare(
+      `SELECT a."s3Key",a."contentType",a."sizeBytes"
+       FROM "VerificationCase" c
+       JOIN "VerificationAsset" a ON a."caseId"=c."id"
+       WHERE c."userId"=? AND (a."id"=? OR a."type"=?)
+         AND a."replacesAssetId" IS NULL AND a."supersededByAssetId" IS NULL
+         AND a."reviewStatus"<>'SUPERSEDED'
+       ORDER BY a."createdAt" DESC LIMIT 1`,
+    )
+      .bind(user.id, verificationAssetPreviewMatch[1], verificationAssetPreviewMatch[1])
+      .first<{ s3Key: string; contentType: string; sizeBytes: number }>();
+    if (!asset) {
+      return json(request, env, { error: 'Arquivo enviado não encontrado.' }, 404);
+    }
+    if (!VERIFICATION_IMAGE_CONTENT_TYPES.includes(asset.contentType)) {
+      return json(request, env, { error: 'Este arquivo não possui prévia de imagem.' }, 415);
+    }
+    const prefixObject = await env.ASSETS_BUCKET.get(asset.s3Key, {
+      range: { offset: 0, length: 32 },
+    });
+    const prefix = prefixObject
+      ? new Uint8Array(await prefixObject.arrayBuffer())
+      : new Uint8Array();
+    if (!verificationAssetSignatureMatches(asset.contentType, prefix)) {
+      return json(request, env, { error: 'O conteúdo do arquivo não corresponde à imagem enviada.' }, 415);
+    }
+    const object = await env.ASSETS_BUCKET.get(asset.s3Key);
+    if (!object) {
+      return json(request, env, { error: 'Arquivo enviado não encontrado.' }, 404);
+    }
+    if (
+      object.size !== Number(asset.sizeBytes) ||
+      object.httpMetadata?.contentType !== asset.contentType
+    ) {
+      return json(request, env, { error: 'Arquivo enviado inválido.' }, 409);
+    }
+    return new Response(object.body, {
+      headers: {
+        ...jsonHeaders(request, env),
+        'Content-Type': asset.contentType,
+        'Content-Length': String(object.size),
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+  const verificationAssetUrlMatch = path.match(
+    /^\/verification\/provider\/assets\/([A-Za-z0-9_-]+)\/url$/,
+  );
+  if (verificationAssetUrlMatch && request.method === 'GET') {
+    if (user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Acesso negado' }, 403);
+    }
+    const asset = await env.DB.prepare(`
+      SELECT a."id","s3Key"
+      FROM "VerificationCase" c JOIN "VerificationAsset" a ON a."caseId"=c."id"
+      WHERE c."userId"=? AND (a."id"=? OR a."type"=?)
+        AND a."replacesAssetId" IS NULL AND a."supersededByAssetId" IS NULL
+        AND a."reviewStatus"<>'SUPERSEDED'
+      ORDER BY a."createdAt" DESC LIMIT 1
+    `).bind(
+      user.id,
+      verificationAssetUrlMatch[1],
+      verificationAssetUrlMatch[1],
+    ).first<{ id: string; s3Key: string }>();
+    if (!asset || !(await env.ASSETS_BUCKET.head(asset.s3Key))) {
+      return json(request, env, { error: 'Arquivo enviado não encontrado.' }, 404);
+    }
+    const expiresAt = Date.now() + 60_000;
+    const token = await createFareQuoteToken(env, {
+      assetId: asset.id,
+      userId: user.id,
+      expiresAt,
+    });
+    const signedUrl = new URL(request.url);
+    const prefix = url.pathname.startsWith('/api/v1/')
+      ? '/api/v1'
+      : url.pathname.startsWith('/functions/v1/api/')
+        ? '/functions/v1/api'
+        : '';
+    signedUrl.pathname = `${prefix}/verification/assets/download`;
+    signedUrl.search = new URLSearchParams({ token }).toString();
+    return json(request, env, { url: signedUrl.toString(), expiresIn: 60 });
   }
   const verificationUploadRole = path === '/verification/provider/assets/presign'
     ? 'PROVIDER'
@@ -9393,12 +14381,22 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
     const input = await body(request);
     const type = String(input.type ?? '');
+    const replaceAssetId = typeof input.replaceAssetId === 'string'
+      ? input.replaceAssetId.trim()
+      : '';
     const contentType = String(input.contentType ?? '')
       .trim()
       .toLowerCase();
     const sizeBytes = Number(input.sizeBytes);
     const limits = VERIFICATION_ASSET_LIMITS[type];
-    if (!limits || !limits.contentTypes.includes(contentType)) return json(request, env, { error: 'Tipo de arquivo inválido' }, 400);
+    const requiredAssets = verificationUploadRole === 'PROVIDER'
+      ? REQUIRED_PROVIDER_ASSETS
+      : REQUIRED_DELIVERY_DRIVER_ASSETS;
+    if (
+      !requiredAssets.includes(type) ||
+      !limits ||
+      !limits.contentTypes.includes(contentType)
+    ) return json(request, env, { error: 'Tipo de arquivo inválido' }, 400);
     if (!Number.isInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > limits.maxBytes)
       return json(request, env, { error: 'Tamanho de arquivo inválido' }, 400);
     const verification = await env.DB.prepare('SELECT "id" FROM "VerificationCase" WHERE "userId"=?').bind(user.id).first<{ id: string }>();
@@ -9407,15 +14405,45 @@ async function route(request: Request, env: Env): Promise<Response> {
       await env.DB.prepare('INSERT INTO "VerificationCase" ("id","userId","status","createdAt","updatedAt") VALUES (?,?,?,?,?)')
         .bind(caseId, user.id, 'PENDING', new Date().toISOString(), new Date().toISOString())
         .run();
+    const currentAssets = await env.DB.prepare(`
+      SELECT "id","reviewStatus" FROM "VerificationAsset"
+      WHERE "caseId"=? AND "type"=? AND "replacesAssetId" IS NULL
+        AND "supersededByAssetId" IS NULL AND "reviewStatus"<>'SUPERSEDED'
+    `).bind(caseId, type).all<{ id: string; reviewStatus: string }>();
+    const currentRows = currentAssets.results ?? [];
+    if (replaceAssetId) {
+      const rejectedAsset = currentRows.find((asset) =>
+        asset.id === replaceAssetId && asset.reviewStatus === 'REJECTED',
+      );
+      if (!rejectedAsset) {
+        return json(request, env, { error: 'Somente um arquivo recusado pode ser reenviado' }, 409);
+      }
+    } else if (
+      currentRows.length > 0 &&
+      !(
+        verificationUploadRole === 'PROVIDER' &&
+        type === 'VEHICLE_PHOTO' &&
+        currentRows.every((asset) => asset.reviewStatus === 'PENDING')
+      )
+    ) {
+      return json(request, env, { error: 'Este arquivo já foi enviado. Reenvie apenas se ele tiver sido recusado.' }, 409);
+    }
     const assetId = crypto.randomUUID();
     const key = `verification/${user.id}/${assetId}`;
     const now = new Date().toISOString();
-    const statements = [
-      env.DB.prepare(
-        'INSERT INTO "VerificationAsset" ("id","caseId","type","s3Key","contentType","sizeBytes","createdAt","updatedAt") VALUES (?,?,?,?,?,?,?,?) ON CONFLICT("caseId","type") DO UPDATE SET "s3Key"=excluded."s3Key","contentType"=excluded."contentType","sizeBytes"=excluded."sizeBytes","updatedAt"=excluded."updatedAt"',
-      ).bind(assetId, caseId, type, key, contentType, sizeBytes, now, now),
-    ];
-    if (verificationUploadRole === 'DELIVERY_DRIVER') {
+    const insertAsset = env.DB.prepare(
+      `INSERT INTO "VerificationAsset"
+       ("id","caseId","type","s3Key","contentType","sizeBytes","createdAt","updatedAt","replacesAssetId")
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+    ).bind(assetId, caseId, type, key, contentType, sizeBytes, now, now, replaceAssetId || null);
+    const statements = replaceAssetId
+      ? [
+          env.DB.prepare('DELETE FROM "VerificationAsset" WHERE "replacesAssetId"=?')
+            .bind(replaceAssetId),
+          insertAsset,
+        ]
+      : [insertAsset];
+    if (verificationUploadRole === 'DELIVERY_DRIVER' && !replaceAssetId) {
       if (type.startsWith('ID_')) {
         statements.push(
           env.DB.prepare(
@@ -9440,7 +14468,10 @@ async function route(request: Request, env: Env): Promise<Response> {
     await env.DB.batch(statements);
     return json(request, env, { assetId, uploadUrl: `${url.origin}/uploads/${key}` }, 201);
   }
-  const verificationSubmitRole = path === '/verification/provider/submit'
+  const vehicleOnlyVerificationSubmit =
+    path === '/verification/provider/vehicle/submit';
+  const verificationSubmitRole = path === '/verification/provider/submit' ||
+      vehicleOnlyVerificationSubmit
     ? 'PROVIDER'
     : path === '/verification/delivery-driver/submit'
       ? 'DELIVERY_DRIVER'
@@ -9449,26 +14480,49 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (user.role !== verificationSubmitRole) return json(request, env, { error: 'Acesso negado' }, 403);
     const verification = await env.DB.prepare('SELECT "id" FROM "VerificationCase" WHERE "userId"=?').bind(user.id).first<{ id: string }>();
     if (!verification) return json(request, env, { error: 'Envie os documentos obrigatórios antes de enviar' }, 400);
-    const assets = await env.DB.prepare('SELECT "type","s3Key","contentType","sizeBytes" FROM "VerificationAsset" WHERE "caseId"=?')
+    const assets = await env.DB.prepare(`
+      SELECT "type","s3Key","contentType","sizeBytes","reviewStatus","reviewReason"
+      FROM "VerificationAsset"
+      WHERE "caseId"=? AND "replacesAssetId" IS NULL AND "supersededByAssetId" IS NULL
+        AND "reviewStatus"<>'SUPERSEDED'
+    `)
       .bind(verification.id)
       .all<{
         type: string;
         s3Key: string;
         contentType: string;
         sizeBytes: number;
+        reviewStatus: string;
+        reviewReason: string | null;
       }>();
-    for (const type of REQUIRED_PROVIDER_ASSETS) {
-      const asset = (assets.results ?? []).find((candidate) => candidate.type === type);
-      if (!asset)
-        return json(
-          request,
-          env,
-          {
-            error: 'Documento frente/verso, foto e vídeo do veículo são obrigatórios',
-          },
-          400,
-        );
-      const policy = VERIFICATION_ASSET_LIMITS[type];
+    const requiredAssets = vehicleOnlyVerificationSubmit
+      ? REQUIRED_PROVIDER_ASSETS.filter((type) => type.startsWith('VEHICLE_'))
+      : verificationSubmitRole === 'PROVIDER'
+        ? REQUIRED_PROVIDER_ASSETS
+        : REQUIRED_DELIVERY_DRIVER_ASSETS;
+    const assetRows = assets.results ?? [];
+    const missingAssets = requiredAssets.filter(
+      (type) => !assetRows.some((asset) => asset.type === type),
+    );
+    if (missingAssets.length > 0) {
+      return json(
+        request,
+        env,
+        {
+          error: vehicleOnlyVerificationSubmit
+            ? 'Envie o CRLV, fotos e vídeo do novo veículo.'
+            : verificationSubmitRole === 'PROVIDER'
+            ? 'Envie a CNH (frente e verso), o CRLV, ao menos uma foto e um vídeo mostrando o exterior e o interior do veículo.'
+            : 'Documento frente/verso, foto e vídeo do veículo são obrigatórios',
+          missingAssets,
+        },
+        400,
+      );
+    }
+    for (const asset of assetRows.filter((candidate) =>
+      requiredAssets.includes(candidate.type),
+    )) {
+      const policy = VERIFICATION_ASSET_LIMITS[asset.type];
       const uploaded = await env.ASSETS_BUCKET.head(asset.s3Key);
       if (
         !policy.contentTypes.includes(asset.contentType) ||
@@ -9486,21 +14540,98 @@ async function route(request: Request, env: Env): Promise<Response> {
           409,
         );
       }
+      if (
+        VERIFICATION_IMAGE_CONTENT_TYPES.includes(asset.contentType) ||
+        asset.contentType === 'application/pdf'
+      ) {
+        const prefixObject = await env.ASSETS_BUCKET.get(asset.s3Key, {
+          range: { offset: 0, length: 32 },
+        });
+        const prefix = prefixObject
+          ? new Uint8Array(await prefixObject.arrayBuffer())
+          : new Uint8Array();
+        if (!verificationAssetSignatureMatches(asset.contentType, prefix)) {
+          return json(
+            request,
+            env,
+            { error: 'O conteúdo do arquivo não corresponde ao formato informado.' },
+            415,
+          );
+        }
+      }
     }
     const now = new Date().toISOString();
+    const submittedAssets = assetRows.map((asset) => ({
+      ...asset,
+      reviewStatus: asset.reviewStatus === 'PENDING' ? 'IN_REVIEW' : asset.reviewStatus,
+    }));
+    const aggregateStatus = (types: string[]) => {
+      const group = submittedAssets.filter((asset) => types.includes(asset.type));
+      const rejected = group.find((asset) => asset.reviewStatus === 'REJECTED');
+      return {
+        status: rejected
+          ? 'REJECTED'
+          : types.some((type) => !group.some((asset) => asset.type === type))
+            ? 'PENDING'
+            : group.every((asset) => asset.reviewStatus === 'APPROVED')
+              ? 'APPROVED'
+              : 'IN_REVIEW',
+        reason: rejected?.reviewReason ?? null,
+      };
+    };
+    const identityReview = aggregateStatus(['ID_FRONT', 'ID_BACK']);
+    const vehicleReview = aggregateStatus(requiredAssets.filter((type) => type.startsWith('VEHICLE_')));
+    const assetTypePlaceholders = requiredAssets.map(() => '?').join(',');
     const statements = [
-      env.DB.prepare('UPDATE "VerificationCase" SET "status"=?,"updatedAt"=? WHERE "userId"=?')
-        .bind('IN_REVIEW', now, user.id),
+      env.DB.prepare(`
+        UPDATE "VerificationAsset" SET "reviewStatus"='IN_REVIEW',"updatedAt"=?
+        WHERE "caseId"=? AND "reviewStatus"='PENDING'
+          AND "replacesAssetId" IS NULL AND "supersededByAssetId" IS NULL
+          AND "type" IN (${assetTypePlaceholders})
+      `).bind(now, verification.id, ...requiredAssets),
     ];
+    if (!vehicleOnlyVerificationSubmit) {
+      statements.push(
+        env.DB.prepare(`
+        UPDATE "VerificationCase" SET "status"=?,"reviewedAt"=?,"rejectionReason"=?,"updatedAt"=?
+        WHERE "userId"=?
+      `).bind(
+        identityReview.status,
+        identityReview.status === 'APPROVED' || identityReview.status === 'REJECTED' ? now : null,
+        identityReview.reason,
+        now,
+        user.id,
+        ),
+      );
+    }
     if (verificationSubmitRole === 'DELIVERY_DRIVER') {
       statements.push(
         env.DB.prepare(
           `UPDATE "StoreDeliveryCourier" SET "available"=0,
-             "vehicleVerificationStatus"='IN_REVIEW',
-             "vehicleVerificationRejectionReason"=NULL,
-             "vehicleVerificationReviewedAt"=NULL
+             "vehicleVerificationStatus"=?,
+             "vehicleVerificationRejectionReason"=?,
+             "vehicleVerificationReviewedAt"=?
            WHERE "userId"=?`,
-        ).bind(user.id),
+        ).bind(
+          vehicleReview.status,
+          vehicleReview.reason,
+          vehicleReview.status === 'APPROVED' || vehicleReview.status === 'REJECTED' ? now : null,
+          user.id,
+        ),
+      );
+    } else {
+      statements.push(
+        env.DB.prepare(`
+          UPDATE "Provider" SET "available"=0,"vehicleVerificationStatus"=?,
+            "vehicleVerificationRejectionReason"=?,"vehicleVerificationReviewedAt"=?,
+            "updatedAt"=? WHERE "userId"=?
+        `).bind(
+          vehicleReview.status,
+          vehicleReview.reason,
+          vehicleReview.status === 'APPROVED' || vehicleReview.status === 'REJECTED' ? now : null,
+          now,
+          user.id,
+        ),
       );
     }
     const results = await env.DB.batch(statements);
@@ -9514,7 +14645,9 @@ async function route(request: Request, env: Env): Promise<Response> {
         ? await env.DB.prepare('SELECT * FROM "ServiceRequest" WHERE "status" IN (?,?) ORDER BY "createdAt" DESC LIMIT 50')
             .bind('PENDING', 'OFFERED')
             .all()
-        : await env.DB.prepare('SELECT * FROM "ServiceRequest" WHERE "clientId" = ? ORDER BY "createdAt" DESC LIMIT 50')
+        : await env.DB.prepare(
+            'SELECT "id","destAddress","status","createdAt","suggestedPrice","paymentStatus","paymentMethod" FROM "ServiceRequest" WHERE "clientId"=? ORDER BY "createdAt" DESC LIMIT 50',
+          )
             .bind(user.id)
             .all();
     // A lista é a rota mais exposta: um PROVIDER recebe aqui as corridas
@@ -9522,16 +14655,13 @@ async function route(request: Request, env: Env): Promise<Response> {
     const rows = (result.results ?? []) as Array<Record<string, unknown>>;
     // Só o passageiro dono vê quem foi notificado; para o PROVIDER a lista é
     // vazia porque ele não pode conhecer os concorrentes da corrida.
-    const isClientList = user.role === 'CLIENT';
     return json(
       request,
       env,
-      await Promise.all(
-        rows.map(async (row) => ({
-      ...redactStartPin(row, user),
-          notifiedDrivers: isClientList && row.clientId === user.id ? await notifiedDriversFor(env, String(row.id)) : [],
-        })),
-      ),
+      rows.map((row) => ({
+        ...redactStartPin(row, user),
+        notifiedDrivers: [],
+      })),
     );
   }
   if (path === '/services' && request.method === 'POST') {
@@ -9592,26 +14722,21 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (idempotencyKey && (idempotencyKey.length < 8 || idempotencyKey.length > 100)) {
       return json(request, env, { error: 'Idempotency-Key inválida' }, 400);
     }
-    const client = await env.DB.prepare('SELECT "email","name","pendingCardFareBalance","favoriteProviderId" FROM "User" WHERE "id"=?')
+    const client = await env.DB.prepare('SELECT "email","name","pendingCancellationFee","pendingCardFareBalance","favoriteProviderId" FROM "User" WHERE "id"=?')
       .bind(user.id)
       .first<{
         email: string | null;
         name: string;
         pendingCardFareBalance: number;
+        pendingCancellationFee: number;
         favoriteProviderId: string | null;
       }>();
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    // Tarifa calculada no servidor (haversine) para que o motorista veja o valor
-    // no topo do modal. Mesma tabela do backend Express (fare.ts).
     const originLat = Number(input.originLat);
     const originLng = Number(input.originLng);
     const destLat = Number(input.destLat);
     const destLng = Number(input.destLng);
-    const distanceKm = distanceMeters(originLat, originLng, destLat, destLng) / 1000;
-    const fare = estimateFareKm(distanceKm, category);
-    const suggested = Number(input.suggestedPrice);
-    const quotedFare = Number.isFinite(suggested) && suggested > 0 ? suggested : fare;
     if (idempotencyKey) {
       const existing = await env.DB.prepare('SELECT * FROM "ServiceRequest" WHERE "clientId"=? AND "idempotencyKey"=?')
         .bind(user.id, idempotencyKey)
@@ -9668,6 +14793,34 @@ async function route(request: Request, env: Env): Promise<Response> {
         });
       }
     }
+    const activeRide = await env.DB.prepare(
+      `SELECT * FROM "ServiceRequest"
+       WHERE "clientId"=? AND "status" IN
+         ('PAYMENT_AUTHORIZING','PENDING','OFFERED','ACCEPTED','MISSED_PICKUP','ARRIVED','IN_PROGRESS')
+         AND ("status" NOT IN ('PENDING','OFFERED') OR "expiresAt" IS NULL OR "expiresAt">?)
+       ORDER BY "createdAt" DESC LIMIT 1`,
+    )
+      .bind(user.id, now)
+      .first<Record<string, unknown>>();
+    if (activeRide) {
+      if (activeRide.status === 'PAYMENT_AUTHORIZING') {
+        return json(
+          request,
+          env,
+          {
+            code: 'CARD_PREAUTHORIZATION_IN_PROGRESS',
+            error: 'A autorização do pagamento ainda está em andamento. Tente novamente para consultar a mesma corrida.',
+            serviceId: activeRide.id,
+          },
+          409,
+        );
+      }
+      const serialized = await serializeService(env, String(activeRide.id), user);
+      return json(request, env, {
+        ...(serialized ?? activeRide),
+        notifiedDrivers: await notifiedDriversFor(env, String(activeRide.id)),
+      });
+    }
     if (await customerHasActiveStoreOrder(env, user.id)) {
       return json(
         request,
@@ -9680,6 +14833,84 @@ async function route(request: Request, env: Env): Promise<Response> {
         409,
       );
     }
+    const cancellationDebtCents = await rideDebtOutstandingTotal(
+      env,
+      user.id,
+      'PASSENGER_CANCELLATION_DEBT',
+    );
+    if (cancellationDebtCents > 0) {
+      return json(
+        request,
+        env,
+        {
+          code: 'PENDING_RIDE_DEBT',
+          error: 'Pague as taxas de cancelamento pendentes por Pix antes de solicitar outra viagem.',
+          amountCents: cancellationDebtCents,
+        },
+        409,
+      );
+    }
+    const fareQuoteToken = typeof input.fareQuoteToken === 'string' ? input.fareQuoteToken : '';
+    const fareQuote = await verifyRideFareQuoteToken(env, fareQuoteToken);
+    if (
+      !fareQuote ||
+      fareQuote.clientId !== user.id ||
+      fareQuote.category !== category ||
+      fareQuote.originAddress !== originAddress ||
+      fareQuote.originLat !== input.originLat ||
+      fareQuote.originLng !== input.originLng ||
+      fareQuote.destAddress !== destAddress ||
+      fareQuote.destLat !== input.destLat ||
+      fareQuote.destLng !== input.destLng ||
+      fareQuote.paymentMethod !== paymentMethod
+    ) {
+      return json(
+        request,
+        env,
+        {
+          code: 'RIDE_QUOTE_EXPIRED_OR_INVALID',
+          error: 'A cotação expirou ou não corresponde à corrida. Atualize o valor antes de solicitar.',
+        },
+        409,
+      );
+    }
+    const currentCancellationPolicy = await loadRideCancellationPolicy(env);
+    if (!currentCancellationPolicy) {
+      return json(request, env, { code: 'RIDE_CANCELLATION_POLICY_UNAVAILABLE', error: 'A política de viagens está indisponível.' }, 503);
+    }
+    if (currentCancellationPolicy.version !== fareQuote.cancellationPolicy.version) {
+      return json(
+        request,
+        env,
+        {
+          code: 'RIDE_CANCELLATION_POLICY_CHANGED',
+          error: 'A política de cancelamento foi atualizada. Atualize a cotação para continuar.',
+        },
+        409,
+      );
+    }
+    const pendingCancellationFee = Math.max(0, Number(client?.pendingCancellationFee ?? 0));
+    const pendingCardFareBalance =
+      paymentMethod === 'CARD' || paymentMethod === 'MERCADOPAGO_CARD'
+        ? Math.max(0, Number(client?.pendingCardFareBalance ?? 0))
+        : 0;
+    if (
+      Math.round(pendingCancellationFee * 100) !== Math.round(fareQuote.pendingCancellationFee * 100) ||
+      Math.round(pendingCardFareBalance * 100) !== Math.round(fareQuote.pendingCardFareBalance * 100)
+    ) {
+      return json(
+        request,
+        env,
+        {
+          code: 'PENDING_RIDE_BALANCE_CHANGED',
+          error: 'O saldo pendente foi atualizado. Atualize o valor e tente novamente.',
+        },
+        409,
+      );
+    }
+    const quotedFare = fareQuote.baseFare + fareQuote.pendingCancellationFee;
+    const carriedCardBalance = fareQuote.pendingCardFareBalance;
+    const authorizationAmount = fareQuote.amount;
     if (paymentMethod === 'CARD' && !client?.email) {
       return json(
         request,
@@ -9725,15 +14956,17 @@ async function route(request: Request, env: Env): Promise<Response> {
         );
       }
     }
-    const carriedCardBalance =
-      paymentMethod === 'CARD' || paymentMethod === 'MERCADOPAGO_CARD'
-        ? Math.max(0, Number(client?.pendingCardFareBalance ?? 0))
-        : 0;
-    const authorizationAmount = quotedFare + carriedCardBalance;
     const startPin = generateStartPin();
     const requestExpiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
-    await env.DB.prepare(
-      'INSERT INTO "ServiceRequest" ("id","clientId","title","category","originAddress","originLat","originLng","destAddress","destLat","destLng","suggestedPrice","baseFare","finalAmount","routeDistanceM","paymentMethod","startPin","createdAt","updatedAt","status","paymentStatus","carriedCardFareBalance","idempotencyKey","preferredProviderId","expiresAt","pointTender") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    const insertedRide = await env.DB.prepare(
+      `INSERT INTO "ServiceRequest" ("id","clientId","title","category","originAddress","originLat","originLng","destAddress","destLat","destLng","suggestedPrice","baseFare","finalAmount","routeDistanceM","paymentMethod","startPin","createdAt","updatedAt","status","paymentStatus","carriedCardFareBalance","idempotencyKey","preferredProviderId","expiresAt","pointTender","cancellationPolicyVersion","cancellationPolicySnapshot")
+       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM "ServiceRequest"
+         WHERE "clientId"=? AND "status" IN
+           ('PAYMENT_AUTHORIZING','PENDING','OFFERED','ACCEPTED','MISSED_PICKUP','ARRIVED','IN_PROGRESS')
+           AND ("status" NOT IN ('PENDING','OFFERED') OR "expiresAt" IS NULL OR "expiresAt">?)
+       )`,
     )
       .bind(
         id,
@@ -9747,9 +14980,9 @@ async function route(request: Request, env: Env): Promise<Response> {
         destLat,
         destLng,
         quotedFare,
-        quotedFare,
+        fareQuote.baseFare,
         authorizationAmount,
-        Math.round(distanceKm * 1000),
+        fareQuote.distanceM,
         paymentMethod,
         startPin,
         now,
@@ -9761,8 +14994,51 @@ async function route(request: Request, env: Env): Promise<Response> {
         client?.favoriteProviderId ?? null,
         requestExpiresAt,
         pointTender,
+        fareQuote.cancellationPolicy.version,
+        JSON.stringify(fareQuote.cancellationPolicy),
+        user.id,
+        now,
       )
       .run();
+    if (insertedRide.meta.changes !== 1) {
+      const activeRide = await env.DB.prepare(
+        `SELECT * FROM "ServiceRequest"
+         WHERE "clientId"=? AND "status" IN
+           ('PAYMENT_AUTHORIZING','PENDING','OFFERED','ACCEPTED','MISSED_PICKUP','ARRIVED','IN_PROGRESS')
+           AND ("status" NOT IN ('PENDING','OFFERED') OR "expiresAt" IS NULL OR "expiresAt">?)
+         ORDER BY "createdAt" DESC LIMIT 1`,
+      )
+        .bind(user.id, now)
+        .first<Record<string, unknown>>();
+      if (activeRide?.status === 'PAYMENT_AUTHORIZING') {
+        return json(
+          request,
+          env,
+          {
+            code: 'CARD_PREAUTHORIZATION_IN_PROGRESS',
+            error: 'A autorização do pagamento ainda está em andamento. Tente novamente para consultar a mesma corrida.',
+            serviceId: activeRide.id,
+          },
+          409,
+        );
+      }
+      if (activeRide) {
+        const serialized = await serializeService(env, String(activeRide.id), user);
+        return json(request, env, {
+          ...(serialized ?? activeRide),
+          notifiedDrivers: await notifiedDriversFor(env, String(activeRide.id)),
+        });
+      }
+      return json(
+        request,
+        env,
+        {
+          code: 'RIDE_REQUEST_ALREADY_CREATED',
+          error: 'A solicitação já foi processada. Atualize as corridas antes de tentar novamente.',
+        },
+        409,
+      );
+    }
     if (paymentMethod === 'MERCADOPAGO_CARD') {
       await env.DB.prepare('UPDATE "ServiceRequest" SET "paymentGateway"=? WHERE "id"=?')
         .bind('MERCADOPAGO', id)
@@ -9943,7 +15219,12 @@ async function route(request: Request, env: Env): Promise<Response> {
         return json(request, env, { error: 'A corrida foi cancelada durante a pré-autorização.' }, 409);
       }
     }
-    await dispatchRideToDrivers(env, id, (userId, notification) => saveDriverNotification(env, userId, notification));
+    await dispatchRideToDrivers(
+      env,
+      id,
+      (userId, notification) => saveDriverNotification(env, userId, notification),
+      { scheduleBroadcast: scheduleDispatchBroadcast },
+    );
     await saveNotification(env, user.id, {
       type: 'RIDE_REQUESTED',
       title: 'Corrida solicitada',
@@ -9995,15 +15276,14 @@ async function route(request: Request, env: Env): Promise<Response> {
         503,
       );
     }
-    return json(
+    const response = json(
       request,
       env,
-      {
-        url: shareUrl,
-        expiresInSeconds: 24 * 60 * 60,
-      },
+      { url: shareUrl },
       201,
     );
+    response.headers.set('Cache-Control', 'no-store, private');
+    return response;
   }
   if (shareLinkMatch && request.method === 'DELETE') {
     if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
@@ -10027,7 +15307,10 @@ async function route(request: Request, env: Env): Promise<Response> {
       .run();
     return new Response(null, {
       status: 204,
-      headers: jsonHeaders(request, env),
+      headers: {
+        ...jsonHeaders(request, env),
+        'Cache-Control': 'no-store, private',
+      },
     });
       }
   const sosMatch = path.match(/^\/services\/([^/]+)\/sos$/);
@@ -10137,6 +15420,21 @@ async function route(request: Request, env: Env): Promise<Response> {
       .first();
     if (!result) return json(request, env, { error: 'Corrida nao encontrada' }, 404);
     const service = result as Record<string, unknown>;
+    const pendingRefund = await env.DB.prepare(
+      `SELECT "status","updatedAt" FROM "RideCancellationProposal"
+       WHERE "serviceRequestId"=? AND "status"='REFUND_PENDING' ORDER BY "createdAt" DESC LIMIT 1`,
+    )
+      .bind(serviceMatch[1])
+      .first<{ status: string; updatedAt: string }>();
+    if (pendingRefund && Date.now() - Date.parse(pendingRefund.updatedAt) >= 15_000) {
+      try {
+        await syncDriverRideCancellationRefund(env, serviceMatch[1]);
+      } catch (error) {
+        const mapped = rideRefundErrorResponse(request, env, error);
+        if (mapped) return mapped;
+        throw error;
+      }
+    }
     const serialized = await serializeService(env, serviceMatch[1], user);
     if (!serialized) return json(request, env, { error: 'Corrida nao encontrada' }, 404);
     const isOwnerClient = user.role === 'CLIENT' && service.clientId === user.id;
@@ -10144,6 +15442,324 @@ async function route(request: Request, env: Env): Promise<Response> {
       ...serialized,
       notifiedDrivers: isOwnerClient ? await notifiedDriversFor(env, serviceMatch[1]) : [],
     });
+  }
+
+  const cancellationProposalCreateMatch = path.match(/^\/services\/([^/]+)\/cancellation-proposals$/);
+  if (cancellationProposalCreateMatch && request.method === 'POST') {
+    if (user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Apenas o motorista pode propor o cancelamento.' }, 403);
+    }
+    const serviceId = decodeURIComponent(cancellationProposalCreateMatch[1]!);
+    const provider = await env.DB.prepare(
+      'SELECT "id" FROM "Provider" WHERE "userId"=?',
+    )
+      .bind(user.id)
+      .first<{ id: string }>();
+    const service = await loadRideCancellationService(env, serviceId);
+    if (!provider || !service || service.providerId !== provider.id) {
+      return json(request, env, { error: 'Corrida não encontrada.' }, 404);
+    }
+    if (service.status !== 'IN_PROGRESS') {
+      return json(
+        request,
+        env,
+        { code: 'RIDE_CANCELLATION_PROPOSAL_UNAVAILABLE', error: 'A proposta só pode ser feita durante a viagem.' },
+        409,
+      );
+    }
+    const input = await body(request);
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (!reason || reason.length > 300) {
+      return json(request, env, { error: 'Informe um motivo de até 300 caracteres.' }, 400);
+    }
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const amountCents = Math.max(0, Math.round(Number(service.finalAmount ?? 0) * 100));
+    const inserted = await env.DB.prepare(
+      `INSERT INTO "RideCancellationProposal"
+       ("id","serviceRequestId","providerId","clientId","status","reason","amountCents","createdAt","updatedAt")
+       SELECT ?,s."id",s."providerId",s."clientId",'PENDING',?,?,?,?
+       FROM "ServiceRequest" s
+       WHERE s."id"=? AND s."providerId"=? AND s."status"='IN_PROGRESS'
+         AND NOT EXISTS (SELECT 1 FROM "RideCancellationProposal" p WHERE p."serviceRequestId"=s."id"
+           AND p."status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED'))`,
+    )
+      .bind(id, reason, amountCents, now, now, service.id, provider.id)
+      .run();
+    if (inserted.meta.changes !== 1) {
+      return json(request, env, { error: 'Já existe uma proposta ou a corrida mudou de estado.' }, 409);
+    }
+    await Promise.all([
+      publishRideEvent(env.RIDE_ROOMS, service.id, 'service:cancellation-proposal', {
+        serviceId: service.id,
+        proposalId: id,
+        status: 'PENDING',
+      }),
+      saveNotification(env, service.clientId, {
+        type: 'RIDE_CANCELLATION_PROPOSAL',
+        title: 'O motorista pediu para encerrar a viagem',
+        body: reason,
+        serviceId: service.id,
+        dedupeKey: `RIDE_CANCELLATION_PROPOSAL:${id}`,
+      }),
+    ]);
+    return json(request, env, await serializeService(env, service.id, user), 201);
+  }
+
+  const cancellationDecisionMatch = path.match(
+    /^\/services\/([^/]+)\/cancellation-proposals\/([^/]+)\/decision$/,
+  );
+  if (cancellationDecisionMatch && request.method === 'POST') {
+    const serviceId = decodeURIComponent(cancellationDecisionMatch[1]!);
+    const proposalId = decodeURIComponent(cancellationDecisionMatch[2]!);
+    const service = await loadRideCancellationService(env, serviceId);
+    if (user.role !== 'CLIENT' || !service || service.clientId !== user.id) {
+      return json(request, env, { error: 'Corrida não encontrada.' }, 404);
+    }
+    const proposal = await env.DB.prepare(
+      `SELECT "id","status","reason","amountCents" FROM "RideCancellationProposal"
+       WHERE "id"=? AND "serviceRequestId"=?`,
+    )
+      .bind(proposalId, service.id)
+      .first<{ id: string; status: string; reason: string; amountCents: number }>();
+    if (!proposal) return json(request, env, { error: 'Proposta não encontrada.' }, 404);
+    const input = await body(request);
+    if (input.decision === 'DECLINE') {
+      if (proposal.status !== 'PENDING') {
+        return json(request, env, { error: 'Esta proposta não pode mais ser recusada.' }, 409);
+      }
+      const now = new Date().toISOString();
+      const result = await env.DB.prepare(
+        'UPDATE "RideCancellationProposal" SET "status"=?, "updatedAt"=? WHERE "id"=? AND "status"=?',
+      )
+        .bind('DECLINED', now, proposal.id, 'PENDING')
+        .run();
+      if (result.meta.changes !== 1) {
+        return json(request, env, { error: 'A proposta mudou de estado; atualize e tente novamente.' }, 409);
+      }
+      await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:cancellation-proposal', {
+        serviceId: service.id,
+        proposalId,
+        status: 'DECLINED',
+      });
+      return json(request, env, await serializeService(env, service.id, user));
+    }
+    if (input.decision !== 'ACCEPT') {
+      return json(request, env, { error: 'Decisão inválida.' }, 400);
+    }
+    if (
+      proposal.status === 'REFUND_PENDING' ||
+      proposal.status === 'CASH_RETURN_PENDING' ||
+      proposal.status === 'CASH_RETURNED'
+    ) {
+      return json(request, env, await serializeService(env, service.id, user), 202);
+    }
+    if (
+      !['PENDING', 'ACCEPTING', 'REFUND_REQUESTING'].includes(proposal.status) ||
+      service.status !== 'IN_PROGRESS'
+    ) {
+      return json(request, env, { error: 'A proposta não está mais disponível.' }, 409);
+    }
+    const providerUser = service.providerId
+      ? await env.DB.prepare('SELECT "userId" FROM "Provider" WHERE "id"=?')
+          .bind(service.providerId)
+          .first<{ userId: string }>()
+      : null;
+    if (!providerUser) {
+      return json(request, env, { error: 'Não foi possível identificar o motorista.' }, 409);
+    }
+    const now = new Date().toISOString();
+    if (service.paymentStatus === 'PAID' && ['CASH', 'DIRECT'].includes(service.paymentMethod)) {
+      const amountCents = Math.max(0, Math.round(Number(service.finalAmount ?? 0) * 100));
+      const result = await env.DB.prepare(
+        `UPDATE "RideCancellationProposal" SET "status"='CASH_RETURN_PENDING',"amountCents"=?,
+         "acceptedAt"=?,"updatedAt"=? WHERE "id"=? AND "status"='PENDING'`,
+      )
+        .bind(amountCents, now, now, proposal.id)
+        .run();
+      if (result.meta.changes !== 1) {
+        return json(request, env, { error: 'A proposta mudou de estado; atualize e tente novamente.' }, 409);
+      }
+      await saveNotification(env, providerUser.userId, {
+        type: 'RIDE_CASH_RETURN_REQUIRED',
+        title: 'Devolva o pagamento ao passageiro',
+        body: `Devolva R$ ${(amountCents / 100).toFixed(2)} ao passageiro e confirme somente depois.`,
+        serviceId: service.id,
+        dedupeKey: `RIDE_CASH_RETURN_REQUIRED:${proposal.id}`,
+      });
+      return json(request, env, await serializeService(env, service.id, user), 202);
+    }
+    if (service.paymentStatus === 'PAID') {
+      if (proposal.status === 'PENDING') {
+        const reserved = await env.DB.prepare(
+          `UPDATE "RideCancellationProposal" SET "status"='REFUND_REQUESTING',"acceptedAt"=?,"updatedAt"=?
+           WHERE "id"=? AND "status"='PENDING'`,
+        )
+          .bind(now, now, proposal.id)
+          .run();
+        if (reserved.meta.changes !== 1) {
+          return json(request, env, { error: 'A proposta mudou de estado; atualize e tente novamente.' }, 409);
+        }
+      } else if (proposal.status !== 'REFUND_REQUESTING') {
+        return json(request, env, { error: 'A proposta não pode iniciar este estorno.' }, 409);
+      }
+      try {
+        const { target, approved } = await requestRidePaymentRefund(env, service);
+        if (approved) {
+          const finalized = await finalizeDriverRideCancellation({
+            env,
+            service,
+            proposalId: proposal.id,
+            cancelledBy: providerUser.userId,
+            cancellationReason: proposal.reason,
+            expectedProposalStatus: 'REFUND_REQUESTING',
+            paymentTransactionId: target.paymentTransactionId,
+            paymentStatus: 'REFUNDED',
+          });
+          if (!finalized) {
+            const latest = await loadRideCancellationService(env, service.id);
+            if (latest?.status === 'CANCELLED') {
+              return json(request, env, await serializeService(env, service.id, user));
+            }
+            return json(request, env, { error: 'A corrida mudou de estado; confirme o estorno com o suporte.' }, 409);
+          }
+          return json(request, env, await serializeService(env, service.id, user));
+        }
+        const result = await env.DB.prepare(
+          `UPDATE "RideCancellationProposal" SET "status"='REFUND_PENDING',"amountCents"=?,
+           "refundPaymentId"=?,"updatedAt"=? WHERE "id"=? AND "status"='REFUND_REQUESTING'`,
+        )
+          .bind(target.amountCents, target.paymentId, now, proposal.id)
+          .run();
+        if (result.meta.changes !== 1) {
+          const currentProposal = await env.DB.prepare(
+            'SELECT "status" FROM "RideCancellationProposal" WHERE "id"=?',
+          )
+            .bind(proposal.id)
+            .first<{ status: string }>();
+          if (!['REFUND_PENDING', 'CANCELLED'].includes(currentProposal?.status ?? '')) {
+            return json(request, env, { error: 'O estorno foi solicitado; atualize para verificar o resultado.' }, 202);
+          }
+        }
+        return json(request, env, await serializeService(env, service.id, user), 202);
+      } catch (error) {
+        const mapped = rideRefundErrorResponse(request, env, error);
+        if (mapped) return mapped;
+        throw error;
+      }
+    }
+    if (proposal.status === 'PENDING') {
+      const reserved = await env.DB.prepare(
+        `UPDATE "RideCancellationProposal" SET "status"='ACCEPTING',"acceptedAt"=?,"updatedAt"=?
+         WHERE "id"=? AND "status"='PENDING'`,
+      )
+        .bind(now, now, proposal.id)
+        .run();
+      if (reserved.meta.changes !== 1) {
+        return json(request, env, { error: 'A proposta mudou de estado; atualize e tente novamente.' }, 409);
+      }
+    } else if (proposal.status !== 'ACCEPTING') {
+      return json(request, env, { error: 'A proposta não pode iniciar este cancelamento.' }, 409);
+    }
+    try {
+      if (!(await cancelPendingRidePayment(env, service))) {
+        return json(
+          request,
+          env,
+          { code: 'RIDE_PAYMENT_CANCELLATION_UNCONFIRMED', error: 'O pagamento ainda não foi cancelado; a viagem continua ativa.' },
+          502,
+        );
+      }
+    } catch (error) {
+      const mapped = rideRefundErrorResponse(request, env, error);
+      if (mapped) return mapped;
+      throw error;
+    }
+    const finalized = await finalizeDriverRideCancellation({
+      env,
+      service,
+      proposalId: proposal.id,
+      cancelledBy: providerUser.userId,
+      cancellationReason: proposal.reason,
+      expectedProposalStatus: 'ACCEPTING',
+    });
+    if (!finalized) {
+      return json(request, env, { error: 'A corrida mudou de estado; atualize e tente novamente.' }, 409);
+    }
+    return json(request, env, await serializeService(env, service.id, user));
+  }
+
+  const cashReturnMatch = path.match(
+    /^\/services\/([^/]+)\/cancellation-proposals\/([^/]+)\/confirm-cash-return$/,
+  );
+  if (cashReturnMatch && request.method === 'POST') {
+    if (user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Apenas o motorista pode confirmar a devolução.' }, 403);
+    }
+    const serviceId = decodeURIComponent(cashReturnMatch[1]!);
+    const proposalId = decodeURIComponent(cashReturnMatch[2]!);
+    const provider = await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId"=?')
+      .bind(user.id)
+      .first<{ id: string }>();
+    const service = await loadRideCancellationService(env, serviceId);
+    if (!provider || !service || service.providerId !== provider.id) {
+      return json(request, env, { error: 'Corrida não encontrada.' }, 404);
+    }
+    const now = new Date().toISOString();
+    const updated = await env.DB.prepare(
+      `UPDATE "RideCancellationProposal" SET "status"='CASH_RETURNED',"cashReturnedAt"=?,"updatedAt"=?
+       WHERE "id"=? AND "serviceRequestId"=? AND "status"='CASH_RETURN_PENDING'`,
+    )
+      .bind(now, now, proposalId, service.id)
+      .run();
+    if (updated.meta.changes !== 1) {
+      return json(request, env, { error: 'A devolução não está aguardando confirmação.' }, 409);
+    }
+    await saveNotification(env, service.clientId, {
+      type: 'RIDE_CASH_RETURN_CONFIRMATION',
+      title: 'Confirme o recebimento da devolução',
+      body: 'O motorista informou que devolveu o pagamento. Confirme se recebeu o valor.',
+      serviceId: service.id,
+      dedupeKey: `RIDE_CASH_RETURN_CONFIRMATION:${proposalId}`,
+    });
+    return json(request, env, await serializeService(env, service.id, user), 202);
+  }
+
+  const cashReceiptMatch = path.match(
+    /^\/services\/([^/]+)\/cancellation-proposals\/([^/]+)\/confirm-cash-receipt$/,
+  );
+  if (cashReceiptMatch && request.method === 'POST') {
+    const serviceId = decodeURIComponent(cashReceiptMatch[1]!);
+    const proposalId = decodeURIComponent(cashReceiptMatch[2]!);
+    const service = await loadRideCancellationService(env, serviceId);
+    if (user.role !== 'CLIENT' || !service || service.clientId !== user.id) {
+      return json(request, env, { error: 'Corrida não encontrada.' }, 404);
+    }
+    const providerUser = service.providerId
+      ? await env.DB.prepare('SELECT "userId" FROM "Provider" WHERE "id"=?')
+          .bind(service.providerId)
+          .first<{ userId: string }>()
+      : null;
+    if (!providerUser) return json(request, env, { error: 'Motorista não encontrado.' }, 404);
+    const proposal = await env.DB.prepare(
+      'SELECT "reason" FROM "RideCancellationProposal" WHERE "id"=? AND "serviceRequestId"=?',
+    )
+      .bind(proposalId, service.id)
+      .first<{ reason: string }>();
+    if (!proposal) return json(request, env, { error: 'Proposta não encontrada.' }, 404);
+    const finalized = await finalizeDriverRideCancellation({
+      env,
+      service,
+      proposalId,
+      cancelledBy: providerUser.userId,
+      cancellationReason: proposal.reason,
+      expectedProposalStatus: 'CASH_RETURNED',
+      paymentStatus: 'REFUNDED',
+    });
+    if (!finalized) {
+      return json(request, env, { error: 'A devolução ainda não foi confirmada pelo motorista.' }, 409);
+    }
+    return json(request, env, await serializeService(env, service.id, user));
   }
 
   const offerCreateMatch = path.match(/^\/services\/([^/]+)\/offers$/);
@@ -10203,7 +15819,7 @@ async function route(request: Request, env: Env): Promise<Response> {
           env,
           offer.serviceRequestId,
           (userId, notification) => saveDriverNotification(env, userId, notification),
-          { fallbackOnly: true },
+          { fallbackOnly: true, scheduleBroadcast: scheduleDispatchBroadcast },
         );
       }
       return json(request, env, { error: 'Oferta expirada' }, 409);
@@ -10361,6 +15977,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (declined.meta.changes !== 1) return json(request, env, { error: 'Oferta já respondida' }, 409);
     await dispatchRideToDrivers(env, offer.serviceRequestId, (userId, notification) => saveDriverNotification(env, userId, notification), {
       fallbackOnly: true,
+      scheduleBroadcast: scheduleDispatchBroadcast,
     });
     return json(request, env, { message: 'Oferta recusada' });
   }
@@ -10398,6 +16015,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       lng: number;
       capturedAt: string;
       time: number;
+      source: Record<string, unknown>;
     }> = [];
     for (const point of input.points) {
       const lat = Number(point?.lat);
@@ -10430,36 +16048,693 @@ async function route(request: Request, env: Env): Promise<Response> {
         lng,
         capturedAt: new Date(time).toISOString(),
         time,
+        source: point,
       });
     }
 
+    const latest = points.reduce((a, b) => (a.time > b.time ? a : b));
+    const rawSequence = latest.source.sequence;
+    const speedMps = latest.source.speedMps == null
+      ? latest.source.speedKmh == null
+        ? undefined
+        : Number(latest.source.speedKmh) / 3.6
+      : Number(latest.source.speedMps);
+    const headingDeg = latest.source.headingDeg == null
+      ? latest.source.heading == null
+        ? undefined
+        : Number(latest.source.heading)
+      : Number(latest.source.headingDeg);
+    const livePoint = parseLiveLocationPoint({
+      scopeType: 'RIDE',
+      trackingId: service.id,
+      role,
+      streamId: typeof latest.source.streamId === 'string'
+        ? latest.source.streamId
+        : `legacy:${user.id}`,
+      sequence: Number.isSafeInteger(rawSequence) ? rawSequence : latest.time,
+      capturedAt: latest.capturedAt,
+      lat: latest.lat,
+      lng: latest.lng,
+      accuracyM: latest.source.accuracyM == null
+        ? 100
+        : Number(latest.source.accuracyM),
+      ...(speedMps === undefined ? {} : { speedMps }),
+      ...(headingDeg === undefined ? {} : { headingDeg }),
+    });
+    let live: {
+      accepted?: boolean;
+      recommendedIntervalSeconds?: number;
+    } = {};
+    let liveUpdates = false;
+    if (livePoint && role === 'CLIENT') {
+      try {
+        const room = env.RIDE_ROOMS.get(
+          env.RIDE_ROOMS.idFromName(liveLocationRoomName('RIDE', service.id)),
+        );
+        const liveResponse = await room.fetch('https://ride-room/location', {
+          method: 'POST',
+          body: JSON.stringify({ ...livePoint, userId: user.id }),
+        });
+        if (liveResponse.ok) {
+          live = await liveResponse.json() as typeof live;
+          liveUpdates = live.accepted === true;
+        } else {
+          console.error('RideRoom rejeitou localização', liveResponse.status, await liveResponse.text());
+        }
+      } catch (error) {
+        console.error('Falha ao encaminhar localização ao RideRoom', error);
+      }
+    }
+    const lastStored = await env.DB.prepare(
+      'SELECT MAX("capturedAt") AS "capturedAt" FROM "RideLocation" WHERE "serviceRequestId"=? AND "userId"=? AND "role"=?',
+    )
+      .bind(service.id, user.id, role)
+      .first<{ capturedAt: string | null }>();
+    const lastStoredAt = lastStored?.capturedAt
+      ? Date.parse(lastStored.capturedAt)
+      : Number.NaN;
+    const shouldPersist =
+      !Number.isFinite(lastStoredAt) || latest.time - lastStoredAt >= 5_000;
     let stored = 0;
-    for (const point of points) {
+    if (shouldPersist) {
       const result = await env.DB.prepare(
         'INSERT OR IGNORE INTO "RideLocation" ("id","serviceRequestId","userId","role","lat","lng","capturedAt","receivedAt") VALUES (?,?,?,?,?,?,?,?)',
       )
-        .bind(point.id, service.id, user.id, role, point.lat, point.lng, point.capturedAt, new Date().toISOString())
+        .bind(latest.id, service.id, user.id, role, latest.lat, latest.lng, latest.capturedAt, new Date().toISOString())
         .run();
-      stored += result.meta.changes;
+      stored = result.meta.changes;
+      await env.DB.prepare('DELETE FROM "RideLocation" WHERE "capturedAt" < ?').bind(new Date(oldestAllowed).toISOString()).run();
     }
-    await env.DB.prepare('DELETE FROM "RideLocation" WHERE "capturedAt" < ?').bind(new Date(oldestAllowed).toISOString()).run();
-    const latest = points.reduce((a, b) => (a.time > b.time ? a : b));
-    await publishRideEvent(env.RIDE_ROOMS, service.id, 'location:update', {
-      serviceId: service.id,
-      userId: user.id,
-      role,
-      lat: latest.lat,
-      lng: latest.lng,
-      updatedAt: latest.capturedAt,
+    return json(request, env, {
+      stored,
+      liveUpdates,
+      recommendedIntervalSeconds: live.recommendedIntervalSeconds ?? 5,
     });
-    return json(request, env, { stored });
+  }
+
+  if (path === '/ride-debts/me' && request.method === 'GET') {
+    if (user.role !== 'CLIENT' && user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Acesso negado' }, 403);
+    }
+    let debts: Array<Record<string, unknown>> = [];
+    let availableCreditCents = 0;
+    if (user.role === 'CLIENT') {
+      const result = await env.DB.prepare(
+        `SELECT l."creditorProviderId",
+           COALESCE(NULLIF(provider."displayName",''),u."name",'Motorista') AS "creditorName",
+           SUM(l."amountCents"-COALESCE(paid."paidCents",0)) AS "amountCents"
+         FROM "RideFinancialLedger" l
+         LEFT JOIN (
+           SELECT a."ledgerEntryId",SUM(a."amountCents") AS "paidCents"
+           FROM "RideDebtPaymentAllocation" a
+           JOIN "RideDebtPayment" p ON p."id"=a."paymentId" AND p."status"='PAID'
+           GROUP BY a."ledgerEntryId"
+         ) paid ON paid."ledgerEntryId"=l."id"
+         LEFT JOIN "Provider" provider ON provider."id"=l."creditorProviderId"
+         LEFT JOIN "User" u ON u."id"=provider."userId"
+         WHERE l."debtorUserId"=? AND l."entryType"='PASSENGER_CANCELLATION_DEBT'
+           AND l."status" IN ('PENDING','PAID')
+         GROUP BY l."creditorProviderId"
+         HAVING SUM(l."amountCents"-COALESCE(paid."paidCents",0))>0
+         ORDER BY l."creditorProviderId"`,
+      )
+        .bind(user.id)
+        .all<{ creditorProviderId: string | null; creditorName: string; amountCents: number }>();
+      debts = (result.results ?? []).map((row) => ({
+        paymentType: 'PASSENGER_CANCELLATION',
+        creditorProviderId: row.creditorProviderId,
+        creditorName: row.creditorName,
+        amountCents: Number(row.amountCents),
+      }));
+    } else {
+      const entries = await rideDebtEntries(
+        env,
+        user.id,
+        'DRIVER_PLATFORM_FEE_DEBT',
+        null,
+      );
+      const amountCents = entries.reduce(
+        (total, entry) => total + entry.amountCents - entry.paidCents,
+        0,
+      );
+      if (amountCents > 0) {
+        debts = [{
+          paymentType: 'DRIVER_PLATFORM_FEE',
+          creditorProviderId: null,
+          creditorName: 'VeloDireto',
+          amountCents,
+        }];
+      }
+      availableCreditCents = await rideDebtAvailableDriverCreditCents(env, user.id);
+    }
+    const activePayments = await env.DB.prepare(
+      `SELECT "id","debtorUserId","creditorProviderId","paymentType","amountCents","status",
+         "idempotencyKey","externalId","providerPayload","createdAt"
+       FROM "RideDebtPayment" WHERE "debtorUserId"=? AND "status" IN ('PENDING','PROCESSING')
+       ORDER BY "createdAt" DESC`,
+    )
+      .bind(user.id)
+      .all<RideDebtPaymentRow>();
+    return json(request, env, {
+      debts,
+      availableCreditCents,
+      pendingPayments: (activePayments.results ?? []).map(rideDebtPaymentResponse),
+    });
+  }
+
+  if (path === '/ride-debts/payments' && request.method === 'POST') {
+    if (user.role !== 'CLIENT' && user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Acesso negado' }, 403);
+    }
+    const input = await body(request);
+    const isPassengerDebt = user.role === 'CLIENT';
+    const paymentType = isPassengerDebt
+      ? 'PASSENGER_CANCELLATION'
+      : 'DRIVER_PLATFORM_FEE';
+    const creditorProviderId = isPassengerDebt
+      ? typeof input.creditorProviderId === 'string'
+        ? input.creditorProviderId.trim()
+        : ''
+      : null;
+    if (isPassengerDebt && !creditorProviderId) {
+      return json(request, env, { error: 'Selecione a taxa de cancelamento que deseja pagar.' }, 400);
+    }
+    const requestIdempotencyKey = request.headers.get('Idempotency-Key')?.trim() ?? '';
+    if (requestIdempotencyKey.length < 8 || requestIdempotencyKey.length > 100) {
+      return json(request, env, { error: 'Idempotency-Key inválida' }, 400);
+    }
+    const amountInput = input.amountCents;
+    if (
+      (amountInput != null &&
+        (typeof amountInput !== 'number' ||
+          !Number.isSafeInteger(amountInput) ||
+          amountInput <= 0 ||
+          amountInput > 100_000_000)) ||
+      (!isPassengerDebt && amountInput == null)
+    ) {
+      return json(request, env, { error: 'Informe um valor válido em centavos.' }, 400);
+    }
+    const entryType = isPassengerDebt
+      ? 'PASSENGER_CANCELLATION_DEBT'
+      : 'DRIVER_PLATFORM_FEE_DEBT';
+    const entries = await rideDebtEntries(
+      env,
+      user.id,
+      entryType,
+      creditorProviderId,
+    );
+    const outstandingCents = entries.reduce(
+      (total, entry) => total + entry.amountCents - entry.paidCents,
+      0,
+    );
+    const amountCents = amountInput == null ? outstandingCents : amountInput;
+    if (isPassengerDebt && outstandingCents === 0) {
+      return json(request, env, { error: 'Não há taxa pendente para este motorista.' }, 409);
+    }
+    if (isPassengerDebt && amountCents > outstandingCents) {
+      return json(request, env, { error: 'O pagamento não pode exceder a taxa pendente.' }, 400);
+    }
+    let allocationPlan: ReturnType<typeof allocateRideDebtPayment>;
+    try {
+      allocationPlan = allocateRideDebtPayment(
+        amountCents,
+        entries,
+        !isPassengerDebt,
+      );
+    } catch (error) {
+      if (error instanceof RangeError) {
+        return json(request, env, { error: error.message }, 400);
+      }
+      throw error;
+    }
+    const hashedIdempotencyKey = await hashPaymentIdempotencyKey(
+      user.id,
+      requestIdempotencyKey,
+    );
+    const selectColumns =
+      '"id","debtorUserId","creditorProviderId","paymentType","amountCents","status","idempotencyKey","externalId","providerPayload","createdAt"';
+    const existing = await env.DB.prepare(
+      `SELECT ${selectColumns} FROM "RideDebtPayment" WHERE "idempotencyKey"=?`,
+    )
+      .bind(hashedIdempotencyKey)
+      .first<RideDebtPaymentRow>();
+    if (
+      existing &&
+      (existing.paymentType !== paymentType ||
+        existing.creditorProviderId !== creditorProviderId ||
+        Number(existing.amountCents) !== amountCents)
+    ) {
+      return json(request, env, { error: 'Idempotency-Key já utilizada para outro pagamento.' }, 409);
+    }
+    const activeQuery = creditorProviderId === null
+      ? env.DB.prepare(
+          `SELECT ${selectColumns} FROM "RideDebtPayment"
+           WHERE "debtorUserId"=? AND "creditorProviderId" IS NULL AND "status" IN ('PENDING','PROCESSING')
+           ORDER BY "createdAt" DESC LIMIT 1`,
+        ).bind(user.id)
+      : env.DB.prepare(
+          `SELECT ${selectColumns} FROM "RideDebtPayment"
+           WHERE "debtorUserId"=? AND "creditorProviderId"=? AND "status" IN ('PENDING','PROCESSING')
+           ORDER BY "createdAt" DESC LIMIT 1`,
+        ).bind(user.id, creditorProviderId);
+    const active = await activeQuery.first<RideDebtPaymentRow>();
+    if (active && active.id !== existing?.id) {
+      if (Number(active.amountCents) !== amountCents) {
+        return json(
+          request,
+          env,
+          {
+            code: 'RIDE_DEBT_PAYMENT_IN_PROGRESS',
+            error: 'Já existe um Pix pendente para esta taxa. Conclua ou consulte o pagamento atual.',
+            payment: rideDebtPaymentResponse(active),
+          },
+          409,
+        );
+      }
+      if (active.externalId) {
+        try {
+          const refreshed = await syncRideDebtPayment(env, active);
+          return json(request, env, { payment: rideDebtPaymentResponse(refreshed) });
+        } catch (error) {
+          const mapped = rideDebtPaymentErrorResponse(request, env, error);
+          if (mapped) return mapped;
+          throw error;
+        }
+      }
+      try {
+        const started = await createRideDebtPixPayment(request, env, active);
+        if (started instanceof Response) return started;
+        return json(request, env, { payment: rideDebtPaymentResponse(started) }, 200);
+      } catch (error) {
+        const mapped = rideDebtPaymentErrorResponse(request, env, error);
+        if (mapped) return mapped;
+        throw error;
+      }
+    }
+    if (existing) {
+      if (existing.externalId) {
+        try {
+          const refreshed = await syncRideDebtPayment(env, existing);
+          return json(request, env, { payment: rideDebtPaymentResponse(refreshed) });
+        } catch (error) {
+          const mapped = rideDebtPaymentErrorResponse(request, env, error);
+          if (mapped) return mapped;
+          throw error;
+        }
+      }
+      if (existing.status !== 'PROCESSING') {
+        return json(request, env, { payment: rideDebtPaymentResponse(existing) });
+      }
+    }
+    const payer = await env.DB.prepare('SELECT "email" FROM "User" WHERE "id"=?')
+      .bind(user.id)
+      .first<{ email: string | null }>();
+    if (!payer?.email) {
+      return json(
+        request,
+        env,
+        { code: 'RIDE_DEBT_PAYER_EMAIL_REQUIRED', error: 'Adicione um e-mail ao perfil para gerar o Pix.' },
+        409,
+      );
+    }
+    const paymentId = existing?.id ?? crypto.randomUUID();
+    const provisionalPayment: RideDebtPaymentRow = {
+      id: paymentId,
+      debtorUserId: user.id,
+      creditorProviderId,
+      paymentType,
+      amountCents,
+      status: 'PROCESSING',
+      idempotencyKey: hashedIdempotencyKey,
+      externalId: null,
+      providerPayload: null,
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      await rideDebtPaymentAccess(env, provisionalPayment);
+    } catch (error) {
+      const mapped = rideDebtPaymentErrorResponse(request, env, error);
+      if (mapped) return mapped;
+      throw error;
+    }
+    if (!existing) {
+      const now = new Date().toISOString();
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO "RideDebtPayment"
+           ("id","debtorUserId","creditorProviderId","paymentType","amountCents","status","idempotencyKey","externalId","providerPayload","createdAt","updatedAt")
+           VALUES (?,?,?,?,?,'PROCESSING',?,NULL,NULL,?,?)`,
+        ).bind(
+          paymentId,
+          user.id,
+          creditorProviderId,
+          paymentType,
+          amountCents,
+          hashedIdempotencyKey,
+          now,
+          now,
+        ),
+        ...allocationPlan.allocations.map(({ ledgerEntryId, amountCents: allocatedCents }) =>
+          env.DB.prepare(
+            `INSERT OR IGNORE INTO "RideDebtPaymentAllocation" ("paymentId","ledgerEntryId","amountCents")
+             SELECT ?,?,? WHERE EXISTS (
+               SELECT 1 FROM "RideDebtPayment" WHERE "id"=? AND "idempotencyKey"=? AND "status"='PROCESSING'
+             )`,
+          ).bind(
+            paymentId,
+            ledgerEntryId,
+            allocatedCents,
+            paymentId,
+            hashedIdempotencyKey,
+          ),
+        ),
+      ]);
+    }
+    let payment = await env.DB.prepare(
+      `SELECT ${selectColumns} FROM "RideDebtPayment" WHERE "idempotencyKey"=?`,
+    )
+      .bind(hashedIdempotencyKey)
+      .first<RideDebtPaymentRow>();
+    if (!payment) {
+      const racedPayment = await activeQuery.first<RideDebtPaymentRow>();
+      if (!racedPayment) {
+        return json(request, env, { error: 'Não foi possível iniciar o pagamento da taxa.' }, 409);
+      }
+      if (Number(racedPayment.amountCents) !== amountCents) {
+        return json(
+          request,
+          env,
+          {
+            code: 'RIDE_DEBT_PAYMENT_IN_PROGRESS',
+            error: 'Já existe um Pix pendente para esta taxa.',
+            payment: rideDebtPaymentResponse(racedPayment),
+          },
+          409,
+        );
+      }
+      payment = racedPayment;
+    }
+    try {
+      const started = await createRideDebtPixPayment(request, env, payment);
+      if (started instanceof Response) return started;
+      return json(request, env, { payment: rideDebtPaymentResponse(started) }, 201);
+    } catch (error) {
+      const mapped = rideDebtPaymentErrorResponse(request, env, error);
+      if (mapped) return mapped;
+      throw error;
+    }
+  }
+
+  const rideDebtPaymentMatch = path.match(/^\/ride-debts\/payments\/([^/]+)$/);
+  if (rideDebtPaymentMatch && request.method === 'GET') {
+    const payment = await env.DB.prepare(
+      `SELECT "id","debtorUserId","creditorProviderId","paymentType","amountCents","status","idempotencyKey","externalId","providerPayload","createdAt"
+       FROM "RideDebtPayment" WHERE "id"=?`,
+    )
+      .bind(decodeURIComponent(rideDebtPaymentMatch[1]!))
+      .first<RideDebtPaymentRow>();
+    if (!payment || payment.debtorUserId !== user.id) {
+      return json(request, env, { error: 'Pagamento de taxa não encontrado.' }, 404);
+    }
+    if (payment.status === 'PENDING' && payment.externalId) {
+      try {
+        const refreshed = await syncRideDebtPayment(env, payment);
+        return json(request, env, { payment: rideDebtPaymentResponse(refreshed) });
+      } catch (error) {
+        const mapped = rideDebtPaymentErrorResponse(request, env, error);
+        if (mapped) return mapped;
+        throw error;
+      }
+    }
+    return json(request, env, { payment: rideDebtPaymentResponse(payment) });
+  }
+
+  const noShowMatch = path.match(/^\/services\/([^/]+)\/no-show$/);
+  if (noShowMatch && request.method === 'POST') {
+    if (user.role !== 'PROVIDER') return json(request, env, { error: 'Apenas o motorista pode confirmar ausência.' }, 403);
+    const serviceId = decodeURIComponent(noShowMatch[1]!);
+    const service = await env.DB.prepare(
+      'SELECT s."id",s."clientId",s."providerId",s."status",s."arrivedAt",s."originLat",s."originLng",s."finalAmount",s."suggestedPrice",s."paymentMethod",s."paymentStatus",s."cancellationPolicySnapshot",s."passengerArrivalLat",s."passengerArrivalLng",s."passengerArrivalCapturedAt",s."cancellationVerificationStatus",s."updatedAt",p."userId" AS "providerUserId" FROM "ServiceRequest" s JOIN "Provider" p ON p."id"=s."providerId" WHERE s."id"=?',
+    )
+      .bind(serviceId)
+      .first<{
+        id: string;
+        clientId: string;
+        providerId: string;
+        providerUserId: string;
+        status: string;
+        arrivedAt: string | null;
+        originLat: number;
+        originLng: number;
+        finalAmount: number | null;
+        suggestedPrice: number | null;
+        paymentMethod: string;
+        paymentStatus: string;
+        cancellationPolicySnapshot: string | null;
+        passengerArrivalLat: number | null;
+        passengerArrivalLng: number | null;
+        passengerArrivalCapturedAt: string | null;
+        cancellationVerificationStatus: string | null;
+        updatedAt: string;
+      }>();
+    if (!service || service.providerUserId !== user.id) return json(request, env, { error: 'Corrida não encontrada.' }, 404);
+    if (service.status !== 'ARRIVED' || !service.arrivedAt) {
+      return json(request, env, { code: 'NO_SHOW_UNAVAILABLE', error: 'A corrida não está aguardando embarque.' }, 409);
+    }
+    const policy = policySnapshotFromService(service);
+    if (!policy) {
+      return json(request, env, { code: 'RIDE_CANCELLATION_POLICY_UNAVAILABLE', error: 'A política desta corrida está indisponível.' }, 503);
+    }
+
+    const now = Date.now();
+    const arrivedAt = Date.parse(service.arrivedAt);
+    const markForReview = async (reason: string) => {
+      const reviewAt = new Date().toISOString();
+      const results = await env.DB.batch([
+        env.DB.prepare(
+          'UPDATE "ServiceRequest" SET "cancellationVerificationStatus"=?,"updatedAt"=? WHERE "id"=? AND "status"=?',
+        ).bind('REVIEW_REQUIRED', reviewAt, service.id, 'ARRIVED'),
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO "SupportTicket"
+           ("id","userId","serviceRequestId","eventKey","subject","message","status","createdAt","updatedAt")
+           SELECT ?,?,?,?,'Revisão de ausência do passageiro',?,'OPEN',?,?
+           WHERE EXISTS (
+             SELECT 1 FROM "ServiceRequest"
+             WHERE "id"=? AND "status"='ARRIVED' AND "cancellationVerificationStatus"='REVIEW_REQUIRED'
+           )`,
+        ).bind(
+          crypto.randomUUID(),
+          user.id,
+          service.id,
+          `RIDE_DRIVER_NO_SHOW_REVIEW:${service.id}`,
+          `A verificação de ausência da corrida ${service.id} precisa de revisão. Motivo: ${reason}. Nenhuma taxa foi criada.`,
+          reviewAt,
+          reviewAt,
+          service.id,
+        ),
+      ]);
+      if (results[0]?.meta.changes !== 1) {
+        return json(
+          request,
+          env,
+          {
+            code: 'NO_SHOW_UNAVAILABLE',
+            error: 'A corrida mudou de estado; atualize e tente novamente.',
+          },
+          409,
+        );
+      }
+      return json(
+        request,
+        env,
+        {
+          code: 'NO_SHOW_REQUIRES_REVIEW',
+          error: 'Não foi possível confirmar a ausência com segurança. Nenhuma taxa foi criada; um chamado foi aberto para análise do suporte.',
+          reason,
+        },
+        409,
+      );
+    };
+    if (!Number.isFinite(arrivedAt) || arrivedAt > now) return markForReview('INVALID_ARRIVAL_TIME');
+
+    const driverLocation = await env.DB.prepare(
+      'SELECT "lat","lng","updatedAt" FROM "ProviderLocation" WHERE "providerId"=?',
+    )
+      .bind(service.providerId)
+      .first<{ lat: number; lng: number; updatedAt: string }>();
+    if (
+      !driverLocation ||
+      !Number.isFinite(Date.parse(driverLocation.updatedAt)) ||
+      now - Date.parse(driverLocation.updatedAt) > policy.gpsFreshnessSeconds * 1000 ||
+      distanceMeters(driverLocation.lat, driverLocation.lng, service.originLat, service.originLng) > policy.driverArrivalRadiusM
+    ) {
+      return markForReview('DRIVER_LOCATION_UNVERIFIED');
+    }
+
+    const samples = await env.DB.prepare(
+      'SELECT "lat","lng","capturedAt" FROM "RideLocation" WHERE "serviceRequestId"=? AND "userId"=? AND "role"=? AND "capturedAt">=? AND "capturedAt"<=? ORDER BY "capturedAt" ASC LIMIT 1000',
+    )
+      .bind(service.id, service.clientId, 'CLIENT', service.arrivedAt, new Date(now).toISOString())
+      .all<{ lat: number; lng: number; capturedAt: string }>();
+    const passengerSamples = [...(samples.results ?? [])];
+    if (
+      service.passengerArrivalLat != null &&
+      service.passengerArrivalLng != null &&
+      service.passengerArrivalCapturedAt &&
+      Date.parse(service.passengerArrivalCapturedAt) <= arrivedAt &&
+      arrivedAt - Date.parse(service.passengerArrivalCapturedAt) <= policy.gpsFreshnessSeconds * 1000
+    ) {
+      passengerSamples.unshift({
+        lat: service.passengerArrivalLat,
+        lng: service.passengerArrivalLng,
+        capturedAt: service.passengerArrivalCapturedAt,
+      });
+    }
+    const latestPassengerSample = passengerSamples.at(-1);
+    if (
+      !service.passengerArrivalCapturedAt ||
+      passengerSamples.length < 2 ||
+      !latestPassengerSample ||
+      !Number.isFinite(Date.parse(latestPassengerSample.capturedAt)) ||
+      now - Date.parse(latestPassengerSample.capturedAt) > policy.gpsFreshnessSeconds * 1000
+    ) {
+      return markForReview('PASSENGER_LOCATION_UNVERIFIED');
+    }
+    if (
+      passengerSamples.some(
+        (sample) => distanceMeters(sample.lat, sample.lng, service.originLat, service.originLng) <= policy.passengerAbsenceRadiusM,
+      )
+    ) {
+      return markForReview('PASSENGER_NOT_OUTSIDE_PICKUP_RADIUS');
+    }
+
+    const baseline = passengerSamples[0]!;
+    const passengerMovementM = Math.max(
+      ...passengerSamples.map((sample) =>
+        distanceMeters(baseline.lat, baseline.lng, sample.lat, sample.lng),
+      ),
+    );
+    const moving = passengerMovementM >= policy.passengerMovementThresholdM;
+    const requiredWaitSeconds = moving ? policy.movingWaitSeconds : policy.stationaryWaitSeconds;
+    if (now - arrivedAt < requiredWaitSeconds * 1000) {
+      return json(
+        request,
+        env,
+        {
+          code: 'NO_SHOW_WAITING_PERIOD_NOT_MET',
+          error: 'O tempo de espera configurado para confirmar ausência ainda não terminou.',
+          requiredWaitSeconds,
+          elapsedWaitSeconds: Math.floor((now - arrivedAt) / 1000),
+        },
+        409,
+      );
+    }
+
+    const fareCents = Math.max(0, Math.round(Number(service.finalAmount ?? service.suggestedPrice ?? 0) * 100));
+    const feeCents = service.paymentStatus === 'PAID' ? 0 : noShowFeeCents(policy, fareCents);
+    const timestamp = new Date(now).toISOString();
+    const cardAuthorizationNeedsRelease =
+      service.paymentMethod === 'CARD' && service.paymentStatus !== 'PAID';
+    if (cardAuthorizationNeedsRelease) {
+      const staleProcessingBefore = new Date(now - 2 * 60_000).toISOString();
+      const reserved = await env.DB.prepare(
+        `UPDATE "ServiceRequest" SET "cancellationVerificationStatus"='PROCESSING',"updatedAt"=?
+         WHERE "id"=? AND "status"='ARRIVED'
+           AND ("cancellationVerificationStatus" IS NULL OR "cancellationVerificationStatus"='REVIEW_REQUIRED'
+             OR ("cancellationVerificationStatus"='PROCESSING' AND "updatedAt"<?))`,
+      )
+        .bind(timestamp, service.id, staleProcessingBefore)
+        .run();
+      if (reserved.meta.changes !== 1) {
+        return json(request, env, { error: 'A confirmação de ausência já está sendo processada. Tente novamente.' }, 409);
+      }
+      let released = false;
+      try {
+        released = await releaseRideCardAuthorization(env, service.id);
+      } catch (error) {
+        console.error('Falha ao liberar pré-autorização após confirmação de ausência', {
+          serviceId: service.id,
+          error,
+        });
+      }
+      if (!released) {
+        await env.DB.prepare(
+          `UPDATE "ServiceRequest" SET "cancellationVerificationStatus"='REVIEW_REQUIRED',"updatedAt"=?
+           WHERE "id"=? AND "status"='ARRIVED' AND "cancellationVerificationStatus"='PROCESSING'`,
+        )
+          .bind(new Date().toISOString(), service.id)
+          .run();
+        return json(
+          request,
+          env,
+          {
+            code: 'NO_SHOW_PAYMENT_RELEASE_UNCONFIRMED',
+            error: 'A pré-autorização não foi liberada. A corrida continua ativa; tente novamente ou encaminhe ao suporte.',
+          },
+          502,
+        );
+      }
+    }
+    const statements = [
+      env.DB.prepare(
+        `UPDATE "ServiceRequest" SET "status"=?,"cancelledBy"=?,"cancellationReason"=?,"cancellationFee"=?,"cancellationVerificationStatus"=?,"updatedAt"=?
+         WHERE "id"=? AND "providerId"=? AND "status"=?${cardAuthorizationNeedsRelease ? ` AND "cancellationVerificationStatus"='PROCESSING'` : ''}`,
+      ).bind(
+        'CANCELLED',
+        user.id,
+        'Passageiro ausente confirmado por GPS',
+        feeCents / 100,
+        'VERIFIED',
+        timestamp,
+        service.id,
+        service.providerId,
+        'ARRIVED',
+      ),
+    ];
+    if (feeCents > 0) {
+      statements.push(
+        env.DB.prepare(
+          'INSERT OR IGNORE INTO "RideFinancialLedger" ("id","serviceRequestId","entryType","debtorUserId","creditorProviderId","amountCents","status","createdAt","updatedAt") SELECT ?,?,?,?,?,?,\'PENDING\',?,? WHERE EXISTS (SELECT 1 FROM "ServiceRequest" WHERE "id"=? AND "status"=? AND "cancellationVerificationStatus"=?)',
+        ).bind(
+          crypto.randomUUID(),
+          service.id,
+          'PASSENGER_CANCELLATION_DEBT',
+          service.clientId,
+          service.providerId,
+          feeCents,
+          timestamp,
+          timestamp,
+          service.id,
+          'CANCELLED',
+          'VERIFIED',
+        ),
+      );
+    }
+    const results = await env.DB.batch(statements);
+    if (results[0]?.meta.changes !== 1) {
+      return json(request, env, { error: 'A corrida mudou de estado; atualize e tente novamente.' }, 409);
+    }
+    await Promise.all([
+      publishRideEvent(env.RIDE_ROOMS, service.id, 'service:status', { serviceId: service.id, status: 'CANCELLED' }),
+      saveNotification(env, service.clientId, {
+        type: 'RIDE_CANCELLED',
+        title: 'Corrida cancelada por ausência',
+        body: feeCents > 0
+          ? `A ausência foi confirmada. Há uma taxa pendente de R$ ${(feeCents / 100).toFixed(2)}.`
+          : 'A ausência foi confirmada. Não foi aplicada taxa.',
+        serviceId: service.id,
+        amount: feeCents / 100,
+        dedupeKey: `RIDE_NO_SHOW:${service.id}`,
+      }),
+    ]);
+    return json(request, env, await serializeService(env, service.id, user));
   }
 
   const statusMatch = path.match(/^\/services\/([^/]+)\/status$/);
   if (statusMatch && request.method === 'POST') {
     const input = await body(request);
     const current = await env.DB.prepare(
-      'SELECT "status","clientId","providerId","startPin","category","originLat","originLng","driverStartLat","driverStartLng","driverMovedAt","driverAcceptedAt","suggestedPrice","baseFare","finalAmount","paymentMethod","paymentStatus","paymentExternalId","expiresAt" FROM "ServiceRequest" WHERE "id" = ?',
+      'SELECT "status","clientId","providerId","startPin","category","originLat","originLng","driverStartLat","driverStartLng","driverMovedAt","driverAcceptedAt","suggestedPrice","baseFare","finalAmount","paymentMethod","paymentStatus","paymentExternalId","expiresAt","cancellationPolicySnapshot","cancellationVerificationStatus" FROM "ServiceRequest" WHERE "id" = ?',
     )
       .bind(statusMatch[1])
       .first<{
@@ -10481,18 +16756,80 @@ async function route(request: Request, env: Env): Promise<Response> {
         paymentStatus: string;
         paymentExternalId: string | null;
         expiresAt: string | null;
+        cancellationPolicySnapshot: string | null;
+        cancellationVerificationStatus: string | null;
       }>();
     if (!current) return json(request, env, { error: 'Corrida nao encontrada' }, 404);
+    if (current.cancellationVerificationStatus === 'PROCESSING') {
+      return json(
+        request,
+        env,
+        { code: 'RIDE_CANCELLATION_PROCESSING', error: 'A confirmação de ausência está em andamento. Aguarde e atualize a corrida.' },
+        409,
+      );
+    }
     const provider = await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId" = ?').bind(user.id).first<{ id: string }>();
     if (current.clientId !== user.id && current.providerId !== provider?.id && user.role !== 'ADMIN')
       return json(request, env, { error: 'Acesso negado' }, 403);
     const isClient = current.clientId === user.id;
     const isAssignedProvider = provider?.id != null && current.providerId === provider.id;
+    if (
+      input.status === 'ARRIVED' &&
+      current.status === 'ARRIVED' &&
+      user.role === 'PROVIDER' &&
+      isAssignedProvider
+    ) {
+      return json(request, env, await serializeService(env, statusMatch[1], user));
+    }
+    const passengerMidrideCancellation =
+      input.status === 'CANCELLED' &&
+      user.role === 'CLIENT' &&
+      isClient &&
+      current.status === 'IN_PROGRESS';
+    if (passengerMidrideCancellation && current.paymentStatus !== 'PAID') {
+      return json(
+        request,
+        env,
+        {
+          code: 'PASSENGER_MIDRIDE_PAYMENT_REQUIRED',
+          error: 'Pague o valor integral da viagem antes de solicitar o cancelamento e a mediação do suporte.',
+          amount: Number(current.finalAmount ?? current.suggestedPrice ?? 0),
+        },
+        409,
+      );
+    }
+    if (
+      passengerMidrideCancellation &&
+      (!Number.isFinite(Number(current.finalAmount)) || Number(current.finalAmount) <= 0)
+    ) {
+      return json(
+        request,
+        env,
+        { code: 'PASSENGER_MIDRIDE_FARE_UNAVAILABLE', error: 'O valor final da viagem ainda não está disponível.' },
+        409,
+      );
+    }
     const providerRequeue =
       input.status === 'CANCELLED' &&
       user.role === 'PROVIDER' &&
       isAssignedProvider &&
       ['ACCEPTED', 'MISSED_PICKUP', 'ARRIVED'].includes(current.status);
+    if (
+      input.status === 'CANCELLED' &&
+      user.role === 'PROVIDER' &&
+      isAssignedProvider &&
+      current.status === 'IN_PROGRESS'
+    ) {
+      return json(
+        request,
+        env,
+        {
+          code: 'DRIVER_CANCELLATION_PROPOSAL_REQUIRED',
+          error: 'Durante a viagem, envie uma proposta e aguarde a decisão do passageiro.',
+        },
+        409,
+      );
+    }
     if (
       !canChangeServiceStatus({
         role: user.role,
@@ -10525,6 +16862,23 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (typeof input.status !== 'string' || !transitions[current.status]?.includes(input.status))
       return json(request, env, { error: 'Transicao de status invalida' }, 409);
     if (TERMINAL_STATUSES.includes(current.status)) return json(request, env, { error: `Corrida encerrada em ${current.status}` }, 409);
+    if (input.status === 'COMPLETED') {
+      const pendingCancellation = await activeRideCancellationProposal(
+        env,
+        statusMatch[1],
+      );
+      if (pendingCancellation) {
+        return json(
+          request,
+          env,
+          {
+            code: 'RIDE_CANCELLATION_PENDING',
+            error: 'Resolva a proposta de cancelamento e a devolução antes de concluir a corrida.',
+          },
+          409,
+        );
+      }
+    }
     if (input.status === 'COMPLETED' && current.paymentMethod === 'CASH' && current.paymentStatus !== 'PAID') {
       return json(
         request,
@@ -10545,23 +16899,17 @@ async function route(request: Request, env: Env): Promise<Response> {
       if (current.startPin !== String(input.pin)) {
         return json(request, env, { error: 'PIN de embarque invalido' }, 400);
       }
-      if (current.paymentMethod === 'MERCADOPAGO_POINT' && current.paymentStatus !== 'PAID') {
-        return json(
-          request,
-          env,
-          {
-            code: 'POINT_PAYMENT_REQUIRED_BEFORE_START',
-            error: 'Confirme o pagamento na maquininha antes de iniciar a corrida.',
-          },
-          409,
-        );
-      }
     }
 
     const now = new Date().toISOString();
     // Chegada só com GPS recente e dentro do raio do ponto de embarque: é o que
     // impede o motorista de declarar chegada de longe e acionar a taxa de espera.
     let providerLocation: {
+      lat: number;
+      lng: number;
+      updatedAt: string;
+    } | null = null;
+    let arrivalLocation: {
       lat: number;
       lng: number;
       updatedAt: string;
@@ -10573,11 +16921,33 @@ async function route(request: Request, env: Env): Promise<Response> {
             .first<{ lat: number; lng: number; updatedAt: string }>()
         : null;
       if (!providerLocation) return json(request, env, { error: 'Atualize sua localizacao antes de confirmar a chegada' }, 409);
-      if (Date.now() - Date.parse(providerLocation.updatedAt) > LOCATION_FRESHNESS_MS) {
-        return json(request, env, { error: 'A localizacao do motorista esta desatualizada' }, 409);
+      arrivalLocation = providerLocation;
+      const locationAgeMs = Date.now() - Date.parse(providerLocation.updatedAt);
+      if (!Number.isFinite(locationAgeMs) || locationAgeMs < 0 || locationAgeMs > LOCATION_FRESHNESS_MS) {
+        return json(request, env, { error: 'A localização do motorista está desatualizada' }, 409);
+      }
+      if (
+        !Number.isFinite(providerLocation.lat) ||
+        !Number.isFinite(providerLocation.lng) ||
+        providerLocation.lat < -90 ||
+        providerLocation.lat > 90 ||
+        providerLocation.lng < -180 ||
+        providerLocation.lng > 180
+      ) {
+        return json(request, env, { error: 'Atualize sua localização antes de confirmar a chegada' }, 409);
+      }
+      if (
+        !Number.isFinite(current.originLat) ||
+        !Number.isFinite(current.originLng) ||
+        current.originLat < -90 ||
+        current.originLat > 90 ||
+        current.originLng < -180 ||
+        current.originLng > 180
+      ) {
+        return json(request, env, { error: 'O ponto de embarque está inválido. Solicite suporte.' }, 409);
       }
       if (distanceMeters(providerLocation.lat, providerLocation.lng, current.originLat, current.originLng) / 1000 > ARRIVAL_RADIUS_KM) {
-        return json(request, env, { error: 'Voce ainda esta distante do ponto de embarque' }, 409);
+        return json(request, env, { error: 'Você ainda está distante do ponto de embarque' }, 409);
       }
     }
 
@@ -10596,53 +16966,170 @@ async function route(request: Request, env: Env): Promise<Response> {
       : Math.round((Math.max(0, waitingSeconds - WAITING_FREE_MINUTES * 60) / 60) * WAITING_RATE_PER_MINUTE * 100) / 100;
 
     let arrivalMessageId: string | null = null;
+    let arrivalEventKey: string | null = null;
     let updated;
     if (input.status === 'ARRIVED' && isAssignedProvider && current.providerId) {
-      const providerUser = await env.DB.prepare('SELECT u."name" FROM "Provider" p JOIN "User" u ON u."id"=p."userId" WHERE p."id"=?')
+      if (!arrivalLocation) {
+        return json(request, env, { error: 'Atualize sua localizacao antes de confirmar a chegada' }, 409);
+      }
+      const providerUser = await env.DB.prepare('SELECT COALESCE(NULLIF(p."displayName",\'\'),u."name") AS "name" FROM "Provider" p JOIN "User" u ON u."id"=p."userId" WHERE p."id"=?')
         .bind(current.providerId)
         .first<{ name: string | null }>();
+      const passengerLocation = await env.DB.prepare(
+        'SELECT "lat","lng","capturedAt" FROM "RideLocation" WHERE "serviceRequestId"=? AND "userId"=? AND "role"=? ORDER BY "capturedAt" DESC LIMIT 1',
+      )
+        .bind(statusMatch[1], current.clientId, 'CLIENT')
+        .first<{ lat: number; lng: number; capturedAt: string }>();
+      const freshPassengerLocation =
+        passengerLocation && Date.now() - Date.parse(passengerLocation.capturedAt) <= LOCATION_FRESHNESS_MS
+          ? passengerLocation
+          : null;
       const driverName = providerUser?.name?.trim();
       const arrivalMessage = driverName ? `O motorista ${driverName} já está lhe aguardando.` : 'O motorista já está lhe aguardando.';
       arrivalMessageId = crypto.randomUUID();
-      const freeUntil = new Date(Date.now() + WAITING_FREE_MINUTES * 60_000).toISOString();
-      const [statusUpdate, , arrivalMessageInsert] = await env.DB.batch([
-        env.DB.prepare('UPDATE "ServiceRequest" SET "status" = ?, "updatedAt" = ? WHERE "id" = ? AND "status" = ?').bind(
+      arrivalEventKey = `DRIVER_ARRIVED:${arrivalMessageId}`;
+      const freeUntil = new Date(Date.parse(now) + WAITING_FREE_MINUTES * 60_000).toISOString();
+      const [statusUpdate, arrivalMessageInsert] = await env.DB.batch([
+        env.DB.prepare(
+          'UPDATE "ServiceRequest" SET "status" = ?, "arrivedAt" = ?, "waitingStartedAt" = ?, "waitingFreeUntil" = ?, "passengerArrivalLat" = ?, "passengerArrivalLng" = ?, "passengerArrivalCapturedAt" = ?, "updatedAt" = ? WHERE "id" = ? AND "status" = ? AND "providerId" = ? AND COALESCE("cancellationVerificationStatus",\'\')<>\'PROCESSING\'',
+        ).bind(
           input.status,
+          now,
+          now,
+          freeUntil,
+          freshPassengerLocation?.lat ?? null,
+          freshPassengerLocation?.lng ?? null,
+          freshPassengerLocation?.capturedAt ?? null,
           now,
           statusMatch[1],
           current.status,
+          current.providerId,
         ),
-        env.DB.prepare(
-          'UPDATE "ServiceRequest" SET "arrivedAt" = ?, "waitingStartedAt" = ?, "waitingFreeUntil" = ?, "updatedAt" = ? WHERE "id" = ? AND "status" = ?',
-        ).bind(now, now, freeUntil, now, statusMatch[1], 'ARRIVED'),
         env.DB.prepare(
           `
           INSERT OR IGNORE INTO "RideChatMessage"
             ("id","serviceId","senderUserId","body","kind","createdAt","automatedEvent")
-          SELECT ?,?,?,?,'TEXT',?,'DRIVER_ARRIVED'
+          SELECT ?,?,?,?,'TEXT',?,?
           WHERE EXISTS (
             SELECT 1 FROM "ServiceRequest"
-            WHERE "id"=? AND "status"='ARRIVED' AND "providerId"=?
+            WHERE "id"=? AND "status"='ARRIVED' AND "providerId"=? AND "arrivedAt"=?
           )
         `,
-        ).bind(arrivalMessageId, statusMatch[1], user.id, arrivalMessage, now, statusMatch[1], current.providerId),
+        ).bind(
+          arrivalMessageId,
+          statusMatch[1],
+          user.id,
+          arrivalMessage,
+          now,
+          arrivalEventKey,
+          statusMatch[1],
+          current.providerId,
+          now,
+        ),
+        env.DB.prepare(
+          `
+          INSERT OR IGNORE INTO "RideLocation"
+            ("id","serviceRequestId","userId","role","lat","lng","capturedAt","receivedAt")
+          SELECT ?,?,?,'PROVIDER',?,?,?,?
+          WHERE EXISTS (
+            SELECT 1 FROM "ServiceRequest"
+            WHERE "id"=? AND "status"='ARRIVED' AND "providerId"=? AND "arrivedAt"=?
+          )
+        `,
+        ).bind(
+          crypto.randomUUID(),
+          statusMatch[1],
+          user.id,
+          arrivalLocation.lat,
+          arrivalLocation.lng,
+          arrivalLocation.updatedAt,
+          now,
+          statusMatch[1],
+          current.providerId,
+          now,
+        ),
       ]);
       updated = statusUpdate;
       if (arrivalMessageInsert?.meta.changes === 0) {
         arrivalMessageId = null;
       }
+    } else if (passengerMidrideCancellation) {
+      const cancellationReason =
+        typeof input.reason === 'string' && input.reason.trim()
+          ? input.reason.trim()
+          : 'Cancelamento solicitado pelo passageiro durante a viagem';
+      if (cancellationReason.length > 300) {
+        return json(request, env, { error: 'O motivo deve ter no máximo 300 caracteres.' }, 400);
+      }
+      const fare = Number(current.finalAmount);
+      const ticketMessage =
+        `O passageiro solicitou o cancelamento durante a viagem após pagar a tarifa integral de R$ ${fare.toFixed(2)}. ` +
+        `Solicita análise de devolução pelo suporte. Motivo informado: ${cancellationReason}.`;
+      const results = await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE "ServiceRequest" SET "status"='CANCELLED',"cancelledBy"=?,"cancellationReason"=?,
+           "cancellationFee"=0,"cancellationVerificationStatus"='SUPPORT_REVIEW',"updatedAt"=?
+           WHERE "id"=? AND "clientId"=? AND "status"='IN_PROGRESS' AND "paymentStatus"='PAID'
+           AND NOT EXISTS (
+             SELECT 1 FROM "RideCancellationProposal" p WHERE p."serviceRequestId"="ServiceRequest"."id"
+               AND p."status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED')
+           )`,
+        ).bind(user.id, cancellationReason, now, statusMatch[1], user.id),
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO "SupportTicket"
+           ("id","userId","serviceRequestId","eventKey","subject","message","status","createdAt","updatedAt")
+           SELECT ?,?,?,?,'Mediação de cancelamento solicitado pelo passageiro',?,'OPEN',?,?
+           WHERE EXISTS (
+             SELECT 1 FROM "ServiceRequest" WHERE "id"=? AND "status"='CANCELLED' AND "cancelledBy"=?
+           )`,
+        ).bind(
+          crypto.randomUUID(),
+          user.id,
+          statusMatch[1],
+          `RIDE_CLIENT_IN_PROGRESS_CANCEL:${statusMatch[1]}`,
+          ticketMessage,
+          now,
+          now,
+          statusMatch[1],
+          user.id,
+        ),
+      ]);
+      if (results[0]?.meta.changes !== 1) {
+        return json(request, env, { error: 'A corrida mudou de estado; atualize e tente novamente.' }, 409);
+      }
+      updated = results[0];
     } else {
+      const cancellationCompletionGuard =
+        input.status === 'COMPLETED'
+          ? ` AND NOT EXISTS (
+              SELECT 1 FROM "RideCancellationProposal" p
+              WHERE p."serviceRequestId"="ServiceRequest"."id"
+                AND p."status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED')
+            )`
+          : '';
       updated = providerRequeue
         ? await env.DB.prepare(
-            'UPDATE "ServiceRequest" SET "status" = ?, "providerId" = NULL, "acceptedOfferId" = NULL, "driverAcceptedAt" = NULL, "driverStartLat" = NULL, "driverStartLng" = NULL, "driverMovedAt" = NULL, "arrivedAt" = NULL, "missedPickupAt" = NULL, "missedPickupLat" = NULL, "missedPickupLng" = NULL, "waitingStartedAt" = NULL, "waitingFreeUntil" = NULL, "waitingChargedAt" = NULL, "waitingSeconds" = NULL, "waitingFee" = NULL, "updatedAt" = ? WHERE "id" = ? AND "status" = ? AND "providerId" = ?',
+            'UPDATE "ServiceRequest" SET "status" = ?, "providerId" = NULL, "acceptedOfferId" = NULL, "driverAcceptedAt" = NULL, "driverStartLat" = NULL, "driverStartLng" = NULL, "driverMovedAt" = NULL, "arrivedAt" = NULL, "missedPickupAt" = NULL, "missedPickupLat" = NULL, "missedPickupLng" = NULL, "waitingStartedAt" = NULL, "waitingFreeUntil" = NULL, "waitingChargedAt" = NULL, "waitingSeconds" = NULL, "waitingFee" = NULL, "updatedAt" = ? WHERE "id" = ? AND "status" = ? AND "providerId" = ? AND COALESCE("cancellationVerificationStatus",\'\')<>\'PROCESSING\'',
           )
             .bind('PENDING', now, statusMatch[1], current.status, current.providerId)
             .run()
-        : await env.DB.prepare('UPDATE "ServiceRequest" SET "status" = ?, "updatedAt" = ? WHERE "id" = ? AND "status" = ?')
+        : await env.DB.prepare(`UPDATE "ServiceRequest" SET "status" = ?, "updatedAt" = ? WHERE "id" = ? AND "status" = ? AND COALESCE("cancellationVerificationStatus",\'\')<>\'PROCESSING\'${cancellationCompletionGuard}`)
             .bind(input.status, now, statusMatch[1], current.status)
             .run();
     }
-    if (updated.meta.changes !== 1) return json(request, env, { error: 'Corrida alterada por outra sessao' }, 409);
+    if (updated.meta.changes !== 1) {
+      if (input.status === 'ARRIVED' && user.role === 'PROVIDER' && isAssignedProvider) {
+        const latest = await env.DB.prepare(
+          'SELECT "status","providerId" FROM "ServiceRequest" WHERE "id"=?',
+        )
+          .bind(statusMatch[1])
+          .first<{ status: string; providerId: string | null }>();
+        if (latest?.status === 'ARRIVED' && latest.providerId === current.providerId) {
+          return json(request, env, await serializeService(env, statusMatch[1], user));
+        }
+      }
+      return json(request, env, { error: 'Corrida alterada por outra sessão' }, 409);
+    }
     if (input.status === 'MISSED_PICKUP' && isAssignedProvider) {
       await env.DB.prepare(
         'UPDATE "ServiceRequest" SET "missedPickupAt" = ?, "missedPickupLat" = ?, "missedPickupLng" = ?, "updatedAt" = ? WHERE "id" = ?',
@@ -10678,6 +17165,12 @@ async function route(request: Request, env: Env): Promise<Response> {
         .bind('PAID', now, now, statusMatch[1])
         .run();
     }
+    if (
+      input.status === 'COMPLETED' &&
+      (current.paymentStatus === 'PAID' || current.paymentMethod === 'DIRECT')
+    ) {
+      await postRidePlatformFee(env, statusMatch[1]);
+    }
     if (providerRequeue) {
       await env.DB.prepare('UPDATE "ServiceOffer" SET "status" = ?, "respondedAt" = ? WHERE "serviceRequestId" = ? AND "status" IN (?,?)')
         .bind('DECLINED', now, statusMatch[1], 'PENDING', 'ACCEPTED')
@@ -10705,6 +17198,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       });
       await dispatchRideToDrivers(env, statusMatch[1], (userId, notification) => saveDriverNotification(env, userId, notification), {
         fallbackOnly: true,
+        scheduleBroadcast: scheduleDispatchBroadcast,
       });
       const serialized = await serializeService(env, statusMatch[1], user);
       return json(request, env, {
@@ -10713,34 +17207,79 @@ async function route(request: Request, env: Env): Promise<Response> {
       });
     }
     let pendingDispatchOffers: Array<{ userId: string; offerId: string }> = [];
-    if (input.status === 'CANCELLED') {
-      const driverLocation = current.providerId
-        ? await env.DB.prepare('SELECT "lat","lng" FROM "ProviderLocation" WHERE "providerId"=?')
-            .bind(current.providerId)
-            .first<{ lat: number; lng: number }>()
-        : null;
-      const distanceKm =
-        driverLocation && current.driverStartLat != null && current.driverStartLng != null
-        ? distanceMeters(current.driverStartLat, current.driverStartLng, driverLocation.lat, driverLocation.lng) / 1000
-        : 0;
-      const fee = cancellationFee({
-        actor: user.role,
-        current: current.status,
-        driverMovedAt: current.driverMovedAt,
-        driverAcceptedAt: current.driverAcceptedAt,
-        distanceKm,
-        total: Number(current.finalAmount ?? current.suggestedPrice ?? 0),
-      });
-      // Só há compensação quando o passageiro cancela após cinco minutos
-      // desde a chegada do motorista ao embarque.
-      const waitingSince = startedAt?.waitingStartedAt ? Date.parse(startedAt.waitingStartedAt) : Number.NaN;
-      const waitedFiveMinutes = current.status === 'ARRIVED' && Number.isFinite(waitingSince) && Date.now() - waitingSince >= 5 * 60_000;
-      const compensation =
-        user.role === 'CLIENT' && current.providerId && waitedFiveMinutes ? Number(current.suggestedPrice ?? current.finalAmount ?? 0) : 0;
+    if (input.status === 'CANCELLED' && !passengerMidrideCancellation) {
+      const policy = policySnapshotFromService(current);
+      let driverDistanceM: number | null = null;
+      let verificationStatus = 'NOT_REQUIRED';
+      if (user.role === 'CLIENT' && policy && ['ACCEPTED', 'MISSED_PICKUP'].includes(current.status)) {
+        const driverLocation = current.providerId
+          ? await env.DB.prepare('SELECT "lat","lng","updatedAt" FROM "ProviderLocation" WHERE "providerId"=?')
+              .bind(current.providerId)
+              .first<{ lat: number; lng: number; updatedAt: string }>()
+          : null;
+        if (
+          driverLocation &&
+          Number.isFinite(Date.parse(driverLocation.updatedAt)) &&
+          Date.now() - Date.parse(driverLocation.updatedAt) <= policy.gpsFreshnessSeconds * 1000 &&
+          current.driverStartLat != null &&
+          current.driverStartLng != null
+        ) {
+          const driverPath = current.driverAcceptedAt && Number.isFinite(Date.parse(current.driverAcceptedAt))
+            ? await env.DB.prepare(
+                'SELECT "lat","lng","capturedAt" FROM "RideLocation" WHERE "serviceRequestId"=? AND "userId"=(SELECT "userId" FROM "Provider" WHERE "id"=?) AND "role"=\'PROVIDER\' AND "capturedAt">=? AND "capturedAt"<=? ORDER BY "capturedAt" ASC LIMIT 1000',
+              )
+                .bind(statusMatch[1], current.providerId, current.driverAcceptedAt, new Date().toISOString())
+                .all<{ lat: number; lng: number; capturedAt: string }>()
+            : null;
+          const points = [
+            { lat: current.driverStartLat, lng: current.driverStartLng },
+            ...((driverPath?.results ?? []).map(({ lat, lng }) => ({ lat, lng }))),
+            { lat: driverLocation.lat, lng: driverLocation.lng },
+          ];
+          driverDistanceM = pathDistanceMeters(points);
+          verificationStatus = driverDistanceM == null ? 'GPS_UNAVAILABLE' : 'VERIFIED';
+        } else {
+          verificationStatus = 'GPS_UNAVAILABLE';
+        }
+      }
+      const fareCents = Math.max(0, Math.round(Number(current.finalAmount ?? current.suggestedPrice ?? 0) * 100));
+      const feeCents =
+        user.role === 'CLIENT' && policy && current.paymentStatus !== 'PAID'
+          ? passengerCancellationFeeCents({
+              policy,
+              rideStatus: current.status,
+              driverDistanceM,
+              fareCents,
+            })
+          : 0;
+      if (feeCents > 0) {
+        const createdAt = new Date().toISOString();
+        await env.DB.prepare(
+          'INSERT OR IGNORE INTO "RideFinancialLedger" ("id","serviceRequestId","entryType","debtorUserId","creditorProviderId","amountCents","status","createdAt","updatedAt") VALUES (?,?,?,?,?,?,\'PENDING\',?,?)',
+        )
+          .bind(
+            crypto.randomUUID(),
+            statusMatch[1],
+            'PASSENGER_CANCELLATION_DEBT',
+            current.clientId,
+            current.providerId,
+            feeCents,
+            createdAt,
+            createdAt,
+          )
+          .run();
+      }
       await env.DB.prepare(
-        'UPDATE "ServiceRequest" SET "cancelledBy" = ?, "cancellationReason" = ?, "cancellationFee" = ?, "updatedAt" = ? WHERE "id" = ?',
+        'UPDATE "ServiceRequest" SET "cancelledBy" = ?, "cancellationReason" = ?, "cancellationFee" = ?, "cancellationVerificationStatus" = ?, "updatedAt" = ? WHERE "id" = ?',
       )
-        .bind(user.id, String(input.reason ?? 'Cancelamento solicitado'), Math.max(fee, compensation), now, statusMatch[1])
+        .bind(
+          user.id,
+          String(input.reason ?? 'Cancelamento solicitado'),
+          feeCents / 100,
+          verificationStatus,
+          now,
+          statusMatch[1],
+        )
         .run();
       const pendingProviders = await env.DB.prepare(
         'SELECT so."id" AS "offerId",p."userId" FROM "ServiceOffer" so JOIN "Provider" p ON p."id"=so."providerId" WHERE so."serviceRequestId"=? AND so."status"=?',
@@ -10817,7 +17356,10 @@ async function route(request: Request, env: Env): Promise<Response> {
         body: notification.body,
         serviceId: statusMatch[1],
         amount: Number(current.finalAmount ?? current.suggestedPrice ?? 0),
-        dedupeKey: `RIDE_${String(input.status)}:${statusMatch[1]}`,
+        dedupeKey:
+          input.status === 'ARRIVED' && arrivalEventKey
+            ? `RIDE_ARRIVED:${statusMatch[1]}:${arrivalEventKey}`
+            : `RIDE_${String(input.status)}:${statusMatch[1]}`,
       });
     }
     if (input.status === 'ARRIVED') {
@@ -10945,6 +17487,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (updated.meta.changes !== 1) {
       return json(request, env, { error: 'O pagamento já foi confirmado ou a corrida mudou de estado' }, 409);
     }
+    await postRidePlatformFee(env, paymentMatch[1]);
     await publishRideEvent(env.RIDE_ROOMS, paymentMatch[1], 'service:payment', {
       serviceId: paymentMatch[1],
       paymentStatus: 'PAID',
@@ -10983,7 +17526,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     ) {
       return json(request, env, { error: 'Nota ou comentário inválido' }, 400);
     }
-    // O backend Express bloqueia avaliação duplicada pelo índice único
+    // A restrição única bloqueia avaliações duplicadas
     // (serviceRequestId, reviewerId); aqui replicamos para não devolver 500.
     const existing = await env.DB.prepare('SELECT "id" FROM "Review" WHERE "serviceRequestId" = ? AND "reviewerId" = ?')
       .bind(reviewMatch[1], user.id)
@@ -11040,21 +17583,60 @@ export function isD1QuotaError(message: string): boolean {
 }
 
 export { RideRoom };
+
+function withRequestTelemetry(response: Response, requestId: string, durationMs: number): Response {
+  const headers = new Headers(response.headers);
+  headers.set('X-Request-ID', requestId);
+  headers.set('Server-Timing', `app;dur=${durationMs}`);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export default {
-  async fetch(request: Request, env: Env) {
+  async fetch(
+    request: Request,
+    env: Env,
+    executionContext?: ExecutionContext,
+  ) {
+    const requestId = crypto.randomUUID();
+    const startedAt = Date.now();
+    const path = new URL(request.url).pathname;
     try {
-      return await route(request, env);
+      const response = await route(request, env, executionContext);
+      const durationMs = Date.now() - startedAt;
+      if (durationMs >= 500 || response.status >= 400) {
+        console.info('request.completed', {
+          requestId,
+          method: request.method,
+          path,
+          status: response.status,
+          durationMs,
+        });
+      }
+      return withRequestTelemetry(response, requestId, durationMs);
     } catch (error) {
       if (error instanceof Response) {
-        return new Response(error.body, {
+        const response = new Response(error.body, {
           status: error.status,
           headers: jsonHeaders(request, env),
         });
+        const durationMs = Date.now() - startedAt;
+        console.info('request.completed', {
+          requestId,
+          method: request.method,
+          path,
+          status: response.status,
+          durationMs,
+        });
+        return withRequestTelemetry(response, requestId, durationMs);
       }
       const message = error instanceof Error ? error.message : String(error);
       if (isD1QuotaError(message)) {
         console.error('D1 indisponivel (cota/limite):', message);
-        return json(
+        const response = json(
           request,
           env,
           {
@@ -11062,19 +17644,33 @@ export default {
           },
           503,
         );
+        const durationMs = Date.now() - startedAt;
+        console.error('request.failed', { requestId, method: request.method, path, status: 503, durationMs, reason: 'd1_quota' });
+        return withRequestTelemetry(response, requestId, durationMs);
       }
-      console.error('Erro nao tratado:', message);
-      return json(request, env, { error: 'Erro interno' }, 500);
+      const durationMs = Date.now() - startedAt;
+      console.error('request.failed', { requestId, method: request.method, path, status: 500, durationMs, error: message });
+      return withRequestTelemetry(json(request, env, { error: 'Erro interno' }, 500), requestId, durationMs);
     }
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    const startedAt = Date.now();
     ctx.waitUntil(
-      processDriverDispatchMaintenance(env, (userId, notification) => saveDriverNotification(env, userId, notification)).catch(
+      processDriverDispatchMaintenance(
+        env,
+        (userId, notification) => saveDriverNotification(env, userId, notification),
+        (task) => ctx.waitUntil(task),
+      ).catch(
         (error: unknown) => {
           console.error('Falha na manutenção de notificações dos motoristas', error);
           throw error;
         },
-      ),
+      ).finally(() => {
+        console.info(
+          'Manutenção de notificações dos motoristas concluída',
+          { durationMs: Date.now() - startedAt },
+        );
+      }),
     );
   },
 };

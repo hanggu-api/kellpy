@@ -7,7 +7,7 @@ import { parseBody } from '../lib/validation';
 import { getHomeLayout, getScreenLayout, invalidateLayoutCache, HOME_BLOCK_TYPES, CLIENT_HOME_BLOCK_TYPES, PROVIDER_HOME_BLOCK_TYPES, SCREEN_BLOCK_TYPES, OFFER_MODAL_LIMITS } from '../lib/home_layout';
 import { prisma } from '../lib/prisma';
 import { writeAuditLog } from '../lib/audit';
-import { defaultScreenLayout, isAllowedScreenAction, SCREEN_REGISTRY, screenDefinition } from '../lib/screen_registry';
+import { canAccessScreen, defaultScreenLayout, isAllowedScreenAction, SCREEN_REGISTRY, screenDefinition } from '../lib/screen_registry';
 
 const router = Router();
 
@@ -39,8 +39,7 @@ router.get('/screen', optionalAuth, userRateLimit, asyncHandler(async (req, res)
     res.status(401).json({ error: 'Token não informado' });
     return;
   }
-  if (screen.audience !== 'PUBLIC' && req.auth?.role !== 'ADMIN' &&
-      req.auth?.role !== screen.audience) {
+  if (!canAccessScreen(screen, req.auth?.role)) {
     res.status(403).json({ error: 'Acesso negado' });
     return;
   }

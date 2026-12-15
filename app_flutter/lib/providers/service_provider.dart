@@ -9,6 +9,7 @@ import '../constants/api_config.dart';
 import '../models/service_model.dart';
 import '../services/active_service_storage.dart';
 import '../utils/app_logger.dart';
+import '../utils/service_status.dart';
 
 class ServiceNotFoundException implements Exception {
   final String serviceId;
@@ -17,6 +18,56 @@ class ServiceNotFoundException implements Exception {
 
   @override
   String toString() => 'A corrida não foi encontrada.';
+}
+
+class RideQuoteExpiredException implements Exception {
+  const RideQuoteExpiredException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class PendingRideDebtException implements Exception {
+  const PendingRideDebtException(this.message, this.amountCents);
+
+  final String message;
+  final int? amountCents;
+
+  @override
+  String toString() => message;
+}
+
+class RideCreationApiException implements Exception {
+  const RideCreationApiException({
+    required this.statusCode,
+    required this.message,
+    this.code,
+  });
+
+  final int statusCode;
+  final String message;
+  final String? code;
+
+  bool get outcomeMayBeUnknown =>
+      statusCode >= 500 || code == 'CARD_PREAUTHORIZATION_IN_PROGRESS';
+
+  @override
+  String toString() => message;
+}
+
+class ActiveServiceRestoreException implements Exception {
+  const ActiveServiceRestoreException();
+
+  @override
+  String toString() => 'Não foi possível confirmar o estado da viagem salva.';
+}
+
+int? _jsonInt(dynamic value) {
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
 }
 
 class ServiceProvider with ChangeNotifier {
@@ -33,6 +84,8 @@ class ServiceProvider with ChangeNotifier {
   final http.Client _client;
   final Duration requestTimeout;
   final Map<String, Future<ServiceRequest?>> _refreshRequests = {};
+  Future<Map<String, dynamic>>? _pricingConfigFuture;
+  DateTime? _pricingConfigCachedAt;
 
   ServiceProvider(
     this._tokenProvider, {
@@ -56,6 +109,8 @@ class ServiceProvider with ChangeNotifier {
     _requests.clear();
     _currentRequest = null;
     _refreshRequests.clear();
+    _pricingConfigFuture = null;
+    _pricingConfigCachedAt = null;
     _loading = false;
     _error = null;
     scheduleMicrotask(() {
@@ -104,9 +159,10 @@ class ServiceProvider with ChangeNotifier {
       return null;
     }
     if (generation != _sessionGeneration) return null;
-    if (request == null || !_isActive(request.status)) {
+    if (request == null) throw const ActiveServiceRestoreException();
+    if (!_isActive(request.status)) {
       await _clearPersistedActiveService(userId: userId);
-      if (request != null && _currentRequest?.id == request.id) {
+      if (_currentRequest?.id == request.id) {
         _currentRequest = null;
         notifyListeners();
       }
@@ -115,15 +171,7 @@ class ServiceProvider with ChangeNotifier {
     return request;
   }
 
-  bool _isActive(String status) => const [
-    'PAYMENT_AUTHORIZING',
-    'PENDING',
-    'OFFERED',
-    'ACCEPTED',
-    'MISSED_PICKUP',
-    'ARRIVED',
-    'IN_PROGRESS',
-  ].contains(status);
+  bool _isActive(String status) => isActiveServiceStatus(status);
 
   Future<void> _persistActiveService(String serviceId, {String? userId}) async {
     final activeUserId = userId ?? _userIdProvider?.call();
@@ -224,18 +272,41 @@ class ServiceProvider with ChangeNotifier {
             ? decoded
             : <String, dynamic>{};
         final err = errorBody['error'] ?? 'Erro ao solicitar';
+        final code = errorBody['code'];
+        if (code == 'RIDE_QUOTE_EXPIRED_OR_INVALID' ||
+            code == 'RIDE_CANCELLATION_POLICY_CHANGED' ||
+            code == 'PENDING_RIDE_BALANCE_CHANGED') {
+          throw RideQuoteExpiredException(err.toString());
+        }
+        if (code == 'PENDING_RIDE_DEBT') {
+          throw PendingRideDebtException(
+            err.toString(),
+            _jsonInt(errorBody['amountCents']),
+          );
+        }
         log(
           'SERVICE: Create FAILED - $err',
           name: 'ServiceProvider',
           error: err,
         );
-        throw Exception(err);
+        throw RideCreationApiException(
+          statusCode: resp.statusCode,
+          message: err.toString(),
+          code: code is String ? code : null,
+        );
       }
 
       final responseBody = jsonDecode(resp.body) as Map<String, dynamic>;
       final request = ServiceRequest.fromJson(responseBody);
+      final existingIndex = _requests.indexWhere(
+        (existing) => existing.id == request.id,
+      );
+      if (existingIndex >= 0) {
+        _requests[existingIndex] = request;
+      } else {
+        _requests.insert(0, request);
+      }
       _currentRequest = request;
-      _requests.insert(0, request);
       await _persistActiveService(request.id, userId: requestUserId);
       log(
         'SERVICE: Created successfully - status=${request.status}',
@@ -419,6 +490,19 @@ class ServiceProvider with ChangeNotifier {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final code = body['code'];
       final error = body['error'];
+      if (code == 'PENDING_RIDE_DEBT') {
+        throw PendingRideDebtException(
+          error is String ? error : 'Há uma taxa de viagem pendente.',
+          _jsonInt(body['amountCents']),
+        );
+      }
+      if (code == 'RIDE_QUOTE_EXPIRED_OR_INVALID' ||
+          code == 'RIDE_CANCELLATION_POLICY_CHANGED' ||
+          code == 'PENDING_RIDE_BALANCE_CHANGED') {
+        throw RideQuoteExpiredException(
+          error is String ? error : 'A cotação precisa ser atualizada.',
+        );
+      }
       final details = [
         if (code is String && code.isNotEmpty) code,
         if (error is String && error.isNotEmpty) error,
@@ -432,6 +516,27 @@ class ServiceProvider with ChangeNotifier {
   }
 
   Future<Map<String, dynamic>> getRidePricingConfig() async {
+    final cachedAt = _pricingConfigCachedAt;
+    final cached = _pricingConfigFuture;
+    if (cached != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < const Duration(minutes: 5)) {
+      return cached;
+    }
+    late final Future<Map<String, dynamic>> request;
+    request = _loadRidePricingConfig().catchError((error) {
+      if (identical(_pricingConfigFuture, request)) {
+        _pricingConfigFuture = null;
+        _pricingConfigCachedAt = null;
+      }
+      throw error;
+    });
+    _pricingConfigFuture = request;
+    _pricingConfigCachedAt = DateTime.now();
+    return request;
+  }
+
+  Future<Map<String, dynamic>> _loadRidePricingConfig() async {
     final response = await _client
         .get(
           Uri.parse('${ApiConfig.baseUrl}/services/pricing-config'),
@@ -446,6 +551,80 @@ class ServiceProvider with ChangeNotifier {
       throw Exception(
         body['error'] ?? 'Não foi possível carregar a configuração de preços',
       );
+    }
+    return body;
+  }
+
+  Future<Map<String, dynamic>> getRideDebts() async {
+    final response = await _client
+        .get(Uri.parse('${ApiConfig.baseUrl}/ride-debts/me'), headers: _headers)
+        .timeout(requestTimeout);
+    return _rideDebtResponseBody(
+      response,
+      fallbackError: 'Não foi possível consultar as taxas pendentes.',
+    );
+  }
+
+  Future<Map<String, dynamic>> createRideDebtPixPayment({
+    String? creditorProviderId,
+    int? amountCents,
+    required String idempotencyKey,
+  }) async {
+    final requestBody = <String, dynamic>{};
+    if (creditorProviderId != null) {
+      requestBody['creditorProviderId'] = creditorProviderId;
+    }
+    if (amountCents != null) requestBody['amountCents'] = amountCents;
+    final response = await _client
+        .post(
+          Uri.parse('${ApiConfig.baseUrl}/ride-debts/payments'),
+          headers: {
+            ..._headers,
+            'Idempotency-Key': idempotencyKey,
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(requestBody),
+        )
+        .timeout(requestTimeout);
+    return _rideDebtResponseBody(
+      response,
+      fallbackError: 'Não foi possível gerar o Pix.',
+      allowPaymentConflict: true,
+    );
+  }
+
+  Future<Map<String, dynamic>> getRideDebtPayment(String paymentId) async {
+    final response = await _client
+        .get(
+          Uri.parse(
+            '${ApiConfig.baseUrl}/ride-debts/payments/'
+            '${Uri.encodeComponent(paymentId)}',
+          ),
+          headers: _headers,
+        )
+        .timeout(requestTimeout);
+    return _rideDebtResponseBody(
+      response,
+      fallbackError: 'Não foi possível consultar o pagamento Pix.',
+    );
+  }
+
+  Map<String, dynamic> _rideDebtResponseBody(
+    http.Response response, {
+    required String fallbackError,
+    bool allowPaymentConflict = false,
+  }) {
+    final decoded = jsonDecode(response.body);
+    final body = decoded is Map<String, dynamic>
+        ? decoded
+        : <String, dynamic>{};
+    final isRecoverablePaymentConflict =
+        allowPaymentConflict &&
+        response.statusCode == 409 &&
+        body['payment'] is Map;
+    if ((response.statusCode < 200 || response.statusCode >= 300) &&
+        !isRecoverablePaymentConflict) {
+      throw Exception(body['error'] ?? fallbackError);
     }
     return body;
   }
@@ -618,6 +797,122 @@ class ServiceProvider with ChangeNotifier {
     return refresh;
   }
 
+  Future<ServiceRequest> decideRideCancellationProposal({
+    required String serviceId,
+    required String proposalId,
+    required bool accept,
+  }) {
+    return _postRideCancellationAction(
+      '/services/${Uri.encodeComponent(serviceId)}/cancellation-proposals/'
+      '${Uri.encodeComponent(proposalId)}/decision',
+      {'decision': accept ? 'ACCEPT' : 'DECLINE'},
+    );
+  }
+
+  Future<ServiceRequest> confirmRideCancellationCashReceipt({
+    required String serviceId,
+    required String proposalId,
+  }) {
+    return _postRideCancellationAction(
+      '/services/${Uri.encodeComponent(serviceId)}/cancellation-proposals/'
+      '${Uri.encodeComponent(proposalId)}/confirm-cash-receipt',
+      const <String, dynamic>{},
+    );
+  }
+
+  Future<ServiceRequest> _postRideCancellationAction(
+    String endpoint,
+    Map<String, dynamic> payload,
+  ) async {
+    final generation = _sessionGeneration;
+    final requestUserId = _userIdProvider?.call();
+    final response = await _client
+        .post(
+          Uri.parse('${ApiConfig.baseUrl}$endpoint'),
+          headers: _headers,
+          body: jsonEncode(payload),
+        )
+        .timeout(requestTimeout);
+    if (generation != _sessionGeneration) {
+      throw StateError('A sessão mudou durante a confirmação do cancelamento');
+    }
+
+    final decoded = jsonDecode(response.body);
+    final body = decoded is Map<String, dynamic>
+        ? decoded
+        : <String, dynamic>{};
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final details = [
+        if (body['code'] is String && (body['code'] as String).isNotEmpty)
+          body['code'],
+        if (body['error'] is String && (body['error'] as String).isNotEmpty)
+          body['error'],
+      ].join(': ');
+      throw Exception(
+        'HTTP ${response.statusCode}'
+        '${details.isEmpty ? '' : ' - $details'}',
+      );
+    }
+    final updated = ServiceRequest.fromJson(body);
+    final index = _requests.indexWhere((request) => request.id == updated.id);
+    if (index >= 0) {
+      _requests[index] = updated;
+    } else {
+      _requests.insert(0, updated);
+    }
+    _currentRequest = updated;
+    notifyListeners();
+    if (_isActive(updated.status)) {
+      await _persistActiveService(updated.id, userId: requestUserId);
+    } else {
+      await _clearPersistedActiveService(
+        serviceId: updated.id,
+        userId: requestUserId,
+      );
+    }
+    return updated;
+  }
+
+  Future<ServiceRequest?> respondToPointCashFallback({
+    required String serviceId,
+    required bool accept,
+  }) async {
+    final generation = _sessionGeneration;
+    final response = await _client
+        .post(
+          Uri.parse(
+            '${ApiConfig.baseUrl}/payments/mercadopago-point/rides/'
+            '${Uri.encodeComponent(serviceId)}/cash-fallback-response',
+          ),
+          headers: _headers,
+          body: jsonEncode({'accept': accept}),
+        )
+        .timeout(requestTimeout);
+    if (generation != _sessionGeneration) {
+      throw StateError(
+        'A sessão mudou durante a resposta à solicitação de pagamento',
+      );
+    }
+
+    final decoded = jsonDecode(response.body);
+    final body = decoded is Map<String, dynamic>
+        ? decoded
+        : <String, dynamic>{};
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final code = body['code'];
+      final error = body['error'];
+      final details = [
+        if (code is String && code.isNotEmpty) code,
+        if (error is String && error.isNotEmpty) error,
+      ].join(': ');
+      throw Exception(
+        'HTTP ${response.statusCode}'
+        '${details.isEmpty ? '' : ' - $details'}',
+      );
+    }
+    return refreshService(serviceId);
+  }
+
   Future<ServiceRequest?> _refreshService(String serviceId) async {
     final generation = _sessionGeneration;
     final requestUserId = _userIdProvider?.call();
@@ -735,6 +1030,7 @@ class ServiceProvider with ChangeNotifier {
     String serviceId, {
     String? idempotencyKey,
     String? requestId,
+    String? purpose,
   }) async {
     final stopwatch = Stopwatch()..start();
     AppLogger.info(
@@ -750,7 +1046,7 @@ class ServiceProvider with ChangeNotifier {
           if (requestId != null && requestId.isNotEmpty)
             'X-Request-Id': requestId,
         },
-        body: jsonEncode(const <String, dynamic>{}),
+        body: jsonEncode({'purpose': ?purpose}),
       );
       stopwatch.stop();
       final decoded = jsonDecode(response.body);

@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
+import bcrypt from 'bcryptjs';
 vi.mock('./rideRoom', () => ({ RideRoom: class {} }));
+const awsLivenessMocks = vi.hoisted(() => ({
+  livenessConfigured: vi.fn(),
+  livenessCredentialsConfigured: vi.fn(),
+  createLivenessSession: vi.fn(),
+  getLivenessResult: vi.fn(),
+  getTemporaryLivenessCredentials: vi.fn(),
+}));
+vi.mock('./awsLivenessWorker', () => awsLivenessMocks);
 import worker, { type Env } from './worker';
+import { mercadoPagoSignatureManifest } from './lib/mercadoPagoSignature';
+import { DEFAULT_RIDE_CANCELLATION_POLICY } from './lib/rideCancellationPolicy';
 
 const jwtSecret = 'worker-test-secret';
 const places = [
@@ -45,6 +56,7 @@ const places = [
 function createDatabase(
   options: {
     role?: string;
+    userRoles?: Record<string, string>;
     client?: { email: string | null; name?: string };
     mercadoPagoCustomer?: Record<string, unknown> | null;
     paymentTransaction?: Record<string, unknown> | null;
@@ -52,7 +64,9 @@ function createDatabase(
     pagarmeCustomer?: Record<string, unknown> | null;
     pagarmeRecipient?: Record<string, unknown> | null;
     verification?: Record<string, unknown> | null;
+    verificationAssets?: Array<Record<string, unknown>>;
     service?: Record<string, unknown> | null;
+    cancellationProposal?: Record<string, unknown> | null;
     provider?: Record<string, unknown> | null;
     providerUserId?: string;
     deliveryCourierProfile?: Record<string, unknown> | null;
@@ -62,8 +76,11 @@ function createDatabase(
     providerLocation?: Record<string, unknown> | null;
     providerServices?: Array<Record<string, unknown>>;
     trustedContacts?: Array<Record<string, unknown>>;
+    clientServices?: Array<Record<string, unknown>>;
     history?: Array<Record<string, unknown>>;
+    historyDetail?: Record<string, unknown> | null;
     earningOffers?: Array<Record<string, unknown>>;
+    earningSummary?: Record<string, number>;
     rideLocations?: Array<Record<string, unknown>>;
     passengerLocation?: Record<string, unknown> | null;
     driverLocation?: Record<string, unknown> | null;
@@ -80,7 +97,21 @@ function createDatabase(
     pushRecipients?: Array<{ id: string; role: string }>;
     oauthState?: Record<string, unknown> | null;
     placeProfile?: Record<string, unknown> | null;
+    foodPlace?: Record<string, unknown> | null;
     publicStore?: Record<string, unknown> | null;
+    publicProductImageUrl?: string;
+    publicProductMediaUrl?: string;
+    publicProductMediaObjectKey?: string;
+    importedPlaces?: Array<Record<string, unknown>>;
+    medicine?: Record<string, unknown> | null;
+    pharmacies?: Array<Record<string, unknown>>;
+    pharmacyStocks?: Array<Record<string, unknown>>;
+    importedPlaceCount?: number;
+    importedPlaceCategories?: Array<{ category: string; count: number }>;
+    searchIndexEntries?: Array<{ term: string; intent: string; weight: number; hits: number }>;
+    appAsset?: { objectKey: string; contentType: string } | null;
+    appRouteLinks?: Array<Record<string, unknown>>;
+    accountDeletionUser?: { passwordHash: string; providerId: string | null } | null;
     lastVisitedRoute?: { route: string; updatedAt: string } | null;
     lastVisitedRouteUserId?: string;
   } = {},
@@ -93,7 +124,11 @@ function createDatabase(
     ? { ...options.mercadoPagoCustomer }
     : null;
   let serviceState = options.service ? { ...options.service } : null;
+  let cancellationProposalState = options.cancellationProposal
+    ? { ...options.cancellationProposal }
+    : null;
   let paymentTransactionState = options.paymentTransaction ? { ...options.paymentTransaction } : null;
+  let canonicalPointPayment: Record<string, unknown> | null = null;
   let pagarmeCustomerState = options.pagarmeCustomer ? { ...options.pagarmeCustomer } : null;
   let pagarmeRecipientState = options.pagarmeRecipient ? { ...options.pagarmeRecipient } : null;
   let appearanceState = options.appearance ? { ...options.appearance } : null;
@@ -118,9 +153,81 @@ function createDatabase(
           return statement;
         },
         async first() {
+          if (
+            sql.includes('COUNT(*) AS "completedTrips"') &&
+            sql.includes('FROM "ServiceOffer" so')
+          ) {
+            return options.earningSummary ?? {
+              completedTrips: 0,
+              paidCents: 0,
+              pendingCents: 0,
+              todayCompletedTrips: 0,
+              todayNetCents: 0,
+              todayReceivedCents: 0,
+            };
+          }
+          if (sql.includes('FROM "User" u LEFT JOIN "Provider" p')) {
+            return options.accountDeletionUser ?? null;
+          }
+          if (sql.includes('FROM "AppRouteLink" WHERE "key"=?')) {
+            return options.appRouteLinks?.find(
+              (link) => link.key === statement.boundValues[0],
+            ) ?? null;
+          }
+          if (sql.includes('COUNT(*) AS total FROM "ImportedPlace"')) {
+            return { total: options.importedPlaceCount ?? places.length };
+          }
+          if (sql.includes('FROM "AppAsset"') && sql.includes('WHERE "key"=?')) {
+            return options.appAsset ?? null;
+          }
+          if (sql.includes('FROM "PointPayment"')) return canonicalPointPayment;
+          if (sql.includes('FROM "RideCancellationPolicy"')) return { ...DEFAULT_RIDE_CANCELLATION_POLICY };
+          if (sql.includes('FROM "RideCancellationProposal"')) {
+            if (
+              sql.includes(`"status"='REFUND_PENDING'`) &&
+              cancellationProposalState?.status !== 'REFUND_PENDING'
+            ) {
+              return null;
+            }
+            if (
+              sql.includes('"status" IN') &&
+              ![
+                'PENDING',
+                'ACCEPTING',
+                'REFUND_REQUESTING',
+                'REFUND_PENDING',
+                'CASH_RETURN_PENDING',
+                'CASH_RETURNED',
+              ].includes(String(cancellationProposalState?.status))
+            ) {
+              return null;
+            }
+            return cancellationProposalState;
+          }
+          if (sql.includes('FROM "RideFinancialLedger"') && sql.includes('SUM("amountCents")')) return { amountCents: 0 };
+          if (sql.includes('FROM "ServiceRequest" s JOIN "Provider" p') && sql.includes('providerUserId')) {
+            return serviceState
+              ? {
+                  ...serviceState,
+                  providerId: serviceState.providerId ?? 'provider-1',
+                  providerUserId: options.providerUserId ?? options.provider?.userId ?? 'provider-user-1',
+                  cancellationPolicySnapshot: serviceState.cancellationPolicySnapshot ?? null,
+                }
+              : null;
+          }
           if (sql.includes('SELECT 1 FROM "Store" WHERE "logoImage"=?')) {
-            return options.publicStore?.logoImage === statement.boundValues[0]
-              ? { id: options.publicStore.id ?? 'store-1' }
+            return options.publicStore?.logoImage === statement.boundValues[0] ||
+                options.publicProductImageUrl === statement.boundValues[0]
+              ? { id: options.publicStore?.id ?? 'store-1' }
+              : null;
+          }
+          if (sql.includes('SELECT "objectKey" FROM "StoreProductMedia" WHERE "url"=?')) {
+            return options.publicProductMediaUrl === statement.boundValues[0]
+              ? {
+                  objectKey:
+                    options.publicProductMediaObjectKey ??
+                    'store-media/public-media',
+                }
               : null;
           }
           if (sql.includes('SELECT "id" FROM "StoreOrder"') && sql.includes('"status" NOT IN')) {
@@ -131,6 +238,37 @@ function createDatabase(
               : null;
           }
           if (sql.includes('FROM "ImportedPlace" p')) return options.placeProfile ?? null;
+          if (
+            sql.includes('FROM "ImportedPlace" WHERE "id"=?') &&
+            sql.includes('"active"=1')
+          ) {
+            const place = options.foodPlace;
+            return place
+              ? {
+                  id: place.id,
+                  name: place.name,
+                  address: place.address,
+                  neighborhood: place.neighborhood,
+                  zipCode: place.postcode,
+                  category: place.category,
+                  phone: place.phone,
+                  whatsapp: place.whatsapp,
+                  website: place.website,
+                  instagram: place.instagram,
+                  openingHours: place.openingHours,
+                  sourceUrl: place.source,
+                  active: place.active,
+                }
+              : null;
+          }
+          if (sql.includes('FROM "Medicine"') && sql.includes('"id"=?')) {
+            return options.medicine ?? null;
+          }
+          if (sql.includes('FROM "Pharmacy"') && sql.includes('"id"=?')) {
+            return options.pharmacies?.find(
+              (pharmacy) => pharmacy.id === statement.boundValues[0],
+            ) ?? null;
+          }
           if (sql.includes('FROM "Store" s') && sql.includes('JOIN "ImportedPlace" p')) {
             return options.publicStore ?? null;
           }
@@ -198,9 +336,18 @@ function createDatabase(
             return registeredUser ? { passwordHash: registeredUser.passwordHash } : null;
           }
           if (sql.includes('SELECT "role","active","sessionVersion" FROM "User"')) {
-            return { role, active: 1, sessionVersion };
+            return {
+              role: options.userRoles?.[String(statement.boundValues[0])] ?? role,
+              active: 1,
+              sessionVersion,
+            };
           }
-          if (sql.includes('SELECT "role","active" FROM "User"')) return { role, active: 1 };
+          if (sql.includes('SELECT "role","active" FROM "User"')) {
+            return {
+              role: options.userRoles?.[String(statement.boundValues[0])] ?? role,
+              active: 1,
+            };
+          }
           if (
             sql.includes('FROM "User" u') &&
             sql.includes('JOIN "StoreDeliveryCourier" c')
@@ -276,6 +423,21 @@ function createDatabase(
             }
             return options.layout ?? null;
           }
+          if (
+            (sql.includes('FROM "VerificationAsset" a') &&
+              sql.includes('JOIN "VerificationCase" c')) ||
+            (sql.includes('SELECT a."id","s3Key"') &&
+              sql.includes('JOIN "VerificationAsset" a'))
+          ) {
+            const assetId = String(
+              sql.includes('FROM "VerificationAsset" a')
+                ? statement.boundValues[0]
+                : statement.boundValues[1],
+            );
+            return options.verificationAssets?.find(
+              (asset) => asset.id === assetId || asset.type === assetId,
+            ) ?? null;
+          }
           if (sql.includes('FROM "VerificationCase"')) return options.verification ?? null;
           if (sql.includes('FROM "ServiceOffer" so JOIN "ServiceRequest"')) return options.offer ?? null;
           if (sql.includes('FROM "ServiceOffer" WHERE "id"=?')) return options.offer ?? null;
@@ -283,6 +445,9 @@ function createDatabase(
             return options.provider ?? null;
           }
           if (sql.includes('FROM "Provider" WHERE "userId"=?') && sql.includes('"mercadoPagoPointAccountId"')) {
+            return options.provider ?? null;
+          }
+          if (sql.includes('FROM "Provider" WHERE "id"=?')) {
             return options.provider ?? null;
           }
           if (sql.includes('FROM "Provider" WHERE "id"=?') && sql.includes('"mercadoPagoPointDeviceId"')) {
@@ -306,8 +471,24 @@ function createDatabase(
               (options.providerUserId ?? options.provider?.userId) === statement.boundValues[2];
             return isClient || isAssignedProvider ? row : null;
           }
+          if (
+            sql.includes('FROM "ServiceRequest"') &&
+            sql.includes('WHERE "clientId"=? AND "idempotencyKey"=?')
+          ) {
+            return serviceState?.clientId === statement.boundValues[0] &&
+                serviceState?.idempotencyKey === statement.boundValues[1]
+              ? { ...serviceState }
+              : null;
+          }
           if (sql.includes('FROM "Provider" WHERE "userId"')) {
             return options.provider ? { id: options.provider.id } : { id: 'provider-1' };
+          }
+          if (
+            sql.includes('FROM "ServiceRequest" sr') &&
+            sql.includes('JOIN "Provider" p') &&
+            sql.includes('"pinVerifiedAt"')
+          ) {
+            return options.historyDetail ?? null;
           }
           if (sql.includes('FROM "ServiceRequest" s JOIN "User"') || sql.includes('FROM "ServiceRequest" sr JOIN "User"')) {
             return serviceState ? { ...serviceState, clientEmail: options.client?.email ?? null } : null;
@@ -316,6 +497,28 @@ function createDatabase(
           return null;
         },
         async all() {
+          if (sql.includes('FROM "AppRouteLink"')) {
+            return { results: options.appRouteLinks ?? [] };
+          }
+          if (
+            sql.toLowerCase().includes('count(*) as') &&
+            sql.includes('FROM "ImportedPlace"') &&
+            sql.includes('GROUP BY "category"')
+          ) {
+            return {
+              results: options.importedPlaceCategories ?? [
+                { category: 'restaurant', count: places.length },
+              ],
+            };
+          }
+          if (sql.includes('FROM "SearchIndexEntry"')) {
+            const entries = options.searchIndexEntries ?? [];
+            return {
+              results: sql.includes('WHERE "term" IN')
+                ? entries.filter((entry) => statement.boundValues.includes(entry.term))
+                : entries,
+            };
+          }
           if (
             sql.includes('FROM "StoreDeliveryInvitation" i') &&
             sql.includes('JOIN "ImportedPlace" p')
@@ -325,7 +528,15 @@ function createDatabase(
           if (sql.includes('FROM "User"') && sql.includes('"fcmToken" IS NOT NULL')) {
             return { results: options.pushRecipients ?? [] };
           }
-          if (sql.includes('FROM "ImportedPlace"')) return { results: places };
+          if (sql.includes('FROM "ImportedPlace"')) {
+            return { results: options.importedPlaces ?? places };
+          }
+          if (sql.includes('FROM "PharmacyStock"')) {
+            return { results: options.pharmacyStocks ?? [] };
+          }
+          if (sql.includes('FROM "Pharmacy"')) {
+            return { results: options.pharmacies ?? [] };
+          }
           if (sql.includes('SELECT "id","providerId","title"') && sql.includes('FROM "ProviderService"')) {
             return { results: options.providerServices ?? [] };
           }
@@ -338,8 +549,14 @@ function createDatabase(
           if (sql.includes('FROM "RideLocation" rl')) {
             return { results: options.rideLocations ?? [] };
           }
+          if (sql.includes('FROM "RideLocation"')) {
+            return { results: options.rideLocations ?? [] };
+          }
           if (sql.includes('FROM "ServiceRequest" sr') && sql.includes('_acceptedOfferPrice')) {
             return { results: options.history ?? [] };
+          }
+          if (sql.includes('FROM "ServiceRequest"') && sql.includes('WHERE "clientId"=?')) {
+            return { results: options.clientServices ?? [] };
           }
           if (sql.includes('FROM "HomeBlock"')) {
             const blocks = options.homeBlocks ?? [];
@@ -347,7 +564,9 @@ function createDatabase(
               results: sql.includes('"enabled"=1') ? blocks.filter((block) => block.enabled === 1) : blocks,
             };
           }
-          if (sql.includes('FROM "VerificationAsset"')) return { results: [] };
+          if (sql.includes('FROM "VerificationAsset"')) {
+            return { results: options.verificationAssets ?? [] };
+          }
           if (sql.includes('FROM "TrustedContact"')) return { results: options.trustedContacts ?? [] };
           if (sql.includes('FROM "RideStop"')) return { results: options.rideStops ?? [] };
           if (sql.includes('SELECT p."id",p."userId"') && sql.includes('FROM "Provider" p')) {
@@ -526,6 +745,41 @@ function createDatabase(
               pointTender: values[24],
             });
           }
+          if (sql.startsWith('INSERT INTO "RideCancellationProposal"')) {
+            const values = statement.boundValues;
+            cancellationProposalState = {
+              id: values[0],
+              serviceRequestId: values[5],
+              providerId: values[6],
+              clientId: serviceState?.clientId,
+              status: 'PENDING',
+              reason: values[1],
+              amountCents: values[2],
+              createdAt: values[3],
+              updatedAt: values[4],
+            };
+          }
+          if (sql.startsWith('UPDATE "RideCancellationProposal"') && cancellationProposalState) {
+            const values = statement.boundValues;
+            const literalStatus = sql.match(/SET "status"='([^']+)'/)?.[1];
+            const nextStatus = literalStatus ?? String(values[0]);
+            cancellationProposalState.status = nextStatus;
+            if (nextStatus === 'DECLINED') {
+              cancellationProposalState.updatedAt = values[1];
+            } else if (nextStatus === 'CASH_RETURN_PENDING') {
+              cancellationProposalState.amountCents = values[0];
+              cancellationProposalState.acceptedAt = values[1];
+              cancellationProposalState.updatedAt = values[2];
+            } else if (nextStatus === 'CASH_RETURNED') {
+              cancellationProposalState.cashReturnedAt = values[0];
+              cancellationProposalState.updatedAt = values[1];
+            } else if (nextStatus === 'CANCELLED') {
+              cancellationProposalState.updatedAt = values[2];
+              if (values[0] === 'CASH_RETURNED') {
+                cancellationProposalState.cashConfirmedAt = values[1];
+              }
+            }
+          }
           if (sql.startsWith('INSERT INTO "PaymentTransaction"')) {
             const values = statement.boundValues;
             paymentTransactionState = {
@@ -541,6 +795,46 @@ function createDatabase(
               externalId: null,
             };
           }
+          if (sql.startsWith('INSERT INTO "PointPayment"')) {
+            const values = statement.boundValues;
+            canonicalPointPayment = {
+              id: values[0],
+              ownerType: values[1],
+              ownerId: values[2],
+              source: values[3],
+              referenceId: values[4],
+              payerId: values[5],
+              destinationAccountId: values[6],
+              terminalId: values[7],
+              totalAmountCents: values[8],
+              currency: values[9],
+              platformFeeCents: values[10],
+              receiverAmountCents: values[11],
+              pointTender: values[12],
+              description: values[13],
+              idempotencyScope: values[14],
+              idempotencyKey: values[15],
+              providerIdempotencyKey: values[16],
+              providerOrderId: values[17],
+              status: values[18],
+              paidAt: values[19],
+              createdAt: values[20],
+              updatedAt: values[21],
+            };
+          }
+          if (sql.startsWith('UPDATE "PointPayment"') && canonicalPointPayment) {
+            const values = statement.boundValues;
+            if (sql.includes('"providerOrderId"=COALESCE')) {
+              canonicalPointPayment.providerOrderId = values[0];
+              canonicalPointPayment.status = values[1];
+              canonicalPointPayment.paidAt = values[2];
+              canonicalPointPayment.updatedAt = values[3];
+            } else {
+              canonicalPointPayment.status = values[0];
+              canonicalPointPayment.paidAt = values[1];
+              canonicalPointPayment.updatedAt = values[2];
+            }
+          }
           if (sql.startsWith('UPDATE "PaymentTransaction"')) {
             const values = statement.boundValues;
             if (sql.includes('SET "externalId"=?')) {
@@ -548,6 +842,11 @@ function createDatabase(
                 externalId: values[0],
                 status: values[1],
                 providerPayload: values[2],
+              });
+            } else if (sql.includes(`SET "status"='REFUNDED'`)) {
+              Object.assign(paymentTransactionState ?? {}, {
+                status: 'REFUNDED',
+                updatedAt: values[0],
               });
             } else if (sql.includes('SET "status"=?')) {
               Object.assign(paymentTransactionState ?? {}, {
@@ -580,6 +879,29 @@ function createDatabase(
                 serviceState.paidAt = values[3];
               }
             }
+            if (serviceState && sql.includes('UPDATE "ServiceRequest" SET "pointCashFallbackStatus"')) {
+              const values = statement.boundValues;
+              if (sql.includes("SET \"pointCashFallbackStatus\"='PROCESSING'")) {
+                serviceState.pointCashFallbackStatus = 'PROCESSING';
+                serviceState.pointCashFallbackRespondedAt = values[0];
+              } else if (sql.includes("SET \"pointCashFallbackStatus\"='ACCEPTED'")) {
+                serviceState.paymentMethod = 'CASH';
+                serviceState.paymentGateway = null;
+                serviceState.paymentStatus = 'PENDING';
+                serviceState.paidAt = null;
+                serviceState.paymentExternalId = null;
+                serviceState.pointCashFallbackStatus = 'ACCEPTED';
+                serviceState.pointCashFallbackRespondedAt = values[0];
+              } else {
+                serviceState.pointCashFallbackStatus = values[0];
+                if (values[0] === 'REQUESTED') {
+                  serviceState.pointCashFallbackRequestedAt = values[1];
+                  serviceState.pointCashFallbackRespondedAt = null;
+                } else {
+                  serviceState.pointCashFallbackRespondedAt = values[1];
+                }
+              }
+            }
           }
           if (serviceState && sql.includes('UPDATE "ServiceRequest" SET "status"=?,"paymentStatus"=?')) {
             serviceState.status = statement.boundValues[0];
@@ -589,8 +911,31 @@ function createDatabase(
           if (serviceState && sql.includes('UPDATE "ServiceRequest" SET "status"=\'OFFERED\'')) {
             serviceState.status = 'OFFERED';
           }
+          if (serviceState && sql.includes(`UPDATE "ServiceRequest" SET "status"='CANCELLED'`)) {
+            serviceState.status = 'CANCELLED';
+            serviceState.cancelledBy = statement.boundValues[0];
+            serviceState.cancellationReason = statement.boundValues[1];
+            const verificationStatus = sql.match(
+              /"cancellationVerificationStatus"='([^']+)'/,
+            )?.[1];
+            if (verificationStatus) {
+              serviceState.cancellationVerificationStatus = verificationStatus;
+            }
+            if (statement.boundValues[2] != null) {
+              serviceState.paymentStatus = statement.boundValues[2];
+            }
+          }
+          if (
+            serviceState &&
+            sql.startsWith('UPDATE "ServiceRequest" SET "cancelledBy" = ?')
+          ) {
+            serviceState.cancellationVerificationStatus = statement.boundValues[3];
+          }
           if (serviceState && sql.includes('UPDATE "ServiceRequest" SET "status"')) {
-            if (!sql.includes('SET "status"=\'OFFERED\'')) {
+            if (
+            !sql.includes('SET "status"=\'OFFERED\'') &&
+            !sql.includes(`SET "status"='CANCELLED'`)
+            ) {
             serviceState.status = statement.boundValues[0];
             }
             if (sql.includes('"providerId" = NULL')) serviceState.providerId = null;
@@ -613,6 +958,12 @@ function createDatabase(
     statements,
     runs,
     rideShareBindings,
+    get serviceState() {
+      return serviceState;
+    },
+    get paymentTransactionState() {
+      return paymentTransactionState;
+    },
   };
 }
 
@@ -620,11 +971,11 @@ function encode(value: string): string {
   return Buffer.from(value).toString('base64url');
 }
 
-async function bearerToken(role = 'CLIENT'): Promise<string> {
+async function bearerToken(role = 'CLIENT', userId = 'test-user'): Promise<string> {
   const header = encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const payload = encode(
     JSON.stringify({
-      sub: 'test-user',
+      sub: userId,
       role,
       exp: Math.floor(Date.now() / 1000) + 60,
     }),
@@ -663,6 +1014,7 @@ function makeEnv(database = createDatabase(), roleAi?: Ai): Env {
   return {
     ...database,
     ASSETS_BUCKET: {
+      get: vi.fn(async () => null),
       head: vi.fn(async () => null),
       put: vi.fn(),
       delete: vi.fn(),
@@ -670,15 +1022,188 @@ function makeEnv(database = createDatabase(), roleAi?: Ai): Env {
     AI: roleAi as Ai,
     RIDE_ROOMS: {} as DurableObjectNamespace,
     JWT_SECRET: jwtSecret,
+    RIDE_POINT_ONLY: 'false',
   };
 }
 
-async function request(path: string, env: Env, init: RequestInit = {}, role = 'CLIENT'): Promise<Response> {
-  const token = await bearerToken(role);
+function verificationAssetPrefix(contentType: string): Uint8Array {
+  switch (contentType) {
+    case 'application/pdf':
+      return new TextEncoder().encode('%PDF-1.7\n');
+    case 'image/avif':
+      return new TextEncoder().encode('....ftypavif');
+    case 'image/bmp':
+      return new Uint8Array([0x42, 0x4d, ...new Array(12).fill(0)]);
+    case 'image/gif':
+      return new TextEncoder().encode('GIF89a');
+    case 'image/heic':
+      return new TextEncoder().encode('....ftypheic');
+    case 'image/heif':
+      return new TextEncoder().encode('....ftypmif1');
+    case 'image/jpeg':
+      return new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    case 'image/png':
+      return new Uint8Array([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      ]);
+    case 'image/tiff':
+      return new Uint8Array([0x49, 0x49, 0x2a, 0x00]);
+    case 'image/webp':
+      return new TextEncoder().encode('RIFF0000WEBP');
+    default:
+      return new Uint8Array();
+  }
+}
+
+async function request(
+  path: string,
+  env: Env,
+  init: RequestInit = {},
+  role = 'CLIENT',
+  userId = 'test-user',
+): Promise<Response> {
+  const token = await bearerToken(role, userId);
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
-  if (init.body) headers.set('Content-Type', 'application/json');
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
   return worker.fetch(new Request(`https://worker.test/api/v1${path}`, { ...init, headers }), env);
+}
+
+const digitalRefundRideId = 'ride-digital-cancellation-refund';
+const digitalRefundPaymentId = 'digital-payment-1';
+
+function makeDigitalRefundDatabase() {
+  return createDatabase({
+    userRoles: { 'client-user': 'CLIENT', 'driver-user': 'PROVIDER' },
+    provider: { id: 'provider-1', userId: 'driver-user' },
+    paymentTransaction: {
+      id: 'payment-transaction-1',
+      serviceRequestId: digitalRefundRideId,
+      method: 'MERCADOPAGO_CARD',
+      status: 'PAID',
+      amount: 20,
+      externalId: 'digital-order-1',
+    },
+    service: {
+      id: digitalRefundRideId,
+      clientId: 'client-user',
+      providerId: 'provider-1',
+      status: 'IN_PROGRESS',
+      paymentMethod: 'MERCADOPAGO_CARD',
+      paymentGateway: 'MERCADOPAGO',
+      paymentStatus: 'PAID',
+      finalAmount: 20,
+    },
+  });
+}
+
+function mockDigitalRefundProvider(
+  refundReplies: Array<{ statusCode: number; status?: string }>,
+) {
+  const pendingReplies = [...refundReplies];
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/v1/orders/digital-order-1')) {
+      return Response.json({
+        id: 'digital-order-1',
+        external_reference: digitalRefundRideId,
+        transactions: {
+          payments: [
+            {
+              id: digitalRefundPaymentId,
+              amount: 20,
+              status: 'approved',
+            },
+          ],
+        },
+      });
+    }
+    if (url.endsWith(`/v1/payments/${digitalRefundPaymentId}/refunds`)) {
+      const reply = pendingReplies.shift();
+      if (!reply) throw new Error('Unexpected duplicate Mercado Pago refund.');
+      return Response.json(
+        reply.statusCode >= 400
+          ? { message: 'Mercado Pago indisponível.' }
+          : {
+              id: 'digital-refund-1',
+              payment_id: digitalRefundPaymentId,
+              amount: 20,
+              status: reply.status,
+            },
+        { status: reply.statusCode },
+      );
+    }
+    if (url.endsWith(`/v1/payments/${digitalRefundPaymentId}`)) {
+      return Response.json({
+        id: digitalRefundPaymentId,
+        external_reference: digitalRefundRideId,
+        transaction_amount: 20,
+        transaction_amount_refunded: 0,
+        currency_id: 'BRL',
+        status: 'approved',
+      });
+    }
+    throw new Error(`Unexpected mocked Mercado Pago request: ${url} ${init?.method ?? 'GET'}`);
+  });
+}
+
+async function createDigitalRefundProposal(env: Env): Promise<string> {
+  const response = await request(
+    `/services/${digitalRefundRideId}/cancellation-proposals`,
+    env,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'Emergência pessoal' }),
+    },
+    'PROVIDER',
+    'driver-user',
+  );
+  expect(response.status).toBe(201);
+  const body = await response.json() as {
+    cancellationProposal: { id: string };
+  };
+  return body.cancellationProposal.id;
+}
+
+async function issueFareQuoteToken(env: Env, paymentMethod = 'CASH'): Promise<string> {
+  const issuedAt = Date.now();
+  const payload = Buffer.from(JSON.stringify({
+    version: 1,
+    cancellationPolicy: DEFAULT_RIDE_CANCELLATION_POLICY,
+    clientId: 'test-user',
+    category: 'carro',
+    originAddress: 'Origem',
+    originLat: -5.53,
+    originLng: -47.47,
+    destAddress: 'Destino',
+    destLat: -5.54,
+    destLng: -47.48,
+    paymentMethod,
+    baseFare: 10,
+    pendingCancellationFee: 0,
+    pendingCardFareBalance: 0,
+    amount: 10,
+    distanceM: 2_000,
+    durationS: 300,
+    routePolyline: null,
+    issuedAt,
+    expiresAt: issuedAt + 5 * 60_000,
+  })).toString('base64url');
+  const key = await webcrypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(env.JWT_SECRET),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const signature = await webcrypto.subtle.sign(
+    { name: 'HMAC', hash: 'SHA-256' },
+    key,
+    new TextEncoder().encode(payload),
+  );
+  return `${payload}.${Buffer.from(signature).toString('base64url')}`;
 }
 
 describe('Cloudflare Worker routes', () => {
@@ -686,9 +1211,250 @@ describe('Cloudflare Worker routes', () => {
     vi.stubGlobal('crypto', webcrypto);
     vi.stubGlobal('atob', (value: string) => Buffer.from(value, 'base64').toString('binary'));
     vi.stubGlobal('btoa', (value: string) => Buffer.from(value, 'binary').toString('base64'));
+    awsLivenessMocks.livenessConfigured.mockReturnValue(false);
+    awsLivenessMocks.livenessCredentialsConfigured.mockReturnValue(false);
+    awsLivenessMocks.createLivenessSession.mockResolvedValue('aws-session-1');
+    awsLivenessMocks.getLivenessResult.mockResolvedValue({ Status: 'IN_PROGRESS' });
+    awsLivenessMocks.getTemporaryLivenessCredentials.mockResolvedValue({
+      accessKeyId: 'temporary-access-key',
+      secretAccessKey: 'temporary-secret-key',
+      sessionToken: 'temporary-session-token',
+      expiration: '2026-11-30T00:00:00.000Z',
+      region: 'us-east-1',
+    });
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it('routes shared Point account connect actions through the driver adapter', async () => {
+    const response = await request(
+      '/payment-accounts/me/connect?context=driver',
+      makeEnv(createDatabase({ role: 'PROVIDER' })),
+      { method: 'POST' },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Configure as credenciais OAuth e a chave de criptografia do Mercado Pago no backend.',
+    });
+  });
+
+  it('returns nearby pharmacies sorted by distance and limited to the requested radius', async () => {
+    const database = createDatabase({
+      pharmacies: [
+        {
+          id: 'pharmacy-near',
+          name: 'Farmácia Próxima',
+          address: 'Centro',
+          city: 'Imperatriz',
+          lat: -5.53,
+          lng: -47.47,
+          open: 1,
+          is24h: 0,
+        },
+        {
+          id: 'pharmacy-far',
+          name: 'Farmácia Distante',
+          address: 'Bairro distante',
+          city: 'Imperatriz',
+          lat: -5.8,
+          lng: -47.47,
+          open: 1,
+          is24h: 1,
+        },
+      ],
+    });
+
+    const response = await request(
+      '/pharmacies/nearby?lat=-5.53&lng=-47.47&radiusKm=5',
+      makeEnv(database),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject([
+      {
+        id: 'pharmacy-near',
+        is24h: false,
+        open: true,
+        distanceKm: 0,
+      },
+    ]);
+  });
+
+  it('returns medicine offers with medicine, distance, availability and price fields', async () => {
+    const database = createDatabase({
+      medicine: {
+        id: 'medicine-1',
+        name: 'Dipirona',
+        dosage: '500mg',
+        category: 'analgesico',
+        active: 1,
+      },
+      pharmacies: [
+        {
+          id: 'pharmacy-stocked',
+          name: 'Farmácia com estoque',
+          address: 'Centro',
+          city: 'Imperatriz',
+          lat: -5.53,
+          lng: -47.47,
+          open: 1,
+          is24h: 0,
+        },
+        {
+          id: 'pharmacy-unconfirmed',
+          name: 'Farmácia sem confirmação',
+          address: 'Centro',
+          city: 'Imperatriz',
+          lat: -5.54,
+          lng: -47.47,
+          open: 1,
+          is24h: 0,
+        },
+      ],
+      pharmacyStocks: [
+        {
+          pharmacyId: 'pharmacy-stocked',
+          medicineId: 'medicine-1',
+          inStock: 1,
+          price: 8.5,
+        },
+      ],
+    });
+
+    const response = await request(
+      '/pharmacies/medicines/medicine-1/nearby?lat=-5.53&lng=-47.47&radiusKm=5',
+      makeEnv(database),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      medicine: { id: 'medicine-1', name: 'Dipirona' },
+      pharmacies: [
+        {
+          pharmacy: {
+            id: 'pharmacy-stocked',
+            is24h: false,
+            open: true,
+            distanceKm: 0,
+          },
+          price: 8.5,
+          availability: 'in_stock',
+          distanceKm: 0,
+        },
+        {
+          pharmacy: {
+            id: 'pharmacy-unconfirmed',
+            is24h: false,
+            open: true,
+          },
+          price: null,
+          availability: 'unconfirmed',
+        },
+      ],
+    });
+  });
+
+  it('validates pharmacy coordinates and returns 404 for an unknown medicine', async () => {
+    const invalidCoordinates = await request(
+      '/pharmacies/nearby?lat=91&lng=0',
+      makeEnv(),
+    );
+    const unknownMedicine = await request(
+      '/pharmacies/medicines/missing/nearby?lat=-5.53&lng=-47.47',
+      makeEnv(),
+    );
+
+    expect(invalidCoordinates.status).toBe(400);
+    expect(unknownMedicine.status).toBe(404);
+  });
+
+  it('returns a pharmacy detail with normalized boolean fields', async () => {
+    const response = await request(
+      '/pharmacies/pharmacy-1',
+      makeEnv(createDatabase({
+        pharmacies: [{
+          id: 'pharmacy-1',
+          name: 'Farmácia Central',
+          address: 'Centro',
+          city: 'Imperatriz',
+          lat: -5.53,
+          lng: -47.47,
+          open: 1,
+          is24h: 0,
+        }],
+      })),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      id: 'pharmacy-1',
+      name: 'Farmácia Central',
+      open: true,
+      is24h: false,
+      medicines: [],
+    });
+  });
+
+  it.each([
+    ['/provider/stores/store-1/mercadopago-point', 'GET'],
+    ['/provider/stores/store-1/mercadopago-point/charges', 'POST'],
+  ])('routes store Point endpoint %s through role authorization', async (path, method) => {
+    const response = await request(
+      path,
+      makeEnv(createDatabase({ role: 'CLIENT' })),
+      { method },
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Acesso negado.',
+    });
+  });
+
+  it('serves the provider standalone Point charge history from the Worker', async () => {
+    const response = await request(
+      '/payments/mercadopago-point/provider/charges',
+      makeEnv(createDatabase({ role: 'PROVIDER' })),
+      {},
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await response.json()).toEqual({
+      charges: [],
+      statusSyncError: false,
+    });
+  });
+
+  it('creates a scoped payment integration for an authenticated provider', async () => {
+    const database = createDatabase({ role: 'PROVIDER' });
+    const response = await request(
+      '/payments/integrations',
+      makeEnv(database),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Corridas de outros aplicativos',
+          sources: ['PARTNER_APP'],
+        }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      integration: {
+        name: 'Corridas de outros aplicativos',
+        sources: ['PARTNER_APP'],
+      },
+      token: expect.stringMatching(/^kellpy_pi_[A-Za-z0-9_-]{43}$/),
+      tokenShownOnce: true,
+    });
+    expect(database.runs.some(({ sql }) => sql.includes('INSERT INTO "PaymentIntegration"'))).toBe(true);
+  });
 
   it('stores the last visited page per authenticated account', async () => {
     const database = createDatabase();
@@ -739,6 +1505,176 @@ describe('Cloudflare Worker routes', () => {
       makeEnv(createDatabase()),
     );
     expect(unreferencedResponse.status).toBe(404);
+  });
+
+  it('serves a product image only while a product references its image URL', async () => {
+    const imageId = '22222222-2222-4222-8222-222222222222';
+    const publicProductImageUrl =
+      `https://worker.test/api/v1/store-images/${imageId}`;
+    const database = createDatabase({ publicProductImageUrl });
+    const env = makeEnv(database);
+    const png = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    env.ASSETS_BUCKET = {
+      get: vi.fn(async () => ({
+        body: new Blob([png]).stream(),
+        httpMetadata: { contentType: 'image/png' },
+      })),
+    } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await worker.fetch(
+      new Request(`https://worker.test/api/v1/store-images/${imageId}`),
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(png);
+
+    const unreferencedResponse = await worker.fetch(
+      new Request(`https://worker.test/api/v1/store-images/${imageId}`),
+      makeEnv(createDatabase()),
+    );
+    expect(unreferencedResponse.status).toBe(404);
+  });
+
+  it('serves product video byte ranges for manual playback', async () => {
+    const mediaId = '33333333-3333-4333-8333-333333333333';
+    const mediaUrl = `https://worker.test/api/v1/store-media/${mediaId}`;
+    const objectKey = 'store-media/generated-upload-1';
+    const bytes = new Uint8Array([0, 1, 2, 3, 4, 5]);
+    const database = createDatabase({
+      publicProductMediaUrl: mediaUrl,
+      publicProductMediaObjectKey: objectKey,
+    });
+    const env = makeEnv(database);
+    const get = vi.fn(async (_key: string, options?: { range?: { offset: number; length: number } }) => {
+      const offset = options?.range?.offset ?? 0;
+      const length = options?.range?.length ?? bytes.length;
+      return {
+        body: new Blob([bytes.slice(offset, offset + length)]).stream(),
+        httpMetadata: { contentType: 'video/mp4' },
+      };
+    });
+    env.ASSETS_BUCKET = {
+      head: vi.fn(async () => ({ size: bytes.length })),
+      get,
+    } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await worker.fetch(
+      new Request(`https://worker.test/api/v1/store-media/${mediaId}`, {
+        headers: { Range: 'bytes=2-4' },
+      }),
+      env,
+    );
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get('Accept-Ranges')).toBe('bytes');
+    expect(response.headers.get('Content-Range')).toBe('bytes 2-4/6');
+    expect(response.headers.get('Content-Length')).toBe('3');
+    expect(Array.from(new Uint8Array(await response.arrayBuffer()))).toEqual([
+      2,
+      3,
+      4,
+    ]);
+    expect(get).toHaveBeenLastCalledWith(objectKey, {
+      range: { offset: 2, length: 3 },
+    });
+  });
+
+  it('accepts SVG replacements for registered app assets', async () => {
+    const env = makeEnv(createDatabase({ role: 'ADMIN' }));
+    const put = vi.fn(async () => ({ size: 6 }));
+    env.ASSETS_BUCKET = { put } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await request(
+      '/admin/app-assets/icon/vehicle_car_front.svg',
+      env,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/svg+xml' },
+        body: '<svg/>',
+      },
+      'ADMIN',
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      url: '/api/v1/app-assets/v1/icon/vehicle_car_front.svg',
+    });
+    expect(put).toHaveBeenCalledWith(
+      'app-assets/v1/icon/vehicle_car_front.svg',
+      expect.anything(),
+      { httpMetadata: { contentType: 'image/svg+xml' } },
+    );
+  });
+
+  it('serves public app assets only through their D1 registry entry', async () => {
+    const database = createDatabase({
+      appAsset: {
+        objectKey: 'app-assets/v1/icon/example.webp',
+        contentType: 'image/webp',
+      },
+    });
+    const env = makeEnv(database);
+    const get = vi.fn(async () => ({
+      body: new Blob(['image']).stream(),
+      httpMetadata: { contentType: 'image/webp' },
+    }));
+    env.ASSETS_BUCKET = { get } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await worker.fetch(
+      new Request('https://worker.test/api/v1/app-assets/v1/icon/example.webp'),
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('image/webp');
+    expect(get).toHaveBeenCalledWith('app-assets/v1/icon/example.webp');
+  });
+
+  it('serves WebP-optimized raster assets through their original asset key', async () => {
+    const database = createDatabase({
+      appAsset: {
+        objectKey: 'app-assets/v1/icon/example.png',
+        contentType: 'image/webp',
+      },
+    });
+    const env = makeEnv(database);
+    const get = vi.fn(async () => ({
+      body: new Blob(['webp-image']).stream(),
+      httpMetadata: { contentType: 'image/webp' },
+    }));
+    env.ASSETS_BUCKET = { get } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await worker.fetch(
+      new Request('https://worker.test/api/v1/app-assets/v1/icon/example.png'),
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('image/webp');
+    expect(get).toHaveBeenCalledWith('app-assets/v1/icon/example.png');
+  });
+
+  it('rejects app asset uploads whose content type does not match the key', async () => {
+    const env = makeEnv(createDatabase({ role: 'ADMIN' }));
+    const put = vi.fn();
+    env.ASSETS_BUCKET = { put } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await request(
+      '/admin/app-assets/icon/logo.webp',
+      env,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/png' },
+        body: 'not a WebP image',
+      },
+      'ADMIN',
+    );
+
+    expect(response.status).toBe(415);
+    expect(put).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -800,7 +1736,7 @@ describe('Cloudflare Worker routes', () => {
     });
   });
 
-  it.each(['cycling', 'walking'])(
+  it.each(['cycling'])(
     'rejects unsupported directions profile %s',
     async (profile) => {
       const response = await request(
@@ -814,6 +1750,54 @@ describe('Cloudflare Worker routes', () => {
       });
     },
   );
+
+  it('returns a pedestrian route from Mapbox directions', async () => {
+    const env = makeEnv();
+    env.MAPBOX_ACCESS_TOKEN = 'pk.test-token';
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      expect(url.pathname).toContain('/directions/v5/mapbox/walking/');
+      expect(url.searchParams.get('access_token')).toBe('pk.test-token');
+      return new Response(
+        JSON.stringify({
+          routes: [
+            {
+              distance: 2_400,
+              duration: 1_300,
+              geometry: { coordinates: [[0, 0], [0.02, 0]] },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await request(
+      '/geo/directions?originLat=0&originLng=0&destLat=0&destLng=0.02&profile=walking',
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      distanceM: 2_400,
+      provider: 'mapbox',
+      points: [{ lat: 0, lng: 0 }, { lat: 0, lng: 0.02 }],
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('reports walking directions unavailable when Mapbox is not configured', async () => {
+    const response = await request(
+      '/geo/directions?originLat=0&originLng=0&destLat=0&destLng=0.02&profile=walking',
+      makeEnv(),
+    );
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Rota pedestre indisponível',
+    });
+  });
 
   it('allows ADMIN users to load the staging dashboard from D1', async () => {
     const database = createDatabase({ role: 'ADMIN' });
@@ -831,14 +1815,16 @@ describe('Cloudflare Worker routes', () => {
 
   it('returns the saved place image with local autocomplete predictions', async () => {
     const database = createDatabase();
+    const env = makeEnv(database);
+    env.TOMTOM_API_KEY = 'test-tomtom-key';
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response('[]', { status: 200 })),
+      vi.fn(async () => new Response(JSON.stringify({ results: [] }), { status: 200 })),
     );
 
     const response = await request(
       '/geo/places/autocomplete?input=Lugar',
-      makeEnv(database),
+      env,
     );
     const body = (await response.json()) as {
       predictions: Array<{ place_id: string; meta: Record<string, unknown> }>;
@@ -852,38 +1838,49 @@ describe('Cloudflare Worker routes', () => {
     expect(
       database.statements.some((sql) => sql.includes('AS storeImageUrl') && sql.includes('LEFT JOIN "Store"')),
     ).toBe(true);
+    const autocompleteQuery = database.statements.find((sql) =>
+      sql.includes('AS storeImageUrl') && sql.includes('LEFT JOIN "Store"'),
+    );
+    expect(autocompleteQuery).not.toContain('p."imageUrl"');
   });
 
-  it('uses the Google Maps secret for ride address autocomplete and place details', async () => {
+  it('uses TomTom for address autocomplete and keeps Mapbox place details available', async () => {
     const database = createDatabase();
     const env = makeEnv(database);
-    env.GOOGLE_MAPS_API_KEY = 'test-google-maps-key';
-    const googleFetch = vi.fn(async (input: unknown, _init?: RequestInit) => {
-      const url = String(input);
-      if (url.endsWith('/places:autocomplete')) {
+    env.MAPBOX_ACCESS_TOKEN = 'pk.test-mapbox-token';
+    env.TOMTOM_API_KEY = 'test-tomtom-key';
+    const sessionToken = '11111111-1111-4111-8111-111111111111';
+    const providerFetch = vi.fn(async (input: unknown) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'api.tomtom.com') {
         return new Response(JSON.stringify({
-          suggestions: [{
-            placePrediction: {
-              placeId: 'google-place-id',
-              text: { text: 'Rua das Flores, Imperatriz - MA' },
-              structuredFormat: {
-                mainText: { text: 'Rua das Flores' },
-                secondaryText: { text: 'Imperatriz - MA' },
-              },
-              types: ['route'],
+          results: [{
+            id: 'test-tomtom-id',
+            type: 'Point Address',
+            address: {
+              streetName: 'Rua das Flores',
+              freeformAddress: 'Rua das Flores, Imperatriz - MA',
             },
+            position: { lat: -5.532, lon: -47.472 },
           }],
         }), { status: 200 });
       }
+      expect(url.hostname).toBe('api.mapbox.com');
       return new Response(JSON.stringify({
-        formattedAddress: 'Rua das Flores, Imperatriz - MA',
-        location: { latitude: -5.53, longitude: -47.47 },
+        features: [{
+          geometry: { coordinates: [-47.47, -5.53] },
+          properties: {
+            full_address: 'Rua das Flores, Imperatriz - MA',
+            name: 'Rua das Flores',
+            place_formatted: 'Imperatriz - MA',
+          },
+        }],
       }), { status: 200 });
     });
-    vi.stubGlobal('fetch', googleFetch);
+    vi.stubGlobal('fetch', providerFetch);
 
     const response = await request(
-      '/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address&lat=-5.53&lng=-47.47&sessionToken=ride-session',
+      `/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address&lat=-5.53&lng=-47.47&sessionToken=${sessionToken}`,
       env,
     );
     const body = await response.json() as {
@@ -892,80 +1889,210 @@ describe('Cloudflare Worker routes', () => {
     };
 
     expect(response.status).toBe(200);
-    expect(body.provider).toBe('google');
-    expect(body.predictions).toEqual([expect.objectContaining({
-      place_id: 'google-place-id',
-      meta: { kind: 'address', sessionToken: 'ride-session' },
-    })]);
-    const autocompleteCall = googleFetch.mock.calls.find(([url]) =>
-      String(url).endsWith('/places:autocomplete'),
-    );
-    expect(autocompleteCall).toBeDefined();
-    expect(new Headers(autocompleteCall![1]?.headers).get('X-Goog-Api-Key'))
-      .toBe('test-google-maps-key');
-    expect(JSON.parse(String(autocompleteCall![1]?.body)))
-      .toMatchObject({ sessionToken: 'ride-session' });
+    expect(body.provider).toBe('catalog+tomtom');
+    expect(body.predictions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ place_id: 'catalog:place:near' }),
+      expect.objectContaining({
+        place_id: 'tomtom:test-tomtom-id',
+        meta: expect.objectContaining({ kind: 'address', lat: -5.532, lng: -47.472 }),
+      }),
+    ]));
     expect(database.statements.some((sql) => sql.includes('FROM "ImportedPlace"')))
-      .toBe(false);
+      .toBe(true);
 
     const details = await request(
-      '/geo/places/details?placeId=google-place-id&sessionToken=ride-session',
+      `/geo/places/details?placeId=mapbox%3Atest-mapbox-id&sessionToken=${sessionToken}`,
       env,
     );
     expect(details.status).toBe(200);
-    const detailsCall = googleFetch.mock.calls.find(([url]) =>
-      String(url).includes('/places/google-place-id?'),
-    );
-    expect(detailsCall).toBeDefined();
-    expect(new URL(String(detailsCall![0])).searchParams.get('sessionToken'))
-      .toBe('ride-session');
+    expect(await details.json()).toMatchObject({
+      lat: -5.53,
+      lng: -47.47,
+      address: 'Rua das Flores',
+      provider: 'mapbox',
+    });
+    const requestUrls = providerFetch.mock.calls.map(([url]) => new URL(String(url)));
+    expect(requestUrls.map(({ hostname }) => hostname))
+      .toEqual(['api.tomtom.com', 'api.mapbox.com']);
+    expect(requestUrls[1]?.pathname)
+      .toBe('/search/searchbox/v1/retrieve/test-mapbox-id');
+    expect(requestUrls[1]?.searchParams.get('session_token')).toBe(sessionToken);
   });
 
-  it('falls back to OpenStreetMap when Google address autocomplete fails', async () => {
-    const env = makeEnv();
-    env.GOOGLE_MAPS_API_KEY = 'test-google-maps-key';
-    const googleFetch = vi.fn(async (input: unknown) => {
-      if (String(input).startsWith('https://places.googleapis.com/')) {
-        return new Response('{}', { status: 503 });
-      }
-      return new Response(JSON.stringify([{
-        place_id: 17,
-        display_name: 'Rua das Flores, Centro, Imperatriz',
-        lat: '-5.53',
-        lon: '-47.47',
-        type: 'road',
-      }]), { status: 200 });
+  it('merges local database predictions with TomTom address predictions', async () => {
+    const database = createDatabase();
+    const env = makeEnv(database);
+    env.TOMTOM_API_KEY = 'test-tomtom-key';
+    const providerFetch = vi.fn(async (input: unknown) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe('https://api.tomtom.com');
+      expect(url.pathname).toBe('/search/2/search/Rua%20das%20Flores.json');
+      expect(url.searchParams.get('key')).toBe('test-tomtom-key');
+      expect(url.searchParams.get('typeahead')).toBe('true');
+      expect(url.searchParams.get('countrySet')).toBe('BR');
+      expect(url.searchParams.get('idxSet')).toBe('Addr,Str');
+      return new Response(JSON.stringify({
+        results: [{
+          id: 'tomtom-address-1',
+          type: 'Point Address',
+          address: {
+            streetName: 'Rua das Flores',
+            freeformAddress: 'Rua das Flores, Centro, Imperatriz',
+          },
+          position: { lat: -5.532, lon: -47.472 },
+          dist: 120,
+        }],
+      }), { status: 200 });
     });
-    vi.stubGlobal('fetch', googleFetch);
+    vi.stubGlobal('fetch', providerFetch);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const response = await request(
-      '/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address',
+      '/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address&lat=-5.53&lng=-47.47',
       env,
     );
     const body = await response.json() as {
       provider: string;
-      predictions: Array<{ place_id: string; meta: Record<string, unknown> }>;
+      predictions: Array<{
+        place_id: string;
+        structured_formatting: { main_text: string };
+        meta: Record<string, unknown>;
+      }>;
     };
 
     expect(response.status).toBe(200);
-    expect(body.provider).toBe('nominatim');
-    expect(body.predictions).toEqual([expect.objectContaining({
-      place_id: 'nominatim:17',
-      meta: { lat: -5.53, lng: -47.47, kind: 'address' },
-    })]);
+    expect(body.provider).toBe('catalog+tomtom');
+    expect(body.predictions.map(({ place_id }) => place_id))
+      .toContain('catalog:place:near');
+    expect(body.predictions.find(({ place_id }) =>
+      place_id === 'tomtom:tomtom-address-1',
+    )).toMatchObject({
+      structured_formatting: { main_text: 'Rua das Flores' },
+      meta: { lat: -5.532, lng: -47.472, kind: 'address' },
+    });
+    expect(database.statements.some((sql) => sql.includes('FROM "ImportedPlace"')))
+      .toBe(true);
+    expect(providerFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('uses OpenStreetMap for ride address autocomplete before the Google secret is configured', async () => {
+  it('shows at most two local results before TomTom suggestions', async () => {
+    const importedPlaces = Array.from({ length: 10 }, (_, index) => ({
+      id: `local-${index}`,
+      name: `Local result ${index}`,
+      address: 'Centro',
+      lat: -5.53 + index * 0.001,
+      lng: -47.47,
+      category: 'restaurant',
+      phone: null,
+      website: null,
+      openNow: null,
+      storeImageUrl: null,
+    }));
+    const env = makeEnv(createDatabase({ importedPlaces }));
+    env.TOMTOM_API_KEY = 'test-tomtom-key';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      results: [{
+        id: 'tomtom-extra',
+        type: 'Point Address',
+        address: { streetName: 'Rua de fora', freeformAddress: 'Rua de fora, Centro' },
+        position: { lat: -5.533, lon: -47.472 },
+      }],
+    }), { status: 200 })));
+
+    const response = await request(
+      '/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address&lat=-5.53&lng=-47.47',
+      env,
+    );
+    const body = await response.json() as {
+      predictions: Array<{ place_id: string }>;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.predictions.map(({ place_id }) => place_id)).toEqual([
+      'catalog:place:local-0',
+      'catalog:place:local-1',
+      'tomtom:tomtom-extra',
+    ]);
+  });
+
+  it('uses TomTom POIs in general autocomplete without calling other providers', async () => {
+    const env = makeEnv(createDatabase({ importedPlaces: [] }));
+    env.TOMTOM_API_KEY = 'test-tomtom-key';
+    const providerFetch = vi.fn(async (input: unknown) => {
+      const url = new URL(String(input));
+      expect(url.hostname).toBe('api.tomtom.com');
+      expect(url.searchParams.get('typeahead')).toBe('true');
+      expect(url.searchParams.get('idxSet')).toBe('Addr,Str,POI,Geo');
+      return new Response(JSON.stringify({
+        results: [{
+          id: 'tomtom-poi-1',
+          type: 'POI',
+          poi: { name: 'Mercado Beira Rio' },
+          address: { freeformAddress: 'Av. Pedro Neiva, Imperatriz' },
+          position: { lat: -5.533, lon: -47.472 },
+        }],
+      }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', providerFetch);
+
+    const response = await request(
+      '/geo/places/autocomplete?input=Mercado%20Beira%20Rio&lat=-5.53&lng=-47.47',
+      env,
+    );
+    const body = await response.json() as {
+      provider: string;
+      predictions: Array<{
+        place_id: string;
+        structured_formatting: { main_text: string };
+        meta: Record<string, unknown>;
+      }>;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.provider).toBe('tomtom');
+    expect(body.predictions).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        place_id: 'tomtom:tomtom-poi-1',
+        structured_formatting: expect.objectContaining({ main_text: 'Mercado Beira Rio' }),
+        meta: expect.objectContaining({
+          kind: 'place',
+          lat: -5.533,
+          lng: -47.472,
+        }),
+      }),
+    ]));
+    expect(providerFetch.mock.calls.map(([url]) => new URL(String(url)).hostname))
+      .toEqual(['api.tomtom.com']);
+  });
+
+  it('returns an upstream error when TomTom address autocomplete fails', async () => {
     const env = makeEnv();
-    const nominatimFetch = vi.fn(async () => new Response(JSON.stringify([{
-      place_id: 17,
-      display_name: 'Rua das Flores, Centro, Imperatriz',
-      lat: '-5.53',
-      lon: '-47.47',
-      type: 'road',
-    }]), { status: 200 }));
-    vi.stubGlobal('fetch', nominatimFetch);
+    env.MAPBOX_ACCESS_TOKEN = 'pk.test-mapbox-token';
+    env.TOMTOM_API_KEY = 'test-tomtom-key';
+    const providerFetch = vi.fn(async () => new Response('{}', { status: 503 }));
+    vi.stubGlobal('fetch', providerFetch);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await request(
+      '/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address',
+      env,
+    );
+    const body = await response.json() as { error: string };
+
+    expect(response.status).toBe(502);
+    expect(body.error).toBe('Busca TomTom indisponível');
+    expect(providerFetch).toHaveBeenCalledOnce();
+    expect(new URL(String(providerFetch.mock.calls[0]?.[0])).hostname)
+      .toBe('api.tomtom.com');
+  });
+
+  it('returns an empty result from TomTom without trying another provider', async () => {
+    const env = makeEnv(createDatabase({ importedPlaces: [] }));
+    env.TOMTOM_API_KEY = 'test-tomtom-key';
+    const providerFetch = vi.fn(async () => new Response(JSON.stringify({
+      results: [],
+    }), { status: 200 }));
+    vi.stubGlobal('fetch', providerFetch);
 
     const response = await request(
       '/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address',
@@ -973,17 +2100,30 @@ describe('Cloudflare Worker routes', () => {
     );
     const body = await response.json() as {
       provider: string;
-      predictions: Array<{ meta: Record<string, unknown> }>;
+      predictions: unknown[];
     };
 
     expect(response.status).toBe(200);
-    expect(body.provider).toBe('nominatim');
-    expect(body.predictions[0]?.meta).toMatchObject({
-      lat: -5.53,
-      lng: -47.47,
-      kind: 'address',
-    });
-    expect(nominatimFetch).toHaveBeenCalledTimes(1);
+    expect(body.provider).toBe('tomtom');
+    expect(body.predictions).toEqual([]);
+    expect(providerFetch).toHaveBeenCalledOnce();
+  });
+
+  it('requires the TomTom key instead of falling back to another autocomplete provider', async () => {
+    const env = makeEnv();
+    env.MAPBOX_ACCESS_TOKEN = 'pk.test-mapbox-token';
+    const providerFetch = vi.fn();
+    vi.stubGlobal('fetch', providerFetch);
+
+    const response = await request(
+      '/geo/places/autocomplete?input=Rua%20das%20Flores&kind=address',
+      env,
+    );
+    const body = await response.json() as { error: string };
+
+    expect(response.status).toBe(503);
+    expect(body.error).toBe('Busca TomTom não configurada');
+    expect(providerFetch).not.toHaveBeenCalled();
   });
 
   it('serves Street View photos with the Google Maps secret alias', async () => {
@@ -1194,6 +2334,22 @@ describe('Cloudflare Worker routes', () => {
     });
   });
 
+  it('selects only notification fields consumed by the app', async () => {
+    const database = createDatabase();
+    const response = await request('/notifications', makeEnv(database));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual([]);
+    const notificationQuery = database.statements.find((sql) =>
+      sql.includes('FROM "Notification"'),
+    );
+    expect(notificationQuery).toContain(
+      'SELECT "id","type","readAt","metadata","vehicleType","vehicleModel","vehicleColor","vehiclePlate","title","body","amount","createdAt"',
+    );
+    expect(notificationQuery).toContain('LIMIT 100');
+    expect(notificationQuery).not.toContain('SELECT *');
+  });
+
   it('loads public place profiles using only columns available in Cloudflare D1', async () => {
     const database = createDatabase({
       placeProfile: {
@@ -1245,6 +2401,8 @@ describe('Cloudflare Worker routes', () => {
       sql.includes('FROM "ImportedPlace" p'),
     );
     expect(profileQuery).toContain('LEFT JOIN "Store"');
+    expect(profileQuery).not.toContain('p."imageUrl"');
+    expect(profileQuery).toContain('NULL AS "imageUrl"');
     expect(profileQuery).not.toMatch(/p\."(email|instagram|facebook|whatsapp|social)"/);
   });
 
@@ -1291,6 +2449,20 @@ describe('Cloudflare Worker routes', () => {
       name: 'Smille Foods',
       deliveryEnabled: true,
       products: [],
+    });
+  });
+
+  it('serves food combo recommendations publicly for encoded product IDs', async () => {
+    const response = await worker.fetch(
+      new Request(
+        'https://worker.test/api/v1/stores/food-products/store-1%3Aproduct%3A14%3A1/combo-recommendations',
+      ),
+      makeEnv(createDatabase()),
+    );
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Prato não encontrado.',
     });
   });
 
@@ -1342,6 +2514,201 @@ describe('Cloudflare Worker routes', () => {
     });
   });
 
+  it('imports valid places and reports invalid coordinates without writing them', async () => {
+    const database = createDatabase();
+    const response = await request('/import/places', makeEnv(database), {
+      method: 'POST',
+      body: JSON.stringify({
+        category: 'restaurant',
+        city: 'Imperatriz-MA',
+        places: [
+          {
+            name: 'Café Central',
+            address: 'Rua Principal, 10',
+            lat: -5.53,
+            lng: -47.47,
+          },
+          { name: 'Sem coordenadas' },
+        ],
+      }),
+    });
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({
+      imported: 1,
+      skipped: 1,
+      total: 2,
+      errors: ['Coordenadas inválidas: Sem coordenadas'],
+    });
+    const writes = database.runs.filter(({ sql }) => sql.includes('INSERT INTO "ImportedPlace"'));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.values).toContain('Café Central');
+    expect(writes[0]?.values).toContain('Imperatriz-MA');
+  });
+
+  it('serves imported-place stats with the legacy response shape', async () => {
+    const database = createDatabase({
+      importedPlaceCount: 8,
+      importedPlaceCategories: [
+        { category: 'restaurant', count: 5 },
+        { category: 'pharmacy', count: 3 },
+      ],
+    });
+
+    const response = await request('/import/places/stats', makeEnv(database));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      total: 8,
+      byCategory: [
+        { category: 'restaurant', _count: { id: 5 } },
+        { category: 'pharmacy', _count: { id: 3 } },
+      ],
+    });
+  });
+
+  it('filters imported places by geographic radius and rejects invalid coordinates', async () => {
+    const env = makeEnv(createDatabase());
+    const nearby = await request(
+      '/import/places/nearby?lat=-5.53&lng=-47.47&radius=1000',
+      env,
+    );
+
+    expect(nearby.status).toBe(200);
+    await expect(nearby.json()).resolves.toMatchObject({
+      total: 1,
+      places: [expect.objectContaining({ id: 'near', distanceM: 0 })],
+    });
+
+    const invalid = await request(
+      '/import/places/nearby?lat=100&lng=-47.47',
+      env,
+    );
+    expect(invalid.status).toBe(400);
+  });
+
+  it('serves public place autocomplete and categories from D1', async () => {
+    const database = createDatabase({
+      importedPlaceCategories: [
+        { category: 'restaurant', count: 5 },
+        { category: 'pharmacy', count: 3 },
+      ],
+    });
+    const env = makeEnv(database);
+    const autocomplete = await worker.fetch(
+      new Request(
+        'https://worker.test/api/v1/places/autocomplete?lat=-5.53&lng=-47.47&radiusKm=1&q=Lugar&category=restaurant',
+      ),
+      env,
+    );
+
+    expect(autocomplete.status).toBe(200);
+    await expect(autocomplete.json()).resolves.toMatchObject([
+      expect.objectContaining({ id: 'near', distanceKm: 0 }),
+    ]);
+
+    const categories = await worker.fetch(
+      new Request('https://worker.test/api/v1/places/categories'),
+      env,
+    );
+    expect(categories.status).toBe(200);
+    await expect(categories.json()).resolves.toEqual([
+      { category: 'restaurant', count: 5 },
+      { category: 'pharmacy', count: 3 },
+    ]);
+  });
+
+  it('rejects invalid public place-autocomplete parameters', async () => {
+    const response = await worker.fetch(
+      new Request('https://worker.test/api/v1/places/autocomplete?lat=91&lng=0'),
+      makeEnv(),
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Parâmetros inválidos',
+    });
+  });
+
+  it('serves imported-place AI suggestions and validates short queries', async () => {
+    const env = makeEnv();
+    const suggestion = await request('/import/places/ai-suggest?q=mercado', env);
+    expect(suggestion.status).toBe(200);
+    await expect(suggestion.json()).resolves.toMatchObject({
+      message: 'Cloudflare AI não disponível',
+      fallback: true,
+    });
+
+    const shortQuery = await request('/import/places/ai-suggest?q=oi', env);
+    expect(shortQuery.status).toBe(400);
+  });
+
+  it('lists enabled app links publicly with parsed target queries', async () => {
+    const database = createDatabase({
+      appRouteLinks: [
+        {
+          key: 'client.request_car',
+          sourcePath: '/client/request-car',
+          targetPath: '/client/home',
+          targetQuery: '{"rideRequest":"carro"}',
+          audience: 'CLIENT',
+          enabled: 1,
+        },
+      ],
+    });
+    const response = await worker.fetch(
+      new Request('https://worker.test/api/v1/app-links'),
+      makeEnv(database),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual([
+      {
+        key: 'client.request_car',
+        sourcePath: '/client/request-car',
+        targetPath: '/client/home',
+        targetQuery: { rideRequest: 'carro' },
+        audience: 'CLIENT',
+        enabled: true,
+      },
+    ]);
+  });
+
+  it('allows admins to create app links and rejects other roles', async () => {
+    const database = createDatabase({ role: 'ADMIN' });
+    const env = makeEnv(database);
+    const response = await request(
+      '/app-links/client.request_moto',
+      env,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          sourcePath: '/client/request-moto',
+          targetPath: '/client/home',
+          targetQuery: { rideRequest: 'moto' },
+          audience: 'CLIENT',
+        }),
+      },
+      'ADMIN',
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      key: 'client.request_moto',
+      targetQuery: { rideRequest: 'moto' },
+      enabled: true,
+    });
+    expect(database.runs.some(({ sql }) => sql.includes('INSERT INTO "AppRouteLink"'))).toBe(true);
+
+    const denied = await request(
+      '/app-links/client.request_moto',
+      makeEnv(),
+      { method: 'PUT', body: JSON.stringify({}) },
+      'CLIENT',
+    );
+    expect(denied.status).toBe(403);
+  });
+
   it('serves all administrative read endpoints for an authenticated admin', async () => {
     const env = makeEnv(createDatabase({ role: 'ADMIN' }));
     const paths = [
@@ -1377,12 +2744,12 @@ describe('Cloudflare Worker routes', () => {
     expect(response.headers.get('Access-Control-Allow-Methods')).toContain('DELETE');
   });
 
-  it('allows the assigned provider to confirm arrival within 300 metres', async () => {
+  it('allows the assigned provider to confirm arrival within 80 metres', async () => {
     const database = createDatabase({
       role: 'PROVIDER',
       provider: { id: 'provider-1', userId: 'test-user', name: 'João Teste' },
       providerLocation: {
-        lat: -5.508,
+        lat: -5.5093,
         lng: -47.45,
         updatedAt: new Date().toISOString(),
       },
@@ -1416,8 +2783,208 @@ describe('Cloudflare Worker routes', () => {
       status: 'ARRIVED',
     });
     const arrivalMessage = database.runs.find(({ sql }) => sql.includes('INSERT OR IGNORE INTO "RideChatMessage"'));
-    expect(arrivalMessage?.sql).toContain("'DRIVER_ARRIVED'");
+    expect(arrivalMessage?.sql).toContain('"automatedEvent"');
     expect(arrivalMessage?.values).toContain('O motorista João Teste já está lhe aguardando.');
+    expect(arrivalMessage?.values.at(-4)).toMatch(/^DRIVER_ARRIVED:[0-9a-f-]{36}$/i);
+    const arrivalTransition = database.runs.find(
+      ({ sql }) => sql.includes('UPDATE "ServiceRequest"') && sql.includes('"arrivedAt" = ?'),
+    );
+    expect(arrivalTransition?.sql).toContain('"waitingStartedAt" = ?');
+    expect(arrivalTransition?.sql).toContain('"waitingFreeUntil" = ?');
+    expect(arrivalTransition?.sql).toContain('AND "providerId" = ?');
+    const arrivalLocation = database.runs.find(
+      ({ sql }) => sql.includes('INSERT OR IGNORE INTO "RideLocation"'),
+    );
+    expect(arrivalLocation?.sql).toContain(`"status"='ARRIVED'`);
+    expect(arrivalLocation?.values).toEqual(
+      expect.arrayContaining([-5.5093, -47.45]),
+    );
+  });
+
+  it('keeps the saved provider location fixed after arrival', async () => {
+    const savedLocation = {
+      lat: -5.5093,
+      lng: -47.45,
+      updatedAt: new Date().toISOString(),
+    };
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user' },
+      providerLocation: savedLocation,
+      service: {
+        id: 'ride-1',
+        clientId: 'client-1',
+        providerId: 'provider-1',
+        status: 'ARRIVED',
+        category: 'moto',
+        originLat: -5.51,
+        originLng: -47.45,
+      },
+    });
+
+    const response = await request(
+      '/providers/location',
+      makeEnv(database),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          lat: -5.6,
+          lng: -47.5,
+          capturedAt: new Date().toISOString(),
+          sequence: 99,
+          streamId: 'after-arrival',
+        }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ...savedLocation,
+      locationFrozen: true,
+    });
+    expect(
+      database.runs.some(({ sql }) =>
+        sql.includes('INSERT INTO "ProviderLocation"') ||
+        sql.includes('INSERT OR IGNORE INTO "RideLocation"'),
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects arrival outside 80 metres without changing the ride', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user', name: 'João Teste' },
+      providerLocation: {
+        lat: -5.5092,
+        lng: -47.45,
+        updatedAt: new Date().toISOString(),
+      },
+      service: {
+        id: 'ride-1',
+        clientId: 'client-1',
+        providerId: 'provider-1',
+        status: 'ACCEPTED',
+        category: 'moto',
+        originLat: -5.51,
+        originLng: -47.45,
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+        finalAmount: 20,
+      },
+    });
+
+    const response = await request(
+      '/services/ride-1/status',
+      makeEnv(database),
+      {
+        method: 'POST',
+        body: JSON.stringify({ status: 'ARRIVED' }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toContain('distante');
+    expect(database.serviceState?.status).toBe('ACCEPTED');
+    expect(database.runs).toEqual([]);
+  });
+
+  it.each([
+    [
+      'an invalid GPS timestamp',
+      {
+        lat: -5.5093,
+        lng: -47.45,
+        updatedAt: 'not-a-date',
+      },
+    ],
+    [
+      'invalid GPS coordinates',
+      {
+        lat: Number.NaN,
+        lng: -47.45,
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+  ])('rejects arrival with %s without changing the ride', async (_label, providerLocation) => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user', name: 'João Teste' },
+      providerLocation,
+      service: {
+        id: 'ride-1',
+        clientId: 'client-1',
+        providerId: 'provider-1',
+        status: 'ACCEPTED',
+        category: 'moto',
+        originLat: -5.51,
+        originLng: -47.45,
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+        finalAmount: 20,
+      },
+    });
+
+    const response = await request(
+      '/services/ride-1/status',
+      makeEnv(database),
+      {
+        method: 'POST',
+        body: JSON.stringify({ status: 'ARRIVED' }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(409);
+    expect(database.serviceState?.status).toBe('ACCEPTED');
+    expect(database.runs).toEqual([]);
+  });
+
+  it('treats a repeated arrival as success without duplicating arrival effects', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user', name: 'João Teste' },
+      providerLocation: {
+        lat: -5.5093,
+        lng: -47.45,
+        updatedAt: new Date().toISOString(),
+      },
+      service: {
+        id: 'ride-1',
+        clientId: 'client-1',
+        providerId: 'provider-1',
+        status: 'ACCEPTED',
+        category: 'moto',
+        originLat: -5.51,
+        originLng: -47.45,
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+        finalAmount: 20,
+      },
+    });
+    const env = makeEnv(database);
+    const arrivalRequest = () =>
+      request(
+        '/services/ride-1/status',
+        env,
+        {
+          method: 'POST',
+          body: JSON.stringify({ status: 'ARRIVED' }),
+        },
+        'PROVIDER',
+      );
+
+    expect((await arrivalRequest()).status).toBe(200);
+    const runsAfterFirstArrival = database.runs.length;
+    expect((await arrivalRequest()).status).toBe(200);
+
+    expect(database.runs).toHaveLength(runsAfterFirstArrival);
+    expect(
+      database.runs.filter(({ sql }) =>
+        sql.includes('INSERT OR IGNORE INTO "RideChatMessage"'),
+      ),
+    ).toHaveLength(1);
   });
 
   it('returns private provider readiness checks and requires fresh GPS before availability', async () => {
@@ -1461,12 +3028,31 @@ describe('Cloudflare Worker routes', () => {
     });
   });
 
-  it('returns provider verification assets with a type field', async () => {
+  it('returns provider verification assets with their content types', async () => {
     const database = createDatabase({
       role: 'PROVIDER',
       verification: {
         status: 'PENDING',
-        assets: JSON.stringify([{ type: 'ID_FRONT' }, { type: 'VEHICLE_VIDEO' }]),
+        assets: JSON.stringify([
+          {
+            id: 'asset-front',
+            type: 'ID_FRONT',
+            contentType: 'image/jpeg',
+            reviewStatus: 'REJECTED',
+            reviewReason: 'Imagem ilegível',
+            reviewedAt: '2026-12-01T10:00:00.000Z',
+            createdAt: '2026-12-01T09:00:00.000Z',
+          },
+          {
+            id: 'asset-video',
+            type: 'VEHICLE_VIDEO',
+            contentType: 'video/mp4',
+            reviewStatus: 'IN_REVIEW',
+            reviewReason: null,
+            reviewedAt: null,
+            createdAt: '2026-12-01T09:00:00.000Z',
+          },
+        ]),
       },
     });
 
@@ -1475,9 +3061,153 @@ describe('Cloudflare Worker routes', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       status: 'PENDING',
-      assets: [{ type: 'ID_FRONT' }, { type: 'VEHICLE_VIDEO' }],
+      assets: [
+        {
+          id: 'asset-front',
+          type: 'ID_FRONT',
+          contentType: 'image/jpeg',
+          reviewStatus: 'REJECTED',
+          reviewReason: 'Imagem ilegível',
+          reviewedAt: '2026-12-01T10:00:00.000Z',
+          createdAt: '2026-12-01T09:00:00.000Z',
+        },
+        {
+          id: 'asset-video',
+          type: 'VEHICLE_VIDEO',
+          contentType: 'video/mp4',
+          reviewStatus: 'IN_REVIEW',
+          reviewReason: null,
+          reviewedAt: null,
+          createdAt: '2026-12-01T09:00:00.000Z',
+        },
+      ],
+      requiredAssets: [
+        'ID_FRONT',
+        'ID_BACK',
+        'VEHICLE_DOCUMENT',
+        'VEHICLE_PHOTO',
+        'VEHICLE_VIDEO',
+      ],
     });
-    expect(database.statements.some((sql) => sql.includes(`json_object('type',a."type")`))).toBe(true);
+    expect(
+      database.statements.some((sql) =>
+        sql.includes(`'reviewStatus',a."reviewStatus"`) &&
+        sql.includes(`'reviewReason',a."reviewReason"`),
+      ),
+    ).toBe(true);
+  });
+
+  it('serves a provider document image only to its authenticated owner', async () => {
+    const bytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    const database = createDatabase({
+      role: 'PROVIDER',
+      verification: {
+        s3Key: 'verification/test-user/id-front.png',
+        contentType: 'image/png',
+        sizeBytes: bytes.length,
+      },
+    });
+    const env = makeEnv(database);
+    const get = vi.fn(async () => ({
+      arrayBuffer: async () => new Blob([bytes]).arrayBuffer(),
+      body: new Blob([bytes]).stream(),
+      size: bytes.length,
+      httpMetadata: { contentType: 'image/png' },
+    }));
+    env.ASSETS_BUCKET = { get } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await request(
+      '/verification/provider/assets/ID_FRONT/content',
+      env,
+      {},
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/png');
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+    expect(get).toHaveBeenCalledWith('verification/test-user/id-front.png');
+    expect(
+      database.statements.some(
+        (sql) => sql.includes('c."userId"=?') && sql.includes('a."type"=?'),
+      ),
+    ).toBe(true);
+  });
+
+  it('does not read a provider asset for non-provider users', async () => {
+    const database = createDatabase({ role: 'CLIENT' });
+    const env = makeEnv(database);
+    const get = vi.fn();
+    env.ASSETS_BUCKET = { get } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await request(
+      '/verification/provider/assets/ID_FRONT/content',
+      env,
+      {},
+      'CLIENT',
+    );
+
+    expect(response.status).toBe(403);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('creates a short-lived URL for the provider-owned document and serves it without a session', async () => {
+    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
+    const database = createDatabase({
+      role: 'PROVIDER',
+      verification: { id: 'case-1' },
+      verificationAssets: [{
+        id: 'asset-doc',
+        type: 'VEHICLE_DOCUMENT',
+        s3Key: 'verification/test-user/asset-doc',
+        contentType: 'application/pdf',
+        sizeBytes: bytes.length,
+        reviewStatus: 'IN_REVIEW',
+      }],
+    });
+    const env = makeEnv(database);
+    env.ASSETS_BUCKET = {
+      head: vi.fn(async () => ({ size: bytes.length })),
+      get: vi.fn(async () => ({
+        body: new Blob([bytes]).stream(),
+        size: bytes.length,
+        httpMetadata: { contentType: 'application/pdf' },
+      })),
+    } as unknown as Env['ASSETS_BUCKET'];
+
+    const urlResponse = await request(
+      '/verification/provider/assets/asset-doc/url',
+      env,
+      {},
+      'PROVIDER',
+    );
+    expect(urlResponse.status).toBe(200);
+    const { url } = await urlResponse.json() as { url: string };
+    expect(url).toContain('/api/v1/verification/assets/download?token=');
+
+    const downloadResponse = await worker.fetch(new Request(url), env);
+    expect(downloadResponse.status).toBe(200);
+    expect(downloadResponse.headers.get('content-type')).toBe('application/pdf');
+    expect(downloadResponse.headers.get('cache-control')).toBe('private, no-store');
+    expect(new Uint8Array(await downloadResponse.arrayBuffer())).toEqual(bytes);
+  });
+
+  it('keeps the existing required assets for delivery drivers', async () => {
+    const database = createDatabase({ role: 'DELIVERY_DRIVER' });
+    const response = await request(
+      '/verification/me',
+      makeEnv(database),
+      {},
+      'DELIVERY_DRIVER',
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      requiredAssets: ['ID_FRONT', 'ID_BACK', 'VEHICLE_PHOTO', 'VEHICLE_VIDEO'],
+    });
   });
 
   it('returns the Point connection status without exposing stored credentials', async () => {
@@ -1492,8 +3222,10 @@ describe('Cloudflare Worker routes', () => {
         mercadoPagoPointDeviceId: 'point-1',
       },
     });
+    const env = makeEnv(database);
+    env.RIDE_POINT_ONLY = 'true';
 
-    const response = await request('/payments/mercadopago-point/provider/status', makeEnv(database), {}, 'PROVIDER');
+    const response = await request('/payments/mercadopago-point/provider/status', env, {}, 'PROVIDER');
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store, private');
@@ -1506,6 +3238,30 @@ describe('Cloudflare Worker routes', () => {
     });
     expect(body).not.toHaveProperty('mercadoPagoPointCredentialsEncrypted');
     expect(body).not.toHaveProperty('accessToken');
+  });
+
+  it('retires non-Point payment APIs when Point-only mode is enabled', async () => {
+    const env = makeEnv();
+    env.RIDE_POINT_ONLY = 'true';
+
+    const response = await request('/payments/connect/onboard', env, {}, 'PROVIDER');
+
+    expect(response.status).toBe(410);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'STRIPE_FLOW_RETIRED',
+    });
+  });
+
+  it('serves Stripe Connect return pages without requiring authentication', async () => {
+    const response = await worker.fetch(
+      new Request('https://worker.test/api/v1/payments/connect/refresh'),
+      makeEnv(),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Content-Type')).toContain('text/html');
+    await expect(response.text()).resolves.toContain('Este link expirou');
   });
 
   it('creates a PKCE-protected OAuth authorization URL for a Point account', async () => {
@@ -1627,7 +3383,7 @@ describe('Cloudflare Worker routes', () => {
     expect(database.runs.some(({ sql }) => sql.includes('UPDATE "Provider" SET "mercadoPagoPointAccountId"=NULL'))).toBe(false);
   });
 
-  it('creates a time-limited share link while storing only its token hash', async () => {
+  it('creates a trip-lifetime share link while storing only its token hash', async () => {
     const database = createDatabase({
       role: 'CLIENT',
       service: {
@@ -1638,10 +3394,7 @@ describe('Cloudflare Worker routes', () => {
     });
 
     const response = await request('/services/ride-1/share-link', makeEnv(database), { method: 'POST' });
-    const result = (await response.json()) as {
-      url: string;
-      expiresInSeconds: number;
-    };
+    const result = (await response.json()) as { url: string };
     const token = new URL(result.url).pathname.split('/').pop() ?? '';
     const hashBytes = await webcrypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
     const tokenHash = Buffer.from(hashBytes).toString('hex');
@@ -1649,11 +3402,12 @@ describe('Cloudflare Worker routes', () => {
     expect(response.status).toBe(201);
     expect(result).toMatchObject({
       url: `https://velodireto-passageiro.pages.dev/ride-share/${token}`,
-      expiresInSeconds: 86_400,
     });
+    expect(response.headers.get('cache-control')).toBe('no-store, private');
     expect(token).toMatch(/^[a-f0-9]{64}$/);
     expect(database.rideShareBindings[0][2]).toBe(tokenHash);
     expect(database.rideShareBindings[0][2]).not.toBe(token);
+    expect(new Date(String(database.rideShareBindings[0][3])).getUTCFullYear()).toBe(9999);
   });
 
   it('revokes a passenger share link and returns only public trip details to a valid token', async () => {
@@ -1677,9 +3431,11 @@ describe('Cloudflare Worker routes', () => {
         destLng: -47.5,
         status: 'IN_PROGRESS',
         driverId: 'provider-1',
+        driverName: 'Motorista',
+        driverAvatarUrl: 'https://example.test/avatar.png',
+        vehicleType: 'carro',
         vehicleModel: 'Argo',
         vehicleColor: 'Branco',
-        vehiclePlate: 'ABC1234',
         currentLat: -5.51,
         currentLng: -47.41,
         heading: 90,
@@ -1706,9 +3462,9 @@ describe('Cloudflare Worker routes', () => {
       id: 'ride-1',
       status: 'IN_PROGRESS',
       driver: {
-        vehicleModel: 'Argo',
-        vehicleColor: 'Branco',
-        vehiclePlate: 'ABC1234',
+        name: 'Motorista',
+        avatarUrl: 'https://example.test/avatar.png',
+        vehicleType: 'carro',
         currentLat: -5.51,
         currentLng: -47.41,
         heading: 90,
@@ -1716,10 +3472,44 @@ describe('Cloudflare Worker routes', () => {
       stops: [{ address: 'Parada', lat: -5.55, lng: -47.45, completed: false }],
     });
     expect(trackingBody).not.toHaveProperty('clientId');
+    expect(trackingBody.driver).not.toHaveProperty('vehicleModel');
+    expect(trackingBody.driver).not.toHaveProperty('vehicleColor');
+    expect(trackingBody.driver).not.toHaveProperty('vehiclePlate');
+    expect(trackingBody.driver).not.toHaveProperty('phone');
+    expect(trackingResponse.headers.get('cache-control')).toBe('no-store, private');
+    expect(trackingResponse.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(trackingResponse.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(revokeResponse.status).toBe(204);
+    expect(revokeResponse.headers.get('cache-control')).toBe('no-store, private');
     expect(database.statements.some((sql) => sql.includes('UPDATE "RideShareAccess" SET "revokedAt"=?'))).toBe(true);
     expect(tokenHash).toHaveLength(64);
   });
+
+  it.each(['COMPLETED', 'CANCELLED'])(
+    'expires public access after a %s ride',
+    async (status) => {
+      const token = 'b'.repeat(64);
+      const database = createDatabase({
+        trackedRide: {
+          id: 'ride-1',
+          status,
+        },
+      });
+
+      const response = await worker.fetch(
+        new Request(`https://worker.test/api/v1/public/track/${token}`),
+        makeEnv(database),
+      );
+
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({
+        error: 'Link de acompanhamento inválido ou expirado.',
+      });
+      expect(response.headers.get('cache-control')).toBe('no-store, private');
+      expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+      expect(database.runs.some(({ sql }) => sql.includes('UPDATE "RideShareAccess" SET "expiresAt"=?'))).toBe(true);
+    },
+  );
 
   it('requires configured SMS before sending a ride SOS', async () => {
     const database = createDatabase({
@@ -2319,7 +4109,6 @@ describe('Cloudflare Worker routes', () => {
           },
           payment_method: { default_type: 'qr' },
         },
-        marketplace_fee: 0.5,
       });
       return new Response(
         JSON.stringify({
@@ -2348,6 +4137,286 @@ describe('Cloudflare Worker routes', () => {
     });
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(database.statements.some((sql) => sql.includes('INSERT INTO "PaymentTransaction"'))).toBe(true);
+  });
+
+  it('reconciles an active ride Point order to PAID when status is requested', async () => {
+    const encryptionKey = 'f'.repeat(64);
+    const credentials = await encryptPointCredentials(
+      {
+        accessToken: 'seller-access-token',
+        refreshToken: 'seller-refresh-token',
+        expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+      encryptionKey,
+    );
+    const database = createDatabase({
+      service: {
+        id: 'ride-point-status-1',
+        providerId: 'provider-1',
+        clientId: 'test-user',
+        status: 'IN_PROGRESS',
+        category: 'carro',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        paymentStatus: 'PENDING',
+        finalAmount: 20,
+        pointTender: 'PIX',
+      },
+      provider: {
+        id: 'provider-1',
+        userId: 'driver-user',
+        mercadoPagoPointAccountId: 'seller-1',
+        mercadoPagoPointCredentialsEncrypted: credentials,
+        mercadoPagoPointDeviceId: 'point-1',
+      },
+      paymentTransaction: {
+        id: 'point-transaction-status-1',
+        serviceRequestId: 'ride-point-status-1',
+        method: 'MERCADOPAGO_POINT',
+        status: 'PENDING',
+        amount: 20,
+        idempotencyKey: 'ride-point-status-idempotency',
+        providerPayload: JSON.stringify({
+          provider: 'mercadopago_point',
+          providerIdempotencyKey: 'ride-point-status-provider-key',
+        }),
+        externalId: 'order-point-status-1',
+      },
+    });
+    const env = makeEnv(database);
+    env.MERCADOPAGO_ENCRYPTION_KEY = encryptionKey;
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        id: 'order-point-status-1',
+        status: 'processed',
+        status_detail: 'accredited',
+        external_reference: 'ride-point-status-1',
+        transactions: {
+          payments: [{ status: 'approved', amount: '20.00' }],
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await request(
+      '/payments/mercadopago-point/rides/ride-point-status-1/point-order',
+      env,
+      { method: 'GET' },
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      serviceId: 'ride-point-status-1',
+      orderId: 'order-point-status-1',
+      paymentStatus: 'PAID',
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(database.runs.some(
+      ({ sql, values }) =>
+        sql.includes('UPDATE "ServiceRequest" SET "paymentStatus"=?') &&
+        values[0] === 'PAID',
+    )).toBe(true);
+  });
+
+  it('reconciles a paid ride Point order from the signed webhook and publishes immediately', async () => {
+    const encryptionKey = 'f'.repeat(64);
+    const credentials = await encryptPointCredentials(
+      {
+        accessToken: 'seller-access-token',
+        refreshToken: 'seller-refresh-token',
+        expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+      encryptionKey,
+    );
+    const database = createDatabase({
+      service: {
+        id: 'ride-point-webhook-1',
+        providerId: 'provider-1',
+        clientId: 'test-user',
+        status: 'IN_PROGRESS',
+        category: 'carro',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        paymentStatus: 'PENDING',
+        finalAmount: 20,
+        pointTender: 'PIX',
+      },
+      provider: {
+        id: 'provider-1',
+        userId: 'driver-user',
+        mercadoPagoPointAccountId: 'seller-1',
+        mercadoPagoPointCredentialsEncrypted: credentials,
+        mercadoPagoPointDeviceId: 'point-1',
+      },
+      paymentTransaction: {
+        id: 'point-transaction-webhook-1',
+        serviceRequestId: 'ride-point-webhook-1',
+        method: 'MERCADOPAGO_POINT',
+        status: 'PENDING',
+        amount: 20,
+        idempotencyKey: 'ride-point-webhook-idempotency',
+        providerPayload: JSON.stringify({
+          provider: 'mercadopago_point',
+          providerIdempotencyKey: 'ride-point-webhook-provider-key',
+        }),
+        externalId: 'order-point-webhook-1',
+      },
+    });
+    const env = makeEnv(database);
+    const webhookSecret = 'point-webhook-secret';
+    env.MERCADOPAGO_ENCRYPTION_KEY = encryptionKey;
+    env.MERCADOPAGO_POINT_WEBHOOK_SECRET = webhookSecret;
+    const publishedEvents: Array<Record<string, unknown>> = [];
+    env.RIDE_ROOMS = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (publishedRequest: Request) => {
+          publishedEvents.push(await publishedRequest.json() as Record<string, unknown>);
+          return new Response('ok');
+        },
+      }),
+    } as unknown as DurableObjectNamespace;
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        id: 'order-point-webhook-1',
+        status: 'processed',
+        status_detail: 'accredited',
+        external_reference: 'ride-point-webhook-1',
+        transactions: {
+          payments: [{ status: 'approved', amount: '20.00' }],
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const dataId = 'order-point-webhook-1';
+    const requestId = 'point-webhook-request-1';
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const manifest = mercadoPagoSignatureManifest(dataId, requestId, timestamp);
+    const key = await webcrypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(webhookSecret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    const signature = Buffer.from(
+      await webcrypto.subtle.sign(
+        'HMAC',
+        key,
+        new TextEncoder().encode(manifest),
+      ),
+    ).toString('hex');
+    const response = await worker.fetch(
+      new Request('https://worker.test/api/v1/payments/webhooks/mercadopago/point', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-request-id': requestId,
+          'x-signature': `ts=${timestamp},v1=${signature}`,
+        },
+        body: JSON.stringify({ type: 'order', data: { id: dataId } }),
+      }),
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ received: true });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(database.runs.some(
+      ({ sql, values }) =>
+        sql.includes('UPDATE "PaymentTransaction" SET "status"=?') &&
+        values[0] === 'PAID',
+    )).toBe(true);
+    expect(database.runs.some(
+      ({ sql, values }) =>
+        sql.includes('UPDATE "ServiceRequest" SET "paymentStatus"=?') &&
+        values[0] === 'PAID',
+    )).toBe(true);
+    expect(publishedEvents).toContainEqual({
+      event: 'service:payment',
+      data: {
+        serviceId: 'ride-point-webhook-1',
+        paymentStatus: 'PAID',
+      },
+    });
+  });
+
+  it('stores sanitized Mercado Pago reasons when a Point order is rejected', async () => {
+    const encryptionKey = 'f'.repeat(64);
+    const credentials = await encryptPointCredentials(
+      {
+        accessToken: 'test-access-token',
+        refreshToken: 'test-refresh-token',
+        expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+      encryptionKey,
+    );
+    const database = createDatabase({
+      role: 'PROVIDER',
+      service: {
+        id: 'ride-point-rejected',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        paymentStatus: 'PENDING',
+        finalAmount: 15.49,
+        category: 'carro',
+        pointTender: 'CREDIT',
+      },
+      provider: {
+        id: 'provider-1',
+        userId: 'test-user',
+        mercadoPagoPointAccountId: 'seller-1',
+        mercadoPagoPointCredentialsEncrypted: credentials,
+        mercadoPagoPointDeviceId: 'point-1',
+      },
+    });
+    const env = makeEnv(database);
+    env.MERCADOPAGO_ENCRYPTION_KEY = encryptionKey;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json(
+          {
+            error: 'bad_request',
+            message: 'Invalid marketplace fee',
+            cause: [{ code: 'invalid_marketplace_fee', description: 'Fee not allowed' }],
+            access_token: 'must-not-be-persisted',
+          },
+          { status: 400, headers: { 'x-request-id': 'mp-request-123' } },
+        ),
+      ),
+    );
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await request(
+      '/payments/mercadopago-point/rides/ride-point-rejected/point-order',
+      env,
+      { method: 'POST' },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'POINT_ORDER_REJECTED',
+    });
+    const paymentUpdate = database.runs.find(({ sql }) =>
+      sql.includes('UPDATE "PaymentTransaction" SET "status"=?'),
+    );
+    const storedPayload = JSON.parse(String(paymentUpdate?.values[1]));
+    expect(storedPayload).toMatchObject({
+      error: 'http_400',
+      diagnostic: {
+        httpStatus: 400,
+        requestId: 'mp-request-123',
+        error: 'bad_request',
+        cause: [{ code: 'invalid_marketplace_fee', description: 'Fee not allowed' }],
+      },
+    });
+    expect(JSON.stringify(storedPayload)).not.toContain('must-not-be-persisted');
+    expect(consoleError).toHaveBeenCalledWith(
+      'Mercado Pago recusou cobrança Point',
+      expect.objectContaining({ error: 'bad_request', httpStatus: 400 }),
+    );
   });
 
   it('rejects a Point order when the passenger PIN is invalid', async () => {
@@ -2380,7 +4449,313 @@ describe('Cloudflare Worker routes', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('does not allow a Point ride to start before the order is paid', async () => {
+  it('switches the Point ride to cash with only the provider action', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      service: {
+        id: 'ride-point-cash-1',
+        clientId: 'test-user',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        paymentStatus: 'PENDING',
+        pointCashFallbackStatus: null,
+        finalAmount: 20,
+      },
+      provider: { id: 'provider-1', userId: 'test-user' },
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await request(
+      '/payments/mercadopago-point/rides/ride-point-cash-1/payment-method',
+      makeEnv(database),
+      {
+        method: 'POST',
+        body: JSON.stringify({ method: 'CASH' }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      serviceId: 'ride-point-cash-1',
+      paymentMethod: 'CASH',
+      paymentStatus: 'PENDING',
+      pointCashFallbackStatus: 'ACCEPTED',
+    });
+    expect(database.runs.some(({ sql }) => sql.includes('INSERT INTO "PaymentTransaction"'))).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('changes an accepted Point ride to pending cash only after order cancellation is verified', async () => {
+    const encryptionKey = 'f'.repeat(64);
+    const credentials = await encryptPointCredentials(
+      {
+        accessToken: 'seller-access-token',
+        refreshToken: 'seller-refresh-token',
+        expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+      encryptionKey,
+    );
+    const database = createDatabase({
+      service: {
+        id: 'ride-point-cash-2',
+        clientId: 'test-user',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        paymentStatus: 'PENDING',
+        finalAmount: 20,
+        pointCashFallbackStatus: 'REQUESTED',
+      },
+      provider: {
+        id: 'provider-1',
+        userId: 'test-user',
+        mercadoPagoPointAccountId: 'seller-1',
+        mercadoPagoPointCredentialsEncrypted: credentials,
+        mercadoPagoPointDeviceId: 'point-1',
+      },
+      paymentTransaction: {
+        id: 'point-transaction-1',
+        serviceRequestId: 'ride-point-cash-2',
+        method: 'MERCADOPAGO_POINT',
+        status: 'PENDING',
+        amount: 20,
+        externalId: 'point-order-2',
+      },
+    });
+    const env = makeEnv(database);
+    env.MERCADOPAGO_ENCRYPTION_KEY = encryptionKey;
+    const order = (status: string) => ({
+      id: 'point-order-2',
+      status,
+      external_reference: 'ride-point-cash-2',
+      currency_id: 'BRL',
+      transactions: { payments: [{ amount: '20.00', status: 'pending' }] },
+    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(order('created')))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(Response.json(order('cancelled')));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await request(
+      '/payments/mercadopago-point/rides/ride-point-cash-2/cash-fallback-response',
+      env,
+      { method: 'POST', body: JSON.stringify({ accept: true }) },
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      paymentMethod: 'CASH',
+      paymentStatus: 'PENDING',
+      pointCashFallbackStatus: 'ACCEPTED',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('X-Idempotency-Key')).toBeTruthy();
+    expect(database.runs.some(({ sql, values }) =>
+      sql.includes('UPDATE "ServiceRequest" SET "paymentMethod"=?') &&
+      values.includes('CASH') &&
+      values.includes('ACCEPTED'),
+    )).toBe(true);
+  });
+
+  it('lets the provider switch Point to debit after verifying cancellation', async () => {
+    const encryptionKey = 'f'.repeat(64);
+    const credentials = await encryptPointCredentials(
+      {
+        accessToken: 'seller-access-token',
+        refreshToken: 'seller-refresh-token',
+        expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+      encryptionKey,
+    );
+    const database = createDatabase({
+      role: 'PROVIDER',
+      service: {
+        id: 'ride-point-debit-1',
+        clientId: 'client-1',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        pointTender: 'PIX',
+        paymentStatus: 'PENDING',
+        pointCashFallbackStatus: null,
+        finalAmount: 20,
+      },
+      provider: {
+        id: 'provider-1',
+        userId: 'test-user',
+        mercadoPagoPointAccountId: 'seller-1',
+        mercadoPagoPointCredentialsEncrypted: credentials,
+        mercadoPagoPointDeviceId: 'point-1',
+      },
+      paymentTransaction: {
+        id: 'point-transaction-debit-1',
+        serviceRequestId: 'ride-point-debit-1',
+        method: 'MERCADOPAGO_POINT',
+        status: 'PENDING',
+        amount: 20,
+        externalId: 'point-order-debit-1',
+      },
+    });
+    const env = makeEnv(database);
+    env.MERCADOPAGO_ENCRYPTION_KEY = encryptionKey;
+    const order = (status: string) => ({
+      id: 'point-order-debit-1',
+      status,
+      external_reference: 'ride-point-debit-1',
+      currency_id: 'BRL',
+      transactions: { payments: [{ amount: '20.00', status: 'pending' }] },
+    });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(order('created')))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(Response.json(order('cancelled')));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await request(
+      '/payments/mercadopago-point/rides/ride-point-debit-1/payment-method',
+      env,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          method: 'MERCADOPAGO_POINT',
+          pointTender: 'DEBIT',
+        }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      paymentMethod: 'MERCADOPAGO_POINT',
+      pointTender: 'DEBIT',
+      paymentStatus: 'PENDING',
+      pointCashFallbackStatus: null,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(
+      database.runs.some(
+        ({ sql, values }) =>
+          sql.includes('UPDATE "ServiceRequest" SET "paymentMethod"=?') &&
+          values.includes('MERCADOPAGO_POINT') &&
+          values.includes('DEBIT'),
+      ),
+    ).toBe(true);
+    expect(database.runs.some(({ sql, values }) =>
+      sql.includes('INSERT INTO "AuditLog"') &&
+      values.includes('POINT_TENDER_CHANGED_BY_PROVIDER'),
+    )).toBe(true);
+  });
+
+  it('keeps the ride on Point when cancellation cannot be verified', async () => {
+    const encryptionKey = 'f'.repeat(64);
+    const credentials = await encryptPointCredentials(
+      {
+        accessToken: 'seller-access-token',
+        refreshToken: 'seller-refresh-token',
+        expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+      encryptionKey,
+    );
+    const database = createDatabase({
+      role: 'PROVIDER',
+      service: {
+        id: 'ride-point-cash-3',
+        clientId: 'test-user',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        pointTender: 'PIX',
+        paymentStatus: 'PENDING',
+        pointCashFallbackStatus: null,
+        finalAmount: 20,
+      },
+      provider: {
+        id: 'provider-1',
+        userId: 'test-user',
+        mercadoPagoPointAccountId: 'seller-1',
+        mercadoPagoPointCredentialsEncrypted: credentials,
+        mercadoPagoPointDeviceId: 'point-1',
+      },
+      paymentTransaction: {
+        id: 'point-transaction-3',
+        serviceRequestId: 'ride-point-cash-3',
+        method: 'MERCADOPAGO_POINT',
+        status: 'PENDING',
+        amount: 20,
+        externalId: 'point-order-3',
+      },
+    });
+    const env = makeEnv(database);
+    env.MERCADOPAGO_ENCRYPTION_KEY = encryptionKey;
+    const order = {
+      id: 'point-order-3',
+      status: 'created',
+      external_reference: 'ride-point-cash-3',
+      currency_id: 'BRL',
+      transactions: { payments: [{ amount: '20.00', status: 'pending' }] },
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn()
+        .mockResolvedValueOnce(Response.json(order))
+        .mockResolvedValueOnce(new Response(null, { status: 502 }))
+        .mockResolvedValueOnce(Response.json(order)),
+    );
+
+    const response = await request(
+      '/payments/mercadopago-point/rides/ride-point-cash-3/payment-method',
+      env,
+      {
+        method: 'POST',
+        body: JSON.stringify({ method: 'CASH' }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'POINT_ORDER_CANCELLATION_UNCONFIRMED',
+    });
+    expect(database.runs.some(({ sql }) =>
+      sql.includes('UPDATE "ServiceRequest" SET "paymentMethod"=?'),
+    )).toBe(false);
+    expect(database.runs.some(({ sql }) =>
+      sql.includes('"pointCashFallbackStatus"=?') &&
+      sql.includes('"pointCashFallbackRespondedAt"=NULL'),
+    )).toBe(true);
+  });
+
+  it('does not allow a passenger to change an assigned Point ride unilaterally', async () => {
+    const database = createDatabase({
+      service: {
+        id: 'ride-point-change-1',
+        clientId: 'test-user',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        paymentStatus: 'PENDING',
+        paymentExternalId: null,
+      },
+    });
+
+    const response = await request(
+      '/services/ride-point-change-1/payment-method',
+      makeEnv(database),
+      { method: 'POST', body: JSON.stringify({ method: 'CASH' }) },
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'PAYMENT_METHOD_CHANGE_UNAVAILABLE',
+    });
+    expect(database.runs.some(({ sql }) => sql.includes('UPDATE "ServiceRequest" SET "paymentMethod"'))).toBe(false);
+  });
+
+  it('allows a Point ride to start with payment pending', async () => {
     const database = createDatabase({
       role: 'PROVIDER',
       service: {
@@ -2402,11 +4777,8 @@ describe('Cloudflare Worker routes', () => {
       'PROVIDER',
     );
 
-    expect(response.status).toBe(409);
-    await expect(response.json()).resolves.toMatchObject({
-      code: 'POINT_PAYMENT_REQUIRED_BEFORE_START',
-    });
-    expect(database.statements.some((sql) => sql.includes('SET "status" = ?'))).toBe(false);
+    expect(response.status).toBe(200);
+    expect(database.runs.some(({ sql }) => sql.includes('UPDATE "ServiceRequest" SET "status" = ?'))).toBe(true);
   });
 
   it('returns completed paid rides that still need a provider review', async () => {
@@ -2489,6 +4861,156 @@ describe('Cloudflare Worker routes', () => {
         agreedPrice: 31.5,
       },
     ]);
+    const historyQuery = database.statements.find((sql) => sql.includes('_acceptedOfferPrice'));
+    expect(historyQuery).toContain('sr."originAddress"');
+    expect(historyQuery).not.toContain('sr.*');
+    expect(historyQuery).not.toContain('? IS NULL OR');
+  });
+
+  it('returns only client history card fields without loading notified drivers per ride', async () => {
+    const database = createDatabase({
+      clientServices: [
+        {
+          id: 'ride-1',
+          clientId: 'test-user',
+          destAddress: 'Centro',
+          status: 'COMPLETED',
+          createdAt: '2026-11-02T12:00:00.000Z',
+          suggestedPrice: 25,
+          paymentStatus: 'PAID',
+          paymentMethod: 'CASH',
+          originAddress: 'Rua de origem',
+        },
+      ],
+    });
+
+    const response = await request('/services', makeEnv(database));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject([
+      {
+        id: 'ride-1',
+        destAddress: 'Centro',
+        status: 'COMPLETED',
+        createdAt: '2026-11-02T12:00:00.000Z',
+        suggestedPrice: 25,
+        paymentStatus: 'PAID',
+        paymentMethod: 'CASH',
+        notifiedDrivers: [],
+      },
+    ]);
+    const historyQuery = database.statements.find(
+      (sql) => sql.includes('FROM "ServiceRequest"') && sql.includes('WHERE "clientId"=?'),
+    );
+    expect(historyQuery).toContain('"destAddress"');
+    expect(historyQuery).not.toContain('SELECT *');
+    expect(
+      database.statements.some(
+        (sql) => sql.includes('FROM "ServiceOffer" WHERE "serviceRequestId"=?'),
+      ),
+    ).toBe(false);
+  });
+
+  it('returns the provider GPS route and actual trip metrics for an owned ride', async () => {
+    const startedAt = '2026-11-02T12:00:00.000Z';
+    const completedAt = '2026-11-02T12:05:00.000Z';
+    const database = createDatabase({
+      role: 'PROVIDER',
+      historyDetail: { pinVerifiedAt: startedAt, updatedAt: completedAt },
+      rideLocations: [
+        {
+          lat: -5.53,
+          lng: -47.47,
+          capturedAt: startedAt,
+        },
+        {
+          lat: -5.53,
+          lng: -47.469,
+          capturedAt: completedAt,
+        },
+      ],
+    });
+
+    const response = await request('/providers/history/ride-1', makeEnv(database), {}, 'PROVIDER');
+    const result = (await response.json()) as {
+      routePoints: Array<{ lat: number; lng: number; capturedAt: string }>;
+      distanceKm: number | null;
+      durationSeconds: number | null;
+      startedAt: string | null;
+      completedAt: string | null;
+    };
+
+    expect(response.status).toBe(200);
+    expect(result.routePoints).toHaveLength(2);
+    expect(result.distanceKm).toBeCloseTo(0.11, 2);
+    expect(result.durationSeconds).toBe(300);
+    expect(result.startedAt).toBe(startedAt);
+    expect(result.completedAt).toBe(completedAt);
+    expect(response.headers.get('Cache-Control')).toBe('no-store, private');
+
+    const accessQuery = database.statements.find((sql) => sql.includes('JOIN "Provider" p'));
+    expect(accessQuery).toContain('sr."id"=?');
+    expect(accessQuery).toContain('p."userId"=?');
+    const locationQuery = database.statements.find((sql) => sql.includes('FROM "RideLocation" rl'));
+    expect(locationQuery).toContain('rl."serviceRequestId"=?');
+    expect(locationQuery).toContain('rl."userId"=?');
+    expect(locationQuery).toContain(`rl."role"='PROVIDER'`);
+    expect(locationQuery).toContain('LIMIT ?');
+  });
+
+  it('does not expose provider GPS routes to clients or non-owning providers', async () => {
+    const database = createDatabase({ role: 'PROVIDER' });
+    const clientDatabase = createDatabase({ role: 'CLIENT' });
+
+    const clientResponse = await request(
+      '/providers/history/ride-1',
+      makeEnv(clientDatabase),
+      {},
+      'CLIENT',
+    );
+    const missingRideResponse = await request(
+      '/providers/history/ride-1',
+      makeEnv(database),
+      {},
+      'PROVIDER',
+    );
+
+    expect(clientResponse.status).toBe(403);
+    expect(missingRideResponse.status).toBe(404);
+  });
+
+  it('does not substitute planned distance when a ride has no GPS samples', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      historyDetail: {
+        pinVerifiedAt: '2026-11-02T12:00:00.000Z',
+        updatedAt: '2026-11-02T12:05:00.000Z',
+      },
+    });
+
+    const response = await request(
+      '/providers/history/ride-1',
+      makeEnv(database),
+      {},
+      'PROVIDER',
+    );
+    const result = (await response.json()) as {
+      routePoints: unknown[];
+      distanceKm: number | null;
+      durationSeconds: number | null;
+      startedAt: string | null;
+      completedAt: string | null;
+    };
+
+    expect(response.status).toBe(200);
+    expect(result).toEqual({
+      serviceRequestId: 'ride-1',
+      routePoints: [],
+      distanceKm: null,
+      durationSeconds: null,
+      startedAt: null,
+      completedAt: null,
+    });
   });
 
   it('calculates provider earnings and tracked work metrics from accepted completed rides', async () => {
@@ -2498,17 +5020,14 @@ describe('Cloudflare Worker routes', () => {
     const database = createDatabase({
       role: 'PROVIDER',
       provider: { id: 'provider-1', userId: 'test-user' },
-      earningOffers: [
-        {
-          offerId: 'offer-1',
-          price: 20,
-          acceptedOfferId: 'offer-1',
-          paymentStatus: 'PAID',
-          updatedAt: end,
-          finalAmount: 20,
-          serviceRequestId: 'ride-1',
-        },
-      ],
+      earningSummary: {
+        completedTrips: 1,
+        paidCents: 2000,
+        pendingCents: 0,
+        todayCompletedTrips: 1,
+        todayNetCents: 1950,
+        todayReceivedCents: 2000,
+      },
       rideLocations: [
         {
           serviceRequestId: 'ride-1',
@@ -2538,6 +5057,10 @@ describe('Cloudflare Worker routes', () => {
       todayWorkedSeconds: 60,
       method: 'CASH',
     });
+    const earningsQuery = database.statements.find((sql) => sql.includes('"paidCents"'));
+    expect(earningsQuery).toContain('COUNT(*) AS "completedTrips"');
+    expect(earningsQuery).toContain('SUM(CASE WHEN');
+    expect(earningsQuery).not.toContain('SELECT so."id" AS "offerId"');
   });
 
   it('stores a validated provider avatar and rejects malformed image data', async () => {
@@ -2648,6 +5171,126 @@ describe('Cloudflare Worker routes', () => {
           sql.includes('"available"=0'),
       ),
     ).toBe(true);
+  });
+
+  it('returns the saved navigation app in the provider profile', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: {
+        id: 'provider-1',
+        userId: 'test-user',
+        navigationApp: 'waze',
+      },
+    });
+    const response = await request(
+      '/providers/me',
+      makeEnv(database),
+      { method: 'GET' },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ navigationApp: 'waze' });
+  });
+
+  it('saves or clears an allowed provider navigation preference', async () => {
+    for (const navigationApp of ['waze', null]) {
+      const database = createDatabase({
+        role: 'PROVIDER',
+        provider: { id: 'provider-1', userId: 'test-user' },
+      });
+      const response = await request(
+        '/providers/me',
+        makeEnv(database),
+        {
+          method: 'PUT',
+          body: JSON.stringify({ navigationApp }),
+        },
+        'PROVIDER',
+      );
+
+      expect(response.status).toBe(200);
+      const update = database.runs.find(({ sql }) =>
+        sql.includes('"navigationApp"=?'),
+      );
+      expect(update).toBeDefined();
+      expect(update?.values[0]).toBe(navigationApp);
+    }
+  });
+
+  it('rejects unsupported provider navigation preferences', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user' },
+    });
+    const response = await request(
+      '/providers/me',
+      makeEnv(database),
+      {
+        method: 'PUT',
+        body: JSON.stringify({ navigationApp: 'system' }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(400);
+    expect(database.runs).toHaveLength(0);
+  });
+
+  it('updates the public provider name without changing the account name or vehicle', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: {
+        id: 'provider-1',
+        userId: 'test-user',
+        displayName: null,
+        vehicleType: 'carro',
+        vehicleModel: 'Onix',
+        vehicleVerificationStatus: 'APPROVED',
+        available: 1,
+      },
+    });
+    const response = await request(
+      '/providers/me',
+      makeEnv(database),
+      {
+        method: 'PUT',
+        body: JSON.stringify({ displayName: 'Nome público' }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(200);
+    expect(
+      database.runs.some(
+        ({ sql, values }) =>
+          sql.includes('"displayName"=?') &&
+          values.includes('Nome público') &&
+          !sql.includes('"vehicleVerificationStatus"=?'),
+      ),
+    ).toBe(true);
+    expect(
+      database.runs.some(({ sql }) => sql.startsWith('UPDATE "User"')),
+    ).toBe(false);
+  });
+
+  it('rejects invalid public provider names', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user' },
+    });
+    const response = await request(
+      '/providers/me',
+      makeEnv(database),
+      {
+        method: 'PUT',
+        body: JSON.stringify({ displayName: 'A' }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(400);
+    expect(database.runs).toHaveLength(0);
   });
 
   it('correlates rejected logins without exposing the rejection cause to clients', async () => {
@@ -3052,6 +5695,38 @@ describe('Cloudflare Worker routes', () => {
     expect(staleSession.status).toBe(401);
   });
 
+  it('requires the password and anonymizes an account when deleting it', async () => {
+    const database = createDatabase({
+      accountDeletionUser: {
+        passwordHash: await bcrypt.hash('correct-password', 4),
+        providerId: 'provider-1',
+      },
+    });
+    const env = makeEnv(database);
+
+    const missingPassword = await request('/auth/me', env, { method: 'DELETE' });
+    expect(missingPassword.status).toBe(400);
+
+    const wrongPassword = await request('/auth/me', env, {
+      method: 'DELETE',
+      body: JSON.stringify({ password: 'wrong-password' }),
+    });
+    expect(wrongPassword.status).toBe(401);
+    expect(database.runs).toHaveLength(0);
+
+    const deletion = await request('/auth/me', env, {
+      method: 'DELETE',
+      body: JSON.stringify({ password: 'correct-password' }),
+    });
+
+    expect(deletion.status).toBe(204);
+    expect(database.runs.some(({ sql }) => sql.includes('UPDATE "ServiceRequest"') && sql.includes('Conta excluida pelo titular'))).toBe(true);
+    expect(database.runs.some(({ sql }) => sql.includes('UPDATE "Provider" SET "active"=0,"available"=0'))).toBe(true);
+    expect(database.runs.some(({ sql }) => sql.includes('UPDATE "ProviderService" SET "active"=0'))).toBe(true);
+    expect(database.runs.some(({ sql }) => sql.includes(`SET "name"='Conta excluida'`))).toBe(true);
+    expect(database.runs.some(({ values }) => values.includes('ACCOUNT_DELETED'))).toBe(true);
+  });
+
   it('changes the password, revokes the old token and allows login with the new password', async () => {
     const database = createDatabase();
     const env = makeEnv(database);
@@ -3263,7 +5938,8 @@ describe('Cloudflare Worker routes', () => {
   });
 
   it('filters food results by radius and returns the nearest catalog place', async () => {
-    const env = makeEnv();
+    const database = createDatabase();
+    const env = makeEnv(database);
     const response = await request('/food/nearby?lat=-5.53&lng=-47.47&radiusKm=0.5', env);
     expect(response.status).toBe(200);
     const result = (await response.json()) as Array<{
@@ -3272,6 +5948,54 @@ describe('Cloudflare Worker routes', () => {
     }>;
     expect(result.map((place) => place.id)).toEqual(['near']);
     expect(result[0].distanceKm).toBe(0);
+    const listQuery = database.statements.find(
+      (sql) => sql.includes('FROM "ImportedPlace" WHERE') && sql.includes('"city"=?'),
+    );
+    expect(listQuery).toContain('"id","name","address","neighborhood","lat","lng","category"');
+    expect(listQuery).not.toContain('"phone"');
+    expect(listQuery).not.toContain('"openingHours"');
+  });
+
+  it('serves active food catalog place details and returns not-found for inactive or missing places', async () => {
+    const database = createDatabase({
+      foodPlace: {
+        id: 'place-1',
+        name: 'Restaurante Central',
+        address: 'Centro',
+        postcode: '65900-000',
+        phone: '+5599999999999',
+        whatsapp: '+5599999999999',
+        instagram: '@restaurante',
+        source: 'OpenStreetMap',
+        active: 1,
+        city: 'Imperatriz',
+      },
+    });
+    const response = await request('/food/place-1', makeEnv(database));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      id: 'place-1',
+      name: 'Restaurante Central',
+      zipCode: '65900-000',
+      phone: '+5599999999999',
+      whatsapp: '+5599999999999',
+      instagram: '@restaurante',
+      sourceUrl: 'OpenStreetMap',
+      active: true,
+    });
+    const detailQuery = database.statements.find(
+      (sql) => sql.includes('FROM "ImportedPlace" WHERE "id"=?') && sql.includes('"active"=1'),
+    );
+    expect(detailQuery).toContain('"postcode" AS "zipCode"');
+    expect(detailQuery).toContain('"source" AS "sourceUrl"');
+    expect(detailQuery).not.toContain('SELECT *');
+
+    const missing = await request('/food/missing', makeEnv());
+    expect(missing.status).toBe(404);
+    await expect(missing.json()).resolves.toMatchObject({
+      error: 'Estabelecimento não encontrado',
+    });
   });
 
   it('rejects incomplete service requests before inserting a ride', async () => {
@@ -3282,6 +6006,87 @@ describe('Cloudflare Worker routes', () => {
     });
     expect(response.status).toBe(400);
     expect(database.statements.some((sql) => sql.includes('INSERT INTO "ServiceRequest"'))).toBe(false);
+  });
+
+  it('returns an existing active ride instead of creating a second request', async () => {
+    const database = createDatabase({
+      service: {
+        id: 'ride-already-active',
+        clientId: 'test-user',
+        title: 'Corrida atual',
+        category: 'carro',
+        originAddress: 'Rua de origem',
+        originLat: -5.53,
+        originLng: -47.45,
+        destAddress: 'Rua de destino',
+        destLat: -5.54,
+        destLng: -47.46,
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+        status: 'PENDING',
+      },
+    });
+
+    const response = await request('/services', makeEnv(database), {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'Corrida atual',
+        category: 'carro',
+        originAddress: 'Rua de origem',
+        originLat: -5.53,
+        originLng: -47.45,
+        destAddress: 'Rua de destino',
+        destLat: -5.54,
+        destLng: -47.46,
+        paymentMethod: 'CASH',
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      id: 'ride-already-active',
+      status: 'PENDING',
+    });
+    expect(database.runs.some(({ sql }) => sql.startsWith('INSERT INTO "ServiceRequest"'))).toBe(false);
+  });
+
+  it('does not duplicate a card ride while its preauthorization is processing', async () => {
+    const database = createDatabase({
+      service: {
+        id: 'ride-card-authorizing',
+        clientId: 'test-user',
+        paymentMethod: 'CARD',
+        paymentStatus: 'PENDING',
+        status: 'PAYMENT_AUTHORIZING',
+      },
+    });
+
+    const response = await request(
+      '/services',
+      makeEnv(database),
+      {
+        method: 'POST',
+        headers: { 'Idempotency-Key': 'ride:new-attempt-key' },
+        body: JSON.stringify({
+          title: 'Nova corrida',
+          category: 'carro',
+          originAddress: 'Rua de origem',
+          originLat: -5.53,
+          originLng: -47.45,
+          destAddress: 'Rua de destino',
+          destLat: -5.54,
+          destLng: -47.46,
+          paymentMethod: 'CARD',
+        }),
+      },
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'CARD_PREAUTHORIZATION_IN_PROGRESS',
+      serviceId: 'ride-card-authorizing',
+    });
+    expect(database.runs.some(({ sql }) => sql.startsWith('INSERT INTO "ServiceRequest"'))).toBe(false);
   });
 
   it('does not advertise Point when OAuth is missing even if a platform access token exists', async () => {
@@ -3310,6 +6115,28 @@ describe('Cloudflare Worker routes', () => {
     await expect(response.json()).resolves.toMatchObject({
       publicKey: 'online-public-key',
     });
+  });
+
+  it('serves the public vehicle catalog contract without requiring database access', async () => {
+    const response = await request('/vehicle-catalog/', makeEnv());
+    const catalog = (await response.json()) as {
+      brandsByType: Record<string, string[]>;
+      modelsByBrand: Record<string, string[]>;
+      colors: Array<{ name: string; hex: string }>;
+      years: string[];
+    };
+
+    expect(response.status).toBe(200);
+    expect(Object.keys(catalog).sort()).toEqual([
+      'brandsByType',
+      'colors',
+      'modelsByBrand',
+      'years',
+    ]);
+    expect(catalog.brandsByType.moto.length).toBeGreaterThan(0);
+    expect(catalog.modelsByBrand.Honda.length).toBeGreaterThan(0);
+    expect(catalog.colors.every((color) => /^#[0-9A-Fa-f]{6}$/.test(color.hex))).toBe(true);
+    expect(catalog.years[0]).toBe(String(new Date().getFullYear() + 1));
   });
 
   it('keeps saved-card payments disabled while preserving Point machine payments', async () => {
@@ -3622,13 +6449,51 @@ describe('Cloudflare Worker routes', () => {
     ).toHaveLength(2);
   });
 
+  it('rejects ride creation without a signed quote or with a quote for different route data', async () => {
+    const database = createDatabase();
+    const env = makeEnv(database);
+    const body = {
+      title: 'Corrida de teste',
+      category: 'carro',
+      originAddress: 'Origem',
+      originLat: -5.53,
+      originLng: -47.47,
+      destAddress: 'Destino',
+      destLat: -5.54,
+      destLng: -47.48,
+      paymentMethod: 'CASH',
+    };
+
+    const missingQuote = await request('/services', env, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    expect(missingQuote.status).toBe(409);
+    expect(await missingQuote.json()).toMatchObject({
+      code: 'RIDE_QUOTE_EXPIRED_OR_INVALID',
+    });
+
+    const fareQuoteToken = await issueFareQuoteToken(env);
+    const mismatchedQuote = await request('/services', env, {
+      method: 'POST',
+      body: JSON.stringify({ ...body, destLng: -47.49, fareQuoteToken }),
+    });
+    expect(mismatchedQuote.status).toBe(409);
+    expect(await mismatchedQuote.json()).toMatchObject({
+      code: 'RIDE_QUOTE_EXPIRED_OR_INVALID',
+    });
+    expect(database.statements.some((sql) => sql.startsWith('INSERT INTO "ServiceRequest"'))).toBe(false);
+  });
+
   it.each(['COMPLETED', 'CANCELLED'])(
     'allows a ride after a store order is %s',
     async (status) => {
       const database = createDatabase({
         activeStoreOrder: { id: 'store-order-finished', status },
       });
-      const response = await request('/services', makeEnv(database), {
+      const env = makeEnv(database);
+      const fareQuoteToken = await issueFareQuoteToken(env);
+      const response = await request('/services', env, {
         method: 'POST',
         body: JSON.stringify({
           title: 'Corrida de teste',
@@ -3640,7 +6505,7 @@ describe('Cloudflare Worker routes', () => {
           destLat: -5.54,
           destLng: -47.48,
           paymentMethod: 'CASH',
-          fareQuoteToken: 'quote-token',
+          fareQuoteToken,
         }),
       });
 
@@ -3657,6 +6522,7 @@ describe('Cloudflare Worker routes', () => {
     env.MERCADOPAGO_POINT_WEBHOOK_URL = 'https://worker.test/api/v1/payments/webhooks/mercadopago/point';
     env.MERCADOPAGO_POINT_WEBHOOK_SECRET = 'webhook-secret';
     env.MERCADOPAGO_ENCRYPTION_KEY = 'a'.repeat(64);
+    const fareQuoteToken = await issueFareQuoteToken(env, 'MERCADOPAGO_POINT');
     const response = await request('/services', env, {
       method: 'POST',
       body: JSON.stringify({
@@ -3670,7 +6536,7 @@ describe('Cloudflare Worker routes', () => {
         destLng: -47.48,
         paymentMethod: 'MERCADOPAGO_POINT',
         pointTender: 'CREDIT',
-        fareQuoteToken: 'quote-token',
+        fareQuoteToken,
       }),
     });
 
@@ -3734,6 +6600,7 @@ describe('Cloudflare Worker routes', () => {
       PAGARME_PUBLIC_KEY: 'pk_test',
       PAGARME_PLATFORM_RECIPIENT_ID: 'rp_platform',
     };
+    const fareQuoteToken = await issueFareQuoteToken(env, 'CARD');
 
     const response = await request('/services', env, {
       method: 'POST',
@@ -3747,6 +6614,7 @@ describe('Cloudflare Worker routes', () => {
         destLat: -5.54,
         destLng: -47.48,
         paymentMethod: 'CARD',
+        fareQuoteToken,
       }),
     });
     const result = (await response.json()) as Record<string, unknown>;
@@ -3834,6 +6702,7 @@ describe('Cloudflare Worker routes', () => {
       PAGARME_PUBLIC_KEY: 'pk_test',
       PAGARME_PLATFORM_RECIPIENT_ID: 'rp_platform',
     };
+    const fareQuoteToken = await issueFareQuoteToken(env, 'CARD');
 
     const response = await request('/services', env, {
       method: 'POST',
@@ -3847,6 +6716,7 @@ describe('Cloudflare Worker routes', () => {
         destLat: -5.54,
         destLng: -47.48,
         paymentMethod: 'CARD',
+        fareQuoteToken,
       }),
     });
 
@@ -4145,13 +7015,334 @@ describe('Cloudflare Worker routes', () => {
     });
     const response = await request('/verification/provider/submit', makeEnv(database), { method: 'POST' });
     expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      missingAssets: [
+        'ID_FRONT',
+        'ID_BACK',
+        'VEHICLE_DOCUMENT',
+        'VEHICLE_PHOTO',
+        'VEHICLE_VIDEO',
+      ],
+    });
     expect(database.statements.some((sql) => sql.startsWith('UPDATE "VerificationCase"'))).toBe(false);
   });
 
-  it('replaces an existing asset when the provider uploads a newer file of the same type', async () => {
+  it('keeps approved identity status when submitting documents for a replacement vehicle', async () => {
+    const assetTypes = [
+      ['ID_FRONT', 'image/jpeg'],
+      ['ID_BACK', 'image/jpeg'],
+      ['VEHICLE_DOCUMENT', 'application/pdf'],
+      ['VEHICLE_PHOTO', 'image/jpeg'],
+      ['VEHICLE_VIDEO', 'video/mp4'],
+    ] as const;
+    const verificationAssets = assetTypes.map(([type, contentType], index) => ({
+      id: `asset-${index}`,
+      type,
+      s3Key: `verification/test-user/asset-${index}`,
+      contentType,
+      sizeBytes: 16,
+      reviewStatus: index < 2 ? 'APPROVED' : 'PENDING',
+      reviewReason: null,
+    }));
     const database = createDatabase({
       role: 'PROVIDER',
       verification: { id: 'case-1' },
+      verificationAssets,
+    });
+    const env = makeEnv(database);
+    env.ASSETS_BUCKET = {
+      head: vi.fn(async (key: string) => {
+        const asset = verificationAssets.find((candidate) => candidate.s3Key === key);
+        return {
+          size: 16,
+          httpMetadata: { contentType: asset?.contentType },
+        };
+      }),
+      get: vi.fn(async (key: string) => {
+        const asset = verificationAssets.find((candidate) => candidate.s3Key === key);
+        const prefix = verificationAssetPrefix(String(asset?.contentType ?? ''));
+        return { arrayBuffer: async () => new Blob([prefix]).arrayBuffer() };
+      }),
+    } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await request(
+      '/verification/provider/submit',
+      env,
+      { method: 'POST' },
+      'PROVIDER',
+    );
+    expect(response.status).toBe(200);
+    const identityUpdate = database.runs.find(({ sql }) =>
+      sql.includes('UPDATE "VerificationCase" SET "status"=?'),
+    );
+    const vehicleUpdate = database.runs.find(({ sql }) =>
+      sql.includes('UPDATE "Provider" SET "available"=0,"vehicleVerificationStatus"=?'),
+    );
+    expect(identityUpdate?.values).toContain('APPROVED');
+    expect(vehicleUpdate?.values).toContain('IN_REVIEW');
+  });
+
+  it('submits only replacement vehicle documents without requiring or changing identity assets', async () => {
+    const verificationAssets = [
+      {
+        id: 'vehicle-document',
+        type: 'VEHICLE_DOCUMENT',
+        s3Key: 'verification/test-user/vehicle-document',
+        contentType: 'application/pdf',
+        sizeBytes: 16,
+        reviewStatus: 'PENDING',
+        reviewReason: null,
+      },
+      {
+        id: 'vehicle-photo',
+        type: 'VEHICLE_PHOTO',
+        s3Key: 'verification/test-user/vehicle-photo',
+        contentType: 'image/jpeg',
+        sizeBytes: 16,
+        reviewStatus: 'PENDING',
+        reviewReason: null,
+      },
+      {
+        id: 'vehicle-video',
+        type: 'VEHICLE_VIDEO',
+        s3Key: 'verification/test-user/vehicle-video',
+        contentType: 'video/mp4',
+        sizeBytes: 16,
+        reviewStatus: 'PENDING',
+        reviewReason: null,
+      },
+    ];
+    const database = createDatabase({
+      role: 'PROVIDER',
+      verification: { id: 'case-1' },
+      verificationAssets,
+    });
+    const env = makeEnv(database);
+    env.ASSETS_BUCKET = {
+      head: vi.fn(async (key: string) => {
+        const asset = verificationAssets.find(
+          (candidate) => candidate.s3Key === key,
+        );
+        return {
+          size: 16,
+          httpMetadata: { contentType: asset?.contentType },
+        };
+      }),
+      get: vi.fn(async (key: string) => {
+        const asset = verificationAssets.find(
+          (candidate) => candidate.s3Key === key,
+        );
+        const prefix = verificationAssetPrefix(String(asset?.contentType ?? ''));
+        return { arrayBuffer: async () => new Blob([prefix]).arrayBuffer() };
+      }),
+    } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await request(
+      '/verification/provider/vehicle/submit',
+      env,
+      { method: 'POST' },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(200);
+    expect(
+      database.runs.some(({ sql }) =>
+        sql.includes('UPDATE "VerificationCase" SET'),
+      ),
+    ).toBe(false);
+    const assetUpdate = database.runs.find(({ sql }) =>
+      sql.includes('UPDATE "VerificationAsset" SET "reviewStatus"='),
+    );
+    expect(assetUpdate?.sql).toContain('"type" IN (?,?,?)');
+    expect(assetUpdate?.values).toEqual(
+      expect.arrayContaining([
+        'VEHICLE_DOCUMENT',
+        'VEHICLE_PHOTO',
+        'VEHICLE_VIDEO',
+      ]),
+    );
+    expect(
+      database.runs.some(
+        ({ sql, values }) =>
+          sql.includes('UPDATE "Provider" SET "available"=0') &&
+          values.includes('IN_REVIEW'),
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects verification uploads whose bytes do not match the declared format', async () => {
+    const verificationAssets = [
+      {
+        id: 'vehicle-document',
+        type: 'VEHICLE_DOCUMENT',
+        s3Key: 'verification/test-user/vehicle-document',
+        contentType: 'application/pdf',
+        sizeBytes: 16,
+        reviewStatus: 'PENDING',
+        reviewReason: null,
+      },
+      {
+        id: 'vehicle-photo',
+        type: 'VEHICLE_PHOTO',
+        s3Key: 'verification/test-user/vehicle-photo',
+        contentType: 'image/jpeg',
+        sizeBytes: 16,
+        reviewStatus: 'PENDING',
+        reviewReason: null,
+      },
+      {
+        id: 'vehicle-video',
+        type: 'VEHICLE_VIDEO',
+        s3Key: 'verification/test-user/vehicle-video',
+        contentType: 'video/mp4',
+        sizeBytes: 16,
+        reviewStatus: 'PENDING',
+        reviewReason: null,
+      },
+    ];
+    const database = createDatabase({
+      role: 'PROVIDER',
+      verification: { id: 'case-1' },
+      verificationAssets,
+    });
+    const env = makeEnv(database);
+    env.ASSETS_BUCKET = {
+      head: vi.fn(async (key: string) => {
+        const asset = verificationAssets.find(
+          (candidate) => candidate.s3Key === key,
+        );
+        return {
+          size: 16,
+          httpMetadata: { contentType: asset?.contentType },
+        };
+      }),
+      get: vi.fn(async (key: string) => {
+        const asset = verificationAssets.find(
+          (candidate) => candidate.s3Key === key,
+        );
+        const prefix = asset?.type === 'VEHICLE_DOCUMENT'
+          ? new TextEncoder().encode('<html>')
+          : verificationAssetPrefix(String(asset?.contentType ?? ''));
+        return { arrayBuffer: async () => new Blob([prefix]).arrayBuffer() };
+      }),
+    } as unknown as Env['ASSETS_BUCKET'];
+
+    const response = await request(
+      '/verification/provider/vehicle/submit',
+      env,
+      { method: 'POST' },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(415);
+    expect(await response.json()).toMatchObject({
+      error: 'O conteúdo do arquivo não corresponde ao formato informado.',
+    });
+  });
+
+  it('requires explicit consent before starting client liveness', async () => {
+    const response = await request('/verification/client/liveness/session', makeEnv(), {
+      method: 'POST',
+      body: JSON.stringify({ consent: false }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(awsLivenessMocks.createLivenessSession).not.toHaveBeenCalled();
+  });
+
+  it('does not create a liveness session when Worker AWS credentials are missing', async () => {
+    const database = createDatabase();
+    const response = await request('/verification/client/liveness/session', makeEnv(database), {
+      method: 'POST',
+      body: JSON.stringify({ consent: true }),
+    });
+
+    expect(response.status).toBe(503);
+    expect(database.runs.some(({ sql }) => sql.startsWith('INSERT INTO "VerificationCase"'))).toBe(false);
+    expect(awsLivenessMocks.createLivenessSession).not.toHaveBeenCalled();
+  });
+
+  it('starts client liveness and records its session in D1', async () => {
+    awsLivenessMocks.livenessConfigured.mockReturnValue(true);
+    const database = createDatabase();
+    const response = await request('/verification/client/liveness/session', makeEnv(database), {
+      method: 'POST',
+      body: JSON.stringify({ consent: true }),
+    });
+    const result = await response.json() as {
+      verificationId: string;
+      sessionId: string;
+      status: string;
+    };
+
+    expect(response.status).toBe(201);
+    expect(result).toMatchObject({
+      verificationId: expect.any(String),
+      sessionId: 'aws-session-1',
+      status: 'PENDING',
+    });
+    expect(database.runs.some(({ sql }) =>
+      sql.startsWith('INSERT INTO "VerificationCase"') && sql.includes('"faceSessionId"'),
+    )).toBe(true);
+    expect(database.runs.some(({ values }) => values.includes('FACE_LIVENESS_STARTED'))).toBe(true);
+  });
+
+  it('returns temporary liveness credentials only when Cognito is configured', async () => {
+    awsLivenessMocks.livenessCredentialsConfigured.mockReturnValue(true);
+
+    const response = await request('/verification/client/liveness/credentials', makeEnv());
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      accessKeyId: 'temporary-access-key',
+      sessionToken: 'temporary-session-token',
+      region: 'us-east-1',
+    });
+    expect(awsLivenessMocks.getTemporaryLivenessCredentials).toHaveBeenCalledOnce();
+  });
+
+  it('updates only the caller-owned liveness session result', async () => {
+    awsLivenessMocks.livenessConfigured.mockReturnValue(true);
+    awsLivenessMocks.getLivenessResult.mockResolvedValue({
+      Status: 'SUCCEEDED',
+      Confidence: 92,
+    });
+    const database = createDatabase({
+      verification: {
+        id: 'case-1',
+        faceSessionId: 'session-1',
+        status: 'PENDING',
+        faceConfidence: null,
+      },
+    });
+
+    const response = await request(
+      '/verification/client/liveness/session-1',
+      makeEnv(database),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      status: 'APPROVED',
+      confidence: 92,
+    });
+    expect(database.runs.some(({ sql, values }) =>
+      sql.startsWith('UPDATE "VerificationCase"') &&
+      values.includes('case-1') &&
+      values.includes('APPROVED'),
+    )).toBe(true);
+    expect(awsLivenessMocks.getLivenessResult).toHaveBeenCalledWith(expect.anything(), 'session-1');
+  });
+
+  it('does not replace a submitted document unless that exact asset was rejected', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      verification: { id: 'case-1' },
+      verificationAssets: [{
+        id: 'asset-front-1',
+        type: 'ID_FRONT',
+        reviewStatus: 'IN_REVIEW',
+      }],
     });
     const response = await request('/verification/provider/assets/presign', makeEnv(database), {
       method: 'POST',
@@ -4161,8 +7352,143 @@ describe('Cloudflare Worker routes', () => {
         sizeBytes: 2048,
       }),
     });
+    expect(response.status).toBe(409);
+    expect(database.statements.some((sql) => sql.includes('INSERT INTO "VerificationAsset"'))).toBe(false);
+  });
+
+  it('allows replacing only the selected rejected asset and preserves its history until upload', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      verification: { id: 'case-1' },
+      verificationAssets: [{
+        id: 'asset-front-1',
+        type: 'ID_FRONT',
+        reviewStatus: 'REJECTED',
+      }],
+    });
+    const response = await request('/verification/provider/assets/presign', makeEnv(database), {
+      method: 'POST',
+      body: JSON.stringify({
+        type: 'ID_FRONT',
+        replaceAssetId: 'asset-front-1',
+        contentType: 'image/jpeg',
+        sizeBytes: 2048,
+      }),
+    });
+
     expect(response.status).toBe(201);
-    expect(database.statements.some((sql) => sql.includes('ON CONFLICT("caseId","type") DO UPDATE'))).toBe(true);
+    expect(database.statements.some((sql) =>
+      sql.includes('"replacesAssetId"'),
+    )).toBe(true);
+    expect(database.statements.some((sql) =>
+      sql.includes('DELETE FROM "VerificationAsset" WHERE "replacesAssetId"=?'),
+    )).toBe(true);
+  });
+
+  it('rejects attempts to replace an asset that was not rejected', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      verification: { id: 'case-1' },
+      verificationAssets: [{
+        id: 'asset-front-1',
+        type: 'ID_FRONT',
+        reviewStatus: 'APPROVED',
+      }],
+    });
+    const response = await request('/verification/provider/assets/presign', makeEnv(database), {
+      method: 'POST',
+      body: JSON.stringify({
+        type: 'ID_FRONT',
+        replaceAssetId: 'asset-front-1',
+        contentType: 'image/jpeg',
+        sizeBytes: 2048,
+      }),
+    });
+
+    expect(response.status).toBe(409);
+    expect(database.statements.some((sql) => sql.includes('INSERT INTO "VerificationAsset"'))).toBe(false);
+  });
+
+  it('adds provider vehicle photos without replacing previous photos', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      verification: { id: 'case-1' },
+    });
+    const response = await request(
+      '/verification/provider/assets/presign',
+      makeEnv(database),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          type: 'VEHICLE_PHOTO',
+          contentType: 'image/png',
+          sizeBytes: 2048,
+        }),
+      },
+    );
+    const insert = database.statements.find((sql) =>
+      sql.includes('INSERT INTO "VerificationAsset"'),
+    );
+
+    expect(response.status).toBe(201);
+    expect(insert).toBeDefined();
+    expect(insert).not.toContain('ON CONFLICT("caseId","type")');
+  });
+
+  it.each([
+    'image/avif',
+    'image/bmp',
+    'image/gif',
+    'image/heic',
+    'image/heif',
+    'image/jpeg',
+    'image/png',
+    'image/tiff',
+    'image/webp',
+    'application/pdf',
+  ])('accepts a CRLV upload with content type %s', async (contentType) => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      verification: { id: 'case-1' },
+    });
+    const response = await request(
+      '/verification/provider/assets/presign',
+      makeEnv(database),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          type: 'VEHICLE_DOCUMENT',
+          contentType,
+          sizeBytes: 2048,
+        }),
+      },
+    );
+
+    expect(response.status).toBe(201);
+  });
+
+  it('rejects active or arbitrary formats for verification assets', async () => {
+    const response = await request(
+      '/verification/provider/assets/presign',
+      makeEnv(createDatabase({
+        role: 'PROVIDER',
+        verification: { id: 'case-1' },
+      })),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          type: 'VEHICLE_DOCUMENT',
+          contentType: 'image/svg+xml',
+          sizeBytes: 2048,
+        }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: 'Tipo de arquivo inválido',
+    });
   });
 
   it('uses Workers AI analysis and records the query', async () => {
@@ -4183,6 +7509,43 @@ describe('Cloudflare Worker routes', () => {
     expect(ai.run).toHaveBeenCalledOnce();
     expect(database.statements.some((sql) => sql.includes('INSERT INTO "SearchQueryLog"'))).toBe(true);
     expect(((await response.json()) as { category: string }).category).toBe('health');
+  });
+
+  it('serves the learning analyzer from the D1 search index', async () => {
+    const database = createDatabase({
+      searchIndexEntries: [
+        { term: 'farmacia', intent: 'farmacia', weight: 2, hits: 10 },
+      ],
+    });
+
+    const response = await request('/learning/analyze?q=farmacia', makeEnv(database));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      originalQuery: 'farmacia',
+      correctedQuery: 'farmácia',
+      intent: 'farmacia',
+      matchedTerm: 'farmacia',
+      source: 'index',
+    });
+    expect(database.runs.some(({ sql }) => sql.includes('INSERT INTO "SearchQueryLog"'))).toBe(true);
+  });
+
+  it('routes learning search through the Cloudflare catalog search', async () => {
+    const response = await request(
+      '/learning/search?q=restaurante&lat=-5.53&lng=-47.47',
+      makeEnv(),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      category: 'food',
+      source: 'catalog',
+      radius: 30000,
+      addresses: expect.arrayContaining([
+        expect.objectContaining({ name: 'Lugar próximo' }),
+      ]),
+    });
   });
 
   it('persists learned terms when a search result is selected', async () => {
@@ -4500,6 +7863,582 @@ describe('Cloudflare Worker routes', () => {
     expect(database.statements.some((sql) => sql.includes('INSERT OR IGNORE INTO "ServiceOffer"'))).toBe(true);
   });
 
+  it('does not create a second cancellation debt when the ride fare is already paid', async () => {
+    const database = createDatabase({
+      service: {
+        id: 'ride-already-paid',
+        clientId: 'test-user',
+        providerId: 'provider-1',
+        status: 'ARRIVED',
+        category: 'carro',
+        originLat: -5.53,
+        originLng: -47.45,
+        finalAmount: 42.5,
+        paymentMethod: 'CASH',
+        paymentStatus: 'PAID',
+        cancellationPolicySnapshot: JSON.stringify(DEFAULT_RIDE_CANCELLATION_POLICY),
+      },
+    });
+
+    const response = await request(
+      '/services/ride-already-paid/status',
+      makeEnv(database),
+      { method: 'POST', body: JSON.stringify({ status: 'CANCELLED', reason: 'Solicitado pelo passageiro' }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(database.statements.some((sql) => sql.includes('INSERT OR IGNORE INTO "RideFinancialLedger"'))).toBe(false);
+  });
+
+  it('uses accumulated driver GPS distance for the pre-arrival cancellation fee', async () => {
+    const now = Date.now();
+    const acceptedAt = new Date(now - 120_000).toISOString();
+    const database = createDatabase({
+      providerLocation: { lat: -5.53, lng: -47.45, updatedAt: new Date(now).toISOString() },
+      rideLocations: [
+        { lat: -5.535, lng: -47.45, capturedAt: new Date(now - 60_000).toISOString() },
+        { lat: -5.53, lng: -47.45, capturedAt: new Date(now - 10_000).toISOString() },
+      ],
+      service: {
+        id: 'ride-movement-fee',
+        clientId: 'test-user',
+        providerId: 'provider-1',
+        status: 'ACCEPTED',
+        category: 'carro',
+        originLat: -5.53,
+        originLng: -47.45,
+        driverStartLat: -5.53,
+        driverStartLng: -47.45,
+        driverAcceptedAt: acceptedAt,
+        finalAmount: 42.5,
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+        cancellationPolicySnapshot: JSON.stringify(DEFAULT_RIDE_CANCELLATION_POLICY),
+      },
+    });
+
+    const response = await request(
+      '/services/ride-movement-fee/status',
+      makeEnv(database),
+      { method: 'POST', body: JSON.stringify({ status: 'CANCELLED', reason: 'Mudança de planos' }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(database.runs.some(({ sql, values }) =>
+      sql.includes('INSERT OR IGNORE INTO "RideFinancialLedger"') &&
+      values[5] === 700,
+    )).toBe(true);
+  });
+
+  it('requires passenger agreement before a driver can cancel an in-progress ride', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user' },
+      service: {
+        id: 'ride-driver-cancel-guard',
+        clientId: 'client-1',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+        finalAmount: 25,
+      },
+    });
+
+    const response = await request(
+      '/services/ride-driver-cancel-guard/status',
+      makeEnv(database),
+      { method: 'POST', body: JSON.stringify({ status: 'CANCELLED', reason: 'Emergência' }) },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'DRIVER_CANCELLATION_PROPOSAL_REQUIRED',
+    });
+    expect(database.runs.some(({ sql }) => sql.includes('UPDATE "ServiceRequest" SET "status"'))).toBe(false);
+  });
+
+  it('keeps a passenger mid-ride cancellation active until the full fare is paid', async () => {
+    const database = createDatabase({
+      service: {
+        id: 'ride-passenger-midride-unpaid',
+        clientId: 'test-user',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+        finalAmount: 32.5,
+      },
+    });
+
+    const response = await request(
+      '/services/ride-passenger-midride-unpaid/status',
+      makeEnv(database),
+      { method: 'POST', body: JSON.stringify({ status: 'CANCELLED' }) },
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'PASSENGER_MIDRIDE_PAYMENT_REQUIRED',
+      amount: 32.5,
+    });
+    expect(database.runs.some(({ sql }) => sql.includes('SET "status"=\'CANCELLED\''))).toBe(false);
+    expect(database.runs.some(({ sql }) => sql.includes('INSERT OR IGNORE INTO "SupportTicket"'))).toBe(false);
+  });
+
+  it('cancels a paid passenger mid-ride request and opens one linked support case', async () => {
+    const database = createDatabase({
+      service: {
+        id: 'ride-passenger-midride-paid',
+        clientId: 'test-user',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'MERCADOPAGO_CARD',
+        paymentStatus: 'PAID',
+        finalAmount: 32.5,
+      },
+    });
+
+    const response = await request(
+      '/services/ride-passenger-midride-paid/status',
+      makeEnv(database),
+      {
+        method: 'POST',
+        body: JSON.stringify({ status: 'CANCELLED', reason: 'Preciso interromper a viagem' }),
+      },
+    );
+
+    expect(response.status).toBe(200);
+    expect(database.runs.some(({ sql, values }) =>
+      sql.includes('INSERT OR IGNORE INTO "SupportTicket"') &&
+      sql.includes('"serviceRequestId","eventKey"') &&
+      values.includes('RIDE_CLIENT_IN_PROGRESS_CANCEL:ride-passenger-midride-paid'),
+    )).toBe(true);
+    expect(database.runs.some(({ sql }) =>
+      sql.includes('SET "status"=\'CANCELLED\'') &&
+      sql.includes('"paymentStatus"=\'PAID\'') &&
+      sql.includes('"cancellationVerificationStatus"=\'SUPPORT_REVIEW\''),
+    )).toBe(true);
+    expect(database.serviceState?.cancellationVerificationStatus).toBe('SUPPORT_REVIEW');
+    expect(database.runs.some(({ sql }) => sql.includes('INSERT OR IGNORE INTO "RideFinancialLedger"'))).toBe(false);
+  });
+
+  it('only links support tickets to rides the requester can access', async () => {
+    const database = createDatabase({
+      service: {
+        id: 'ride-support-linked',
+        clientId: 'test-user',
+        providerId: 'provider-1',
+        status: 'COMPLETED',
+      },
+    });
+    const env = makeEnv(database);
+
+    const created = await request(
+      '/support/tickets',
+      env,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          subject: 'Devolução da corrida',
+          message: 'Solicito revisão do pagamento.',
+          serviceRequestId: 'ride-support-linked',
+        }),
+      },
+    );
+    expect(created.status).toBe(201);
+    expect(database.runs.some(({ sql, values }) =>
+      sql.includes('INSERT INTO "SupportTicket"') &&
+      sql.includes('"serviceRequestId"') &&
+      values.includes('ride-support-linked'),
+    )).toBe(true);
+
+    const unrelatedRide = createDatabase({
+      service: {
+        id: 'ride-other-client',
+        clientId: 'someone-else',
+        providerId: 'provider-2',
+        status: 'COMPLETED',
+      },
+    });
+    const denied = await request(
+      '/support/tickets',
+      makeEnv(unrelatedRide),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          subject: 'Ticket indevido',
+          message: 'Não sou participante desta corrida.',
+          serviceRequestId: 'ride-other-client',
+        }),
+      },
+    );
+    expect(denied.status).toBe(404);
+    expect(unrelatedRide.runs.some(({ sql }) => sql.includes('INSERT INTO "SupportTicket"'))).toBe(false);
+  });
+
+  it('requires both parties to confirm cash returned during an agreed ride cancellation', async () => {
+    const database = createDatabase({
+      userRoles: { 'client-user': 'CLIENT', 'driver-user': 'PROVIDER' },
+      provider: { id: 'provider-1', userId: 'driver-user' },
+      paymentTransaction: {
+        id: 'cash-payment-1',
+        serviceRequestId: 'ride-driver-cancel-cash',
+        method: 'CASH',
+        status: 'PAID',
+      },
+      service: {
+        id: 'ride-driver-cancel-cash',
+        clientId: 'client-user',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'CASH',
+        paymentStatus: 'PAID',
+        finalAmount: 20,
+      },
+    });
+    const env = makeEnv(database);
+
+    const created = await request(
+      '/services/ride-driver-cancel-cash/cancellation-proposals',
+      env,
+      { method: 'POST', body: JSON.stringify({ reason: 'Emergência pessoal' }) },
+      'PROVIDER',
+      'driver-user',
+    );
+    expect(created.status).toBe(201);
+    const createdBody = await created.json() as {
+      cancellationProposal: { id: string; status: string };
+    };
+    expect(createdBody.cancellationProposal).toMatchObject({ status: 'PENDING' });
+    const proposalId = createdBody.cancellationProposal.id;
+
+    const accepted = await request(
+      `/services/ride-driver-cancel-cash/cancellation-proposals/${proposalId}/decision`,
+      env,
+      { method: 'POST', body: JSON.stringify({ decision: 'ACCEPT' }) },
+      'CLIENT',
+      'client-user',
+    );
+    expect(accepted.status).toBe(202);
+    expect(database.runs.some(({ sql }) => sql.includes(`SET "status"='CANCELLED'`))).toBe(false);
+    expect(database.runs.some(({ sql }) => sql.includes(`SET "status"='CASH_RETURN_PENDING'`))).toBe(true);
+
+    const returned = await request(
+      `/services/ride-driver-cancel-cash/cancellation-proposals/${proposalId}/confirm-cash-return`,
+      env,
+      { method: 'POST' },
+      'PROVIDER',
+      'driver-user',
+    );
+    expect(returned.status).toBe(202);
+    expect(database.runs.some(({ sql }) => sql.includes(`SET "status"='CASH_RETURNED'`))).toBe(true);
+    expect(database.runs.some(({ sql }) => sql.includes(`SET "status"='CANCELLED'`))).toBe(false);
+
+    const confirmed = await request(
+      `/services/ride-driver-cancel-cash/cancellation-proposals/${proposalId}/confirm-cash-receipt`,
+      env,
+      { method: 'POST' },
+      'CLIENT',
+      'client-user',
+    );
+    expect(confirmed.status).toBe(200);
+    await expect(confirmed.json()).resolves.toMatchObject({
+      status: 'CANCELLED',
+      paymentStatus: 'REFUNDED',
+    });
+    expect(database.runs.some(({ sql }) => sql.includes(`SET "status"='CANCELLED'`))).toBe(true);
+    expect(database.runs.some(({ sql }) =>
+      sql.includes('INSERT OR IGNORE INTO "SupportTicket"') &&
+      sql.includes('"serviceRequestId","eventKey"'),
+    )).toBe(true);
+    expect(database.runs.some(({ values }) =>
+      values.includes('RIDE_DRIVER_IN_PROGRESS_CANCEL:ride-driver-cancel-cash'),
+    )).toBe(true);
+    expect(database.paymentTransactionState?.status).toBe('REFUNDED');
+  });
+
+  it('finalizes an approved Mercado Pago refund exactly once', async () => {
+    const database = makeDigitalRefundDatabase();
+    const fetchMock = mockDigitalRefundProvider([
+      { statusCode: 200, status: 'approved' },
+    ]);
+    vi.stubGlobal('fetch', fetchMock);
+    const env = {
+      ...makeEnv(database),
+      MERCADOPAGO_ONLINE_ACCESS_TOKEN: 'test-access-token',
+    };
+    const proposalId = await createDigitalRefundProposal(env);
+
+    const accepted = await request(
+      `/services/${digitalRefundRideId}/cancellation-proposals/${proposalId}/decision`,
+      env,
+      { method: 'POST', body: JSON.stringify({ decision: 'ACCEPT' }) },
+      'CLIENT',
+      'client-user',
+    );
+
+    expect(accepted.status).toBe(200);
+    await expect(accepted.json()).resolves.toMatchObject({
+      status: 'CANCELLED',
+      paymentStatus: 'REFUNDED',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(database.runs.some(({ sql, values }) =>
+      sql.includes('UPDATE "PaymentTransaction" SET "status"=\'REFUNDED\'') &&
+      values.includes('payment-transaction-1'),
+    )).toBe(true);
+
+    const repeated = await request(
+      `/services/${digitalRefundRideId}/cancellation-proposals/${proposalId}/decision`,
+      env,
+      { method: 'POST', body: JSON.stringify({ decision: 'ACCEPT' }) },
+      'CLIENT',
+      'client-user',
+    );
+    expect(repeated.status).toBe(409);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the ride active while Mercado Pago refund is pending and avoids duplicates', async () => {
+    const database = makeDigitalRefundDatabase();
+    const fetchMock = mockDigitalRefundProvider([
+      { statusCode: 200, status: 'pending' },
+    ]);
+    vi.stubGlobal('fetch', fetchMock);
+    const env = {
+      ...makeEnv(database),
+      MERCADOPAGO_ONLINE_ACCESS_TOKEN: 'test-access-token',
+    };
+    const proposalId = await createDigitalRefundProposal(env);
+    const decisionPath =
+        `/services/${digitalRefundRideId}/cancellation-proposals/${proposalId}/decision`;
+
+    const accepted = await request(
+      decisionPath,
+      env,
+      { method: 'POST', body: JSON.stringify({ decision: 'ACCEPT' }) },
+      'CLIENT',
+      'client-user',
+    );
+    expect(accepted.status).toBe(202);
+    await expect(accepted.json()).resolves.toMatchObject({ status: 'IN_PROGRESS' });
+    expect(database.runs.some(({ sql }) =>
+      sql.includes(`SET "status"='REFUND_PENDING'`),
+    )).toBe(true);
+
+    const repeated = await request(
+      decisionPath,
+      env,
+      { method: 'POST', body: JSON.stringify({ decision: 'ACCEPT' }) },
+      'CLIENT',
+      'client-user',
+    );
+    expect(repeated.status).toBe(202);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries a failed digital refund with the same Mercado Pago idempotency key', async () => {
+    const database = makeDigitalRefundDatabase();
+    const fetchMock = mockDigitalRefundProvider([
+      { statusCode: 503 },
+      { statusCode: 200, status: 'approved' },
+    ]);
+    vi.stubGlobal('fetch', fetchMock);
+    const env = {
+      ...makeEnv(database),
+      MERCADOPAGO_ONLINE_ACCESS_TOKEN: 'test-access-token',
+    };
+    const proposalId = await createDigitalRefundProposal(env);
+    const decisionPath =
+        `/services/${digitalRefundRideId}/cancellation-proposals/${proposalId}/decision`;
+
+    const failed = await request(
+      decisionPath,
+      env,
+      { method: 'POST', body: JSON.stringify({ decision: 'ACCEPT' }) },
+      'CLIENT',
+      'client-user',
+    );
+    expect(failed.status).toBe(502);
+    await expect(failed.json()).resolves.toMatchObject({
+      code: 'RIDE_REFUND_PROVIDER_UNAVAILABLE',
+    });
+    expect(database.runs.some(({ sql }) =>
+      sql.includes(`SET "status"='CANCELLED'`),
+    )).toBe(false);
+
+    const retried = await request(
+      decisionPath,
+      env,
+      { method: 'POST', body: JSON.stringify({ decision: 'ACCEPT' }) },
+      'CLIENT',
+      'client-user',
+    );
+    expect(retried.status).toBe(200);
+    await expect(retried.json()).resolves.toMatchObject({
+      status: 'CANCELLED',
+      paymentStatus: 'REFUNDED',
+    });
+    const refundCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input).endsWith('/refunds'),
+    );
+    expect(refundCalls).toHaveLength(2);
+    const idempotencyKeys = refundCalls.map(([, init]) =>
+      (init?.headers as Record<string, string>)['X-Idempotency-Key'],
+    );
+    expect(idempotencyKeys).toEqual([
+      `ride:${digitalRefundRideId}:driver-cancellation-refund`,
+      `ride:${digitalRefundRideId}:driver-cancellation-refund`,
+    ]);
+  });
+
+  it('charges a no-show only after fresh GPS confirms the passenger stayed outside the pickup radius', async () => {
+    const now = Date.now();
+    const arrivedAt = new Date(now - 190_000).toISOString();
+    const passengerLat = -5.531;
+    const passengerLng = -47.45;
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user' },
+      providerLocation: { lat: -5.53, lng: -47.45, updatedAt: new Date(now).toISOString() },
+      rideLocations: [
+        { lat: passengerLat, lng: passengerLng, capturedAt: new Date(now - 180_000).toISOString() },
+        { lat: passengerLat, lng: passengerLng, capturedAt: new Date(now - 10_000).toISOString() },
+      ],
+      service: {
+        id: 'ride-no-show',
+        clientId: 'client-1',
+        providerId: 'provider-1',
+        status: 'ARRIVED',
+        arrivedAt,
+        category: 'carro',
+        originLat: -5.53,
+        originLng: -47.45,
+        finalAmount: 42.5,
+        suggestedPrice: 42.5,
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+        cancellationPolicySnapshot: JSON.stringify(DEFAULT_RIDE_CANCELLATION_POLICY),
+        passengerArrivalLat: passengerLat,
+        passengerArrivalLng: passengerLng,
+        passengerArrivalCapturedAt: new Date(now - 185_000).toISOString(),
+      },
+    });
+
+    const response = await request('/services/ride-no-show/no-show', makeEnv(database), { method: 'POST' }, 'PROVIDER');
+
+    expect(response.status).toBe(200);
+    expect(database.statements.some((sql) => sql.includes('INSERT OR IGNORE INTO "RideFinancialLedger"'))).toBe(true);
+    expect(database.statements.some((sql) => sql.includes('"cancellationVerificationStatus"=?'))).toBe(true);
+  });
+
+  it('routes no-show claims to review when passenger GPS is unavailable', async () => {
+    const now = Date.now();
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user' },
+      providerLocation: { lat: -5.53, lng: -47.45, updatedAt: new Date(now).toISOString() },
+      service: {
+        id: 'ride-no-show-review',
+        clientId: 'client-1',
+        providerId: 'provider-1',
+        status: 'ARRIVED',
+        arrivedAt: new Date(now - 190_000).toISOString(),
+        category: 'carro',
+        originLat: -5.53,
+        originLng: -47.45,
+        finalAmount: 42.5,
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+        cancellationPolicySnapshot: JSON.stringify(DEFAULT_RIDE_CANCELLATION_POLICY),
+        passengerArrivalLat: null,
+        passengerArrivalLng: null,
+        passengerArrivalCapturedAt: null,
+      },
+    });
+
+    const response = await request(
+      '/services/ride-no-show-review/no-show',
+      makeEnv(database),
+      { method: 'POST' },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'NO_SHOW_REQUIRES_REVIEW' });
+    expect(database.statements.some((sql) => sql.includes('INSERT OR IGNORE INTO "RideFinancialLedger"'))).toBe(false);
+    expect(database.runs.some(({ sql, values }) =>
+      sql.includes('INSERT OR IGNORE INTO "SupportTicket"') &&
+      sql.includes('"serviceRequestId","eventKey"') &&
+      values.includes('ride-no-show-review') &&
+      values.includes('RIDE_DRIVER_NO_SHOW_REVIEW:ride-no-show-review') &&
+      values.includes('test-user'),
+    )).toBe(true);
+  });
+
+  it('keeps a no-show ride active when a card authorization release is unconfirmed', async () => {
+    const now = Date.now();
+    const arrivedAt = new Date(now - 190_000).toISOString();
+    const passengerLat = -5.531;
+    const passengerLng = -47.45;
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user' },
+      providerLocation: { lat: -5.53, lng: -47.45, updatedAt: new Date(now).toISOString() },
+      rideLocations: [
+        { lat: passengerLat, lng: passengerLng, capturedAt: new Date(now - 180_000).toISOString() },
+        { lat: passengerLat, lng: passengerLng, capturedAt: new Date(now - 10_000).toISOString() },
+      ],
+      paymentTransaction: {
+        externalId: 'order-no-show',
+        status: 'AUTHORIZED',
+        idempotencyKey: 'ride:ride-no-show-card:authorization',
+      },
+      service: {
+        id: 'ride-no-show-card',
+        clientId: 'client-1',
+        providerId: 'provider-1',
+        status: 'ARRIVED',
+        arrivedAt,
+        category: 'carro',
+        originLat: -5.53,
+        originLng: -47.45,
+        finalAmount: 42.5,
+        suggestedPrice: 42.5,
+        paymentMethod: 'CARD',
+        paymentStatus: 'AUTHORIZED',
+        cancellationPolicySnapshot: JSON.stringify(DEFAULT_RIDE_CANCELLATION_POLICY),
+        passengerArrivalLat: passengerLat,
+        passengerArrivalLng: passengerLng,
+        passengerArrivalCapturedAt: new Date(now - 185_000).toISOString(),
+      },
+    });
+    const mercadoPagoFetch = vi.fn(async () => Response.json({ error: 'still authorized' }, { status: 500 }));
+    vi.stubGlobal('fetch', mercadoPagoFetch);
+    const env = {
+      ...makeEnv(database),
+      MERCADOPAGO_ONLINE_ACCESS_TOKEN: 'test-access-token',
+    };
+
+    const response = await request(
+      '/services/ride-no-show-card/no-show',
+      env,
+      { method: 'POST' },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'NO_SHOW_PAYMENT_RELEASE_UNCONFIRMED',
+    });
+    expect(database.runs.some(({ sql }) => sql.includes('SET "status"=?') && sql.includes('"cancellationFee"'))).toBe(false);
+    expect(database.runs.some(({ sql }) =>
+      sql.includes(`SET "cancellationVerificationStatus"='REVIEW_REQUIRED'`),
+    )).toBe(true);
+  });
+
   it('returns disabled blocks to admins only', async () => {
     const options = {
       layout: {
@@ -4720,7 +8659,86 @@ describe('Cloudflare Worker routes', () => {
       key: 'client_ride_chat',
       source: 'db',
       document,
+      manifest: {
+        schemaVersion: 3,
+        key: 'client_ride_chat',
+        requiredNativeSlots: [
+          'ride_chat_header',
+          'ride_chat_messages',
+          'ride_chat_composer',
+        ],
+      },
     });
+  });
+
+  it('serves only complete driver network compositions from D1', async () => {
+    const document = {
+      type: 'safe_area',
+      props: { bottom: false },
+      children: [
+        {
+          type: 'column',
+          children: [
+            'provider_network_header',
+            'native_content',
+            'provider_network_navigation',
+          ].map((name) => ({
+            type: 'native_slot',
+            props: { name },
+          })),
+        },
+      ],
+    };
+    const database = createDatabase({
+      role: 'PROVIDER',
+      layout: {
+        id: 'sdui-screen-provider_network',
+        key: 'provider_network',
+        title: 'Rede de motoristas',
+        version: 2,
+        updatedAt: '2026-11-20T00:00:00.000Z',
+        document: JSON.stringify(document),
+      },
+    });
+
+    const response = await request(
+      '/layout/screen?key=provider_network',
+      makeEnv(database),
+      undefined,
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      key: 'provider_network',
+      source: 'db',
+      document,
+    });
+  });
+
+  it('restricts courier and merchant screen layouts to their own roles', async () => {
+    const courierResponse = await request(
+      '/layout/screen?key=delivery_driver_home',
+      makeEnv(createDatabase({ role: 'DELIVERY_DRIVER' })),
+      undefined,
+      'DELIVERY_DRIVER',
+    );
+    const merchantResponse = await request(
+      '/layout/screen?key=store_owner_home',
+      makeEnv(createDatabase({ role: 'STORE_OWNER' })),
+      undefined,
+      'STORE_OWNER',
+    );
+    const deniedResponse = await request(
+      '/layout/screen?key=store_owner_home',
+      makeEnv(createDatabase({ role: 'CLIENT' })),
+      undefined,
+      'CLIENT',
+    );
+
+    expect(courierResponse.status).toBe(200);
+    expect(merchantResponse.status).toBe(200);
+    expect(deniedResponse.status).toBe(403);
   });
 
   it('rejects invalid passenger layout JSON so the app can use its cache', async () => {
@@ -5200,7 +9218,7 @@ describe('Cloudflare Worker routes', () => {
 
     expect(publicResponse.status).toBe(200);
     expect(await publicResponse.json()).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
       minAppVersion: '1.1.0',
       blocks: [{ type: 'screen_title' }, { type: 'native_content' }],
     });
@@ -5225,10 +9243,13 @@ describe('Cloudflare Worker routes', () => {
     });
     await expect(provider.json()).resolves.toMatchObject({
       audience: 'PROVIDER',
-      primary: '#000000',
+      primary: '#4B67CA',
       background: '#FFFFFF',
       surface: '#FFFFFF',
+      muted: '#6B6B6B',
       border: '#FFFFFF',
+      buttonRadius: 16,
+      inputRadius: 16,
     });
     expect(invalid.status).toBe(400);
   });
@@ -5501,6 +9522,11 @@ describe('Cloudflare Worker routes', () => {
       status: 'COMPLETED',
       paymentStatus: 'PAID',
     });
+    expect(database.runs.some(({ sql }) =>
+      sql.includes('UPDATE "ServiceRequest"') &&
+      sql.includes('NOT EXISTS') &&
+      sql.includes('FROM "RideCancellationProposal"'),
+    )).toBe(true);
   });
 
   it('does not complete a cash ride until the driver confirms payment', async () => {
@@ -5533,6 +9559,43 @@ describe('Cloudflare Worker routes', () => {
       code: 'PAYMENT_REQUIRED_BEFORE_COMPLETE',
     });
     expect(database.runs).toHaveLength(0);
+  });
+
+  it('does not complete a ride while its cancellation and refund are pending', async () => {
+    const database = createDatabase({
+      role: 'PROVIDER',
+      provider: { id: 'provider-1', userId: 'test-user' },
+      service: {
+        id: 'ride-cancellation-pending',
+        clientId: 'client-1',
+        providerId: 'provider-1',
+        status: 'IN_PROGRESS',
+        paymentMethod: 'CASH',
+        paymentStatus: 'PAID',
+        finalAmount: 10,
+      },
+      cancellationProposal: {
+        id: 'proposal-refund-pending',
+        serviceRequestId: 'ride-cancellation-pending',
+        status: 'CASH_RETURN_PENDING',
+      },
+    });
+
+    const response = await request(
+      '/services/ride-cancellation-pending/status',
+      makeEnv(database),
+      {
+        method: 'POST',
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      },
+      'PROVIDER',
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'RIDE_CANCELLATION_PENDING',
+    });
+    expect(database.runs.some(({ sql }) => sql.includes('UPDATE "ServiceRequest" SET "status"'))).toBe(false);
   });
 
   it('rejects cash payments that do not cover the ride fare', async () => {

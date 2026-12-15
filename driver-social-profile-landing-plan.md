@@ -7,7 +7,7 @@ Ao abrir a rede do motorista, exibir o perfil próprio no estilo aprovado e ofer
 - [x] Expor a contagem agregada no endpoint autenticado do perfil social do motorista, sem retornar dados dos passageiros → Teste do Worker aprovado.
 - [x] Abrir o perfil próprio como tela inicial, mantendo Feed/Conexões/Grupos/Mensagens acessíveis e adicionando atalhos para Conexões, Mensagens e `/provider/activity` → Navegação widget aprovada.
 - [x] Preservar o perfil de outros motoristas e o fluxo de desconexão → Testes sociais existentes aprovados.
-- [ ] Validar Flutter, backend e build Android; deploy VPS bloqueado por falhas preexistentes de geração/types Prisma no backend.
+- [ ] Validar Flutter, backend e build Android; publicar somente após resolver os erros de geração e tipos do backend.
 
 ## Done When
 - [x] O perfil próprio aparece ao tocar em “Rede de motoristas”.

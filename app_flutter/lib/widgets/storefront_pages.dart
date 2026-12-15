@@ -6,16 +6,25 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
+import 'package:video_player/video_player.dart';
 
 import '../models/store.dart';
+import '../blocs/store_cart/store_cart_bloc.dart';
+import '../blocs/store_cart/store_cart_event.dart';
 import '../providers/auth_provider.dart';
 import '../providers/location_provider.dart';
 import '../services/store_cart.dart';
 import '../services/maps_service.dart';
 import '../services/store_service.dart';
 import '../theme/app_appearance.dart';
+import '../utils/app_logger.dart';
+import '../utils/perf_monitor.dart';
+import '../utils/food_store_policy.dart';
+import '../utils/store_order_availability.dart';
+import 'app_ui/app_dialog.dart';
 import 'place_group_config.dart';
 import 'fresh_buyer_storefront_widgets.dart';
 import 'delivery_location_picker.dart';
@@ -23,11 +32,14 @@ import 'ride_payment_method_selector.dart';
 import 'app_ui/app_button.dart';
 import 'app_ui/app_quantity_stepper.dart';
 import 'remote_asset_image.dart';
+import 'optimized_network_image.dart';
 
 class _StorefrontColors {
   static const ink = FreshBuyerStorefrontTheme.ink;
   static const muted = FreshBuyerStorefrontTheme.muted;
   static const background = FreshBuyerStorefrontTheme.surface;
+  static const foodAccent = AppAppearance.appearanceColorFF5A0DB5;
+  static const foodAccentSurface = AppAppearance.appearanceColorFFF2E8FA;
 }
 
 class StoreProductPage extends StatefulWidget {
@@ -37,8 +49,16 @@ class StoreProductPage extends StatefulWidget {
   final String storeName;
   final String? storePhone;
   final String storeType;
+  final bool foodMenuStore;
+  final bool? storeOpenNow;
+  final List<String> storeOpeningHours;
   final bool deliveryEnabled;
+  final bool? pickupEnabled;
+  final StoreService? storeService;
   final bool readOnly;
+  final bool isFavorite;
+  final Future<bool> Function(String productId, bool favorite)?
+  onFavoriteChanged;
 
   const StoreProductPage({
     super.key,
@@ -48,8 +68,15 @@ class StoreProductPage extends StatefulWidget {
     required this.storeName,
     required this.storePhone,
     this.storeType = 'retail',
+    this.foodMenuStore = false,
+    this.storeOpenNow,
+    this.storeOpeningHours = const [],
     this.deliveryEnabled = true,
+    this.pickupEnabled,
+    this.storeService,
     this.readOnly = false,
+    this.isFavorite = false,
+    this.onFavoriteChanged,
   });
 
   @override
@@ -60,6 +87,38 @@ class _StoreProductPageState extends State<StoreProductPage> {
   final Map<String, Set<String>> _selectedOptions = {};
   final _noteController = TextEditingController();
   int _quantity = 1;
+  bool _descriptionExpanded = false;
+  bool _foodMenuLoading = false;
+  String? _foodMenuError;
+  StoreCatalogData? _foodCatalog;
+  String? _selectedBeverageId;
+  String? _selectedAccompanimentId;
+  late bool _isFavorite;
+  bool _savingFavorite = false;
+
+  List<StoreProductMedia> get _productMedia {
+    if (widget.product.media.isNotEmpty) {
+      return [...widget.product.media]
+        ..sort((first, second) => first.position.compareTo(second.position));
+    }
+    if (widget.product.image.trim().isEmpty) return const [];
+    return [
+      StoreProductMedia(
+        id: 'legacy-image',
+        mediaType: 'IMAGE',
+        url: widget.product.image,
+      ),
+    ];
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _isFavorite = widget.isFavorite;
+    if (_canLoadFoodMenu) {
+      unawaited(_loadFoodCatalog());
+    }
+  }
 
   @override
   void dispose() {
@@ -68,10 +127,247 @@ class _StoreProductPageState extends State<StoreProductPage> {
   }
 
   bool get _isFoodStore {
-    final normalizedType = widget.storeType.trim().toLowerCase();
-    return normalizedType.contains('food') ||
-        normalizedType.contains('restaurant') ||
-        normalizedType.contains('restaurante');
+    return widget.foodMenuStore || isFoodMenuType(widget.storeType);
+  }
+
+  bool get _canLoadFoodMenu =>
+      _isFoodStore &&
+      !widget.readOnly &&
+      widget.storeService != null &&
+      (widget.storeSlug?.trim().isNotEmpty ?? false);
+
+  Map<String, StoreCategory> get _foodCategoriesById => {
+    for (final category in _foodCatalog?.categories ?? const [])
+      category.id: category,
+  };
+
+  List<StoreProduct> get _availableFoodProducts {
+    final categories = _foodCategoriesById;
+    return (_foodCatalog?.products ?? const [])
+        .where(
+          (product) =>
+              product.active &&
+              (!product.trackInventory || product.stockQuantity > 0) &&
+              product.id != widget.product.productKey &&
+              (product.categoryId == null ||
+                  categories[product.categoryId]?.active != false),
+        )
+        .toList(growable: false);
+  }
+
+  String _foodProductLabels(StoreProduct product) {
+    final category = product.categoryId == null
+        ? null
+        : _foodCategoriesById[product.categoryId];
+    return _normalizeFoodLabel(
+      [
+        product.name,
+        product.category ?? '',
+        category?.name ?? '',
+        category?.slug ?? '',
+      ].join(' '),
+    );
+  }
+
+  List<StoreProduct> get _foodBeverages {
+    final indexed = _availableFoodProducts.indexed
+        .where((entry) => _isFoodBeverage(_foodProductLabels(entry.$2)))
+        .toList();
+    indexed.sort((first, second) {
+      final rank = _beverageOrder(
+        first.$2,
+      ).compareTo(_beverageOrder(second.$2));
+      return rank == 0 ? first.$1.compareTo(second.$1) : rank;
+    });
+    return indexed.map((entry) => entry.$2).toList(growable: false);
+  }
+
+  List<StoreProduct> get _foodAccompaniments => _availableFoodProducts
+      .where((product) => _isFoodAccompaniment(_foodProductLabels(product)))
+      .toList(growable: false);
+
+  bool get _showFoodMenuAddOns =>
+      _canLoadFoodMenu &&
+      (_foodMenuLoading ||
+          _foodMenuError != null ||
+          _foodBeverages.isNotEmpty ||
+          _foodAccompaniments.isNotEmpty);
+
+  int? get _totalPriceCents {
+    final unitPrice = _unitPriceCents;
+    if (unitPrice == null) return null;
+    final beverage = _selectedFoodProduct(_foodBeverages, _selectedBeverageId);
+    final accompaniment = _selectedFoodProduct(
+      _foodAccompaniments,
+      _selectedAccompanimentId,
+    );
+    final total =
+        unitPrice +
+        (beverage?.priceCents ?? 0) +
+        (accompaniment?.priceCents ?? 0);
+    return (total * _quantity).toInt();
+  }
+
+  StoreProduct? _selectedFoodProduct(
+    List<StoreProduct> products,
+    String? selectedId,
+  ) {
+    for (final product in products) {
+      if (product.id == selectedId) return product;
+    }
+    return null;
+  }
+
+  Future<void> _loadFoodCatalog() async {
+    setState(() {
+      _foodMenuLoading = true;
+      _foodMenuError = null;
+    });
+    try {
+      final catalog = await widget.storeService!.getCatalog(
+        widget.storeSlug!.trim(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _foodCatalog = catalog;
+        _foodMenuLoading = false;
+        if (!_foodBeverages.any(
+          (product) => product.id == _selectedBeverageId,
+        )) {
+          _selectedBeverageId = null;
+        }
+        if (!_foodAccompaniments.any(
+          (product) => product.id == _selectedAccompanimentId,
+        )) {
+          _selectedAccompanimentId = null;
+        }
+      });
+    } catch (error, stack) {
+      AppLogger.error(
+        'StoreProductPage',
+        'Não foi possível carregar o cardápio para os complementos.',
+        error: error,
+        stack: stack,
+      );
+      if (!mounted) return;
+      setState(() {
+        _foodMenuLoading = false;
+        _foodMenuError = 'Não foi possível carregar o cardápio agora.';
+      });
+    }
+  }
+
+  static String _normalizeFoodLabel(String value) => value
+      .toLowerCase()
+      .replaceAll(RegExp('[áàâãä]'), 'a')
+      .replaceAll(RegExp('[éèêë]'), 'e')
+      .replaceAll(RegExp('[íìîï]'), 'i')
+      .replaceAll(RegExp('[óòôõö]'), 'o')
+      .replaceAll(RegExp('[úùûü]'), 'u')
+      .replaceAll('ç', 'c');
+
+  static bool _isFoodBeverage(String label) =>
+      label.contains('refrigerante') ||
+      label.contains('bebida') ||
+      label.contains('suco') ||
+      label.contains('agua') ||
+      label.contains('cerveja') ||
+      label.contains('beer') ||
+      label.contains('drink') ||
+      label.contains('soda') ||
+      label.contains('juice');
+
+  int _beverageOrder(StoreProduct product) {
+    final label = _foodProductLabels(product);
+    if (label.contains('cerveja') || label.contains('beer')) return 2;
+    final name = _normalizeFoodLabel(product.name);
+    if (name.contains('agua') ||
+        name.contains('water') ||
+        name.contains('suco') ||
+        name.contains('juice')) {
+      return 1;
+    }
+    if (label.contains('refrigerante') || label.contains('soda')) return 0;
+    return 1;
+  }
+
+  static bool _isFoodAccompaniment(String label) =>
+      label.contains('acompanh') ||
+      label.contains('entrada') ||
+      label.contains('fritas') ||
+      label.contains('batata') ||
+      label.contains('porcao') ||
+      label.contains('aperitivo') ||
+      label.contains('adicional') ||
+      label.contains('side');
+
+  Future<void> _toggleProductFavorite() async {
+    final productId = widget.product.productKey;
+    if (_savingFavorite || productId.trim().isEmpty) return;
+    final nextFavorite = !_isFavorite;
+    setState(() => _savingFavorite = true);
+    try {
+      final changed = widget.onFavoriteChanged == null
+          ? await _setProductFavoriteDirectly(productId, nextFavorite)
+          : await widget.onFavoriteChanged!(productId, nextFavorite);
+      if (changed && mounted) {
+        setState(() => _isFavorite = nextFavorite);
+      }
+    } finally {
+      if (mounted) setState(() => _savingFavorite = false);
+    }
+  }
+
+  Future<bool> _setProductFavoriteDirectly(
+    String productId,
+    bool favorite,
+  ) async {
+    final service = widget.storeService;
+    if (service == null) return false;
+    try {
+      await service.setProductFavorite(
+        productId: productId,
+        favorite: favorite,
+      );
+      return true;
+    } catch (error, stack) {
+      AppLogger.error(
+        'StoreProductPage',
+        'Não foi possível atualizar o favorito do produto.',
+        error: error,
+        stack: stack,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Não foi possível atualizar este favorito.'),
+          ),
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<void> _shareFoodProduct() async {
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: 'Confira ${widget.product.name} no ${widget.storeName}.',
+        ),
+      );
+    } catch (error, stack) {
+      AppLogger.warn(
+        'StoreProductPage',
+        'Não foi possível compartilhar o prato.',
+        error: error,
+        stack: stack,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Não foi possível compartilhar agora.')),
+        );
+      }
+    }
   }
 
   bool _isIngredientRemovalGroup(PlaceMenuOptionGroupData group) =>
@@ -100,6 +396,15 @@ class _StoreProductPageState extends State<StoreProductPage> {
         selected.length <= maxSelections;
   });
 
+  StoreOrderAvailability get _storeOrderAvailability =>
+      StoreOrderAvailability.resolve(
+        openNow: widget.storeOpenNow,
+        openingHours: widget.storeOpeningHours,
+      );
+
+  bool get _canOrderFromStore =>
+      !_isFoodStore || _storeOrderAvailability.canOrder;
+
   int? get _unitPriceCents {
     final base =
         widget.product.priceCents ?? parseStorePriceCents(widget.product.price);
@@ -110,53 +415,211 @@ class _StoreProductPageState extends State<StoreProductPage> {
   @override
   Widget build(BuildContext context) {
     final product = widget.product;
+    final descriptionWords = product.description.trim().isEmpty
+        ? const <String>[]
+        : product.description.trim().split(RegExp(r'\s+'));
+    final hasExpandableDescription =
+        _isFoodStore && descriptionWords.length > 30;
+    final displayedDescription =
+        hasExpandableDescription && !_descriptionExpanded
+        ? '${descriptionWords.take(30).join(' ')}…'
+        : product.description;
     final unitPrice = _unitPriceCents;
-    final total = unitPrice == null ? null : unitPrice * _quantity;
+    final total = _totalPriceCents;
     return FreshBuyerStorefrontTheme.wrap(
       context,
       Scaffold(
-        backgroundColor: _StorefrontColors.background,
+        backgroundColor: _isFoodStore
+            ? FreshBuyerStorefrontTheme.card
+            : _StorefrontColors.background,
         body: CustomScrollView(
           slivers: [
             SliverAppBar(
-              pinned: true,
-              expandedHeight: 340,
-              title: const Text('Detalhes do produto'),
+              pinned: !_isFoodStore,
+              automaticallyImplyLeading: !_isFoodStore,
+              expandedHeight: _isFoodStore ? 196 : 340,
+              backgroundColor: _isFoodStore
+                  ? AppAppearance.paletteTransparent
+                  : _StorefrontColors.background,
+              foregroundColor: _isFoodStore ? AppAppearance.paletteWhite : null,
+              systemOverlayStyle: _isFoodStore
+                  ? SystemUiOverlayStyle.light
+                  : null,
+              leading: _isFoodStore
+                  ? IconButton(
+                      tooltip: 'Voltar',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      style: AppAppearance.iconButtonStyle(
+                        backgroundColor: AppAppearance.paletteBlack54,
+                        foregroundColor: AppAppearance.paletteWhite,
+                        minimumSize: const Size(48, 48),
+                        shape: const CircleBorder(),
+                      ),
+                      icon: const Icon(Icons.arrow_back_rounded),
+                    )
+                  : null,
+              title: _isFoodStore ? null : const Text('Detalhes do produto'),
+              actions: _isFoodStore
+                  ? [
+                      IconButton(
+                        tooltip: _isFavorite
+                            ? 'Remover dos favoritos'
+                            : 'Favoritar produto',
+                        onPressed:
+                            _savingFavorite ||
+                                (widget.storeService == null &&
+                                    widget.onFavoriteChanged == null)
+                            ? null
+                            : _toggleProductFavorite,
+                        style: AppAppearance.iconButtonStyle(
+                          backgroundColor: AppAppearance.paletteBlack54,
+                          foregroundColor: _isFavorite
+                              ? AppAppearance.appearanceColorFFFF6980
+                              : AppAppearance.paletteWhite,
+                          minimumSize: const Size(48, 48),
+                          shape: const CircleBorder(),
+                        ),
+                        icon: Icon(
+                          _isFavorite
+                              ? Icons.favorite_rounded
+                              : Icons.favorite_border_rounded,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Compartilhar prato',
+                        onPressed: _shareFoodProduct,
+                        style: AppAppearance.iconButtonStyle(
+                          backgroundColor: AppAppearance.paletteBlack54,
+                          foregroundColor: AppAppearance.paletteWhite,
+                          minimumSize: const Size(48, 48),
+                          shape: const CircleBorder(),
+                        ),
+                        icon: const Icon(Icons.share_rounded),
+                      ),
+                    ]
+                  : null,
               flexibleSpace: FlexibleSpaceBar(
                 background: Stack(
                   fit: StackFit.expand,
                   children: [
-                    StorefrontProductImage(
+                    _StoreProductMediaCarousel(
+                      media: _productMedia,
                       productName: product.name,
                       category: product.category,
-                      imageUrl: product.image,
+                      fallbackImageUrl: product.image,
                     ),
-                    const DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.center,
-                          colors: [
-                            AppAppearance.colorBFFFFFFF,
-                            AppAppearance.color00FFFFFF,
-                          ],
+                    IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.center,
+                            colors: _isFoodStore
+                                ? [
+                                    AppAppearance.paletteBlack38,
+                                    AppAppearance.paletteTransparent,
+                                  ]
+                                : [
+                                    AppAppearance.colorBFFFFFFF,
+                                    AppAppearance.color00FFFFFF,
+                                  ],
+                          ),
                         ),
                       ),
                     ),
                   ],
                 ),
               ),
+              bottom: _isFoodStore
+                  ? PreferredSize(
+                      preferredSize: const Size.fromHeight(24),
+                      child: Container(
+                        height: 24,
+                        decoration: const BoxDecoration(
+                          color: FreshBuyerStorefrontTheme.card,
+                          borderRadius: BorderRadius.vertical(
+                            top: Radius.circular(
+                              AppAppearance.radiusExtraLarge,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
             ),
             SliverPadding(
               padding: EdgeInsets.fromLTRB(
-                AppAppearance.pageGutter(context),
+                AppAppearance.pageGutter(context) + AppAppearance.spacing10,
                 AppAppearance.spacing22,
-                AppAppearance.pageGutter(context),
+                AppAppearance.pageGutter(context) + AppAppearance.spacing10,
                 AppAppearance.spacing30,
               ),
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
-                  if (product.category.trim().isNotEmpty)
+                  if (_isFoodStore) ...[
+                    InkWell(
+                      borderRadius: BorderRadius.circular(
+                        AppAppearance.radiusLarge,
+                      ),
+                      onTap: () => Navigator.of(context).maybePop(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: AppAppearance.spacing4,
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.restaurant_rounded,
+                              size: AppAppearance.layoutSize28,
+                              color: _StorefrontColors.foodAccent,
+                            ),
+                            const SizedBox(width: AppAppearance.layoutSize10),
+                            Expanded(
+                              child: Text(
+                                widget.storeName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _StorefrontColors.ink,
+                                  fontSize: AppAppearance.fontSizeHeading,
+                                  fontWeight: AppAppearance.fontWeightBold,
+                                ),
+                              ),
+                            ),
+                            const Icon(Icons.chevron_right_rounded),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: AppAppearance.layoutSize8),
+                  ],
+                  if (_isFoodStore && product.category.trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(
+                        bottom: AppAppearance.layoutSize8,
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.home_outlined,
+                            color: _StorefrontColors.muted,
+                            size: AppAppearance.layoutSize20,
+                          ),
+                          const SizedBox(width: AppAppearance.layoutSize8),
+                          Expanded(
+                            child: Text(
+                              product.category,
+                              style: const TextStyle(
+                                color: _StorefrontColors.muted,
+                                fontSize: AppAppearance.fontSizeBody,
+                                fontWeight: AppAppearance.fontWeightSemiBold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (!_isFoodStore && product.category.trim().isNotEmpty)
                     Text(
                       product.category,
                       style: const TextStyle(
@@ -168,57 +631,52 @@ class _StoreProductPageState extends State<StoreProductPage> {
                   const SizedBox(height: AppAppearance.layoutSize8),
                   Text(
                     product.name,
-                    style: const TextStyle(
-                      fontSize: AppAppearance.fontSizeDisplayLargeHeading,
+                    maxLines: _isFoodStore ? 1 : null,
+                    overflow: _isFoodStore ? TextOverflow.ellipsis : null,
+                    style: TextStyle(
+                      fontSize: _isFoodStore
+                          ? AppAppearance.fontSizeHeadingLarge
+                          : AppAppearance.fontSizeDisplayLargeHeading,
                       fontWeight: AppAppearance.fontWeightExtraBold,
                       color: _StorefrontColors.ink,
                     ),
                   ),
-                  if (product.description.isNotEmpty) ...[
+                  if (product.description.trim().isNotEmpty) ...[
                     const SizedBox(height: AppAppearance.layoutSize12),
                     Text(
-                      product.description,
+                      displayedDescription,
+                      key: const ValueKey('product-description'),
                       style: const TextStyle(
                         fontSize: AppAppearance.fontSizeBodyLarge,
                         height: AppAppearance.layoutSize1_5,
                         color: _StorefrontColors.muted,
                       ),
                     ),
-                  ],
-                  const SizedBox(height: AppAppearance.layoutSize16),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        unitPrice == null
-                            ? 'Preço a confirmar'
-                            : formatStorePrice(unitPrice),
-                        style: const TextStyle(
-                          fontSize: AppAppearance.fontSizeDisplay,
-                          fontWeight: AppAppearance.fontWeightExtraBold,
-                          color: _StorefrontColors.ink,
-                        ),
-                      ),
-                      if (product.priceOriginal?.trim().isNotEmpty == true &&
-                          product.priceOriginal != product.price) ...[
-                        const SizedBox(width: AppAppearance.layoutSize10),
-                        Padding(
-                          padding: const EdgeInsets.only(
-                            bottom: AppAppearance.spacing3,
+                    if (hasExpandableDescription)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                          key: const ValueKey('product-description-toggle'),
+                          onPressed: () => setState(
+                            () => _descriptionExpanded = !_descriptionExpanded,
+                          ),
+                          style: AppAppearance.textButtonStyle(
+                            alignment: Alignment.centerLeft,
+                            foregroundColor: _StorefrontColors.foodAccent,
+                            minimumSize: const Size(0, 48),
+                            padding: EdgeInsets.zero,
                           ),
                           child: Text(
-                            product.priceOriginal!,
-                            style: const TextStyle(
-                              color: _StorefrontColors.muted,
-                              fontSize: AppAppearance.fontSizeBody,
-                              decoration:
-                                  AppAppearance.textDecorationLineThrough,
-                            ),
+                            _descriptionExpanded ? 'Ler menos' : 'Ler mais',
                           ),
                         ),
-                      ],
-                    ],
-                  ),
+                      ),
+                  ],
+                  const SizedBox(height: AppAppearance.layoutSize16),
+                  if (_isFoodStore)
+                    _foodProductPriceRow(product, unitPrice)
+                  else
+                    _genericProductPriceRow(product, unitPrice),
                   if (widget.readOnly)
                     const Padding(
                       padding: EdgeInsets.only(top: AppAppearance.spacing20),
@@ -231,6 +689,10 @@ class _StoreProductPageState extends State<StoreProductPage> {
                       ),
                     )
                   else ...[
+                    if (_showFoodMenuAddOns) ...[
+                      const SizedBox(height: AppAppearance.layoutSize20),
+                      _foodMenuAddOns(),
+                    ],
                     if (product.optionGroups.isNotEmpty) ...[
                       const SizedBox(height: AppAppearance.layoutSize20),
                       Text(
@@ -286,73 +748,467 @@ class _StoreProductPageState extends State<StoreProductPage> {
                   AppAppearance.spacing16,
                   AppAppearance.spacing12,
                 ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Quantidade',
-                            style: TextStyle(
-                              fontSize: AppAppearance.fontSizeCaption,
-                              fontWeight: AppAppearance.fontWeightBold,
-                            ),
-                          ),
-                          AppQuantityStepper(
-                            key: const ValueKey('product-quantity-control'),
-                            value: _quantity,
-                            onDecrement: _quantity > 1
-                                ? () => setState(() => _quantity--)
-                                : null,
-                            onIncrement: _quantity < 99
-                                ? () => setState(() => _quantity++)
-                                : null,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: AppAppearance.spacing8),
-                    Expanded(
-                      child: SizedBox(
-                        key: const ValueKey('add-to-cart-action'),
-                        height: AppAppearance.layoutSize58,
-                        child: ElevatedButton(
-                          key: const ValueKey('add-to-cart-button'),
-                          onPressed: _hasValidSelections ? _addToCart : null,
-                          style: AppAppearance.elevatedButtonStyle(
-                            backgroundColor:
-                                FreshBuyerStorefrontTheme.storeTypeColor(
-                                  widget.storeType,
-                                ),
-                            foregroundColor: AppAppearance.paletteWhite,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: AppAppearance.spacing8,
-                              vertical: AppAppearance.spacing4,
-                            ),
-                          ),
-                          child: Text(
-                            total == null
-                                ? 'Adicionar à sacola'
-                                : 'Adicionar à sacola • ${formatStorePrice(total)}',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: AppAppearance.fontSizeCaption,
-                              fontWeight: AppAppearance.fontWeightBold,
+                child: _isFoodStore
+                    ? Container(
+                        decoration: const BoxDecoration(
+                          color: FreshBuyerStorefrontTheme.card,
+                          border: Border(
+                            top: BorderSide(
+                              color: FreshBuyerStorefrontTheme.border,
                             ),
                           ),
                         ),
+                        padding: const EdgeInsets.only(
+                          top: AppAppearance.spacing8,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!_canOrderFromStore)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: AppAppearance.spacing8,
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.schedule_rounded,
+                                      size: AppAppearance.layoutSize18,
+                                      color: AppAppearance.error,
+                                    ),
+                                    const SizedBox(
+                                      width: AppAppearance.spacing6,
+                                    ),
+                                    Expanded(
+                                      child: Text(
+                                        _storeOrderAvailability.message ??
+                                            'Pedido indisponível',
+                                        key: const ValueKey(
+                                          'closed-store-order-notice',
+                                        ),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: AppAppearance.error,
+                                          fontWeight:
+                                              AppAppearance.fontWeightBold,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            Row(
+                              children: [
+                                Container(
+                                  key: const ValueKey('food-quantity-control'),
+                                  height: AppAppearance.layoutSize52,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: AppAppearance.spacing2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        AppAppearance.appearanceColorFFF1F1F4,
+                                    borderRadius: BorderRadius.circular(
+                                      AppAppearance.radiusExtraLarge,
+                                    ),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: AppQuantityStepper(
+                                    key: const ValueKey(
+                                      'product-quantity-control',
+                                    ),
+                                    value: _quantity,
+                                    minimumSize: const Size(48, 48),
+                                    onDecrement: _quantity > 1
+                                        ? () => setState(() => _quantity--)
+                                        : null,
+                                    onIncrement: _quantity < 99
+                                        ? () => setState(() => _quantity++)
+                                        : null,
+                                  ),
+                                ),
+                                const SizedBox(width: AppAppearance.spacing10),
+                                Expanded(child: _addToCartButton(total)),
+                              ],
+                            ),
+                          ],
+                        ),
+                      )
+                    : Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Quantidade',
+                                  style: TextStyle(
+                                    fontSize: AppAppearance.fontSizeCaption,
+                                    fontWeight: AppAppearance.fontWeightBold,
+                                  ),
+                                ),
+                                AppQuantityStepper(
+                                  key: const ValueKey(
+                                    'product-quantity-control',
+                                  ),
+                                  value: _quantity,
+                                  onDecrement: _quantity > 1
+                                      ? () => setState(() => _quantity--)
+                                      : null,
+                                  onIncrement: _quantity < 99
+                                      ? () => setState(() => _quantity++)
+                                      : null,
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: AppAppearance.spacing8),
+                          Expanded(child: _addToCartButton(total)),
+                        ],
                       ),
-                    ),
-                  ],
-                ),
               ),
       ),
     );
   }
+
+  Widget _foodProductPriceRow(PlaceCatalogItem product, int? unitPrice) {
+    final rating = product.ratingAvg;
+    final hasRating = rating != null && product.ratingCount > 0;
+    final hasBadge = product.featured || hasRating;
+    return Row(
+      key: const ValueKey('food-product-price-row'),
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        if (hasBadge)
+          Expanded(
+            flex: 2,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppAppearance.spacing10,
+                  vertical: AppAppearance.spacing8,
+                ),
+                decoration: BoxDecoration(
+                  color: _StorefrontColors.foodAccentSurface,
+                  borderRadius: BorderRadius.circular(
+                    AppAppearance.radiusExtraLarge,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.star_rounded,
+                      color: _StorefrontColors.foodAccent,
+                    ),
+                    const SizedBox(width: AppAppearance.spacing6),
+                    if (product.featured)
+                      const Flexible(
+                        child: Text(
+                          'Destaque da loja',
+                          style: TextStyle(
+                            color: _StorefrontColors.foodAccent,
+                            fontWeight: AppAppearance.fontWeightBold,
+                          ),
+                        ),
+                      )
+                    else
+                      Flexible(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              rating!.toStringAsFixed(1).replaceFirst('.', ','),
+                              style: const TextStyle(
+                                color: _StorefrontColors.foodAccent,
+                                fontWeight: AppAppearance.fontWeightBold,
+                              ),
+                            ),
+                            Text(
+                              '(${product.ratingCount} avaliações)',
+                              style: const TextStyle(
+                                color: _StorefrontColors.foodAccent,
+                                fontSize: AppAppearance.fontSizeCaption,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        if (hasBadge) const SizedBox(width: AppAppearance.spacing8),
+        Expanded(
+          flex: hasBadge ? 3 : 1,
+          child: Text(
+            unitPrice == null
+                ? 'Preço a confirmar'
+                : formatStorePrice(unitPrice),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.end,
+            style: const TextStyle(
+              fontSize: AppAppearance.fontSizeDisplay,
+              fontWeight: AppAppearance.fontWeightExtraBold,
+              color: _StorefrontColors.ink,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _genericProductPriceRow(PlaceCatalogItem product, int? unitPrice) =>
+      Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Text(
+            unitPrice == null
+                ? 'Preço a confirmar'
+                : formatStorePrice(unitPrice),
+            style: const TextStyle(
+              fontSize: AppAppearance.fontSizeDisplay,
+              fontWeight: AppAppearance.fontWeightExtraBold,
+              color: _StorefrontColors.ink,
+            ),
+          ),
+          if (product.priceOriginal?.trim().isNotEmpty == true &&
+              product.priceOriginal != product.price) ...[
+            const SizedBox(width: AppAppearance.layoutSize10),
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppAppearance.spacing3),
+              child: Text(
+                product.priceOriginal!,
+                style: const TextStyle(
+                  color: _StorefrontColors.muted,
+                  fontSize: AppAppearance.fontSizeBody,
+                  decoration: AppAppearance.textDecorationLineThrough,
+                ),
+              ),
+            ),
+          ],
+        ],
+      );
+
+  Widget _addToCartButton(int? total) => SizedBox(
+    key: const ValueKey('add-to-cart-action'),
+    height: AppAppearance.layoutSize58,
+    child: ElevatedButton(
+      key: const ValueKey('add-to-cart-button'),
+      onPressed: _hasValidSelections && _canOrderFromStore ? _addToCart : null,
+      style: AppAppearance.elevatedButtonStyle(
+        backgroundColor: _isFoodStore
+            ? AppAppearance.appRed
+            : FreshBuyerStorefrontTheme.storeTypeColor(widget.storeType),
+        foregroundColor: AppAppearance.paletteWhite,
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppAppearance.spacing8,
+          vertical: AppAppearance.spacing4,
+        ),
+      ),
+      child: _isFoodStore
+          ? Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ClipOval(
+                  child: Container(
+                    key: const ValueKey('food-add-to-cart-bag-icon'),
+                    width: AppAppearance.layoutSize36,
+                    height: AppAppearance.layoutSize36,
+                    alignment: Alignment.center,
+                    color: AppAppearance.paletteWhite,
+                    child: RemoteAssetImage(
+                      assetPath: 'assets/icon/icone2/sacolas-de-compras.webp',
+                      width: AppAppearance.layoutSize30,
+                      height: AppAppearance.layoutSize30,
+                      fit: BoxFit.contain,
+                      excludeFromSemantics: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: AppAppearance.spacing8),
+                Flexible(
+                  child: Text(
+                    !_canOrderFromStore
+                        ? _storeOrderAvailability.isOpen == false
+                              ? 'Fechado agora'
+                              : 'Pedido indisponível'
+                        : total == null
+                        ? 'Adicionar à sacola'
+                        : 'Adicionar à sacola • ${formatStorePrice(total)}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: AppAppearance.fontSizeCaption,
+                      fontWeight: AppAppearance.fontWeightBold,
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : Text(
+              total == null
+                  ? 'Adicionar à sacola'
+                  : 'Adicionar à sacola • ${formatStorePrice(total)}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: AppAppearance.fontSizeCaption,
+                fontWeight: AppAppearance.fontWeightBold,
+              ),
+            ),
+    ),
+  );
+
+  Widget _foodMenuAddOns() {
+    if (_foodMenuLoading) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Carregando opções do cardápio...',
+            style: TextStyle(color: _StorefrontColors.muted),
+          ),
+          const SizedBox(height: AppAppearance.spacing10),
+          const LinearProgressIndicator(
+            color: _StorefrontColors.foodAccent,
+            backgroundColor: _StorefrontColors.foodAccentSurface,
+          ),
+        ],
+      );
+    }
+    if (_foodMenuError != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _foodMenuError!,
+            style: const TextStyle(color: _StorefrontColors.muted),
+          ),
+          TextButton.icon(
+            onPressed: _loadFoodCatalog,
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Recarregar cardápio'),
+          ),
+        ],
+      );
+    }
+
+    final beverages = _foodBeverages;
+    final accompaniments = _foodAccompaniments;
+    if (beverages.isEmpty && accompaniments.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (beverages.isNotEmpty)
+          _foodMenuProductGroup(
+            title: 'Bebidas',
+            icon: Icons.local_drink_outlined,
+            listKey: const ValueKey('food-menu-beverages-scroll'),
+            productKeyPrefix: 'food-menu-beverage',
+            products: beverages,
+            selectedId: _selectedBeverageId,
+            onChanged: (id) => setState(
+              () => _selectedBeverageId = _selectedBeverageId == id ? null : id,
+            ),
+          ),
+        if (beverages.isNotEmpty && accompaniments.isNotEmpty)
+          const SizedBox(height: AppAppearance.layoutSize16),
+        if (accompaniments.isNotEmpty)
+          _foodMenuProductGroup(
+            title: 'Acompanhamento',
+            icon: Icons.fastfood_outlined,
+            listKey: const ValueKey('food-menu-accompaniments-scroll'),
+            productKeyPrefix: 'food-menu-accompaniment',
+            products: accompaniments,
+            selectedId: _selectedAccompanimentId,
+            onChanged: (id) => setState(
+              () => _selectedAccompanimentId = _selectedAccompanimentId == id
+                  ? null
+                  : id,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _foodMenuProductGroup({
+    required String title,
+    required IconData icon,
+    required Key listKey,
+    required String productKeyPrefix,
+    required List<StoreProduct> products,
+    required String? selectedId,
+    required ValueChanged<String?> onChanged,
+  }) {
+    final cardWidth = MediaQuery.sizeOf(context).width * 0.2;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(
+              icon,
+              size: AppAppearance.layoutSize24,
+              color: _StorefrontColors.foodAccent,
+            ),
+            const SizedBox(width: AppAppearance.layoutSize8),
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: AppAppearance.fontSizeTitle,
+                fontWeight: AppAppearance.fontWeightExtraBold,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppAppearance.spacing8),
+        SizedBox(
+          height: 148,
+          child: ListView.separated(
+            key: listKey,
+            scrollDirection: Axis.horizontal,
+            itemCount: products.length,
+            separatorBuilder: (context, index) =>
+                const SizedBox(width: AppAppearance.spacing6),
+            itemBuilder: (context, index) {
+              final product = products[index];
+              return _FoodMenuProductCard(
+                key: ValueKey('$productKeyPrefix-${product.id}'),
+                product: product,
+                width: cardWidth,
+                selected: product.id == selectedId,
+                onTap: () => onChanged(product.id),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  PlaceCatalogItem _catalogItemFor(StoreProduct product) => PlaceCatalogItem(
+    productKey: product.id,
+    name: product.name,
+    description: product.description,
+    image: product.imageUrl ?? '',
+    price: formatStorePrice(product.priceCents),
+    priceCents: product.priceCents,
+    category: product.category ?? '',
+    featured: product.featured,
+    media: product.media,
+  );
 
   Widget _optionGroup(PlaceMenuOptionGroupData group) {
     final selected = _selectedOptions[group.id] ?? const <String>{};
@@ -447,7 +1303,7 @@ class _StoreProductPageState extends State<StoreProductPage> {
     if (widget.readOnly) return;
     final cart = context.read<StoreCart>();
     if (cart.storeKey != null && cart.storeKey != widget.storeKey) {
-      final replace = await showDialog<bool>(
+      final replace = await showAppFullscreenModal<bool>(
         context: context,
         builder: (context) => FreshBuyerStorefrontTheme.wrap(
           context,
@@ -484,6 +1340,35 @@ class _StoreProductPageState extends State<StoreProductPage> {
       note: _noteController.text,
     );
     if (!added) return;
+    final beverage = _selectedFoodProduct(_foodBeverages, _selectedBeverageId);
+    if (beverage != null) {
+      cart.addProduct(
+        storeKey: widget.storeKey,
+        storeSlug: widget.storeSlug,
+        storeName: widget.storeName,
+        storePhone: widget.storePhone,
+        product: _catalogItemFor(beverage),
+        selectedOptions: const [],
+        quantity: _quantity,
+        note: '',
+      );
+    }
+    final accompaniment = _selectedFoodProduct(
+      _foodAccompaniments,
+      _selectedAccompanimentId,
+    );
+    if (accompaniment != null) {
+      cart.addProduct(
+        storeKey: widget.storeKey,
+        storeSlug: widget.storeSlug,
+        storeName: widget.storeName,
+        storePhone: widget.storePhone,
+        product: _catalogItemFor(accompaniment),
+        selectedOptions: const [],
+        quantity: _quantity,
+        note: '',
+      );
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(
       context,
@@ -496,8 +1381,129 @@ class _StoreProductPageState extends State<StoreProductPage> {
         builder: (_) => StoreCartPage(
           storeSlug: widget.storeSlug,
           deliveryEnabled: widget.deliveryEnabled,
+          pickupEnabled: widget.pickupEnabled,
           tokenProvider: tokenProvider,
+          storeService: widget.storeService,
           returnToStoreWhenEmpty: true,
+        ),
+      ),
+    );
+  }
+}
+
+class _FoodMenuProductCard extends StatelessWidget {
+  const _FoodMenuProductCard({
+    super.key,
+    required this.product,
+    required this.width,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final StoreProduct product;
+  final double width;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final mediaImage = product.media
+        .where((media) => media.mediaType.toUpperCase() == 'IMAGE')
+        .map((media) => media.url.trim())
+        .firstWhere((url) => url.isNotEmpty, orElse: () => '');
+    final imageUrl = product.imageUrl?.trim().isNotEmpty == true
+        ? product.imageUrl!.trim()
+        : mediaImage;
+    final borderRadius = BorderRadius.circular(AppAppearance.radiusMedium);
+
+    return SizedBox(
+      width: width,
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: '${product.name}, ${formatStorePrice(product.priceCents)}',
+        child: Material(
+          color: AppAppearance.paletteTransparent,
+          borderRadius: borderRadius,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: borderRadius,
+            child: Container(
+              padding: const EdgeInsets.all(AppAppearance.spacing4),
+              decoration: BoxDecoration(
+                color: selected
+                    ? _StorefrontColors.foodAccentSurface
+                    : AppAppearance.paletteWhite,
+                borderRadius: borderRadius,
+                border: Border.all(
+                  color: selected
+                      ? _StorefrontColors.foodAccent
+                      : AppAppearance.appearanceColorFFE7E5EA,
+                  width: selected ? 1.5 : 1,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusSmall,
+                    ),
+                    child: SizedBox(
+                      height: 58,
+                      width: double.infinity,
+                      child: imageUrl.isEmpty
+                          ? const ColoredBox(
+                              color: AppAppearance.appearanceColorFFF4F1F6,
+                              child: Icon(
+                                Icons.restaurant_rounded,
+                                color: _StorefrontColors.foodAccent,
+                                size: AppAppearance.layoutSize24,
+                              ),
+                            )
+                          : OptimizedNetworkImage.network(
+                              imageUrl,
+                              fit: BoxFit.cover,
+                              errorBuilder: (context, error, stackTrace) =>
+                                  const ColoredBox(
+                                    color:
+                                        AppAppearance.appearanceColorFFF4F1F6,
+                                    child: Icon(
+                                      Icons.restaurant_rounded,
+                                      color: _StorefrontColors.foodAccent,
+                                      size: AppAppearance.layoutSize24,
+                                    ),
+                                  ),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(height: AppAppearance.spacing4),
+                  Text(
+                    product.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _StorefrontColors.ink,
+                      fontSize: AppAppearance.fontSizeMicro,
+                      height: 1.15,
+                      fontWeight: AppAppearance.fontWeightSemiBold,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    formatStorePrice(product.priceCents),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _StorefrontColors.foodAccent,
+                      fontSize: AppAppearance.fontSizeMicro,
+                      fontWeight: AppAppearance.fontWeightExtraBold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -508,6 +1514,7 @@ class StoreCartBar extends StatelessWidget {
   final String storeKey;
   final String? storeSlug;
   final bool deliveryEnabled;
+  final bool? pickupEnabled;
   final TokenProvider? tokenProvider;
   final bool compactFooter;
 
@@ -516,6 +1523,7 @@ class StoreCartBar extends StatelessWidget {
     required this.storeKey,
     this.storeSlug,
     this.deliveryEnabled = true,
+    this.pickupEnabled,
     this.tokenProvider,
     this.compactFooter = false,
   });
@@ -537,6 +1545,7 @@ class StoreCartBar extends StatelessWidget {
         builder: (_) => StoreCartPage(
           storeSlug: storeSlug ?? cart.storeSlug,
           deliveryEnabled: deliveryEnabled,
+          pickupEnabled: pickupEnabled,
           tokenProvider: tokenProvider,
           returnToStoreWhenEmpty: true,
         ),
@@ -626,12 +1635,14 @@ class StoreCartFloatingShortcut extends StatelessWidget {
     required this.cart,
     this.storeSlug,
     this.deliveryEnabled = true,
+    this.pickupEnabled,
     this.tokenProvider,
   });
 
   final StoreCart cart;
   final String? storeSlug;
   final bool deliveryEnabled;
+  final bool? pickupEnabled;
   final TokenProvider? tokenProvider;
 
   @override
@@ -657,6 +1668,7 @@ class StoreCartFloatingShortcut extends StatelessWidget {
               builder: (_) => StoreCartPage(
                 storeSlug: storeSlug ?? cart.storeSlug,
                 deliveryEnabled: deliveryEnabled,
+                pickupEnabled: pickupEnabled,
                 tokenProvider: tokenProvider,
                 returnToStoreWhenEmpty: true,
               ),
@@ -730,11 +1742,274 @@ Widget _cartSyncNotice(String message) => Container(
   ),
 );
 
+class _StoreProductMediaCarousel extends StatefulWidget {
+  const _StoreProductMediaCarousel({
+    required this.media,
+    required this.productName,
+    required this.category,
+    required this.fallbackImageUrl,
+  });
+
+  final List<StoreProductMedia> media;
+  final String productName;
+  final String category;
+  final String fallbackImageUrl;
+
+  @override
+  State<_StoreProductMediaCarousel> createState() =>
+      _StoreProductMediaCarouselState();
+}
+
+class _StoreProductMediaCarouselState
+    extends State<_StoreProductMediaCarousel> {
+  late final PageController _controller;
+  int _currentPage = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = PageController();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.media.isEmpty) {
+      return StorefrontProductImage(
+        productName: widget.productName,
+        category: widget.category,
+        imageUrl: widget.fallbackImageUrl,
+      );
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        PageView.builder(
+          controller: _controller,
+          itemCount: widget.media.length,
+          onPageChanged: (index) => setState(() => _currentPage = index),
+          itemBuilder: (context, index) {
+            final item = widget.media[index];
+            if (item.isVideo) {
+              return index == _currentPage
+                  ? _StorefrontProductVideo(media: item)
+                  : const ColoredBox(
+                      color: AppAppearance.appearanceColorFF101010,
+                      child: Center(
+                        child: Icon(
+                          Icons.play_circle_outline_rounded,
+                          color: AppAppearance.paletteWhite,
+                          size: 64,
+                        ),
+                      ),
+                    );
+            }
+            return OptimizedNetworkImage.network(
+              item.url,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => StorefrontProductImage(
+                productName: widget.productName,
+                category: widget.category,
+              ),
+            );
+          },
+        ),
+        if (widget.media.length > 1)
+          Positioned(
+            left: 8,
+            right: 8,
+            bottom: 12,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                IconButton.filledTonal(
+                  tooltip: 'Mídia anterior',
+                  onPressed: _currentPage == 0
+                      ? null
+                      : () => _controller.previousPage(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOut,
+                        ),
+                  icon: const Icon(Icons.chevron_left_rounded),
+                ),
+                Semantics(
+                  liveRegion: true,
+                  label: 'Mídia ${_currentPage + 1} de ${widget.media.length}',
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: AppAppearance.paletteBlack54,
+                      borderRadius: BorderRadius.circular(
+                        AppAppearance.radiusXLarge,
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Text(
+                        '${_currentPage + 1} / ${widget.media.length}',
+                        style: const TextStyle(
+                          color: AppAppearance.paletteWhite,
+                          fontWeight: AppAppearance.fontWeightSemiBold,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton.filledTonal(
+                  tooltip: 'Próxima mídia',
+                  onPressed: _currentPage == widget.media.length - 1
+                      ? null
+                      : () => _controller.nextPage(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOut,
+                        ),
+                  icon: const Icon(Icons.chevron_right_rounded),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _StorefrontProductVideo extends StatefulWidget {
+  const _StorefrontProductVideo({required this.media});
+
+  final StoreProductMedia media;
+
+  @override
+  State<_StorefrontProductVideo> createState() =>
+      _StorefrontProductVideoState();
+}
+
+class _StorefrontProductVideoState extends State<_StorefrontProductVideo> {
+  VideoPlayerController? _controller;
+  Object? _loadError;
+
+  @override
+  void initState() {
+    super.initState();
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    final controller = VideoPlayerController.networkUrl(
+      Uri.parse(widget.media.url),
+    );
+    _controller = controller;
+    try {
+      await controller.initialize();
+      if (mounted) setState(() {});
+    } catch (error) {
+      if (mounted) setState(() => _loadError = error);
+    }
+  }
+
+  Future<void> _retry() async {
+    await _controller?.dispose();
+    if (!mounted) return;
+    setState(() {
+      _controller = null;
+      _loadError = null;
+    });
+    await _initialize();
+  }
+
+  Future<void> _togglePlayback() async {
+    final controller = _controller;
+    if (controller == null) return;
+    if (controller.value.isPlaying) {
+      await controller.pause();
+    } else {
+      if (controller.value.position >= controller.value.duration) {
+        await controller.seekTo(Duration.zero);
+      }
+      await controller.play();
+    }
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loadError != null) {
+      return ColoredBox(
+        color: AppAppearance.appearanceColorFF101010,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Não foi possível carregar o vídeo.',
+                style: TextStyle(color: AppAppearance.paletteWhite),
+              ),
+              TextButton(
+                onPressed: _retry,
+                child: const Text('Tentar novamente'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) {
+      return const ColoredBox(
+        color: AppAppearance.appearanceColorFF101010,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    return ColoredBox(
+      color: AppAppearance.appearanceColorFF101010,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Center(
+            child: AspectRatio(
+              aspectRatio: controller.value.aspectRatio,
+              child: VideoPlayer(controller),
+            ),
+          ),
+          IconButton.filled(
+            tooltip: controller.value.isPlaying
+                ? 'Pausar vídeo'
+                : 'Reproduzir vídeo',
+            onPressed: _togglePlayback,
+            iconSize: 36,
+            icon: Icon(
+              controller.value.isPlaying
+                  ? Icons.pause_rounded
+                  : Icons.play_arrow_rounded,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class StoreCartPage extends StatefulWidget {
   final Future<bool> Function(Uri uri)? launchWhatsApp;
   final String? storeSlug;
   final bool deliveryEnabled;
+  final bool? pickupEnabled;
   final bool returnToStoreWhenEmpty;
+  final bool showMapTiles;
   final TokenProvider? tokenProvider;
   final StoreService? storeService;
   final MapsService? mapsService;
@@ -745,7 +2020,9 @@ class StoreCartPage extends StatefulWidget {
     this.launchWhatsApp,
     this.storeSlug,
     this.deliveryEnabled = true,
+    this.pickupEnabled,
     this.returnToStoreWhenEmpty = false,
+    this.showMapTiles = true,
     this.tokenProvider,
     this.storeService,
     this.mapsService,
@@ -763,11 +2040,18 @@ class _StoreCartPageState extends State<StoreCartPage> {
   final _noteController = TextEditingController();
   final String _orderIdempotencyKey = const Uuid().v4();
   late final LocationProvider _locationProvider;
+  late final bool _ownsLocationProvider;
   late final StoreService _storeService;
   late final MapsService _mapsService;
   late final TokenProvider _tokenProvider;
   late final String? _originStoreSlug;
   bool _delivery = true;
+  bool _deliveryEnabled = true;
+  bool _pickupEnabled = false;
+  bool _storeAvailabilityLoading = false;
+  String? _storeAvailabilityError;
+  StoreData? _loadedStore;
+  StoreOrderAvailability? _storeOrderAvailability;
   bool _deliveryMethodConfirmed = false;
   bool _editingDeliveryAddress = false;
   bool _editingBuildingChoice = false;
@@ -804,20 +2088,34 @@ class _StoreCartPageState extends State<StoreCartPage> {
         widget.tokenProvider ??
         widget.storeService?.tokenProvider ??
         () => auth?.token;
-    _delivery = _activeStoreSlug == null || widget.deliveryEnabled;
+    final activeStoreSlug = _activeStoreSlug;
+    final hasCartItems = context.read<StoreCart>().itemCount > 0;
+    _deliveryEnabled = widget.deliveryEnabled;
+    _pickupEnabled = activeStoreSlug == null
+        ? true
+        : widget.pickupEnabled ?? false;
+    _storeAvailabilityLoading = activeStoreSlug != null && hasCartItems;
+    _delivery = activeStoreSlug == null || widget.deliveryEnabled;
     _paymentMethod = _delivery ? 'CASH_ON_DELIVERY' : 'CASH_AT_PICKUP';
     _storeService =
         widget.storeService ?? StoreService(tokenProvider: _tokenProvider);
-    _locationProvider = widget.locationProvider ?? LocationProvider();
+    final sharedLocation = context.read<LocationProvider?>();
+    _locationProvider =
+        widget.locationProvider ?? sharedLocation ?? LocationProvider();
+    _ownsLocationProvider =
+        widget.locationProvider == null && sharedLocation == null;
     _mapsService =
         widget.mapsService ?? MapsService(tokenProvider: _tokenProvider);
     _addressFocusNode.addListener(_onDeliveryAddressFocusChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _delivery) {
+      if (mounted && _delivery && !_storeAvailabilityLoading) {
         unawaited(_restoreSavedDeliveryAddress());
       }
     });
-    final storeSlug = _activeStoreSlug;
+    if (activeStoreSlug != null && hasCartItems) {
+      unawaited(_loadStoreAvailability(activeStoreSlug));
+    }
+    final storeSlug = activeStoreSlug;
     if (storeSlug != null &&
         (auth?.user?.role == 'CLIENT' ||
             (auth == null && _tokenProvider()?.isNotEmpty == true))) {
@@ -835,7 +2133,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
     _addressFocusNode.dispose();
     _complementController.dispose();
     _noteController.dispose();
-    if (widget.locationProvider == null) _locationProvider.dispose();
+    if (_ownsLocationProvider) _locationProvider.dispose();
     if (widget.mapsService == null) _mapsService.dispose();
     if (widget.storeService == null) _storeService.dispose();
     super.dispose();
@@ -854,6 +2152,67 @@ class _StoreCartPageState extends State<StoreCartPage> {
 
   String? get _activeStoreSlug =>
       widget.storeSlug ?? context.read<StoreCart>().storeSlug;
+
+  String? get _storeOrderBlockedMessage {
+    if (_activeStoreSlug == null) return null;
+    final store = _loadedStore;
+    if (store == null) {
+      return _storeAvailabilityLoading
+          ? null
+          : 'Horário não confirmado · pedido indisponível';
+    }
+    if (!isFoodMenuStore(store) || _storeOrderAvailability?.canOrder == true) {
+      return null;
+    }
+    return _storeOrderAvailability?.message ??
+        'Horário não confirmado · pedido indisponível';
+  }
+
+  Future<void> _loadStoreAvailability(String storeSlug) async {
+    try {
+      final store = await _storeService.getStore(storeSlug);
+      if (!mounted || _activeStoreSlug != storeSlug) return;
+      setState(() {
+        _loadedStore = store;
+        _storeOrderAvailability = StoreOrderAvailability.resolve(
+          openNow: store.openNow,
+          openingHours: store.openingHours,
+        );
+        _deliveryEnabled = store.deliveryEnabled;
+        _pickupEnabled = store.pickupEnabled;
+        _delivery = store.deliveryEnabled;
+        _deliveryMethodConfirmed = false;
+        _paymentMethod = _delivery ? 'CASH_ON_DELIVERY' : 'CASH_AT_PICKUP';
+        _storeAvailabilityLoading = false;
+        _storeAvailabilityError = null;
+      });
+      if (_delivery) unawaited(_restoreSavedDeliveryAddress());
+    } catch (error) {
+      if (!mounted || _activeStoreSlug != storeSlug) return;
+      setState(() {
+        _loadedStore = null;
+        _storeOrderAvailability = null;
+        _deliveryEnabled = widget.deliveryEnabled;
+        _pickupEnabled = false;
+        _delivery = _deliveryEnabled;
+        _paymentMethod = _delivery ? 'CASH_ON_DELIVERY' : 'CASH_AT_PICKUP';
+        _storeAvailabilityLoading = false;
+        _storeAvailabilityError =
+            'Não foi possível carregar as opções da loja: $error';
+      });
+    }
+  }
+
+  void _retryStoreAvailability() {
+    if (_storeAvailabilityLoading) return;
+    final storeSlug = _activeStoreSlug;
+    if (storeSlug == null) return;
+    setState(() {
+      _storeAvailabilityLoading = true;
+      _storeAvailabilityError = null;
+    });
+    unawaited(_loadStoreAvailability(storeSlug));
+  }
 
   void _goBackFromCart() {
     final navigator = Navigator.of(context);
@@ -1018,7 +2377,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
       _deliveryAddressError = null;
     });
     try {
-      final position = await _locationProvider.getCurrentPosition();
+      final position = (await _locationProvider.getCurrentLocation()).position;
       await _setDeliveryLocation(LatLng(position.latitude, position.longitude));
     } catch (error) {
       if (!mounted) return;
@@ -1048,7 +2407,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
   }
 
   List<RidePaymentMethodOption> _orderPaymentMethods() => [
-    if (_pixAvailable)
+    if (_pixAvailable && (_deliveryEnabled || _pickupEnabled))
       const RidePaymentMethodOption(
         key: 'PIX',
         label: 'Pix pelo Mercado Pago',
@@ -1056,7 +2415,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
         icon: Icons.pix_rounded,
         color: AppAppearance.ridePaymentGreen,
       ),
-    if (_delivery) ...[
+    if (_delivery && _deliveryEnabled) ...[
       const RidePaymentMethodOption(
         key: 'CASH_ON_DELIVERY',
         label: 'Dinheiro',
@@ -1072,7 +2431,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
           icon: Icons.credit_card_rounded,
           color: AppAppearance.ridePaymentGreen,
         ),
-    ] else ...[
+    ] else if (!_delivery && _pickupEnabled) ...[
       const RidePaymentMethodOption(
         key: 'CASH_AT_PICKUP',
         label: 'Dinheiro',
@@ -1203,13 +2562,14 @@ class _StoreCartPageState extends State<StoreCartPage> {
       _requireLocationSession();
       return;
     }
-    final selection = await showDialog<DeliveryLocationSelection>(
+    final selection = await showAppFullscreenModal<DeliveryLocationSelection>(
       context: context,
       builder: (_) => DeliveryLocationPickerDialog(
         initialPosition: _deliveryLocation,
         initialAddress: _deliveryLocation == null
             ? null
             : _addressController.text,
+        showMapTiles: widget.showMapTiles,
         reverseGeocode: (position) =>
             _mapsService.reverseGeocode(position.latitude, position.longitude),
       ),
@@ -1327,6 +2687,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
   }
 
   void _onDeliveryMethodChanged(bool delivery) {
+    if (delivery ? !_deliveryEnabled : !_pickupEnabled) return;
     final shouldRecalculate =
         delivery &&
         !_delivery &&
@@ -1364,6 +2725,8 @@ class _StoreCartPageState extends State<StoreCartPage> {
 
   bool get _hasRequiredDeliveryDetails =>
       _hasClientSession &&
+      _deliveryAddressConfirmed &&
+      _deliveryLocation != null &&
       _livesInBuilding != null &&
       (_livesInBuilding != true ||
           _complementController.text.trim().isNotEmpty);
@@ -1377,6 +2740,14 @@ class _StoreCartPageState extends State<StoreCartPage> {
         ),
       );
       _openLoginForDeliveryAddress();
+      return false;
+    }
+    if (!_deliveryAddressConfirmed || _deliveryLocation == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Selecione o ponto de entrega pelo GPS ou no mapa.'),
+        ),
+      );
       return false;
     }
     if (_livesInBuilding == null) {
@@ -1464,8 +2835,8 @@ class _StoreCartPageState extends State<StoreCartPage> {
   }) {
     final selected = _delivery == delivery;
     final imageAssetPath = delivery
-        ? 'assets/icon/entrega-de-alimentos (1).webp'
-        : 'assets/icon/caixa-de-entrega.webp';
+        ? 'assets/icon/icone2/entrega-de-alimentos.webp'
+        : 'assets/icon/icone2/caixa-de-entrega.webp';
 
     return Semantics(
       key: ValueKey(
@@ -1558,8 +2929,8 @@ class _StoreCartPageState extends State<StoreCartPage> {
     final selected = _livesInBuilding == apartment;
     final title = apartment ? 'Apartamento' : 'Casa';
     final iconAsset = apartment
-        ? 'assets/icon/apartamento.webp'
-        : 'assets/icon/casa-limpa.webp';
+        ? 'assets/icon/icone2/apartamento.webp'
+        : 'assets/icon/icone2/casa-limpa.webp';
     final key = apartment
         ? 'delivery-residence-apartment'
         : 'delivery-residence-house';
@@ -1578,7 +2949,10 @@ class _StoreCartPageState extends State<StoreCartPage> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
             constraints: const BoxConstraints(minHeight: 92),
-            padding: const EdgeInsets.all(AppAppearance.spacing10),
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppAppearance.spacing8,
+              vertical: AppAppearance.spacing10,
+            ),
             decoration: BoxDecoration(
               color: selected
                   ? AppAppearance.neutralSurface
@@ -1601,8 +2975,8 @@ class _StoreCartPageState extends State<StoreCartPage> {
                       ? 'delivery-residence-icon-apartment'
                       : 'delivery-residence-icon-house',
                 ),
-                width: AppAppearance.layoutSize42,
-                height: AppAppearance.layoutSize42,
+                width: AppAppearance.layoutSize36,
+                height: AppAppearance.layoutSize36,
                 fit: BoxFit.contain,
                 excludeFromSemantics: true,
                 fallbackToLocal: false,
@@ -1612,17 +2986,20 @@ class _StoreCartPageState extends State<StoreCartPage> {
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: FreshBuyerStorefrontTheme.ink,
-                  fontSize: AppAppearance.fontSizeBody,
+                  fontSize: AppAppearance.fontSizeCaption,
                   fontWeight: AppAppearance.fontWeightExtraBold,
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
               trailing: selected
                   ? const Icon(
                       Icons.check_circle_rounded,
                       color: FreshBuyerStorefrontTheme.ink,
+                      size: AppAppearance.layoutSize20,
                     )
                   : null,
-              gap: AppAppearance.spacing8,
+              gap: AppAppearance.spacing6,
               expandLabel: true,
             ),
           ),
@@ -1634,6 +3011,12 @@ class _StoreCartPageState extends State<StoreCartPage> {
   @override
   Widget build(BuildContext context) {
     final cart = context.watch<StoreCart>();
+    final cartBloc = context.read<StoreCartBloc?>();
+    final cartState = cartBloc?.state;
+    final syncNotice = cartState?.syncNotice ?? cart.syncNotice;
+    final syncError = cartState?.syncError ?? cart.syncError;
+    final isSyncing = cartState?.isSyncing ?? cart.isSyncing;
+    final hasSyncConflict = cartState?.hasSyncConflict ?? cart.hasSyncConflict;
     _restoreStoreHomeWhenCartIsEmpty(cart);
     final phone = normalizeWhatsAppNumber(cart.storePhone);
     final createsCloudflareOrder = _activeStoreSlug != null;
@@ -1658,10 +3041,10 @@ class _StoreCartPageState extends State<StoreCartPage> {
           actions: [
             Padding(
               padding: const EdgeInsets.only(right: AppAppearance.spacing8),
-              child: Image.asset(
-                cart.isEmpty
-                    ? 'assets/icon/remedio.webp'
-                    : 'assets/icon/sacolas-de-compras.webp',
+              child: RemoteAssetImage(
+                assetPath: cart.isEmpty
+                    ? 'assets/icon/icone2/remedio.webp'
+                    : 'assets/icon/icone2/sacolas-de-compras.webp',
                 key: const Key('store-cart-header-icon'),
                 width: AppAppearance.layoutSize28,
                 height: AppAppearance.layoutSize28,
@@ -1670,7 +3053,12 @@ class _StoreCartPageState extends State<StoreCartPage> {
               ),
             ),
             if (!cart.isEmpty)
-              TextButton(onPressed: cart.clear, child: const Text('Esvaziar')),
+              TextButton(
+                onPressed: cartBloc == null
+                    ? cart.clear
+                    : () => cartBloc.add(const ClearStoreCart()),
+                child: const Text('Esvaziar'),
+              ),
           ],
         ),
         body: cart.isEmpty
@@ -1686,9 +3074,9 @@ class _StoreCartPageState extends State<StoreCartPage> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const Text('Sua sacola está vazia.'),
-                      if (cart.syncNotice != null) ...[
+                      if (syncNotice != null) ...[
                         const SizedBox(height: AppAppearance.layoutSize12),
-                        _cartSyncNotice(cart.syncNotice!),
+                        _cartSyncNotice(syncNotice),
                       ],
                     ],
                   ),
@@ -1702,17 +3090,17 @@ class _StoreCartPageState extends State<StoreCartPage> {
                   AppAppearance.spacing24,
                 ),
                 children: [
-                  if (cart.isSyncing) ...[
+                  if (isSyncing) ...[
                     const LinearProgressIndicator(),
                     const SizedBox(height: AppAppearance.layoutSize8),
                     const Text('Salvando sua sacola...'),
                     const SizedBox(height: AppAppearance.layoutSize12),
                   ],
-                  if (cart.syncNotice != null) ...[
-                    _cartSyncNotice(cart.syncNotice!),
+                  if (syncNotice != null) ...[
+                    _cartSyncNotice(syncNotice),
                     const SizedBox(height: AppAppearance.layoutSize12),
                   ],
-                  if (cart.syncError != null) ...[
+                  if (syncError != null) ...[
                     Container(
                       padding: const EdgeInsets.all(AppAppearance.spacing12),
                       decoration: BoxDecoration(
@@ -1725,21 +3113,24 @@ class _StoreCartPageState extends State<StoreCartPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            cart.syncError!,
+                            syncError,
                             style: const TextStyle(
                               color: AppAppearance.colorFF8A4B08,
                               fontWeight: AppAppearance.fontWeightSemiBold,
                             ),
                           ),
                           const SizedBox(height: AppAppearance.layoutSize8),
-                          if (cart.hasSyncConflict)
+                          if (hasSyncConflict)
                             Wrap(
                               spacing: 8,
                               runSpacing: 8,
                               children: [
                                 OutlinedButton(
-                                  onPressed: () =>
-                                      unawaited(cart.useServerCart()),
+                                  onPressed: () => cartBloc == null
+                                      ? unawaited(cart.useServerCart())
+                                      : cartBloc.add(
+                                          const UseServerStoreCart(),
+                                        ),
                                   style: AppAppearance.outlinedButtonStyle(
                                     minimumSize: const Size(
                                       AppAppearance.layoutSize48,
@@ -1749,9 +3140,13 @@ class _StoreCartPageState extends State<StoreCartPage> {
                                   child: const Text('Usar outra versão'),
                                 ),
                                 FilledButton(
-                                  onPressed: () => unawaited(
-                                    cart.replaceServerCartWithDeviceCart(),
-                                  ),
+                                  onPressed: cartBloc == null
+                                      ? () => unawaited(
+                                          cart.replaceServerCartWithDeviceCart(),
+                                        )
+                                      : () => cartBloc.add(
+                                          const ReplaceServerStoreCart(),
+                                        ),
                                   style: AppAppearance.filledButtonStyle(
                                     minimumSize: const Size(
                                       AppAppearance.layoutSize48,
@@ -1764,7 +3159,11 @@ class _StoreCartPageState extends State<StoreCartPage> {
                             )
                           else
                             TextButton.icon(
-                              onPressed: () => unawaited(cart.retrySync()),
+                              onPressed: cartBloc == null
+                                  ? () => unawaited(cart.retrySync())
+                                  : () => cartBloc.add(
+                                      const RetryStoreCartSync(),
+                                    ),
                               style: AppAppearance.textButtonStyle(
                                 minimumSize: const Size(
                                   AppAppearance.layoutSize48,
@@ -1797,6 +3196,38 @@ class _StoreCartPageState extends State<StoreCartPage> {
                       fontWeight: AppAppearance.fontWeightBlack,
                     ),
                   ),
+                  if (createsCloudflareOrder &&
+                      _storeOrderBlockedMessage != null) ...[
+                    const SizedBox(height: AppAppearance.spacing8),
+                    Container(
+                      key: const ValueKey('closed-store-order-notice'),
+                      padding: const EdgeInsets.all(AppAppearance.spacing12),
+                      decoration: BoxDecoration(
+                        color: AppAppearance.appRed.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(
+                          AppAppearance.radiusCardSmall,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.schedule_rounded,
+                            color: AppAppearance.error,
+                          ),
+                          const SizedBox(width: AppAppearance.spacing8),
+                          Expanded(
+                            child: Text(
+                              _storeOrderBlockedMessage!,
+                              style: const TextStyle(
+                                color: AppAppearance.error,
+                                fontWeight: AppAppearance.fontWeightBold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: AppAppearance.layoutSize12),
                   for (final (index, line) in cart.lines.indexed)
                     _cartLine(context, cart, index, line),
@@ -1821,31 +3252,102 @@ class _StoreCartPageState extends State<StoreCartPage> {
                       onEdit: () =>
                           setState(() => _deliveryMethodConfirmed = false),
                     )
-                  else if (!createsCloudflareOrder || widget.deliveryEnabled)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
+                  else if (createsCloudflareOrder && _storeAvailabilityLoading)
+                    const Row(
                       children: [
-                        _receivingMethodOption(
-                          delivery: true,
-                          title: 'Entrega',
-                          subtitle: 'No seu endereço',
+                        SizedBox(
+                          width: AppAppearance.layoutSize18,
+                          height: AppAppearance.layoutSize18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: AppAppearance.layoutSize2,
+                          ),
+                        ),
+                        SizedBox(width: AppAppearance.spacing8),
+                        Expanded(child: Text('Carregando opções da loja')),
+                      ],
+                    )
+                  else if (!createsCloudflareOrder)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _receivingMethodOption(
+                            delivery: true,
+                            title: 'Entrega',
+                            subtitle: 'No seu endereço',
+                          ),
                         ),
                         const SizedBox(width: AppAppearance.spacing10),
-                        _receivingMethodOption(
-                          delivery: false,
-                          title: 'Retirada',
-                          subtitle: 'Na loja',
+                        Expanded(
+                          child: _receivingMethodOption(
+                            delivery: false,
+                            title: 'Retirada',
+                            subtitle: 'Na loja',
+                          ),
                         ),
                       ],
                     )
+                  else if (_deliveryEnabled || _pickupEnabled)
+                    Row(
+                      children: [
+                        if (_deliveryEnabled)
+                          Expanded(
+                            child: _receivingMethodOption(
+                              delivery: true,
+                              title: 'Entrega',
+                              subtitle: 'No seu endereço',
+                            ),
+                          ),
+                        if (_deliveryEnabled && _pickupEnabled)
+                          const SizedBox(width: AppAppearance.spacing10),
+                        if (_pickupEnabled)
+                          Expanded(
+                            child: _receivingMethodOption(
+                              delivery: false,
+                              title: 'Retirada',
+                              subtitle: 'Na loja',
+                            ),
+                          ),
+                      ],
+                    )
                   else ...[
-                    _receivingMethodOption(
-                      delivery: false,
-                      title: 'Retirada',
-                      subtitle: 'Esta loja não faz entregas',
+                    Text(
+                      _storeAvailabilityError ??
+                          'Esta loja não oferece entrega nem retirada.',
+                      style: const TextStyle(color: AppAppearance.error),
                     ),
+                    if (_storeAvailabilityError != null)
+                      TextButton(
+                        onPressed: _storeAvailabilityLoading
+                            ? null
+                            : _retryStoreAvailability,
+                        child: const Text('Tentar novamente'),
+                      ),
                   ],
-                  if (createsCloudflareOrder) ...[
+                  if (createsCloudflareOrder &&
+                      _storeAvailabilityError != null &&
+                      (_deliveryEnabled || _pickupEnabled))
+                    Padding(
+                      padding: const EdgeInsets.only(
+                        top: AppAppearance.spacing8,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _storeAvailabilityError!,
+                            style: const TextStyle(color: AppAppearance.error),
+                          ),
+                          TextButton(
+                            onPressed: _storeAvailabilityLoading
+                                ? null
+                                : _retryStoreAvailability,
+                            child: const Text('Tentar novamente'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (createsCloudflareOrder &&
+                      _orderPaymentMethods().isNotEmpty) ...[
                     const SizedBox(height: AppAppearance.layoutSize18),
                     IgnorePointer(
                       ignoring: _sending,
@@ -2197,6 +3699,12 @@ class _StoreCartPageState extends State<StoreCartPage> {
                     onPressed:
                         (!createsCloudflareOrder && phone == null) ||
                             (createsCloudflareOrder &&
+                                (_storeAvailabilityLoading ||
+                                    _storeOrderBlockedMessage != null ||
+                                    !(_delivery
+                                        ? _deliveryEnabled
+                                        : _pickupEnabled))) ||
+                            (createsCloudflareOrder &&
                                 _delivery &&
                                 (_deliveryQuote == null ||
                                     !_hasRequiredDeliveryDetails)) ||
@@ -2225,7 +3733,9 @@ class _StoreCartPageState extends State<StoreCartPage> {
                                 Flexible(
                                   child: Text(
                                     createsCloudflareOrder
-                                        ? 'Confirmar pedido'
+                                        ? _storeOrderBlockedMessage == null
+                                              ? 'Confirmar pedido'
+                                              : 'Indisponível'
                                         : 'Enviar pedido pelo WhatsApp',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
@@ -2307,6 +3817,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
     int index,
     StoreCartLine line,
   ) {
+    final cartBloc = context.read<StoreCartBloc?>();
     final lineTotal = line.unitPriceCents == null
         ? null
         : line.unitPriceCents! * line.quantity;
@@ -2387,10 +3898,23 @@ class _StoreCartPageState extends State<StoreCartPage> {
                     'cart-line-quantity-${line.product.productKey}',
                   ),
                   value: line.quantity,
-                  onDecrement: () =>
-                      cart.updateQuantity(index, line.quantity - 1),
+                  onDecrement: () => cartBloc == null
+                      ? cart.updateQuantity(index, line.quantity - 1)
+                      : cartBloc.add(
+                          ChangeStoreCartQuantity(
+                            index: index,
+                            quantity: line.quantity - 1,
+                          ),
+                        ),
                   onIncrement: line.quantity < 99
-                      ? () => cart.updateQuantity(index, line.quantity + 1)
+                      ? () => cartBloc == null
+                            ? cart.updateQuantity(index, line.quantity + 1)
+                            : cartBloc.add(
+                                ChangeStoreCartQuantity(
+                                  index: index,
+                                  quantity: line.quantity + 1,
+                                ),
+                              )
                       : null,
                 ),
               ],
@@ -2506,6 +4030,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
   Future<void> _calculateDelivery({required String address}) async {
     final normalizedAddress = address.trim();
     final storeSlug = _activeStoreSlug;
+    final location = _deliveryLocation;
     if (storeSlug == null || !_delivery || normalizedAddress.isEmpty) {
       return;
     }
@@ -2515,10 +4040,20 @@ class _StoreCartPageState extends State<StoreCartPage> {
       _deliveryQuote = null;
       _deliveryQuoteError = null;
     });
+    if (location == null) {
+      setState(() {
+        _quotingDelivery = false;
+        _deliveryQuoteError =
+            'Defina o ponto de entrega pelo GPS ou no mapa para calcular a taxa.';
+      });
+      return;
+    }
     try {
       final quote = await _storeService.createDeliveryQuote(
         slug: storeSlug,
         deliveryAddress: normalizedAddress,
+        latitude: location.latitude,
+        longitude: location.longitude,
       );
       if (!mounted ||
           sequence != _deliveryQuoteRequestSequence ||
@@ -2546,7 +4081,30 @@ class _StoreCartPageState extends State<StoreCartPage> {
 
   Future<void> _sendOrder() async {
     final cart = context.read<StoreCart>();
+    if (cart.itemCount < 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Adicione ao menos um item à sacola.')),
+      );
+      return;
+    }
+    final orderBlockedMessage = _storeOrderBlockedMessage;
+    if (orderBlockedMessage != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(orderBlockedMessage)));
+      return;
+    }
     final storeSlug = widget.storeSlug ?? cart.storeSlug;
+    if (storeSlug != null &&
+        (_storeAvailabilityLoading ||
+            !(_delivery ? _deliveryEnabled : _pickupEnabled))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Esta forma de recebimento não está disponível.'),
+        ),
+      );
+      return;
+    }
     final auth = context.read<AuthProvider?>();
     final hasClientSession =
         auth?.user?.role == 'CLIENT' ||
@@ -2679,11 +4237,10 @@ class _StoreCartPageState extends State<StoreCartPage> {
             StoreOrderLineInput(
               productId: line.product.productKey,
               quantity: line.quantity,
-              notes: [
-                if (line.selectedOptions.isNotEmpty)
-                  'Opções: ${line.selectedOptions.map((option) => option.name).join(', ')}',
-                if (line.note.isNotEmpty) 'Observação: ${line.note}',
-              ].join('\n'),
+              optionIds: line.selectedOptions
+                  .map((option) => option.id)
+                  .toList(growable: false),
+              notes: line.note,
             ),
         ],
       );
@@ -2693,20 +4250,9 @@ class _StoreCartPageState extends State<StoreCartPage> {
               orderId: receipt.id,
             )
           : receipt;
-      final storeName = cart.storeName;
       cart.clear();
       if (!mounted) return;
-      await Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(
-          builder: (_) => StoreOrderConfirmationPage(
-            storeName: storeName,
-            receipt: finalReceipt,
-            storeSlug: storeSlug,
-            tokenProvider: _tokenProvider,
-            storeService: widget.storeService,
-          ),
-        ),
-      );
+      context.go('/client/store-orders', extra: finalReceipt.id);
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2740,7 +4286,8 @@ class StoreOrderConfirmationPage extends StatefulWidget {
 }
 
 class _StoreOrderConfirmationPageState
-    extends State<StoreOrderConfirmationPage> {
+    extends State<StoreOrderConfirmationPage>
+    with WidgetsBindingObserver {
   late StoreOrderReceipt _receipt;
   late final StoreService _storeService;
   late final bool _ownsStoreService;
@@ -2752,6 +4299,7 @@ class _StoreOrderConfirmationPageState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _receipt = widget.receipt;
     _ownsStoreService = widget.storeService == null;
     _storeService =
@@ -2764,18 +4312,42 @@ class _StoreOrderConfirmationPageState
           'REFUNDED',
           'DISPUTED',
         ].contains(_receipt.paymentStatus)) {
-      _orderPoll = Timer.periodic(
-        const Duration(seconds: 10),
-        (_) => _refreshOrderStatus(),
-      );
+      _orderPoll = Timer.periodic(const Duration(seconds: 30), (_) {
+        PerfMonitor.countEvent('timer.store.order_status_tick');
+        _refreshOrderStatus();
+      });
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _orderPoll?.cancel();
     if (_ownsStoreService) _storeService.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshOrderStatus());
+      if (_orderPoll == null &&
+          mounted &&
+          widget.storeSlug != null &&
+          !const ['COMPLETED', 'CANCELLED'].contains(_receipt.status) &&
+          !const ['FAILED', 'REFUNDED', 'DISPUTED'].contains(
+            _receipt.paymentStatus,
+          )) {
+        _orderPoll = Timer.periodic(const Duration(seconds: 30), (_) {
+          PerfMonitor.countEvent('timer.store.order_status_tick');
+          _refreshOrderStatus();
+        });
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _orderPoll?.cancel();
+      _orderPoll = null;
+    }
   }
 
   Future<void> _refreshOrderStatus() async {

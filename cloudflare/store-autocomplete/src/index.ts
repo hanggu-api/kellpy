@@ -1,7 +1,6 @@
 export interface WorkerEnvironment {
   DB: D1Database;
   MENU_IMAGES: R2Bucket;
-  VPS_API_BASE_URL: string;
   PRIMARY_API: Fetcher;
   ALLOWED_ORIGINS: string;
 }
@@ -38,7 +37,6 @@ type ContentRoute = {
   queryKeys: readonly string[];
   requiresAuth: boolean;
   validate: (params: URLSearchParams) => string | null;
-  cloudflareApi?: boolean;
   publicAsset?: boolean;
   assetPath?: string;
 };
@@ -98,14 +96,12 @@ const contentRoutes: Record<string, ContentRoute> = {
     queryKeys: ['placeId', 'name', 'address', 'lat', 'lng'],
     requiresAuth: true,
     validate: validatePlaceQuery,
-    cloudflareApi: true,
   },
   [`${apiPrefix}/geo/places/details`]: {
     upstreamPath: '/geo/places/details',
     queryKeys: ['placeId', 'sessionToken'],
     requiresAuth: true,
     validate: validatePlaceDetailsQuery,
-    cloudflareApi: true,
   },
   [`${apiPrefix}/food/nearby`]: {
     upstreamPath: '/food/nearby',
@@ -846,9 +842,7 @@ export default {
       }
     }
 
-    const upstreamUrl = route.cloudflareApi
-      ? primaryApiUrl(route.upstreamPath)
-      : buildApiUrl(env.VPS_API_BASE_URL, route.upstreamPath);
+    const upstreamUrl = primaryApiUrl(route.upstreamPath);
     if (!upstreamUrl) {
       return jsonResponse(
         { error: 'Conteúdo indisponível no momento.' },
@@ -868,10 +862,8 @@ export default {
         if (value) upstreamHeaders.set(header, value);
       }
     }
-    const fetcher = route.cloudflareApi
-      ? (input: RequestInfo | URL, init?: RequestInit) =>
-          env.PRIMARY_API.fetch(input, init)
-      : undefined;
+    const fetcher = (input: RequestInfo | URL, init?: RequestInit) =>
+      env.PRIMARY_API.fetch(input, init);
     return proxy(
       upstreamUrl,
       upstreamHeaders,

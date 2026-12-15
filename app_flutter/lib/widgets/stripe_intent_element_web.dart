@@ -3,6 +3,7 @@ import 'package:flutter_stripe/flutter_stripe.dart';
 import 'package:flutter_stripe_web/flutter_stripe_web.dart';
 
 import '../theme/app_appearance.dart';
+import 'app_ui/app_dialog.dart';
 
 Future<bool> showStripeIntentElementDialog(
   BuildContext context, {
@@ -11,7 +12,7 @@ Future<bool> showStripeIntentElementDialog(
   required bool setupIntent,
 }) async {
   final formKey = GlobalKey<_StripeIntentElementState>();
-  return await showDialog<bool>(
+  return await showAppFullscreenModal<bool>(
         context: context,
         builder: (dialogContext) => Dialog(
           child: Column(

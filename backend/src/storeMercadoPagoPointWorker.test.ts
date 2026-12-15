@@ -27,6 +27,8 @@ type TestPayment = {
   idempotencyKey: string;
   amountCents: number;
   applicationFeeCents: number;
+  pointTender: string;
+  payerId: string | null;
   status: string;
   paidAt: string | null;
   createdAt: string;
@@ -39,6 +41,7 @@ type TestStandaloneCharge = {
   providerOrderId: string | null;
   idempotencyKey: string;
   amountCents: number;
+  pointTender: string;
   description: string | null;
   status: string;
   paidAt: string | null;
@@ -58,6 +61,7 @@ function createEnvironment(options: {
   let connection = options.connection ?? null;
   let payment = options.payment ?? null;
   let charge = options.charge ?? null;
+  let canonicalPayment: Record<string, unknown> | null = null;
   let paymentStatus = String(options.assignment?.paymentStatus ?? "UNPAID");
 
   const apply = (sql: string, values: unknown[]) => {
@@ -89,24 +93,63 @@ function createEnvironment(options: {
         idempotencyKey: values[2],
         amountCents: values[3],
         applicationFeeCents: values[4],
+        pointTender: String(values[5]),
+        payerId: (values[6] as string | null) ?? null,
         status: "PENDING",
         paidAt: null,
-        createdAt: values[5],
-        updatedAt: values[5],
+        createdAt: values[7],
+        updatedAt: values[7],
       };
       paymentStatus = "PENDING";
+    } else if (sql.includes('INSERT INTO "PointPayment"')) {
+      canonicalPayment = {
+        id: values[0],
+        ownerType: values[1],
+        ownerId: values[2],
+        source: values[3],
+        referenceId: values[4],
+        payerId: values[5],
+        destinationAccountId: values[6],
+        terminalId: values[7],
+        totalAmountCents: values[8],
+        currency: values[9],
+        platformFeeCents: values[10],
+        receiverAmountCents: values[11],
+        pointTender: values[12],
+        description: values[13],
+        idempotencyScope: values[14],
+        idempotencyKey: values[15],
+        providerIdempotencyKey: values[16],
+        providerOrderId: values[17],
+        status: values[18],
+        paidAt: values[19],
+        createdAt: values[20],
+        updatedAt: values[21],
+      };
+    } else if (sql.includes('UPDATE "PointPayment"')) {
+      if (canonicalPayment) {
+        if (sql.includes('"providerOrderId"=COALESCE')) {
+          canonicalPayment.providerOrderId = values[0];
+          canonicalPayment.status = values[1];
+        } else {
+          canonicalPayment.status = values[0];
+        }
+        canonicalPayment.paidAt = values[2];
+        canonicalPayment.updatedAt = values[3];
+      }
     } else if (sql.includes('INSERT INTO "StoreStandalonePointCharge"')) {
       charge = {
         id: String(values[0]),
         storeId: String(values[1]),
         idempotencyKey: String(values[2]),
         amountCents: Number(values[3]),
-        description: (values[4] as string | null) ?? null,
+        pointTender: String(values[4]),
+        description: (values[5] as string | null) ?? null,
         providerOrderId: null,
         status: "PENDING",
         paidAt: null,
-        createdAt: String(values[5]),
-        updatedAt: String(values[5]),
+        createdAt: String(values[6]),
+        updatedAt: String(values[7]),
       };
     } else if (
       sql.includes('UPDATE "StoreStandalonePointCharge" SET "providerOrderId"=')
@@ -156,6 +199,7 @@ function createEnvironment(options: {
           }
           if (sql.includes('FROM "StoreMercadoPagoPointOAuthState"')) return state;
           if (sql.includes('FROM "StoreMercadoPagoPointConnection"')) return connection;
+          if (sql.includes('FROM "PointPayment"')) return canonicalPayment;
           if (sql.includes('FROM "StoreOrderPointPayment"')) return payment;
           if (sql.includes('FROM "StoreStandalonePointCharge"')) return charge;
           if (sql.includes('FROM "StoreDeliveryAssignment"')) {
@@ -443,6 +487,7 @@ describe("Store Mercado Pago Point Worker", () => {
         assignmentId: "assignment-1",
         orderId: "order-1",
         storeId: "store-1",
+        payerId: "client-1",
         storeName: "Smille Foods",
         assignmentStatus: "PICKED_UP",
         orderStatus: "OUT_FOR_DELIVERY",
@@ -480,7 +525,11 @@ describe("Store Mercado Pago Point Worker", () => {
     const response = await handleStoreOrderPointPaymentRequest(
       new Request(
         "https://api.example/api/v1/delivery-driver/deliveries/assignment-1/point-payment",
-        { method: "POST" },
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pointTender: "CREDIT" }),
+        },
       ),
       environment.env,
       "/delivery-driver/deliveries/assignment-1/point-payment",
@@ -497,12 +546,124 @@ describe("Store Mercado Pago Point Worker", () => {
     expect(payload).toMatchObject({
       external_reference: "order-1",
       transactions: { payments: [{ amount: "55.00" }] },
-      config: { point: { terminal_id: "store-device-1" } },
+      config: {
+        point: { terminal_id: "store-device-1" },
+        payment_method: { default_type: "credit_card" },
+      },
       marketplace_fee: 0.5,
     });
-    expect(await response!.json()).toMatchObject({ paymentStatus: "PENDING" });
+    expect(await response!.json()).toMatchObject({
+      paymentStatus: "PENDING",
+      pointTender: "CREDIT",
+    });
     expect(environment.getPaymentStatus()).toBe("PENDING");
     expect(environment.getPayment()?.providerOrderId).toBe("point-order-1");
+    expect(environment.getPayment()?.pointTender).toBe("CREDIT");
+  });
+
+  it("rejects an unsupported Point tender before contacting Mercado Pago", async () => {
+    const connection = await storeConnection();
+    const environment = createEnvironment({
+      connection,
+      assignment: {
+        assignmentId: "assignment-1",
+        orderId: "order-1",
+        storeId: "store-1",
+        payerId: "client-1",
+        storeName: "Smille Foods",
+        assignmentStatus: "PICKED_UP",
+        orderStatus: "OUT_FOR_DELIVERY",
+        paymentMethod: "CARD_ON_DELIVERY",
+        totalCents: 5500,
+      },
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await handleStoreOrderPointPaymentRequest(
+      new Request(
+        "https://api.example/api/v1/delivery-driver/deliveries/assignment-1/point-payment",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pointTender: "CASH" }),
+        },
+      ),
+      environment.env,
+      "/delivery-driver/deliveries/assignment-1/point-payment",
+      { id: "courier-1", role: "DELIVERY_DRIVER" },
+      jsonResponse,
+    );
+
+    expect(response?.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not change the tender of an already-pending delivery charge", async () => {
+    const connection = await storeConnection();
+    const environment = createEnvironment({
+      connection,
+      payment: {
+        orderId: "order-1",
+        storeId: "store-1",
+        providerOrderId: "point-order-1",
+        idempotencyKey: "existing-payment",
+        amountCents: 5500,
+        applicationFeeCents: 50,
+        pointTender: "CREDIT",
+        payerId: "client-1",
+        status: "PENDING",
+        paidAt: null,
+        createdAt: "2026-11-25T00:00:00.000Z",
+        updatedAt: "2026-11-25T00:00:00.000Z",
+      },
+      assignment: {
+        assignmentId: "assignment-1",
+        orderId: "order-1",
+        storeId: "store-1",
+        payerId: "client-1",
+        storeName: "Smille Foods",
+        assignmentStatus: "PICKED_UP",
+        orderStatus: "OUT_FOR_DELIVERY",
+        paymentMethod: "CARD_ON_DELIVERY",
+        totalCents: 5500,
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        data: {
+          terminals: [
+            {
+              id: "store-device-1",
+              operating_mode: "PDV",
+              store_id: "store-123",
+              pos_id: 456,
+            },
+          ],
+        },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await handleStoreOrderPointPaymentRequest(
+      new Request(
+        "https://api.example/api/v1/delivery-driver/deliveries/assignment-1/point-payment",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pointTender: "PIX" }),
+        },
+      ),
+      environment.env,
+      "/delivery-driver/deliveries/assignment-1/point-payment",
+      { id: "courier-1", role: "DELIVERY_DRIVER" },
+      jsonResponse,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(environment.getPayment()?.pointTender).toBe("CREDIT");
+    expect(environment.getPayment()?.payerId).toBe("client-1");
   });
 
   it("does not send a Point charge for an assignment owned by another courier", async () => {
@@ -569,7 +730,11 @@ describe("Store Mercado Pago Point Worker", () => {
             "Content-Type": "application/json",
             "Idempotency-Key": "manual-charge-test-0001",
           },
-          body: JSON.stringify({ amountCents: 3250, description: "Venda balcão" }),
+          body: JSON.stringify({
+            amountCents: 3250,
+            description: "Venda balcão",
+            pointTender: "DEBIT",
+          }),
         },
       );
     const response = await handleStoreStandalonePointChargeRequest(
@@ -593,12 +758,16 @@ describe("Store Mercado Pago Point Worker", () => {
     const orderPayload = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
     expect(orderPayload).toMatchObject({
       transactions: { payments: [{ amount: "32.50" }] },
-      config: { point: { terminal_id: "store-device-1" } },
+      config: {
+        point: { terminal_id: "store-device-1" },
+        payment_method: { default_type: "debit_card" },
+      },
       description: "Venda balcão",
     });
     expect(orderPayload).not.toHaveProperty("marketplace_fee");
     expect(environment.getCharge()).toMatchObject({
       amountCents: 3250,
+      pointTender: "DEBIT",
       description: "Venda balcão",
       providerOrderId: "manual-point-order-1",
       status: "PENDING",
@@ -658,6 +827,7 @@ describe("Store Mercado Pago Point Worker", () => {
         providerOrderId: "manual-point-order-1",
         idempotencyKey: "manual-charge-existing-001",
         amountCents: 100,
+        pointTender: "PIX",
         description: "Teste Point da loja",
         status: "PENDING",
         paidAt: null,
@@ -787,6 +957,7 @@ describe("Store Mercado Pago Point Worker", () => {
         providerOrderId: "manual-point-order-1",
         idempotencyKey: "manual-charge-test-0001",
         amountCents: 3250,
+        pointTender: "PIX",
         description: "Venda balcão",
         status: "PENDING",
         paidAt: null,
@@ -831,6 +1002,7 @@ describe("Store Mercado Pago Point Worker", () => {
         providerOrderId: "manual-point-order-1",
         idempotencyKey: "manual-charge-test-0001",
         amountCents: 3250,
+        pointTender: "PIX",
         description: "Venda balcão",
         status: "PENDING",
         paidAt: null,

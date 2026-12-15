@@ -4,6 +4,7 @@ import { api, logout } from '../api';
 import type { ServiceRequestPage } from '../api';
 
 import StripeCardPaymentForm from '../components/StripeCardPaymentForm';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 
 export default function ClientRide() {
   const { id } = useParams<{ id: string }>();
@@ -108,8 +109,7 @@ export default function ClientRide() {
     }
   };
 
-  useEffect(() => {
-    const loadRide = async () => {
+  const loadRide = useCallback(async () => {
       try {
         const rideData = await api.get<ServiceRequestPage>(`/services/${id}`);
         setRide(rideData);
@@ -119,13 +119,9 @@ export default function ClientRide() {
       } finally {
         setLoading(false);
       }
-    };
-    loadRide();
+    }, [id]);
 
-    // Polling para atualizações em tempo real
-    const interval = setInterval(loadRide, 5000);
-    return () => clearInterval(interval);
-  }, [id]);
+  useVisibilityPolling(loadRide, 5000);
 
   const handleSubmitReview = async () => {
     if (rating === 0) return;

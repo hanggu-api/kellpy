@@ -1,6 +1,5 @@
 import 'package:flowai/models/promotion_artwork_design.dart';
 import 'package:flowai/models/store.dart';
-import 'package:flowai/theme/app_appearance.dart';
 import 'package:flowai/widgets/promotion_artwork.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -104,7 +103,9 @@ void main() {
                   .decoration!
               as BoxDecoration)
           .color,
-      AppAppearance.background,
+      const PromotionArtworkDesign().colorFor(
+        PromotionArtworkColorRole.background,
+      ),
     );
     expect(find.text('Compartilhar ou salvar'), findsOneWidget);
     expect(tester.takeException(), isNull);
