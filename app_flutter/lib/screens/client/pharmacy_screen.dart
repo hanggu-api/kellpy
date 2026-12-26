@@ -777,12 +777,9 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
       product: result.product,
       store: result.store,
       distanceKm: result.distanceKm,
-      actionLabel: 'Adicionar',
-      isLoading: _addingProductId == result.product.id,
       imageCategory: 'Farmácia',
       illustrationService: widget.illustrationService,
       onTap: () => _openProductDetails(result),
-      onAction: () => _addProduct(result),
     );
   }
 

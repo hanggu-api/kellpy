@@ -2632,7 +2632,6 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
                           product: result.product,
                           store: result.store,
                           distanceKm: result.distanceKm,
-                          actionLabel: 'Ver produto',
                           imageCategory: 'Comida',
                           onTap: () => _openFoodProduct(result),
                         );

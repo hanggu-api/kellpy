@@ -14,7 +14,7 @@ class StoreProductSearchCard extends StatelessWidget {
     required this.product,
     required this.store,
     required this.distanceKm,
-    required this.actionLabel,
+    this.actionLabel,
     required this.onTap,
     this.onAction,
     this.isLoading = false,
@@ -26,7 +26,7 @@ class StoreProductSearchCard extends StatelessWidget {
   final StoreProduct product;
   final StoreData store;
   final double distanceKm;
-  final String actionLabel;
+  final String? actionLabel;
   final VoidCallback onTap;
   final VoidCallback? onAction;
   final bool isLoading;
