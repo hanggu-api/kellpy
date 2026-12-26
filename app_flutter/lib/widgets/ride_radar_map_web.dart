@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../theme/app_appearance.dart';
+
 import 'osm_map.dart';
 
 class RideRadarMap extends StatelessWidget {
@@ -63,7 +66,7 @@ class RideRadarMap extends StatelessWidget {
         Marker(
           point: location,
           width: isDelivery || isMotorcycle ? 140 : 112,
-          height: isDelivery || isMotorcycle ? 96 : 180,
+          height: isDelivery || isMotorcycle ? 96 : 224,
           alignment: isDelivery || isMotorcycle
               ? Alignment.center
               : const Alignment(0, .3),
@@ -78,7 +81,11 @@ class RideRadarMap extends StatelessWidget {
               color: routeColor.withValues(alpha: .2),
               strokeWidth: 16,
             ),
-            Polyline(points: routePoints, color: Colors.white, strokeWidth: 10),
+            Polyline(
+              points: routePoints,
+              color: AppAppearance.paletteWhite,
+              strokeWidth: 10,
+            ),
             Polyline(points: routePoints, color: routeColor, strokeWidth: 6),
           ];
 

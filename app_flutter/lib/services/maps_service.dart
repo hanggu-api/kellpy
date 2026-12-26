@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 
 import '../constants/api_config.dart';
+import '../utils/address_format.dart';
 import '../utils/app_logger.dart';
 import '../utils/geo_distance.dart';
 import 'fare_calculator.dart';
@@ -260,6 +261,10 @@ class PlacePrediction {
       lat: lat.toDouble(),
       lng: lng.toDouble(),
       formattedAddress: description,
+      addressForDisplay: description,
+      placeName: kind == PlacePredictionKind.place ? mainText : null,
+      businessType: kind == PlacePredictionKind.place ? category : null,
+      city: extractAddressCity(description),
     );
   }
 
@@ -426,11 +431,19 @@ class PlaceLocation {
   final double lat;
   final double lng;
   final String? formattedAddress;
+  final String? addressForDisplay;
+  final String? placeName;
+  final String? businessType;
+  final String? city;
 
   const PlaceLocation({
     required this.lat,
     required this.lng,
     this.formattedAddress,
+    this.addressForDisplay,
+    this.placeName,
+    this.businessType,
+    this.city,
   });
 }
 
@@ -574,6 +587,17 @@ class PlaceProfileData {
 }
 
 /// Item do cardápio de um estabelecimento (place page / marketplace).
+Map<String, String> _stringImageVariants(dynamic value) {
+  if (value is! Map) return const {};
+  final variants = <String, String>{};
+  for (final entry in value.entries) {
+    if (entry.key is String && entry.value is String) {
+      variants[entry.key as String] = entry.value as String;
+    }
+  }
+  return variants;
+}
+
 class PlaceMenuItemData {
   final String productKey;
   final String name;
@@ -583,8 +607,9 @@ class PlaceMenuItemData {
   final String? priceOriginal;
   final List<PlaceMenuOptionGroupData> optionGroups;
 
-  /// Caminho relativo à base da API (ex.: /geo/places/menu/photo/x.jpg).
+  /// URL absoluta da imagem média registrada no catálogo D1.
   final String? imageUrl;
+  final Map<String, String> imageVariants;
 
   const PlaceMenuItemData({
     this.productKey = '',
@@ -595,26 +620,33 @@ class PlaceMenuItemData {
     this.priceOriginal,
     this.optionGroups = const [],
     this.imageUrl,
+    this.imageVariants = const {},
   });
 
-  factory PlaceMenuItemData.fromJson(Map<String, dynamic> json) =>
-      PlaceMenuItemData(
-        productKey: json['productKey'] as String? ?? '',
-        name: json['name'] as String? ?? '',
-        description: json['description'] as String? ?? '',
-        price: json['price'] as String? ?? '',
-        priceCents: (json['priceCents'] as num?)?.toInt(),
-        priceOriginal: json['priceOriginal'] as String?,
-        optionGroups: (json['optionGroups'] as List? ?? const [])
-            .whereType<Map>()
-            .map(
-              (group) => PlaceMenuOptionGroupData.fromJson(
-                Map<String, dynamic>.from(group),
-              ),
-            )
-            .toList(),
-        imageUrl: json['imageUrl'] as String?,
-      );
+  String? imageUrlForVariant(String variant) =>
+      imageVariants[variant] ?? imageUrl;
+
+  factory PlaceMenuItemData.fromJson(Map<String, dynamic> json) {
+    final imageVariants = _stringImageVariants(json['imageVariants']);
+    return PlaceMenuItemData(
+      productKey: json['productKey'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      description: json['description'] as String? ?? '',
+      price: json['price'] as String? ?? '',
+      priceCents: (json['priceCents'] as num?)?.toInt(),
+      priceOriginal: json['priceOriginal'] as String?,
+      imageUrl: json['imageUrl'] as String? ?? imageVariants['medium'],
+      imageVariants: imageVariants,
+      optionGroups: (json['optionGroups'] as List? ?? const [])
+          .whereType<Map>()
+          .map(
+            (group) => PlaceMenuOptionGroupData.fromJson(
+              Map<String, dynamic>.from(group),
+            ),
+          )
+          .toList(),
+    );
+  }
 }
 
 class PlaceMenuOptionGroupData {

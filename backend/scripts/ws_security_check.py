@@ -111,19 +111,36 @@ async def main():
         raise SystemExit(f"cadastro de motorista falhou: {status} {body[:200]}")
     call("POST", "/providers/location", provider_token, {"lat": -23.55, "lng": -46.6333})
 
+    ride_input = {
+        "originAddress": "Rua Teste WS, 1",
+        "originLat": -23.5505,
+        "originLng": -46.6333,
+        "destAddress": "Av Teste WS, 900",
+        "destLat": -23.5605,
+        "destLng": -46.6433,
+        "category": "carro",
+        "paymentMethod": "CASH",
+    }
+    status, body = call(
+        "POST",
+        "/services/quote",
+        client_token,
+        ride_input,
+    )
+    if status >= 400:
+        raise SystemExit(f"cotacao de corrida falhou: {status} {body[:300]}")
+    fare_quote_token = json.loads(body).get("fareQuoteToken")
+    if not fare_quote_token:
+        raise SystemExit("cotacao de corrida nao retornou fareQuoteToken")
+
     status, body = call(
         "POST",
         "/services",
         client_token,
         {
-            "originAddress": "Rua Teste WS, 1",
-            "originLat": -23.5505,
-            "originLng": -46.6333,
-            "destAddress": "Av Teste WS, 900",
-            "destLat": -23.5605,
-            "destLng": -46.6433,
-            "category": "carro",
-            "paymentMethod": "CASH",
+            **ride_input,
+            "title": f"Teste WebSocket {stamp}",
+            "fareQuoteToken": fare_quote_token,
         },
     )
     ride = json.loads(body)

@@ -9,6 +9,7 @@ class RideChatPushScreen extends StatefulWidget {
     super.key,
     required this.serviceId,
     this.isClient = false,
+    this.isRideInProgress = false,
     this.embedded = false,
     this.inlinePreview = false,
     this.compactInlinePreview = false,
@@ -18,6 +19,7 @@ class RideChatPushScreen extends StatefulWidget {
 
   final String serviceId;
   final bool isClient;
+  final bool isRideInProgress;
   final bool embedded;
   final bool inlinePreview;
   final bool compactInlinePreview;
@@ -53,6 +55,7 @@ class _RideChatPushScreenState extends State<RideChatPushScreen> {
       mediaPath: '/services/$serviceId/chat/media',
       rideServiceId: serviceId,
       isClient: widget.isClient,
+      isRideInProgress: widget.isRideInProgress,
       title: 'Chat da corrida',
       embedded: widget.embedded,
       inlinePreview: widget.inlinePreview,

@@ -105,6 +105,69 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('keeps home services paused for 2s after scrolling', (
+    tester,
+  ) async {
+    final places = List.generate(
+      20,
+      (index) => {
+        'id': 'scroll-store-$index',
+        'slug': 'scroll-store-$index',
+        'name': 'Loja $index',
+        'type': 'market',
+        'location': {'lat': -5.52, 'lng': -47.48, 'address': 'Centro'},
+      },
+    );
+    final service = StoreService(
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'places': places,
+            'hasMore': false,
+            'nextOffset': places.length,
+          }),
+          200,
+        ),
+      ),
+    );
+    addTearDown(service.dispose);
+    final homeScrollController = ScrollController();
+    addTearDown(homeScrollController.dispose);
+    final activityChanges = <bool>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ClientStoreDiscoverySection(
+            lat: -5.52,
+            lng: -47.48,
+            includeAllPlaces: true,
+            storeService: service,
+            homeMapHeader: const SizedBox(height: 180),
+            homeScrollController: homeScrollController,
+            onHomeScrollActivityChanged: activityChanges.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    homeScrollController.jumpTo(80);
+    await tester.pump();
+
+    expect(activityChanges, [true]);
+    await tester.pump(const Duration(milliseconds: 199));
+    expect(activityChanges, [true]);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(activityChanges, [true]);
+    await tester.pump(const Duration(milliseconds: 1799));
+    expect(activityChanges, [true]);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(activityChanges, [true, false]);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('hides the open indicator when no business hours are known', (
     tester,
   ) async {
@@ -578,6 +641,63 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('handles a Home scroll controller attached to multiple views', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final pageController = ScrollController();
+    addTearDown(pageController.dispose);
+    final service = StoreService(
+      client: MockClient((_) async {
+        return http.Response(
+          jsonEncode({'places': <Object>[], 'hasMore': false, 'nextOffset': 0}),
+          200,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  controller: pageController,
+                  child: Column(
+                    children: [
+                      ClientStoreDiscoverySection(
+                        includeAllPlaces: true,
+                        storeService: service,
+                        homeScrollController: pageController,
+                      ),
+                      const SizedBox(height: 800),
+                    ],
+                  ),
+                ),
+              ),
+              SizedBox(
+                height: 100,
+                child: SingleChildScrollView(
+                  controller: pageController,
+                  child: const SizedBox(height: 300),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(pageController.positions.length, 2);
+    pageController.positions.first.jumpTo(5);
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('loads more category cards as the page scrolls', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final requests = <http.Request>[];
@@ -590,10 +710,10 @@ void main() {
             int.tryParse(request.url.queryParameters['offset'] ?? '') ?? 0;
         final isBeauty = request.url.queryParameters['type'] == 'beauty';
         final limit =
-            int.tryParse(request.url.queryParameters['limit'] ?? '') ?? 12;
+            int.tryParse(request.url.queryParameters['limit'] ?? '') ?? 50;
         final places = isBeauty
             ? List.generate(
-                (24 - offset).clamp(0, limit),
+                (100 - offset).clamp(0, limit),
                 (index) => {
                   'id': 'beauty-${offset + index}',
                   'slug': 'beauty-${offset + index}',
@@ -607,7 +727,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'places': places,
-            'hasMore': isBeauty && nextOffset < 24,
+            'hasMore': isBeauty && nextOffset < 100,
             'nextOffset': nextOffset,
           }),
           200,
@@ -638,19 +758,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(requests.last.url.queryParameters['type'], 'beauty');
-    expect(requests.last.url.queryParameters['limit'], '12');
+    expect(requests.last.url.queryParameters['limit'], '50');
     expect(requests, hasLength(2));
     expect(find.byKey(const ValueKey('home-quick-actions')), findsNothing);
     expect(find.text('Descubra perto de você'), findsNothing);
     expect(find.text('Carregar mais locais'), findsNothing);
     final cards = List.generate(
-      24,
+      100,
       (index) => find.byKey(ValueKey('store-discovery-card-beauty-$index')),
     );
-    for (final card in cards.take(12)) {
-      expect(card, findsOneWidget);
-    }
-    expect(cards[12], findsNothing);
 
     final firstCard = tester.getRect(cards[0]);
     final secondCard = tester.getRect(cards[1]);
@@ -660,15 +776,17 @@ void main() {
 
     pageController.jumpTo(pageController.position.maxScrollExtent);
     await tester.pumpAndSettle();
-    expect(requests.last.url.queryParameters['offset'], '12');
-    expect(requests.last.url.queryParameters['limit'], '12');
-    for (final card in cards) {
-      expect(card, findsOneWidget);
-    }
+    expect(
+      find.byKey(const ValueKey('client-home-sticky-category-menu')),
+      findsOneWidget,
+    );
+    expect(requests.last.url.queryParameters['offset'], '50');
+    expect(requests.last.url.queryParameters['limit'], '50');
+    expect(cards.last, findsOneWidget);
 
     pageController.jumpTo(pageController.position.maxScrollExtent);
     await tester.pumpAndSettle();
-    expect(requests.last.url.queryParameters['offset'], '12');
+    expect(requests.last.url.queryParameters['offset'], '50');
     expect(find.text('Carregar mais locais'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -806,9 +924,9 @@ void main() {
         final offset =
             int.tryParse(request.url.queryParameters['offset'] ?? '') ?? 0;
         final limit =
-            int.tryParse(request.url.queryParameters['limit'] ?? '') ?? 12;
+            int.tryParse(request.url.queryParameters['limit'] ?? '') ?? 50;
         final places = List.generate(
-          (24 - offset).clamp(0, limit),
+          (100 - offset).clamp(0, limit),
           (index) => {
             'id': 'general-${offset + index}',
             'slug': 'general-${offset + index}',
@@ -821,7 +939,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'places': places,
-            'hasMore': nextOffset < 24,
+            'hasMore': nextOffset < 100,
             'nextOffset': nextOffset,
           }),
           200,
@@ -833,18 +951,12 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: SingleChildScrollView(
-            controller: pageController,
-            child: Column(
-              children: [
-                const SizedBox(height: 240),
-                ClientStoreDiscoverySection(
-                  includeAllPlaces: true,
-                  storeService: service,
-                  homeScrollController: pageController,
-                ),
-              ],
-            ),
+          body: ClientStoreDiscoverySection(
+            homeMapHeader: const SizedBox(height: 240),
+            includeAllPlaces: true,
+            showExploreFiltersInHome: true,
+            storeService: service,
+            homeScrollController: pageController,
           ),
         ),
       ),
@@ -852,15 +964,27 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(requests.first.url.queryParameters['type'], isNull);
-    expect(requests.first.url.queryParameters['limit'], '12');
+    expect(requests.first.url.queryParameters['limit'], '50');
     expect(requests, hasLength(1));
     expect(
       find.byKey(const ValueKey('home-discovery-store-list')),
       findsOneWidget,
     );
-    for (var index = 0; index < 12; index++) {
-      expect(find.text('Local geral $index'), findsOneWidget);
-    }
+    expect(
+      tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+          .physics,
+      isA<BouncingScrollPhysics>(),
+    );
+    expect(find.text('Descubra perto de você'), findsNothing);
+    expect(find.text('Buscar'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('client-explore-category-scroll')),
+      findsOneWidget,
+    );
+    expect(find.text('Explore por categorias'), findsOneWidget);
+    expect(find.text('Local geral 0'), findsOneWidget);
+    expect(find.text('Local geral 50'), findsNothing);
     final firstStore = tester.getRect(
       find.byKey(const ValueKey('store-discovery-card-general-0')),
     );
@@ -944,20 +1068,23 @@ void main() {
       AppAppearance.layoutSize22,
     );
 
+    final offsetBeforeDrag = pageController.offset;
+    await tester.drag(firstStoreFinder, const Offset(0, -240));
+    await tester.pumpAndSettle();
+    expect(pageController.offset, greaterThan(offsetBeforeDrag));
+
     pageController.jumpTo(pageController.position.maxScrollExtent);
     await tester.pumpAndSettle();
-    expect(requests.last.url.queryParameters['offset'], '12');
-    expect(requests.last.url.queryParameters['limit'], '12');
-    for (var index = 12; index < 24; index++) {
-      expect(find.text('Local geral $index'), findsOneWidget);
-    }
+    expect(requests.last.url.queryParameters['offset'], '50');
+    expect(requests.last.url.queryParameters['limit'], '50');
+    expect(find.text('Local geral 50'), findsOneWidget);
+    expect(find.text('Local geral 99'), findsNothing);
 
     pageController.jumpTo(pageController.position.maxScrollExtent);
     await tester.pumpAndSettle();
     expect(requests, hasLength(2));
-    for (var index = 0; index < 24; index++) {
-      expect(find.text('Local geral $index'), findsOneWidget);
-    }
+    expect(find.text('Local geral 0'), findsNothing);
+    expect(find.text('Local geral 99'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1447,12 +1574,16 @@ void main() {
     final searchField = find.byKey(
       const ValueKey('client-explore-search-field'),
     );
+    final searchInput = find.descendant(
+      of: searchField,
+      matching: find.byType(TextField),
+    );
     expect(
-      tester.widget<TextField>(searchField).decoration!.hintText,
+      tester.widget<ClientUniversalSearchField>(searchField).hintText,
       'Buscar restaurante, prato ou bebida',
     );
 
-    await tester.enterText(searchField, 'calabresa');
+    await tester.enterText(searchInput, 'calabresa');
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
 
@@ -1549,17 +1680,24 @@ void main() {
       final searchField = find.byKey(
         const ValueKey('client-explore-search-field'),
       );
-      await tester.enterText(searchField, 'smolle');
+      final searchInput = find.descendant(
+        of: searchField,
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(searchInput, 'smolle');
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettle();
 
-      expect(tester.widget<TextField>(searchField).controller!.text, 'smolle');
+      expect(
+        tester.widget<ClientUniversalSearchField>(searchField).controller!.text,
+        'smolle',
+      );
       expect(find.text('Você quis dizer “Smille Foods”?'), findsOneWidget);
 
       await tester.tap(find.text('Você quis dizer “Smille Foods”?'));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<TextField>(searchField).controller!.text,
+        tester.widget<ClientUniversalSearchField>(searchField).controller!.text,
         'Smille Foods',
       );
       expect(
@@ -1587,6 +1725,8 @@ void main() {
           'slug': 'loja-central',
           'name': 'Loja Central',
           'type': 'market',
+          'status': 'active',
+          'openingHours': ['Mo-Su 00:00-00:00'],
           'ratingAvg': 4.8,
           'ratingCount': 12,
           'deliveryEnabled': true,
@@ -1658,7 +1798,7 @@ void main() {
     expect(find.text('Descubra perto de você'), findsOneWidget);
     expect(find.text('Loja Central'), findsOneWidget);
     expect(find.text('4,8 (12 avaliações)'), findsNWidgets(2));
-    expect(find.text('Ativo'), findsNWidgets(2));
+    expect(find.text('Aberta'), findsNWidgets(2));
     await tester.tap(find.text('Farmácias'));
     await tester.pumpAndSettle();
     expect(requests.last.url.queryParameters['type'], 'pharmacy');

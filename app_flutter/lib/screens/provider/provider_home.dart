@@ -2,11 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show
+        TargetPlatform,
+        defaultTargetPlatform,
+        kDebugMode,
+        kIsWeb,
+        visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:geolocator/geolocator.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:sensors_plus/sensors_plus.dart';
 
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -22,7 +29,13 @@ import '../../services/verification_service.dart';
 import '../../services/driver_interaction_guard.dart';
 import '../../services/layout_service.dart';
 import '../../services/live_location_session.dart';
+import '../../services/native_driver_gps_tracking_service.dart';
+import '../../services/tts_service.dart';
+import '../../services/driver_offer_voice_assistant.dart';
+import '../../services/driver_offer_notification.dart';
+import '../../services/ride_offer_voice_scripts.dart';
 import '../../models/home_layout.dart';
+import '../../l10n/generated/app_localizations.dart';
 import '../../modules/payment_wallet/payment_wallet_panel.dart';
 import '../../modules/payment_wallet/payment_wallet_service.dart';
 import '../../constants/api_config.dart';
@@ -36,6 +49,7 @@ import '../../widgets/payment_method_info.dart';
 import '../../widgets/ride_payment_confirmation_card.dart';
 import '../../widgets/ride_progress_card.dart';
 import '../../widgets/ride_point_payment_action.dart';
+import '../../widgets/ride_safety_actions.dart';
 import '../../widgets/offer_passenger_summary.dart';
 import '../shared/ride_chat_push_screen.dart';
 import '../../widgets/logout_confirmation_dialog.dart';
@@ -48,6 +62,7 @@ import '../client/ride_rating.dart';
 import '../../utils/address_format.dart';
 import '../../utils/avatar_image.dart';
 import '../../utils/geo_distance.dart';
+import '../../utils/compass_heading.dart';
 import '../../utils/ride_time_estimate.dart';
 import '../../utils/app_logger.dart';
 import '../../utils/perf_monitor.dart';
@@ -68,6 +83,35 @@ String _tripAddress(dynamic value) {
   return normalizeAddressText(raw, includePlaceName: false);
 }
 
+String _formatWaitSeconds(int seconds) {
+  final duration = Duration(seconds: seconds);
+  final remainingSeconds = duration.inSeconds % 60;
+  if (remainingSeconds == 0) return '${duration.inMinutes} min';
+  return '${duration.inMinutes} min e $remainingSeconds s';
+}
+
+String _noShowWaitLabel(Map<String, dynamic> trip) {
+  final rawStatus = trip['noShowStatus'];
+  if (rawStatus is Map) {
+    final status = Map<String, dynamic>.from(rawStatus);
+    final requiredWaitSeconds = (status['requiredWaitSeconds'] as num?)
+        ?.toInt();
+    final signalDetected = status['activitySignalDetected'] == true;
+    final signalSource = switch (status['signalSource']) {
+      'PASSENGER_MESSAGE' => 'recebido pela conversa',
+      'PASSENGER_MOVEMENT' => 'detectado pelo GPS',
+      _ => null,
+    };
+    if (requiredWaitSeconds != null) {
+      final signalLabel = signalDetected
+          ? 'Sinal automático do passageiro detectado${signalSource == null ? '' : ': $signalSource'}'
+          : 'Nenhum sinal automático do passageiro detectado';
+      return '$signalLabel. A ausência pode ser confirmada após ${_formatWaitSeconds(requiredWaitSeconds)}.';
+    }
+  }
+  return 'A ausência pode ser confirmada após ${_formatWaitSeconds(300)} de espera.';
+}
+
 bool shouldStartDriverOfferAudio({
   required String? currentOfferId,
   required String offerId,
@@ -84,6 +128,35 @@ bool shouldSkipSimulatedGpsHold({
   required String? heldServiceId,
   required bool forceRefresh,
 }) => serviceId != null && serviceId == heldServiceId && !forceRefresh;
+
+@visibleForTesting
+bool shouldUseSimulatedGpsForArrival({
+  required bool isDebugMode,
+  required String? serviceId,
+  required String? heldServiceId,
+}) => isDebugMode && serviceId != null && serviceId == heldServiceId;
+
+@visibleForTesting
+bool shouldTrackProviderLocation({
+  required bool isAndroid,
+  required bool isAvailable,
+  required bool hasActiveTrip,
+}) => isAndroid || isAvailable || hasActiveTrip;
+
+@visibleForTesting
+bool shouldShowDriverGpsMetricsPanel({
+  required bool isWeb,
+  required bool isDebugMode,
+  required bool hasActiveTrip,
+  required bool isGuidedNavigationVisible,
+}) => isWeb && isDebugMode && hasActiveTrip && !isGuidedNavigationVisible;
+
+@visibleForTesting
+bool shouldFollowProviderMap({
+  required bool isAvailable,
+  required bool hasActiveTrip,
+  required bool manuallyMoved,
+}) => (isAvailable || hasActiveTrip) && !manuallyMoved;
 
 double? driverCameraFollowHeading({
   required LatLng? position,
@@ -113,6 +186,26 @@ double? driverCameraFollowHeading({
       : null;
 }
 
+@visibleForTesting
+double? providerRadarCameraHeading({
+  required bool hasActiveTrip,
+  required double? compassHeading,
+  required LatLng? position,
+  required List<LatLng> route,
+  required double? gpsHeading,
+  double? movementHeading,
+  double? simulatedHeading,
+}) {
+  if (!hasActiveTrip) return compassHeading ?? 0;
+  return driverCameraFollowHeading(
+    position: position,
+    route: route,
+    gpsHeading: gpsHeading,
+    movementHeading: movementHeading,
+    simulatedHeading: simulatedHeading,
+  );
+}
+
 bool shouldPauseProviderMapFollowOnGesture({required bool hasActiveTrip}) =>
     !hasActiveTrip;
 
@@ -131,6 +224,98 @@ bool shouldAutomaticallyStartRidePointOrder({
     pointCashFallbackStatus != 'PROCESSING';
 
 @visibleForTesting
+bool shouldShowAcceptedProviderOffer(Map<String, dynamic> offer) {
+  if (offer['status'] == 'PENDING' || offer['service'] is! Map) return false;
+
+  final service = Map<String, dynamic>.from(offer['service'] as Map);
+  final proposal = service['cancellationProposal'];
+  final needsEarlyDropoffReceipt =
+      proposal is Map &&
+      proposal['requestType'] == 'EARLY_DROPOFF' &&
+      proposal['status'] == 'DRIVER_RECEIPT_PENDING';
+  final completedPointPaymentPending =
+      service['status'] == 'COMPLETED' &&
+      service['paymentMethod'] == 'MERCADOPAGO_POINT' &&
+      service['paymentStatus'] == 'PENDING';
+
+  return !completedPointPaymentPending || needsEarlyDropoffReceipt;
+}
+
+@visibleForTesting
+void registerProviderHomeEventListeners({
+  required void Function(
+    String event,
+    void Function(Map<String, dynamic> data) handler,
+  )
+  listen,
+  required VoidCallback refresh,
+  required VoidCallback onSessionInvalid,
+}) {
+  const refreshEvents = {
+    'service:dispatch',
+    'service:accepted',
+    'service:status',
+    'service:payment',
+    'service:payment-method',
+  };
+  for (final event in refreshEvents) {
+    listen(event, (_) => refresh());
+  }
+  listen('session:invalid', (_) => onSessionInvalid());
+}
+
+@visibleForTesting
+void registerProviderRideEventListeners({
+  required void Function(
+    String event,
+    void Function(Map<String, dynamic> data) handler,
+  )
+  listen,
+  required String serviceId,
+  required VoidCallback refresh,
+  required VoidCallback onCancellation,
+}) {
+  const refreshEvents = {
+    'service:payment',
+    'service:waiting',
+    'service:payment-cash-fallback',
+    'service:payment-method',
+    'service:cancellation-proposal',
+  };
+  for (final event in refreshEvents) {
+    listen(event, (data) {
+      if (data['serviceId'] == serviceId) refresh();
+    });
+  }
+  listen('service:status', (data) {
+    if (data['serviceId'] != serviceId) return;
+    if (data['status'] == 'CANCELLED') onCancellation();
+    refresh();
+  });
+}
+
+@visibleForTesting
+bool isPassengerCancelledRide(Map<String, dynamic> service) {
+  final clientId = service['clientId'];
+  return service['status'] == 'CANCELLED' &&
+      clientId is String &&
+      clientId.isNotEmpty &&
+      service['cancelledBy'] == clientId;
+}
+
+@visibleForTesting
+double cancellationFeeFromService(Map<String, dynamic> service) {
+  final value = service['cancellationFee'];
+  if (value == null) return 0;
+
+  final fee = value is num ? value.toDouble() : double.tryParse('$value');
+  if (fee == null || !fee.isFinite || fee < 0) {
+    throw const FormatException('Invalid cancellation fee.');
+  }
+  return fee;
+}
+
+@visibleForTesting
 bool shouldConfirmCashBeforeCompletingRide({
   required String status,
   required String paymentMethod,
@@ -139,6 +324,200 @@ bool shouldConfirmCashBeforeCompletingRide({
     status == 'IN_PROGRESS' &&
     paymentMethod == 'CASH' &&
     paymentStatus != 'PAID';
+
+class CashTenderedDialog extends StatefulWidget {
+  final String fareText;
+
+  const CashTenderedDialog({required this.fareText, super.key});
+
+  @override
+  State<CashTenderedDialog> createState() => _CashTenderedDialogState();
+}
+
+class _CashTenderedDialogState extends State<CashTenderedDialog> {
+  String _enteredAmount = '';
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Receber pagamento em dinheiro'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Valor da corrida: ${widget.fareText}'),
+        const SizedBox(height: 12),
+        TextField(
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          onChanged: (value) => _enteredAmount = value,
+          decoration: const InputDecoration(
+            labelText: 'Valor da nota recebida',
+            prefixText: 'R\$ ',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Se houver troco, o app calcula o valor. Devolva o troco ao passageiro por Pix.',
+          style: TextStyle(fontSize: AppAppearance.fontSizeCaption),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Voltar'),
+      ),
+      FilledButton(
+        onPressed: () {
+          final amount = double.tryParse(
+            _enteredAmount.trim().replaceAll(',', '.'),
+          );
+          if (amount == null || !amount.isFinite || amount <= 0) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Informe um valor de nota válido.')),
+            );
+            return;
+          }
+          Navigator.pop(context, amount);
+        },
+        child: const Text('Confirmar recebimento'),
+      ),
+    ],
+  );
+}
+
+class ProviderPassengerCancellationNotice extends StatelessWidget {
+  final bool isPassengerCancellationConfirmed;
+  final bool isLoading;
+  final bool hasError;
+  final bool isFreeCancellation;
+  final String? amount;
+  final VoidCallback onRetry;
+  final VoidCallback onDismiss;
+
+  const ProviderPassengerCancellationNotice({
+    required this.isPassengerCancellationConfirmed,
+    required this.isLoading,
+    required this.hasError,
+    required this.isFreeCancellation,
+    required this.amount,
+    required this.onRetry,
+    required this.onDismiss,
+    super.key,
+  }) : assert(isLoading || hasError || amount != null);
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final textTheme = Theme.of(context).textTheme;
+    return SoftCard(
+      padding: const EdgeInsets.all(AppAppearance.spacing16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.cancel_outlined, color: BrandColors.error),
+              const SizedBox(width: AppAppearance.spacing8),
+              Expanded(
+                child: Text(
+                  isPassengerCancellationConfirmed
+                      ? l10n.passengerCancelledRideNoticeTitle
+                      : l10n.rideCancelled,
+                  style: textTheme.titleMedium?.copyWith(
+                    fontWeight: AppAppearance.fontWeightBold,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: l10n.cancellationNoticeDismiss,
+                onPressed: onDismiss,
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppAppearance.spacing8),
+          if (hasError)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(l10n.passengerCancellationDetailsError),
+                const SizedBox(height: AppAppearance.spacing8),
+                OutlinedButton.icon(
+                  onPressed: onRetry,
+                  icon: const Icon(Icons.refresh),
+                  label: Text(l10n.retry),
+                ),
+              ],
+            )
+          else if (isLoading)
+            Row(
+              children: [
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: AppAppearance.spacing8),
+                Expanded(child: Text(l10n.passengerCancellationFeeLoading)),
+              ],
+            )
+          else if (isFreeCancellation)
+            Text(l10n.passengerCancellationFreeUnderThreshold)
+          else
+            Text(l10n.passengerCancellationFeeNotice(amount!)),
+          const SizedBox(height: AppAppearance.spacing8),
+          Row(
+            children: [
+              const Icon(
+                Icons.info_outline,
+                size: 18,
+                color: BrandColors.muted,
+              ),
+              const SizedBox(width: AppAppearance.spacing8),
+              Expanded(
+                child: Text(
+                  l10n.cancellationPolicyLearnMore,
+                  style: textTheme.bodyMedium?.copyWith(
+                    color: BrandColors.muted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DriverCancellationNotice {
+  final String serviceId;
+  final double? fee;
+  final bool isPassengerCancellationConfirmed;
+  final bool isLoading;
+  final bool hasError;
+
+  const _DriverCancellationNotice.loading(this.serviceId)
+    : fee = null,
+      isPassengerCancellationConfirmed = false,
+      isLoading = true,
+      hasError = false;
+
+  const _DriverCancellationNotice.loaded(this.serviceId, this.fee)
+    : isPassengerCancellationConfirmed = true,
+      isLoading = false,
+      hasError = false;
+
+  const _DriverCancellationNotice.failed(
+    this.serviceId, {
+    this.isPassengerCancellationConfirmed = false,
+  }) : fee = null,
+       isLoading = false,
+       hasError = true;
+}
 
 Marker homeMapPickupDot({
   required LatLng point,
@@ -195,6 +574,8 @@ class ProviderHomeScreen extends StatefulWidget {
   final ProviderApi? api;
   final PaymentWalletService? paymentWalletService;
   final Map<String, dynamic>? initialFavoriteRideInfo;
+  final String? initialCancellationServiceId;
+  final String? initialVoiceOfferId;
 
   const ProviderHomeScreen({
     super.key,
@@ -202,6 +583,8 @@ class ProviderHomeScreen extends StatefulWidget {
     this.api,
     this.paymentWalletService,
     this.initialFavoriteRideInfo,
+    this.initialCancellationServiceId,
+    this.initialVoiceOfferId,
   });
   @override
   State<ProviderHomeScreen> createState() => _ProviderHomeScreenState();
@@ -214,6 +597,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   late final bool _ownsPaymentWalletService;
   late final LocationProvider _location;
   late final bool _ownsLocation;
+  late final NativeDriverGpsTrackingService _nativeDriverGps;
+  late final String? Function() _authTokenProvider;
   late final MapsService _maps;
   final LiveLocationSession _liveLocationSession = LiveLocationSession();
   late final DriverGuidedNavigationService _driverGuidedNavigation;
@@ -226,14 +611,26 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   WsService? _ws;
   WsService? _rideWs;
   String? _rideWsServiceId;
+  _DriverCancellationNotice? _rideCancellationNotice;
+  final Set<String> _cancellationNoticeRequestsInFlight = {};
   Timer? _timer;
   Timer? _locationTimer;
   Duration _locationPollingInterval = const Duration(seconds: 15);
   Timer? _offerExpiryTimer;
   final AudioPlayer _offerAudioPlayer = AudioPlayer();
+  final AudioPlayer _voicePromptPlayer = AudioPlayer();
+  final DriverOfferVoiceAssistant _offerVoiceAssistant =
+      DriverOfferVoiceAssistant();
+  final Set<String> _voiceAnnouncementStartedIds = {};
+  final Set<String> _dropoffAnnouncedServiceIds = {};
   late final StreamSubscription<PlayerState> _offerAudioStateSubscription;
   Future<void>? _offerAudioSetup;
   String? _offerSoundOfferId;
+  String? _voiceTargetOfferId;
+  String? _voiceModalOfferId;
+  String? _offerVoiceStatusOfferId;
+  String? _offerVoiceStatus;
+  String? _activeVoiceOfferId;
   bool _offerAudioReady = false;
   bool _offerResponseInProgress = false;
   String? _pointOrderStartingServiceId;
@@ -283,6 +680,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   String? _routeKey;
   List<LatLng> _passengerTripRoute = [];
   String? _passengerTripRouteKey;
+  List<List<LatLng>> _completedRideRouteSegments = [];
+  String? _providerRouteProgressStage;
   LatLng? _lastTripRouteTrimPosition;
   LatLng? _lastCameraCenter;
   static const double _cameraFollowDistanceThresholdM = 8.0;
@@ -299,10 +698,16 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   String? _offerRoutesLoaded;
   static const double _pickupArrivalRadiusKm = 0.08;
   String? _simulatedGpsHoldServiceId;
+  LatLng? _simulatedGpsHoldPosition;
   Timer? _simTimer;
   StreamSubscription<Position>? _providerLocationSubscription;
+  StreamSubscription<NativeDriverGpsSyncResult>?
+  _nativeDriverGpsSyncSubscription;
   StreamSubscription<Map<String, dynamic>>? _driverGuidedNavigationEvents;
   String? _providerLocationStreamServiceId;
+  bool _usingNativeDriverLocationStream = false;
+  bool _nativeDriverGpsActive = false;
+  String? _nativeDriverGpsSyncError;
   String? _guidedNavigationServiceId;
   DriverGuidedNavigationStage? _guidedNavigationStartedStage;
   bool _guidedNavigationStarting = false;
@@ -316,6 +721,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   double? _gpsAnimationHeading;
   LatLng? _gpsHeadingAnchorPosition;
   double? _gpsMotionHeading;
+  double? _deviceCompassHeading;
+  StreamSubscription<MagnetometerEvent>? _providerCompassSubscription;
+  StreamSubscription<AccelerometerEvent>? _providerGravitySubscription;
+  AccelerometerEvent? _lastProviderGravity;
+  bool _providerCompassPrimed = false;
   DateTime? _lastStreamLocationSyncAt;
   double _simBearing = 0.0; // direção atual do veículo (graus)
   bool _dynamicIslandExpanded = false;
@@ -398,7 +808,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
   /// O modal de oferta cobre a tela inteira. Desligado no painel, a oferta
   /// volta a aparecer no radar em vez de abrir sobre o mapa.
-  bool get _showOfferModal => _blockVisible('offer_modal');
+  bool get _showOfferModal =>
+      _voiceModalOfferId == _pendingOffer?['offerId'] ||
+      _blockVisible('offer_modal');
 
   /// Carrega o layout da Home do motorista; falha não quebra a tela.
   Future<void> _loadLayout() async {
@@ -412,7 +824,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     _syncOfferSound();
   }
 
-  /// Inicia o simulador GPS seguindo a rota OSRM a 20 km/h em debug.
+  /// Inicia o simulador GPS seguindo a rota OSRM a 40 km/h em debug.
   /// Calcula o bearing entre pontos para rotacionar o mapa como um GPS real.
   Future<void> _startGpsSimulation(
     double targetLat,
@@ -422,6 +834,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   ) async {
     if (_position == null) return;
     _simTimer?.cancel();
+    _simulatedGpsHoldPosition = null;
     setState(() => _simulatingGps = true);
 
     // 1. Busca rota OSRM real (ou cria lista linear como fallback)
@@ -450,7 +863,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     if (!mounted) return;
 
     // 2. Percorre a rota ponto a ponto a uma velocidade controlada.
-    final speedKmH = kDebugMode ? 20.0 : 35.0;
+    final speedKmH = kDebugMode ? 40.0 : 35.0;
     if (_guidedNavigationNativeOpen) {
       try {
         await _driverGuidedNavigation.startSimulation(speedKmh: speedKmH);
@@ -584,11 +997,17 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       }
       if (reached) {
         timer.cancel();
-        _simulatedGpsHoldServiceId = tripId;
       }
       syncing = true;
       lastSyncAt = now;
       try {
+        if (reached) {
+          if (_usesNativeDriverGps && _nativeDriverGpsActive) {
+            await _stopNativeDriverGpsTracking();
+          }
+          _simulatedGpsHoldServiceId = tripId;
+          _simulatedGpsHoldPosition = LatLng(lat, lng);
+        }
         final capturedAt = DateTime.now().toUtc();
         final sample = _liveLocationSession.createSample(
           lat: lat,
@@ -644,7 +1063,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   }
 
   void _scheduleMapMove(LatLng center, double zoom, [double? rotation]) {
-    if (_activeTrip != null || _providerMapManuallyMoved) return;
+    if (_activeTrip != null || _available || _providerMapManuallyMoved) return;
     final lastCenter = _lastCameraCenter;
     if (lastCenter != null) {
       final movedMeters =
@@ -667,7 +1086,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           if (rotation == null) {
             _mapController.move(center, zoom);
           } else {
-            _mapController.moveAndRotate(center, zoom, rotation);
+            _mapController.move(center, zoom);
           }
         } catch (_) {
           // O mapa pode ainda estar montando ou sendo desmontado.
@@ -687,7 +1106,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   void _recenterProviderMap() {
     final activeTrip = _activeTrip;
     setState(() => _providerMapManuallyMoved = false);
-    if (activeTrip != null) return;
+    if (activeTrip != null) {
+      return;
+    }
 
     final position = _position;
     if (position == null) return;
@@ -714,12 +1135,18 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     final list = _offers
         .where((o) => o['status'] == 'PENDING' && o['service'] is Map)
         .toList();
+    final targetOfferId = _voiceTargetOfferId;
+    if (targetOfferId != null) {
+      for (final offer in list) {
+        if (offer['offerId']?.toString() == targetOfferId) return offer;
+      }
+      return null;
+    }
     return list.isNotEmpty ? list.first : null;
   }
 
-  List<Map<String, dynamic>> get _acceptedOffers => _offers
-      .where((o) => o['status'] != 'PENDING' && o['service'] is Map)
-      .toList();
+  List<Map<String, dynamic>> get _acceptedOffers =>
+      _offers.where(shouldShowAcceptedProviderOffer).toList();
 
   static const _paths = [
     '/provider/home',
@@ -755,25 +1182,34 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       duration: const Duration(milliseconds: 250),
     )..addListener(_updateAnimatedGpsPosition);
     WidgetsBinding.instance.addObserver(this);
+    _startProviderCompassTracking();
     final auth = context.read<AuthProvider>();
+    _authTokenProvider = () => auth.token;
     _ownsPaymentWalletService = widget.paymentWalletService == null;
     _paymentWalletService =
         widget.paymentWalletService ??
         PaymentWalletService(tokenProvider: () => auth.token);
     _layoutService = LayoutService(
       http.Client(),
-      tokenProvider: () => auth.token,
+      tokenProvider: _authTokenProvider,
     );
-    _api = widget.api ?? ProviderApi(token: () => auth.token);
+    _api = widget.api ?? ProviderApi(token: _authTokenProvider);
     _navigationService = NavigationService(_api);
     final sharedLocation = context.read<LocationProvider?>();
     _location =
         sharedLocation ?? LocationProvider(tokenProvider: () => auth.token);
     _ownsLocation = sharedLocation == null;
+    _nativeDriverGps = NativeDriverGpsTrackingService();
     _maps = MapsService(tokenProvider: () => auth.token);
     _driverGuidedNavigation = DriverGuidedNavigationService();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      _voiceTargetOfferId = widget.initialVoiceOfferId?.trim();
+      if (_voiceTargetOfferId?.isEmpty == true) _voiceTargetOfferId = null;
+      final cancellationServiceId = widget.initialCancellationServiceId;
+      if (cancellationServiceId != null && cancellationServiceId.isNotEmpty) {
+        unawaited(_loadPassengerCancellationNotice(cancellationServiceId));
+      }
       _refresh();
       unawaited(_loadPointMenuStatus());
       if (widget.tab == 1) unawaited(_loadPointCharges());
@@ -785,19 +1221,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       if (widget.api == null) {
         _ws = WsService(tokenProvider: () => auth.token, dispatchChannel: true)
           ..connect();
-        _ws!.listen('service:dispatch', (_) => _refresh());
-        _ws!.listen('service:status', (_) => _refresh());
-        _ws!.listen('session:invalid', (_) => _forceLogout());
-        for (final event in [
-          'service:dispatch',
-          'service:accepted',
-          'service:status',
-          'service:payment',
-          'service:payment-method',
-        ]) {
-          _ws!.listen(event, (_) => _refresh());
-        }
-        _ws!.listen('session:invalid', (_) => _forceLogout());
+        registerProviderHomeEventListeners(
+          listen: _ws!.listen,
+          refresh: () => unawaited(_refresh()),
+          onSessionInvalid: () => unawaited(_forceLogout()),
+        );
       }
     });
     _timer = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -806,6 +1234,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     });
     _locationTimer = Timer.periodic(_locationPollingInterval, (_) {
       PerfMonitor.countEvent('timer.provider.location_tick');
+      if (_nativeDriverGpsActive) return;
       if (_providerLocationStreamServiceId != null &&
           _providerLocationStreamServiceId == _activeTrip?['id']) {
         return;
@@ -815,8 +1244,37 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   }
 
   @override
+  void didUpdateWidget(covariant ProviderHomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.tab != oldWidget.tab) {
+      if (widget.tab == 0) {
+        _startProviderCompassTracking();
+      } else {
+        _stopProviderCompassTracking();
+      }
+    }
+    if (widget.initialVoiceOfferId != oldWidget.initialVoiceOfferId) {
+      _voiceTargetOfferId = widget.initialVoiceOfferId?.trim();
+      if (_voiceTargetOfferId?.isEmpty == true) _voiceTargetOfferId = null;
+      _voiceModalOfferId = null;
+      if (_voiceTargetOfferId?.isNotEmpty == true) unawaited(_refresh());
+    }
+    final cancellationServiceId = widget.initialCancellationServiceId;
+    if (cancellationServiceId != null &&
+        cancellationServiceId.isNotEmpty &&
+        cancellationServiceId != oldWidget.initialCancellationServiceId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_loadPassengerCancellationNotice(cancellationServiceId));
+        }
+      });
+    }
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopProviderCompassTracking();
     _interactionGuard.removeListener(_onInteractionGuardChanged);
     _interactionGuard.dispose();
     if (_ownsPaymentWalletService) _paymentWalletService.dispose();
@@ -826,7 +1284,14 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     _offerExpiryTimer?.cancel();
     unawaited(_offerAudioStateSubscription.cancel());
     unawaited(_offerAudioPlayer.dispose());
+    unawaited(_voicePromptPlayer.dispose());
+    unawaited(_offerVoiceAssistant.dispose());
+    unawaited(TtsService.instance.stop());
     _providerLocationSubscription?.cancel();
+    unawaited(
+      _nativeDriverGpsSyncSubscription?.cancel() ?? Future<void>.value(),
+    );
+    unawaited(_disposeNativeDriverGps());
     unawaited(_driverGuidedNavigationEvents?.cancel() ?? Future<void>.value());
     _gpsPositionAnimation.dispose();
     _ws?.dispose();
@@ -843,13 +1308,25 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
+      _stopProviderCompassTracking();
       _timer?.cancel();
       _locationTimer?.cancel();
       _timer = null;
       _locationTimer = null;
+      if ((state == AppLifecycleState.paused ||
+              state == AppLifecycleState.detached) &&
+          _activeVoiceOfferId != null) {
+        final offerId = _activeVoiceOfferId!;
+        _activeVoiceOfferId = null;
+        _offerVoiceStatusOfferId = offerId;
+        _offerVoiceStatus = 'Voz pausada. Use os botões da oferta.';
+        unawaited(_offerVoiceAssistant.stop());
+        unawaited(TtsService.instance.stop());
+      }
       unawaited(_interactionGuard.stop());
       return;
     }
+    _startProviderCompassTracking();
     unawaited(_interactionGuard.start());
     _timer ??= Timer.periodic(const Duration(seconds: 30), (_) {
       PerfMonitor.countEvent('timer.provider.refresh_tick');
@@ -866,6 +1343,68 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
   void _onInteractionGuardChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _startProviderCompassTracking() {
+    if (widget.tab != 0) return;
+    _stopProviderCompassTracking();
+    _providerCompassPrimed = false;
+    _providerGravitySubscription = accelerometerEventStream().listen(
+      (event) => _lastProviderGravity = event,
+      onError: (Object error) {
+        AppLogger.warn(
+          'provider.map_compass',
+          'Acelerômetro indisponível para compensar a bússola.',
+          error: error,
+        );
+      },
+    );
+    _providerCompassSubscription = magnetometerEventStream().listen(
+      (event) {
+        if (!mounted || _activeTrip != null || _guidedNavigationNativeOpen) {
+          return;
+        }
+        final gravity = _lastProviderGravity;
+        final heading = tiltCompensatedCompassHeading(
+          magneticX: event.x,
+          magneticY: event.y,
+          magneticZ: event.z,
+          gravityX: gravity?.x,
+          gravityY: gravity?.y,
+          gravityZ: gravity?.z,
+        );
+        if (heading == null) return;
+        final nextHeading = _providerCompassPrimed
+            ? smoothCompassHeading(_deviceCompassHeading ?? heading, heading)
+            : heading;
+        if (_providerCompassPrimed &&
+            shortestAngleDeltaDegrees(
+                  _deviceCompassHeading ?? nextHeading,
+                  nextHeading,
+                ).abs() <
+                0.7) {
+          return;
+        }
+        _providerCompassPrimed = true;
+        setState(() => _deviceCompassHeading = nextHeading);
+      },
+      onError: (Object error) {
+        AppLogger.warn(
+          'provider.map_compass',
+          'Magnetômetro indisponível; o mapa permanecerá com norte para cima.',
+          error: error,
+        );
+      },
+    );
+  }
+
+  void _stopProviderCompassTracking() {
+    unawaited(_providerCompassSubscription?.cancel() ?? Future<void>.value());
+    _providerCompassSubscription = null;
+    unawaited(_providerGravitySubscription?.cancel() ?? Future<void>.value());
+    _providerGravitySubscription = null;
+    _lastProviderGravity = null;
+    _providerCompassPrimed = false;
   }
 
   Future<void> _resumeAfterExternalNavigation() async {
@@ -1142,6 +1681,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         if (widget.tab == 2) _api.request('GET', '/providers/history'),
       ]);
       if (!mounted) return;
+      final refreshedOffers = _list(values[1]);
       setState(() {
         final serverProfile = _normalizeProviderProfile(values[0]);
         // Um refresh iniciado antes do toggle pode terminar depois dele e
@@ -1151,7 +1691,29 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           serverProfile['available'] = _profile!['available'];
         }
         _profile = serverProfile;
-        _offers = _list(values[1]);
+        _offers = refreshedOffers;
+        final pendingOfferIds = refreshedOffers
+            .where((offer) => offer['status'] == 'PENDING')
+            .map((offer) => offer['offerId']?.toString())
+            .whereType<String>()
+            .toSet();
+        _voiceAnnouncementStartedIds.removeWhere(
+          (offerId) => !pendingOfferIds.contains(offerId),
+        );
+        final targetOfferId = _voiceTargetOfferId;
+        if (targetOfferId != null &&
+            refreshedOffers.any(
+              (offer) =>
+                  offer['status'] == 'PENDING' &&
+                  offer['service'] is Map &&
+                  offer['offerId']?.toString() == targetOfferId,
+            )) {
+          _voiceModalOfferId = targetOfferId;
+          _voiceTargetOfferId = null;
+        } else if (targetOfferId != null) {
+          // Mantém o ID solicitado até o refresh encontrar a oferta ou ela
+          // expirar; nunca abre a primeira oferta PENDING diferente.
+        }
         final activeTripId = _activeTrip?['id'] as String?;
         if (_providerMapTripId != activeTripId) {
           _providerMapTripId = activeTripId;
@@ -1161,6 +1723,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           _gpsHeadingAnchorPosition = null;
           _gpsMotionHeading = null;
           _lastTripRouteTrimPosition = _position;
+          _completedRideRouteSegments = [];
+          _providerRouteProgressStage = null;
         }
         final loc = _profile?['locations'];
         if (_position == null && loc is Map) {
@@ -1207,9 +1771,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         activeRide['paymentStatus'] != 'REFUNDED') {
       ride = activeRide;
     } else {
-      for (final offer in _acceptedOffers.reversed) {
+      for (final offer in _offers.reversed) {
         final rawService = offer['service'];
-        if (rawService is! Map) continue;
+        if (offer['status'] != 'ACCEPTED' || rawService is! Map) continue;
         final service = Map<String, dynamic>.from(rawService);
         if (service['status'] == 'COMPLETED' &&
             service['paymentMethod'] == 'MERCADOPAGO_POINT' &&
@@ -1419,17 +1983,13 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       serviceId: serviceId,
     );
     _rideWs = socket;
-    for (final event in [
-      'service:status',
-      'service:payment',
-      'service:waiting',
-      'service:payment-cash-fallback',
-      'service:payment-method',
-    ]) {
-      socket.listen(event, (data) {
-        if (data['serviceId'] == serviceId) unawaited(_refresh());
-      });
-    }
+    registerProviderRideEventListeners(
+      listen: socket.listen,
+      serviceId: serviceId,
+      refresh: () => unawaited(_refresh()),
+      onCancellation: () =>
+          unawaited(_loadPassengerCancellationNotice(serviceId)),
+    );
     socket.listen('session:invalid', (_) => _forceLogout());
     socket.listen('location:snapshot', (data) {
       if (_rideWsServiceId != serviceId ||
@@ -1465,6 +2025,65 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       }
     });
     socket.connect();
+  }
+
+  Future<void> _loadPassengerCancellationNotice(String serviceId) async {
+    if (!_cancellationNoticeRequestsInFlight.add(serviceId)) return;
+    var isPassengerCancellationConfirmed = false;
+    if (mounted) {
+      setState(
+        () => _rideCancellationNotice = _DriverCancellationNotice.loading(
+          serviceId,
+        ),
+      );
+    }
+
+    try {
+      final response = await _api.request(
+        'GET',
+        '/services/${Uri.encodeComponent(serviceId)}',
+      );
+      if (response is! Map) {
+        throw const FormatException('Invalid ride cancellation response.');
+      }
+      final service = Map<String, dynamic>.from(response);
+      if (service['id'] != serviceId) {
+        throw const FormatException('Unexpected ride cancellation response.');
+      }
+      if (!isPassengerCancelledRide(service)) {
+        if (mounted && _rideCancellationNotice?.serviceId == serviceId) {
+          setState(() => _rideCancellationNotice = null);
+        }
+        return;
+      }
+      isPassengerCancellationConfirmed = true;
+      final fee = cancellationFeeFromService(service);
+      if (mounted && _rideCancellationNotice?.serviceId == serviceId) {
+        setState(
+          () => _rideCancellationNotice = _DriverCancellationNotice.loaded(
+            serviceId,
+            fee,
+          ),
+        );
+      }
+    } catch (error, stack) {
+      AppLogger.error(
+        'ProviderHome',
+        'Falha ao carregar os detalhes do cancelamento da corrida.',
+        error: error,
+        stack: stack,
+      );
+      if (mounted && _rideCancellationNotice?.serviceId == serviceId) {
+        setState(
+          () => _rideCancellationNotice = _DriverCancellationNotice.failed(
+            serviceId,
+            isPassengerCancellationConfirmed: isPassengerCancellationConfirmed,
+          ),
+        );
+      }
+    } finally {
+      _cancellationNoticeRequestsInFlight.remove(serviceId);
+    }
   }
 
   bool _sendActiveRideLocation(String serviceId, Map<String, dynamic> sample) {
@@ -1580,7 +2199,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     return homeMapVehiclePin(
       point: point,
       vehicleType: vehicleType,
-      headingDegrees: keepUpright ? 0 : (_simulatingGps ? _simBearing : null),
+      headingDegrees: keepUpright
+          ? 0.0
+          : (_gpsAnimationHeading ??
+                _gpsMotionHeading ??
+                (_simulatingGps ? _simBearing : null)),
       keepUpright: keepUpright,
     );
   }
@@ -1620,7 +2243,22 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
   Future<void> _respondToOffer(String offerId, {required bool accept}) async {
     if (offerId.isEmpty || _busy || _offerResponseInProgress) return;
+    final currentOffer = _pendingOffer;
+    final trip = currentOffer == null
+        ? null
+        : Map<String, dynamic>.from(
+            currentOffer['service'] as Map? ?? const {},
+          );
+    final pickupAddress = trip == null
+        ? ''
+        : _tripAddress(trip['originAddress']);
     _offerResponseInProgress = true;
+    _activeVoiceOfferId = null;
+    if (_voiceModalOfferId == offerId) _voiceModalOfferId = null;
+    _offerVoiceStatus = null;
+    _offerVoiceStatusOfferId = null;
+    await _offerVoiceAssistant.stop();
+    await TtsService.instance.stop();
     _offerSoundOfferId = null;
     await _stopOfferSound();
     try {
@@ -1631,6 +2269,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           '/services/offers/${Uri.encodeComponent(offerId)}/$responsePath',
         );
       });
+      if (accept && pickupAddress.isNotEmpty && mounted) {
+        await TtsService.instance.speakAndWait(
+          'Corrida aceita. Dirija até o endereço de embarque: $pickupAddress.',
+        );
+      }
     } finally {
       _offerResponseInProgress = false;
       if (mounted) _syncOfferSound();
@@ -1707,23 +2350,34 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         try {
           dynamic response;
           if (nextStatus == 'ARRIVED') {
+            final useSimulatedPosition = shouldUseSimulatedGpsForArrival(
+              isDebugMode: kDebugMode,
+              serviceId: serviceId,
+              heldServiceId: _simulatedGpsHoldServiceId,
+            );
             if (mounted) {
               setState(() {
                 _arrivalError = null;
                 _arrivalErrorServiceId = serviceId;
-                _busyHint = 'Atualizando GPS...';
+                _busyHint = useSimulatedPosition
+                    ? 'Confirmando GPS simulado...'
+                    : 'Atualizando GPS...';
               });
             }
-            if (!await _performLocationUpdate(
-              trip,
-              serviceId,
-              forceRefresh: true,
-              requireServerPersisted: true,
-            )) {
-              throw Exception(
-                _locationError ??
-                    'Não foi possível atualizar o GPS. Tente novamente.',
-              );
+            if (useSimulatedPosition) {
+              await _confirmSimulatedGpsForArrival(serviceId);
+            } else {
+              if (!await _performLocationUpdate(
+                trip,
+                serviceId,
+                forceRefresh: true,
+                requireServerPersisted: true,
+              )) {
+                throw Exception(
+                  _locationError ??
+                      'Não foi possível atualizar o GPS. Tente novamente.',
+                );
+              }
             }
             if (mounted) {
               setState(() => _busyHint = 'Confirmando chegada...');
@@ -1783,6 +2437,29 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         _ => 'Atualizando viagem...',
       },
     );
+  }
+
+  Future<void> _confirmSimulatedGpsForArrival(String serviceId) async {
+    final position = _simulatedGpsHoldPosition;
+    if (position == null) {
+      throw StateError('A posição GPS simulada não está disponível.');
+    }
+    final socket = _rideWs;
+    if (socket == null || _rideWsServiceId != serviceId) {
+      throw StateError('WebSocket da corrida indisponível para confirmar GPS.');
+    }
+
+    final sample = _liveLocationSession.createSample(
+      lat: position.latitude,
+      lng: position.longitude,
+      capturedAt: DateTime.now().toUtc(),
+      accuracyM: 5,
+      speedMps: 0,
+      headingDeg: _simBearing,
+    );
+    await socket.sendLocationAndWait(sample);
+    _recordDriverGpsSample(sample);
+    _lastPersistedArrivedLocation = position;
   }
 
   Future<void> _syncGuidedNavigationWithTrip() async {
@@ -2095,6 +2772,10 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       'REFUND_PENDING',
       'CASH_RETURN_PENDING',
       'CASH_RETURNED',
+      'PROVIDER_APPROVAL_PENDING',
+      'FARE_CONFIRMATION_PENDING',
+      'DRIVER_RECEIPT_PENDING',
+      'GATEWAY_PAYMENT_PENDING',
     }.contains(proposal['status']);
   }
 
@@ -2190,67 +2871,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     });
   }
 
-  Future<double?> _requestCashTendered(Map<String, dynamic> trip) async {
-    final controller = TextEditingController();
-    try {
-      return await showAppFullscreenModal<double>(
+  Future<double?> _requestCashTendered(Map<String, dynamic> trip) =>
+      showAppFullscreenModal<double>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Receber pagamento em dinheiro'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Valor da corrida: ${_money(_tripFare(trip))}'),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                autofocus: true,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Valor da nota recebida',
-                  prefixText: 'R\$ ',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Se houver troco, o app calcula o valor. Devolva o troco ao passageiro por Pix.',
-                style: TextStyle(fontSize: AppAppearance.fontSizeCaption),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Voltar'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final amount = double.tryParse(
-                  controller.text.trim().replaceAll(',', '.'),
-                );
-                if (amount == null || !amount.isFinite || amount <= 0) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Informe um valor de nota válido.'),
-                    ),
-                  );
-                  return;
-                }
-                Navigator.pop(dialogContext, amount);
-              },
-              child: const Text('Confirmar recebimento'),
-            ),
-          ],
-        ),
+        builder: (_) => CashTenderedDialog(fareText: _money(_tripFare(trip))),
       );
-    } finally {
-      controller.dispose();
-    }
-  }
 
   Future<bool> _confirmCashPaymentReceived(double fare) async =>
       await showAppFullscreenModal<bool>(
@@ -2304,7 +2929,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     }
     final received = result['cashTendered'];
     final change = result['changeDue'];
-    if (method == 'CASH' && received is num && change is num) {
+    if (const {'CASH', 'DIRECT'}.contains(method) &&
+        received is num &&
+        change is num) {
       _cashPaymentReceipts[trip['id'] as String] = {
         'cashTendered': received.toDouble(),
         'changeDue': change.toDouble(),
@@ -2317,12 +2944,34 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     Map<String, dynamic> trip,
     String method,
   ) async {
-    final cashTendered = method == 'CASH'
+    final manualPayment = const {'CASH', 'DIRECT'}.contains(method);
+    final needsCashTendered = manualPayment && trip['paymentStatus'] != 'PAID';
+    final cashTendered = needsCashTendered
         ? await _requestCashTendered(trip)
         : null;
-    if (method == 'CASH' && (cashTendered == null || !mounted)) return;
+    if (needsCashTendered && (cashTendered == null || !mounted)) return;
     await _action(() async {
       await _recordRidePayment(trip, method, cashTendered: cashTendered);
+      final proposal = trip['cancellationProposal'];
+      final proposalId = proposal is Map ? proposal['id'] as String? : null;
+      if (proposal is Map &&
+          proposal['status'] == 'DRIVER_RECEIPT_PENDING' &&
+          proposalId != null) {
+        await _api.request(
+          'POST',
+          '/services/${Uri.encodeComponent(trip['id'] as String)}/'
+              'cancellation-proposals/${Uri.encodeComponent(proposalId)}/'
+              'confirm-fare-receipt',
+          {},
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Pagamento confirmado. A viagem foi encerrada.'),
+            ),
+          );
+        }
+      }
     });
   }
 
@@ -2337,6 +2986,10 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     final cancellationProposal = trip['cancellationProposal'] is Map
         ? Map<String, dynamic>.from(trip['cancellationProposal'] as Map)
         : null;
+    final isEarlyDropoffReceiptPending =
+        status == 'COMPLETED' &&
+        cancellationProposal?['requestType'] == 'EARLY_DROPOFF' &&
+        cancellationProposal?['status'] == 'DRIVER_RECEIPT_PENDING';
     final hasPendingCancellation = _hasPendingRideCancellation(trip);
     final minimizedTripTitle = switch (status) {
       'ACCEPTED' => 'Ir até $passengerName',
@@ -2407,6 +3060,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       'MISSED_PICKUP' => 'Retornando ao embarque',
       'ARRIVED' => 'Aguardando embarque',
       'IN_PROGRESS' => 'Viagem em andamento',
+      'COMPLETED' when isEarlyDropoffReceiptPending =>
+        'Viagem concluída; confirme o recebimento',
       _ => _status(status),
     };
 
@@ -2520,10 +3175,20 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               const SizedBox(height: AppAppearance.spacing12),
               if (hasPendingCancellation)
                 Text(
-                  cancellationProposal?['status'] == 'CASH_RETURN_PENDING' ||
-                          cancellationProposal?['status'] == 'CASH_RETURNED'
-                      ? 'Aguarde a confirmação da devolução antes de finalizar.'
-                      : 'Aguarde a decisão do passageiro sobre o cancelamento.',
+                  switch (cancellationProposal?['status']) {
+                    'PROVIDER_APPROVAL_PENDING' =>
+                      'Responda ao pedido de Desembarque Antecipado abaixo.',
+                    'FARE_CONFIRMATION_PENDING' =>
+                      'Aguardando o passageiro confirmar a tarifa integral.',
+                    'DRIVER_RECEIPT_PENDING' =>
+                      'Confirme o recebimento do valor integral abaixo.',
+                    'GATEWAY_PAYMENT_PENDING' =>
+                      'Aguardando o gateway confirmar o pagamento integral.',
+                    'CASH_RETURN_PENDING' || 'CASH_RETURNED' =>
+                      'Aguarde a confirmação da devolução antes de finalizar.',
+                    _ =>
+                      'Aguarde a decisão do passageiro sobre o cancelamento.',
+                  },
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     color: BrandColors.ink,
@@ -2551,6 +3216,12 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               ),
             const SizedBox(height: AppAppearance.spacing12),
             _activeTripPaymentRow(trip, passengerFare),
+            if (serviceId != null)
+              RideSafetyActions(
+                serviceId: serviceId,
+                status: status,
+                trustedContactsRoute: '/provider/trusted-contacts',
+              ),
             if (trip['paymentStatus'] == 'PAID') ...[
               const SizedBox(height: AppAppearance.spacing8),
               RidePaymentConfirmationCard(
@@ -2585,17 +3256,28 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 ),
                 initialData: DateTime.now(),
                 builder: (context, snapshot) {
+                  final rawNoShowStatus = trip['noShowStatus'];
+                  final noShowStatus = rawNoShowStatus is Map
+                      ? Map<String, dynamic>.from(rawNoShowStatus)
+                      : null;
                   final started = DateTime.tryParse(
-                    '${trip['waitingStartedAt'] ?? ''}',
+                    '${trip['arrivedAt'] ?? trip['waitingStartedAt'] ?? ''}',
                   );
+                  final requiredWaitSeconds =
+                      (noShowStatus?['requiredWaitSeconds'] as num?)?.toInt() ??
+                      300;
+                  final progressTargetSeconds = math
+                      .max(1, requiredWaitSeconds)
+                      .toInt();
                   final elapsed = started == null
                       ? Duration.zero
                       : snapshot.data!.difference(started);
-                  final seconds = math.max(0, elapsed.inSeconds);
-                  final color = seconds < 120
+                  final seconds = math.max(0, elapsed.inSeconds).toInt();
+                  final remainingSeconds = math
+                      .max(0, requiredWaitSeconds - seconds)
+                      .toInt();
+                  final color = remainingSeconds > 0
                       ? BrandColors.primary
-                      : seconds < 300
-                      ? AppAppearance.paletteAmber.shade800
                       : AppAppearance.appRed;
                   final minutes = (seconds ~/ 60).toString().padLeft(2, '0');
                   final rest = (seconds % 60).toString().padLeft(2, '0');
@@ -2610,7 +3292,10 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                               ),
                               child: LinearProgressIndicator(
                                 minHeight: 8,
-                                value: (seconds / 300).clamp(0.0, 1.0),
+                                value: (seconds / progressTargetSeconds).clamp(
+                                  0.0,
+                                  1.0,
+                                ),
                                 backgroundColor:
                                     AppAppearance.paletteGrey.shade200,
                                 valueColor: AlwaysStoppedAnimation<Color>(
@@ -2633,12 +3318,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                       Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          seconds < 120
-                              ? 'Tempo gratuito de espera'
-                              : 'Taxa de espera sendo adicionada',
-                          style: TextStyle(
+                          'Sem taxa de espera. ${_noShowWaitLabel(trip)} '
+                          '${remainingSeconds > 0 ? 'Faltam ${_formatWaitSeconds(remainingSeconds)}.' : 'Prazo mínimo cumprido; confirme a ausência somente se o passageiro realmente não embarcou.'}',
+                          style: const TextStyle(
                             fontSize: AppAppearance.fontSizeMicro,
-                            color: color,
+                            color: BrandColors.ink,
                           ),
                         ),
                       ),
@@ -2898,11 +3582,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               )
             : const Icon(Icons.navigation_rounded),
         label: Text(label),
-        style: FilledButton.styleFrom(
-          minimumSize: const Size.fromHeight(48),
-          backgroundColor: BrandColors.primary,
-          foregroundColor: AppAppearance.paletteWhite,
-        ),
+        style: AppAppearance.providerHomePrimaryActionButtonStyle(),
       ),
     );
   }
@@ -2976,32 +3656,74 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       return Future<void>.value();
     }
     return _action(() async {
-      if (value) {
-        if (_profile?['vehicleType'] == null) {
-          throw Exception(
-            'Cadastre seu veículo em Ajustes antes de ficar online.',
-          );
+      try {
+        if (value) {
+          if (_profile?['vehicleType'] == null) {
+            throw Exception(
+              'Cadastre seu veículo em Ajustes antes de ficar online.',
+            );
+          }
+          if (_usesNativeDriverGps) {
+            await _ensureNativeDriverGpsTracking(
+              activeTrip: false,
+              waitForFix: true,
+            );
+          }
+          if (!await _updateLocation()) {
+            throw Exception(
+              _locationError ?? 'Atualize sua localização para ficar online.',
+            );
+          }
         }
-        if (!await _updateLocation()) {
-          throw Exception(
-            _locationError ?? 'Atualize sua localização para ficar online.',
-          );
+        final response = await _api.request(
+          'PATCH',
+          '/providers/availability',
+          {'available': value},
+        );
+        if (!mounted) return;
+        final confirmed = response is Map && response['available'] is bool
+            ? response['available'] as bool
+            : value;
+        setState(() {
+          _profile = {...?_profile, 'available': confirmed};
+        });
+        if (!confirmed &&
+            !shouldTrackProviderLocation(
+              isAndroid: _usesNativeDriverGps,
+              isAvailable: confirmed,
+              hasActiveTrip: _activeTrip != null,
+            )) {
+          await _stopNativeDriverGpsTracking();
         }
+      } catch (error, stack) {
+        if (value &&
+            !_available &&
+            !shouldTrackProviderLocation(
+              isAndroid: _usesNativeDriverGps,
+              isAvailable: _available,
+              hasActiveTrip: _activeTrip != null,
+            )) {
+          try {
+            await _stopNativeDriverGpsTracking();
+          } catch (stopError, stopStack) {
+            AppLogger.warn(
+              'ProviderHome',
+              'Falha ao encerrar GPS após não conseguir ficar online.',
+              error: stopError,
+              stack: stopStack,
+            );
+          }
+          _cancelNativeDriverGpsStream();
+        }
+        Error.throwWithStackTrace(error, stack);
       }
-      final response = await _api.request('PATCH', '/providers/availability', {
-        'available': value,
-      });
-      if (!mounted) return;
-      final confirmed = response is Map && response['available'] is bool
-          ? response['available'] as bool
-          : value;
-      setState(() {
-        _profile = {...?_profile, 'available': confirmed};
-      });
     });
   }
 
-  Future<bool> _updateLocation({bool forceRefresh = false}) {
+  Future<bool> _updateLocation({
+    bool forceRefresh = false,
+    Position? position,
+  }) {
     if (_simulatingGps || !mounted) return Future.value(false);
     final activeTrip = _activeTrip;
     final serviceId = activeTrip?['id'] as String?;
@@ -3019,6 +3741,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       serviceId,
       forceRefresh: forceRefresh,
       requireServerPersisted: false,
+      positionOverride: position,
     );
     _locationUpdateFuture = update;
     return update.whenComplete(() {
@@ -3031,13 +3754,20 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   void _setLocationPollingInterval(int seconds) {
     final interval = Duration(seconds: seconds.clamp(1, 15).toInt());
     if (_locationPollingInterval == interval &&
-        (_locationTimer?.isActive ?? false)) {
+        (_nativeDriverGpsActive || (_locationTimer?.isActive ?? false))) {
       return;
     }
     _locationPollingInterval = interval;
+    if (_nativeDriverGpsActive) {
+      unawaited(_updateNativeDriverGpsMode());
+      _locationTimer?.cancel();
+      _locationTimer = null;
+      return;
+    }
     _locationTimer?.cancel();
     _locationTimer = Timer.periodic(interval, (_) {
       PerfMonitor.countEvent('timer.provider.location_tick');
+      if (_nativeDriverGpsActive) return;
       if (_providerLocationStreamServiceId != null &&
           _providerLocationStreamServiceId == _activeTrip?['id']) {
         return;
@@ -3051,6 +3781,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     String? serviceId, {
     required bool forceRefresh,
     required bool requireServerPersisted,
+    Position? positionOverride,
   }) async {
     if (!mounted) return false;
     if (requireServerPersisted && serviceId == null) {
@@ -3059,7 +3790,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     }
     setState(() => _locating = true);
     try {
-      final position = await _location.getCurrentPosition();
+      final position =
+          positionOverride ??
+          await (_usesNativeDriverGps && _nativeDriverGpsActive
+              ? _nativeDriverGps.getCurrentPosition(forceRefresh: forceRefresh)
+              : _location.getCurrentPosition());
       if (!mounted) return false;
       if (_simulatingGps) return false;
       if (shouldSkipSimulatedGpsHold(
@@ -3094,7 +3829,26 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
             'ARRIVED',
             'IN_PROGRESS',
           ].contains(activeTrip?['status']);
-      if (serviceId != null) {
+      if (_usesNativeDriverGps && _nativeDriverGpsActive) {
+        if (serviceId != null && !activeRide) {
+          throw StateError(
+            'Corrida ativa com estado de rastreamento inválido.',
+          );
+        }
+        await _nativeDriverGps.waitForSync(
+          position,
+          requireLocationStatePersisted: requireServerPersisted,
+        );
+        if (serviceId != null) {
+          _recordDriverGpsSample(sample);
+          if (activeTrip?['status'] == 'ARRIVED') {
+            _lastPersistedArrivedLocation = LatLng(
+              position.latitude,
+              position.longitude,
+            );
+          }
+        }
+      } else if (serviceId != null) {
         if (!activeRide) {
           throw StateError(
             'Corrida ativa com estado de rastreamento inválido.',
@@ -3150,6 +3904,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       }
       if (forceRefresh && serviceId == _simulatedGpsHoldServiceId) {
         _simulatedGpsHoldServiceId = null;
+        _simulatedGpsHoldPosition = null;
       }
       if (position.speed.isFinite &&
           position.speed > 1 &&
@@ -3167,6 +3922,12 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       }
       if (mounted && _locationError != null) {
         setState(() => _locationError = null);
+      }
+      final currentTrip = _activeTrip;
+      if (currentTrip != null) {
+        unawaited(
+          _announceDropoffApproaching(currentTrip, positionOverride: _position),
+        );
       }
       return true;
     } catch (e) {
@@ -3220,8 +3981,37 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     if (_simulatedGpsHoldServiceId != null &&
         _simulatedGpsHoldServiceId != activeTripId) {
       _simulatedGpsHoldServiceId = null;
+      _simulatedGpsHoldPosition = null;
     }
-    final serviceId = widget.tab == 0 ? (_activeTrip?['id'] as String?) : null;
+    if (kDebugMode &&
+        (_simulatingGps ||
+            (activeTripId != null &&
+                _simulatedGpsHoldServiceId == activeTripId))) {
+      return;
+    }
+    final shouldTrackLocation = shouldTrackProviderLocation(
+      isAndroid: _usesNativeDriverGps,
+      isAvailable: _available,
+      hasActiveTrip: activeTripId != null,
+    );
+    if (shouldTrackLocation && _usesNativeDriverGps) {
+      if (_usingNativeDriverLocationStream &&
+          _providerLocationStreamServiceId == activeTripId) {
+        _startNativeDriverGpsForRefresh(activeTrip: activeTripId != null);
+        return;
+      }
+
+      _listenToNativeDriverGps(activeTripId);
+      _startNativeDriverGpsForRefresh(activeTrip: activeTripId != null);
+      return;
+    }
+
+    if (_usingNativeDriverLocationStream) {
+      _cancelNativeDriverGpsStream();
+      unawaited(_stopNativeDriverGpsTracking());
+    }
+
+    final serviceId = widget.tab == 0 ? activeTripId : null;
     if (_providerLocationStreamServiceId == serviceId) return;
 
     unawaited(_providerLocationSubscription?.cancel() ?? Future<void>.value());
@@ -3250,15 +4040,33 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     }
   }
 
-  void _handleProviderGpsPosition(Position position, String serviceId) {
-    if (!mounted ||
-        _activeTrip?['id'] != serviceId ||
-        _simulatingGps ||
+  void _handleProviderGpsPosition(Position position, String? serviceId) {
+    if (!mounted || _simulatingGps) {
+      return;
+    }
+
+    if (serviceId == null) {
+      if (!_available) return;
+      _animateProviderGpsPosition(position);
+      if (_usesNativeDriverGps && _nativeDriverGpsActive) return;
+      final now = DateTime.now();
+      if (_lastStreamLocationSyncAt != null &&
+          now.difference(_lastStreamLocationSyncAt!) <
+              _locationPollingInterval) {
+        return;
+      }
+      _lastStreamLocationSyncAt = now;
+      unawaited(_updateLocation(position: position));
+      return;
+    }
+
+    if (_activeTrip?['id'] != serviceId ||
         _simulatedGpsHoldServiceId == serviceId) {
       return;
     }
 
     _animateProviderGpsPosition(position);
+    if (_usesNativeDriverGps && _nativeDriverGpsActive) return;
 
     final now = DateTime.now();
     // Fora da zona de aproximação, reduzimos a frequência de rede para
@@ -3279,6 +4087,231 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     }
     _lastStreamLocationSyncAt = now;
     unawaited(_publishStreamLocation(position, serviceId));
+  }
+
+  void _listenToNativeDriverGps(String? activeTripId) {
+    unawaited(_providerLocationSubscription?.cancel() ?? Future<void>.value());
+    unawaited(
+      _nativeDriverGpsSyncSubscription?.cancel() ?? Future<void>.value(),
+    );
+    _providerLocationStreamServiceId = activeTripId;
+    _lastStreamLocationSyncAt = null;
+    _usingNativeDriverLocationStream = true;
+    _providerLocationSubscription = _nativeDriverGps.positions.listen(
+      (position) =>
+          _handleProviderGpsPosition(position, _activeTrip?['id'] as String?),
+      onError: (Object error, StackTrace stack) {
+        _recordNativeDriverGpsError(error, stack);
+      },
+    );
+    _nativeDriverGpsSyncSubscription = _nativeDriverGps.syncResults.listen(
+      _handleNativeDriverGpsSyncResult,
+    );
+  }
+
+  void _handleNativeDriverGpsSyncResult(NativeDriverGpsSyncResult result) {
+    final syncError = result.error;
+    if (syncError != null) {
+      if (_nativeDriverGpsSyncError != syncError) {
+        AppLogger.warn(
+          'ProviderHome',
+          'Não foi possível confirmar a sincronização da localização nativa.',
+          error: StateError(syncError),
+        );
+      }
+      _nativeDriverGpsSyncError = syncError;
+      if (mounted && _locationError != syncError) {
+        setState(() => _locationError = syncError);
+      }
+      return;
+    }
+
+    final previousSyncError = _nativeDriverGpsSyncError;
+    _nativeDriverGpsSyncError = null;
+    if (mounted &&
+        previousSyncError != null &&
+        _locationError == previousSyncError) {
+      setState(() => _locationError = null);
+    }
+  }
+
+  void _cancelNativeDriverGpsStream() {
+    if (!_usingNativeDriverLocationStream) return;
+    unawaited(_providerLocationSubscription?.cancel() ?? Future<void>.value());
+    unawaited(
+      _nativeDriverGpsSyncSubscription?.cancel() ?? Future<void>.value(),
+    );
+    _providerLocationSubscription = null;
+    _nativeDriverGpsSyncSubscription = null;
+    _providerLocationStreamServiceId = null;
+    _usingNativeDriverLocationStream = false;
+    _lastStreamLocationSyncAt = null;
+  }
+
+  bool get _usesNativeDriverGps =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  void _startNativeDriverGpsForRefresh({required bool activeTrip}) {
+    unawaited(
+      _ensureNativeDriverGpsTracking(activeTrip: activeTrip).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        _recordNativeDriverGpsError(error, stack);
+        _nativeDriverGpsActive = false;
+        _cancelNativeDriverGpsStream();
+        if (_available || _activeTrip != null) {
+          _setLocationPollingInterval(_locationPollingInterval.inSeconds);
+        }
+        unawaited(
+          _stopNativeDriverGpsTracking().catchError((
+            Object stopError,
+            StackTrace stopStack,
+          ) {
+            _recordNativeDriverGpsError(stopError, stopStack);
+          }),
+        );
+      }),
+    );
+  }
+
+  Future<void> _ensureNativeDriverGpsTracking({
+    required bool activeTrip,
+    bool waitForFix = false,
+  }) async {
+    if (!_usesNativeDriverGps) return;
+    if (!_usingNativeDriverLocationStream) {
+      _listenToNativeDriverGps(_activeTrip?['id'] as String?);
+    }
+    if (!await _location.gpsService.isLocationServiceEnabled()) {
+      throw StateError('Ative a localização do aparelho para continuar.');
+    }
+
+    var permission = await _location.gpsService.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await _location.gpsService.requestPermissionIfDenied();
+    }
+    if (permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever ||
+        permission == LocationPermission.unableToDetermine) {
+      throw StateError('Permissão de localização não concedida.');
+    }
+
+    if (waitForFix) {
+      await _nativeDriverGps.startAndWaitForFix(
+        activeTrip: activeTrip,
+        intervalSeconds: _nativeDriverGpsIntervalSeconds(
+          activeTrip: activeTrip,
+        ),
+        apiBaseUrl: ApiConfig.baseUrl,
+        accessToken: _requireNativeDriverGpsToken(),
+      );
+    } else {
+      await _nativeDriverGps.start(
+        activeTrip: activeTrip,
+        intervalSeconds: _nativeDriverGpsIntervalSeconds(
+          activeTrip: activeTrip,
+        ),
+        apiBaseUrl: ApiConfig.baseUrl,
+        accessToken: _requireNativeDriverGpsToken(),
+      );
+    }
+    _nativeDriverGpsActive = true;
+    _locationTimer?.cancel();
+    _locationTimer = null;
+  }
+
+  Future<void> _stopNativeDriverGpsTracking() async {
+    try {
+      await _nativeDriverGps.stop();
+      _nativeDriverGpsActive = false;
+    } catch (error, stack) {
+      AppLogger.warn(
+        'ProviderHome',
+        'Não foi possível parar o serviço nativo de GPS.',
+        error: error,
+        stack: stack,
+      );
+      if (mounted) setState(() => _locationError = _message(error));
+      rethrow;
+    }
+  }
+
+  Future<void> _disposeNativeDriverGps() async {
+    try {
+      await _nativeDriverGps.dispose();
+    } catch (error, stack) {
+      AppLogger.warn(
+        'ProviderHome',
+        'Não foi possível encerrar o serviço nativo de GPS.',
+        error: error,
+        stack: stack,
+      );
+    }
+  }
+
+  Future<void> _updateNativeDriverGpsMode() async {
+    try {
+      await _nativeDriverGps.updateTrackingMode(
+        activeTrip: _activeTrip != null,
+        intervalSeconds: _nativeDriverGpsIntervalSeconds(
+          activeTrip: _activeTrip != null,
+        ),
+        apiBaseUrl: ApiConfig.baseUrl,
+        accessToken: _requireNativeDriverGpsToken(),
+      );
+    } catch (error, stack) {
+      AppLogger.warn(
+        'ProviderHome',
+        'Não foi possível atualizar o intervalo do GPS nativo.',
+        error: error,
+        stack: stack,
+      );
+      if (mounted) setState(() => _locationError = _message(error));
+    }
+  }
+
+  int _nativeDriverGpsIntervalSeconds({required bool activeTrip}) {
+    if (!activeTrip) return 10;
+    return _activeTrip?['status'] == 'ARRIVED' ? 30 : 1;
+  }
+
+  String _requireNativeDriverGpsToken() {
+    final token = _authTokenProvider();
+    if (token == null || token.isEmpty) {
+      throw StateError('A sessão do motorista expirou. Entre novamente.');
+    }
+    return token;
+  }
+
+  void _recordNativeDriverGpsError(Object error, StackTrace stack) {
+    AppLogger.warn(
+      'ProviderHome',
+      'O serviço nativo não conseguiu fornecer uma posição válida.',
+      error: error,
+      stack: stack,
+    );
+    if (error is PlatformException && _nativeDriverGpsActive) {
+      _nativeDriverGpsActive = false;
+      _cancelNativeDriverGpsStream();
+      unawaited(
+        _nativeDriverGps.stop().catchError((
+          Object stopError,
+          StackTrace stopStack,
+        ) {
+          AppLogger.warn(
+            'ProviderHome',
+            'Não foi possível parar o serviço de GPS após uma falha.',
+            error: stopError,
+            stack: stopStack,
+          );
+        }),
+      );
+      if (_available || _activeTrip != null) {
+        _setLocationPollingInterval(_locationPollingInterval.inSeconds);
+      }
+    }
+    if (mounted) setState(() => _locationError = _message(error));
   }
 
   void _animateProviderGpsPosition(Position position) {
@@ -3302,13 +4335,30 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         _gpsHeadingAnchorPosition = target;
       }
     }
+    final activeTrip = _activeTrip;
+    final isPassengerTrip = activeTrip?['status'] == 'IN_PROGRESS';
+    final routeToTrim = isPassengerTrip ? _passengerTripRoute : _route;
     final previousTrimPosition = _lastTripRouteTrimPosition;
-    if (_activeTrip != null &&
-        _route.length >= 2 &&
+    if (activeTrip != null &&
+        routeToTrim.length >= 2 &&
         (previousTrimPosition == null ||
             distanceBetweenMeters(previousTrimPosition, target) >= 12)) {
-      _route = trimRouteFromPosition(_route, target);
-      _lastTripRouteTrimPosition = target;
+      final split = splitRouteAtPosition(routeToTrim, target);
+      if (split != null) {
+        _completedRideRouteSegments = appendRouteProgressSegment(
+          _completedRideRouteSegments,
+          split.completed,
+        );
+        if (isPassengerTrip) {
+          _passengerTripRoute = split.remaining;
+          if (_route.length >= 2) {
+            _route = trimRouteFromPosition(_route, target);
+          }
+        } else {
+          _route = split.remaining;
+        }
+        _lastTripRouteTrimPosition = target;
+      }
     }
     _gpsAnimationFrom = _position ?? target;
     _gpsAnimationTo = target;
@@ -3445,12 +4495,18 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       final rawService = offer['service'];
       if (rawService is! Map) continue;
       final service = Map<String, dynamic>.from(rawService);
+      final proposal = service['cancellationProposal'];
+      final needsEarlyDropoffReceipt =
+          proposal is Map &&
+          proposal['requestType'] == 'EARLY_DROPOFF' &&
+          proposal['status'] == 'DRIVER_RECEIPT_PENDING';
       if ([
-        'ACCEPTED',
-        'MISSED_PICKUP',
-        'ARRIVED',
-        'IN_PROGRESS',
-      ].contains(service['status'])) {
+            'ACCEPTED',
+            'MISSED_PICKUP',
+            'ARRIVED',
+            'IN_PROGRESS',
+          ].contains(service['status']) ||
+          (service['status'] == 'COMPLETED' && needsEarlyDropoffReceipt)) {
         return service;
       }
     }
@@ -3533,15 +4589,24 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     final trip = _activeTrip;
     final position = _position;
     if (trip == null || position == null || widget.tab != 0) {
-      if (mounted && _route.isNotEmpty) {
+      if (mounted &&
+          (_route.isNotEmpty || _completedRideRouteSegments.isNotEmpty)) {
         setState(() {
           _route = [];
           _routeKey = null;
+          _completedRideRouteSegments = [];
+          _providerRouteProgressStage = null;
         });
       }
       return;
     }
     final inTrip = trip['status'] == 'IN_PROGRESS';
+    final progressStage = '${trip['id']}:${inTrip ? 'trip' : 'pickup'}';
+    if (_providerRouteProgressStage != progressStage) {
+      _providerRouteProgressStage = progressStage;
+      _completedRideRouteSegments = [];
+      _lastTripRouteTrimPosition = null;
+    }
     final lat = trip[inTrip ? 'destLat' : 'originLat'] as num?;
     final lng = trip[inTrip ? 'destLng' : 'originLng'] as num?;
     if (lat == null || lng == null) return;
@@ -3556,10 +4621,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     );
     if (!mounted || _routeKey != key) return;
     setState(() {
-      _route = trimRouteFromPosition(
-        route.map((p) => LatLng(p.lat, p.lng)).toList(),
-        position,
-      );
+      _route = route.map((p) => LatLng(p.lat, p.lng)).toList();
       _lastTripRouteTrimPosition = position;
     });
     if (route.isEmpty) _routeKey = null;
@@ -3592,6 +4654,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       unawaited(_stopOfferSound());
       return;
     }
+    if (_activeVoiceOfferId == offerId) {
+      _offerSoundOfferId = offerId;
+      unawaited(_stopOfferSound());
+      return;
+    }
     if (!shouldStartDriverOfferAudio(
       currentOfferId: _offerSoundOfferId,
       offerId: offerId,
@@ -3608,6 +4675,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       _offerExpiryTimer = Timer(expiry.difference(DateTime.now()), () {
         _expirePendingOffer(offerId);
       });
+    }
+    if (_voiceAnnouncementStartedIds.add(offerId)) {
+      _activeVoiceOfferId = offerId;
+      unawaited(_announceOfferAndListen(offer!));
+      return;
     }
     unawaited(_playOfferSound(offerId));
   }
@@ -3676,10 +4748,235 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     }
   }
 
+  Future<void> _playVoicePromptBeep() async {
+    try {
+      await _voicePromptPlayer.setAsset('assets/notificacao1.mp3');
+      await _voicePromptPlayer.setLoopMode(LoopMode.off);
+      await _voicePromptPlayer.seek(Duration.zero);
+      final completer = Completer<void>();
+      late final StreamSubscription<PlayerState> subscription;
+      subscription = _voicePromptPlayer.playerStateStream.listen((state) {
+        if (state.processingState == ProcessingState.completed &&
+            !completer.isCompleted) {
+          completer.complete();
+        }
+      });
+      await _voicePromptPlayer.play();
+      await completer.future.timeout(const Duration(seconds: 5));
+      await subscription.cancel();
+    } catch (error) {
+      AppLogger.warn(
+        'ProviderHome',
+        'Não foi possível tocar o bip de comando de voz.',
+        error: error,
+      );
+    }
+  }
+
+  Future<void> _announceOfferAndListen(Map<String, dynamic> offer) async {
+    final offerId = offer['offerId']?.toString() ?? '';
+    if (offerId.isEmpty) return;
+    _offerVoiceStatusOfferId = offerId;
+    _offerVoiceStatus = 'Lendo os dados da oferta...';
+    setState(() {});
+    await _offerVoiceAssistant.stop();
+    await _stopOfferSound();
+    try {
+      await _announceOfferViaTts(offer);
+    } catch (error) {
+      AppLogger.warn(
+        'ProviderHome',
+        'Não foi possível ler a oferta em voz alta.',
+        error: error,
+      );
+      if (mounted && _pendingOffer?['offerId']?.toString() == offerId) {
+        setState(() {
+          _offerVoiceStatus = 'Não foi possível ler. Use os botões da oferta.';
+        });
+      }
+    }
+    if (!mounted ||
+        _activeVoiceOfferId != offerId ||
+        _pendingOffer?['offerId']?.toString() != offerId) {
+      return;
+    }
+    if (!mounted ||
+        _activeVoiceOfferId != offerId ||
+        _pendingOffer?['offerId']?.toString() != offerId) {
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _offerVoiceStatus = 'Sinal: diga “aceitar” ou “recusar”.';
+      });
+    }
+    await _playVoicePromptBeep();
+    if (!mounted ||
+        _activeVoiceOfferId != offerId ||
+        _pendingOffer?['offerId']?.toString() != offerId) {
+      return;
+    }
+    final listening = await _offerVoiceAssistant.listenForCommand(
+      onStatus: (status) {
+        if (!mounted || _pendingOffer?['offerId']?.toString() != offerId) {
+          return;
+        }
+        setState(() => _offerVoiceStatus = status);
+        if (status.startsWith('Tempo de escuta encerrado') ||
+            status.startsWith('Não foi possível ouvir') ||
+            status.startsWith('Microfone indisponível') ||
+            status.startsWith('Reconhecimento em português') ||
+            status.startsWith('Comando de voz indisponível')) {
+          _activeVoiceOfferId = null;
+          _syncOfferSound();
+        }
+      },
+      onCommand: (action) =>
+          _respondToOffer(offerId, accept: action == DriverOfferAction.accept),
+    );
+    if (!listening &&
+        mounted &&
+        _activeVoiceOfferId == offerId &&
+        _pendingOffer?['offerId']?.toString() == offerId) {
+      _activeVoiceOfferId = null;
+      _syncOfferSound();
+    }
+  }
+
+  Future<void> _announceOfferViaTts(Map<String, dynamic> offer) async {
+    final trip = Map<String, dynamic>.from(offer['service'] as Map? ?? {});
+    final offerId = offer['offerId']?.toString() ?? '';
+
+    double numValue(dynamic v) {
+      if (v is num) return v.toDouble();
+      if (v is String) {
+        return double.tryParse(v.trim().replaceAll(',', '.')) ?? 0;
+      }
+      return 0;
+    }
+
+    double grossPrice = numValue(offer['price']);
+    for (final key in [
+      'finalAmount',
+      'totalAmount',
+      'baseFare',
+      'suggestedPrice',
+    ]) {
+      if (grossPrice > 0) break;
+      final fromTrip = numValue(trip[key]);
+      if (fromTrip > 0) grossPrice = fromTrip;
+    }
+    if (grossPrice <= 0) {
+      final oLat = numValue(trip['originLat']);
+      final oLng = numValue(trip['originLng']);
+      final dLat = numValue(trip['destLat']);
+      final dLng = numValue(trip['destLng']);
+      if (oLat != 0 && oLng != 0 && dLat != 0 && dLng != 0) {
+        const earthKm = 6371.0;
+        const rad = math.pi / 180;
+        final dLa = (dLat - oLat) * rad;
+        final dLo = (dLng - oLng) * rad;
+        final a =
+            math.sin(dLa / 2) * math.sin(dLa / 2) +
+            math.cos(oLat * rad) *
+                math.cos(dLat * rad) *
+                math.sin(dLo / 2) *
+                math.sin(dLo / 2);
+        final km = 2 * earthKm * math.asin(math.sqrt(a));
+        final cat = (trip['category'] ?? '').toString().toLowerCase();
+        final mult = cat == 'moto' ? 0.85 : 1.0;
+        grossPrice = math.max(8.0, (5.5 + km * 1.65) * mult);
+      }
+    }
+
+    double? distanceToPassengerKm;
+    if (_position != null) {
+      final oLat = numValue(trip['originLat']);
+      final oLng = numValue(trip['originLng']);
+      if (oLat != 0 && oLng != 0) {
+        distanceToPassengerKm = _haversineDistance(
+          _position!.latitude,
+          _position!.longitude,
+          oLat,
+          oLng,
+        );
+      }
+    }
+
+    double? tripDistanceKm;
+    final oLat = numValue(trip['originLat']);
+    final oLng = numValue(trip['originLng']);
+    final dLat = numValue(trip['destLat']);
+    final dLng = numValue(trip['destLng']);
+    if (oLat != 0 && oLng != 0 && dLat != 0 && dLng != 0) {
+      tripDistanceKm = _haversineDistance(oLat, oLng, dLat, dLng);
+    }
+
+    final announcement = RideOfferVoiceScripts.announcement(
+      offerAmount: grossPrice,
+      distanceToPickupKm: distanceToPassengerKm,
+      tripDistanceKm: tripDistanceKm,
+      pickupAddress: _tripAddress(trip['originAddress']),
+    );
+    await TtsService.instance.speakAndWait(announcement);
+    AppLogger.info(
+      'ProviderHome',
+      'TTS anuncio oferta $offerId: $announcement',
+    );
+  }
+
+  static const double _dropoffAnnounceRadiusM = 200;
+
+  Future<void> _announceDropoffApproaching(
+    Map<String, dynamic> activeTrip, {
+    LatLng? positionOverride,
+  }) async {
+    if (!mounted) return;
+    final serviceId = activeTrip['id']?.toString() ?? '';
+    if (serviceId.isEmpty) return;
+    if (activeTrip['status'] != 'IN_PROGRESS') return;
+    if (_dropoffAnnouncedServiceIds.contains(serviceId)) return;
+    final position = positionOverride ?? _position;
+    if (position == null) return;
+    final destLat = _numValue(activeTrip['destLat']);
+    final destLng = _numValue(activeTrip['destLng']);
+    if (destLat == 0 || destLng == 0) return;
+    final distM =
+        _haversineDistance(
+          position.latitude,
+          position.longitude,
+          destLat,
+          destLng,
+        ) *
+        1000.0;
+    if (distM > _dropoffAnnounceRadiusM) return;
+    _dropoffAnnouncedServiceIds.add(serviceId);
+    final announcement = RideOfferVoiceScripts.dropoffApproaching();
+    await TtsService.instance.speakAndWait(announcement);
+    AppLogger.info(
+      'ProviderHome',
+      'TTS desembarque a ${distM.round()}m ($serviceId)',
+    );
+  }
+
+  double _numValue(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.trim().replaceAll(',', '.')) ?? 0;
+    }
+    return 0;
+  }
+
   void _expirePendingOffer(String offerId) {
     if (!mounted || _pendingOffer?['offerId']?.toString() != offerId) return;
     _offerExpiryTimer?.cancel();
     _offerExpiryTimer = null;
+    _activeVoiceOfferId = null;
+    if (_voiceModalOfferId == offerId) _voiceModalOfferId = null;
+    _offerVoiceStatus = null;
+    _offerVoiceStatusOfferId = null;
+    unawaited(_offerVoiceAssistant.stop());
+    unawaited(TtsService.instance.stop());
     _offerSoundOfferId = null;
     setState(() {
       _offers = _offers
@@ -3730,7 +5027,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               title: Text(
                 _screenTitle ?? _titles[widget.tab],
                 style: widget.tab == 3
-                    ? const TextStyle(color: Colors.black)
+                    ? const TextStyle(color: AppAppearance.paletteBlack)
                     : null,
               ),
               actions: [
@@ -3806,7 +5103,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                           child: ListTileTheme(
                             data: usesProfileChrome
                                 ? const ListTileThemeData(
-                                    textColor: Colors.black,
+                                    textColor: AppAppearance.paletteBlack,
                                   )
                                 : Theme.of(context).listTileTheme,
                             child: ListView(
@@ -3922,19 +5219,25 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     final isActiveTripMinimized =
         activeTrip != null && activeTrip['id'] == _minimizedActiveTripId;
     final isGuidedNavigationVisible = _guidedNavigationNativeOpen;
-    final cameraFollowPosition =
-        activeTrip != null && !_providerMapManuallyMoved
+    final shouldFollowMap = shouldFollowProviderMap(
+      isAvailable: _available,
+      hasActiveTrip: activeTrip != null,
+      manuallyMoved: _providerMapManuallyMoved,
+    );
+    final cameraFollowPosition = shouldFollowMap
         ? (_gpsAnimationTo ?? _position)
         : null;
-    final cameraFollowHeading = activeTrip == null
-        ? null
-        : driverCameraFollowHeading(
+    final double? cameraFollowHeading = shouldFollowMap
+        ? providerRadarCameraHeading(
+            hasActiveTrip: activeTrip != null,
+            compassHeading: _deviceCompassHeading,
             position: _position,
             route: _route,
             gpsHeading: _gpsAnimationHeading,
             movementHeading: _gpsMotionHeading,
             simulatedHeading: _simulatingGps ? _simBearing : null,
-          );
+          )
+        : null;
     final currentPosition = _position;
     final routeMatch = currentPosition == null
         ? null
@@ -4006,7 +5309,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                           ? homeMapFollowZoom
                           : rideMapFollowZoom,
                       cameraFollowDuration: activeTrip == null
-                          ? const Duration(milliseconds: 1100)
+                          ? const Duration(milliseconds: 180)
                           : const Duration(milliseconds: 250),
                       cameraFollowPadding: cameraFollowPadding,
                       pitch: activeTrip == null
@@ -4026,9 +5329,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                       extraPolylines: rideTrackingRoutePolylines(
                         toPassenger: _route,
                         passengerTrip: _passengerTripRoute,
+                        completedRouteSegments: _completedRideRouteSegments,
                         showToPassenger:
                             _activeTrip != null &&
                             _activeTrip?['status'] != 'IN_PROGRESS',
+                        showPassengerTrip: true,
                       ),
                       markers: [
                         if (_activeTrip != null) ..._tripMarkers(_activeTrip!),
@@ -4042,7 +5347,12 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                   },
                 ),
         ),
-        if (kDebugMode && activeTrip != null && !isGuidedNavigationVisible)
+        if (shouldShowDriverGpsMetricsPanel(
+          isWeb: kIsWeb,
+          isDebugMode: kDebugMode,
+          hasActiveTrip: activeTrip != null,
+          isGuidedNavigationVisible: isGuidedNavigationVisible,
+        ))
           Positioned(
             top: 8,
             left: 12,
@@ -4271,7 +5581,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               ),
             ),
           ),
-        if (_activeTrip == null &&
+        if (_rideCancellationNotice == null &&
+            _activeTrip == null &&
             !_verificationStatusLoading &&
             (_verificationStatusError != null ||
                 (_verificationStatus != null &&
@@ -4294,78 +5605,178 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
             ),
           ),
         // 3. Controles gerais e resumo da corrida ativa no rodapé.
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: keyboardInset + (isActiveTripMinimized ? 36 : 16),
-          child: ConstrainedBox(
-            key: _radarBottomPanelKey,
-            constraints: BoxConstraints(
-              maxHeight: _activeTrip != null
-                  ? maximumRidePanelHeight(availablePanelHeight)
-                  : availablePanelHeight *
-                        (_acceptedOffers.isNotEmpty ? .62 : .42),
-            ),
-            child: SingleChildScrollView(
-              reverse: true,
-              padding: const EdgeInsets.only(top: 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_busy) const LinearProgressIndicator(),
-                  if (banner != null && _blockVisible('banner')) ...[
-                    LayoutBlocks.banner(context, banner),
-                    const SizedBox(height: 8),
-                  ],
-                  if (_error != null) ...[
-                    _errorCard(_error!, _refresh),
-                    const SizedBox(height: 8),
-                  ],
-                  if (_profile?['vehicleType'] == null)
-                    Card(
-                      elevation: 6,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(
-                          AppAppearance.radiusCardSmall,
-                        ),
-                      ),
-                      child: ListTile(
-                        leading: const Icon(
-                          Icons.directions_car,
-                          color: AppAppearance.paletteAmber,
-                        ),
-                        title: const Text(
-                          'Cadastre seu veículo',
-                          style: TextStyle(
-                            fontWeight: AppAppearance.fontWeightBold,
+        if (_rideCancellationNotice == null)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: keyboardInset + (isActiveTripMinimized ? 36 : 16),
+            child: ConstrainedBox(
+              key: _radarBottomPanelKey,
+              constraints: BoxConstraints(
+                maxHeight: _activeTrip != null
+                    ? maximumRidePanelHeight(availablePanelHeight)
+                    : availablePanelHeight *
+                          (_acceptedOffers.isNotEmpty ? .62 : .42),
+              ),
+              child: SingleChildScrollView(
+                reverse: true,
+                padding: const EdgeInsets.only(top: 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_busy) const LinearProgressIndicator(),
+                    if (banner != null && _blockVisible('banner')) ...[
+                      LayoutBlocks.banner(context, banner),
+                      const SizedBox(height: 8),
+                    ],
+                    if (_error != null) ...[
+                      _errorCard(_error!, _refresh),
+                      const SizedBox(height: 8),
+                    ],
+                    if (_profile?['vehicleType'] == null)
+                      Card(
+                        elevation: 6,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            AppAppearance.radiusCardSmall,
                           ),
                         ),
-                        subtitle: const Text(
-                          'Informe carro ou moto para receber chamadas.',
+                        child: ListTile(
+                          leading: const Icon(
+                            Icons.directions_car,
+                            color: AppAppearance.paletteAmber,
+                          ),
+                          title: const Text(
+                            'Cadastre seu veículo',
+                            style: TextStyle(
+                              fontWeight: AppAppearance.fontWeightBold,
+                            ),
+                          ),
+                          subtitle: const Text(
+                            'Informe carro ou moto para receber chamadas.',
+                          ),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () => context
+                              .push('/provider/profile')
+                              .then((_) => _refresh()),
                         ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => context
-                            .push('/provider/profile')
-                            .then((_) => _refresh()),
                       ),
-                    ),
-                  if (_activeTrip != null) ...[
-                    _activeTripTopPanel(_activeTrip!),
-                  ] else if (_pendingOffer != null && !_showOfferModal) ...[
-                    _pendingOfferRadarCard(_pendingOffer!),
-                  ] else if (_acceptedOffers.isNotEmpty) ...[
-                    ..._acceptedOffers.map(_tripCard),
+                    if (_activeTrip != null) ...[
+                      _activeTripTopPanel(_activeTrip!),
+                    ] else if (_pendingOffer != null && !_showOfferModal) ...[
+                      _pendingOfferRadarCard(_pendingOffer!),
+                    ] else if (_acceptedOffers.isNotEmpty) ...[
+                      ..._acceptedOffers.map(_tripCard),
+                    ],
                   ],
-                ],
+                ),
+              ),
+            ),
+          )
+        else
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: keyboardInset + safeInsets.bottom + 16,
+            child: ConstrainedBox(
+              key: _radarBottomPanelKey,
+              constraints: BoxConstraints(
+                maxHeight: availablePanelHeight * .48,
+              ),
+              child: SingleChildScrollView(
+                reverse: true,
+                child: ProviderPassengerCancellationNotice(
+                  isPassengerCancellationConfirmed:
+                      _rideCancellationNotice!.isPassengerCancellationConfirmed,
+                  isLoading: _rideCancellationNotice!.isLoading,
+                  hasError: _rideCancellationNotice!.hasError,
+                  isFreeCancellation: _rideCancellationNotice!.fee == 0,
+                  amount: _rideCancellationNotice!.fee == null
+                      ? null
+                      : _money(_rideCancellationNotice!.fee!),
+                  onRetry: () => unawaited(
+                    _loadPassengerCancellationNotice(
+                      _rideCancellationNotice!.serviceId,
+                    ),
+                  ),
+                  onDismiss: () {
+                    if (mounted) {
+                      setState(() => _rideCancellationNotice = null);
+                    }
+                  },
+                ),
               ),
             ),
           ),
-        ),
       ],
     );
   }
 
   /// Resumo da oferta pendente exibida sobre o radar.
+  Widget _offerVoiceStatusIndicator(String status, {required bool listening}) {
+    final color = listening ? BrandColors.primary : BrandColors.muted;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: listening
+            ? BrandColors.primary.withValues(alpha: 0.10)
+            : BrandColors.surfaceHigh,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+        border: Border.all(
+          color: listening
+              ? BrandColors.primary.withValues(alpha: 0.55)
+              : BrandColors.surfaceHigh,
+          width: listening ? 2 : 1,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 350),
+            curve: Curves.easeOut,
+            width: listening ? 72 : 56,
+            height: listening ? 72 : 56,
+            decoration: BoxDecoration(
+              color: listening ? BrandColors.primary : BrandColors.surfaceHigh,
+              shape: BoxShape.circle,
+              border: listening
+                  ? Border.all(
+                      color: BrandColors.primary.withValues(alpha: 0.25),
+                      width: 8,
+                    )
+                  : null,
+              boxShadow: listening
+                  ? const [AppAppearance.componentShadow19]
+                  : null,
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              listening ? Icons.mic_rounded : Icons.record_voice_over_rounded,
+              color: listening
+                  ? AppAppearance.paletteWhite
+                  : BrandColors.primary,
+              size: listening ? 38 : 30,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            status,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: AppAppearance.fontSizeSmall,
+              fontWeight: listening
+                  ? AppAppearance.fontWeightExtraBold
+                  : AppAppearance.fontWeightMedium,
+              color: listening ? color : BrandColors.ink,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _pendingOfferRadarCard(Map<String, dynamic> offer) {
     final service = Map<String, dynamic>.from(offer['service'] as Map);
     final amount =
@@ -4655,6 +6066,15 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                     ),
                   ),
                 const SizedBox(height: 10),
+                if (_offerVoiceStatusOfferId == offerId &&
+                    _offerVoiceStatus != null)
+                  _offerVoiceStatusIndicator(
+                    _offerVoiceStatus!,
+                    listening: _offerVoiceStatus!.startsWith('Ouvindo'),
+                  ),
+                if (_offerVoiceStatusOfferId == offerId &&
+                    _offerVoiceStatus != null)
+                  const SizedBox(height: 10),
                 // Resumo Financeiro
                 if (showFinancialSummary)
                   Container(
@@ -5030,6 +6450,11 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     final canAdvance = !toPickup || pickupReady;
     final paymentMethod = trip['paymentMethod'] as String? ?? 'CASH';
     final paymentPending = trip['paymentStatus'] != 'PAID';
+    final cancellationProposal = trip['cancellationProposal'];
+    final isEarlyDropoffReceiptPending =
+        cancellationProposal is Map &&
+        cancellationProposal['requestType'] == 'EARLY_DROPOFF' &&
+        cancellationProposal['status'] == 'DRIVER_RECEIPT_PENDING';
     final cashReceipt = _cashPaymentReceipts[trip['id']?.toString()];
     final driverCollectsPayment = const {
       'CASH',
@@ -5324,7 +6749,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               const SizedBox(height: 8),
               if (status == 'IN_PROGRESS' &&
                   paymentPending &&
-                  driverCollectsPayment)
+                  driverCollectsPayment &&
+                  !isEarlyDropoffReceiptPending)
                 _criticalSwipe(
                   key: ValueKey('confirm-payment-${trip['id']}'),
                   label: 'Deslize após receber o pagamento',
@@ -5363,7 +6789,8 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
             ],
             if (status == 'COMPLETED' &&
                 paymentPending &&
-                driverCollectsPayment)
+                driverCollectsPayment &&
+                !isEarlyDropoffReceiptPending)
               _criticalSwipe(
                 key: ValueKey('confirm-payment-${trip['id']}'),
                 label: 'Deslize após receber o pagamento',
@@ -5511,18 +6938,20 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
       }
       if (mounted) {
         final message = isConfirmedNoShow
-            ? 'Ausência registrada e corrida encerrada.'
+            ? 'Ausência registrada. Buscando outro motorista para o passageiro.'
             : isInProgress
             ? 'Proposta enviada. A viagem continua até o passageiro responder.'
-            : isRequeued
-            ? 'Corrida cancelada. Estamos procurando outro motorista.'
             : 'Corrida cancelada.';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(message),
-            backgroundColor: isInProgress ? AppAppearance.paletteOrange : null,
-          ),
-        );
+        if (!isRequeued) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(message),
+              backgroundColor: isInProgress
+                  ? AppAppearance.paletteOrange
+                  : null,
+            ),
+          );
+        }
         _refresh();
       }
     });
@@ -5537,8 +6966,20 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     final serviceId = trip['id'] as String?;
     final amountCents = (proposal['amountCents'] as num?)?.toInt() ?? 0;
     final amount = amountCents / 100;
+    final requestType = proposal['requestType'] as String? ?? '';
     final isCashReturnPending = status == 'CASH_RETURN_PENDING';
+    final isEarlyDropoff = requestType == 'EARLY_DROPOFF';
+    final hideEarlyDropoffDetails =
+        status == 'PROVIDER_APPROVAL_PENDING' && isEarlyDropoff;
     final message = switch (status) {
+      'PROVIDER_APPROVAL_PENDING' =>
+        'O passageiro pediu para desembarcar antes do destino. Aceite ou recuse; se aceitar, será cobrada a tarifa integral.',
+      'FARE_CONFIRMATION_PENDING' =>
+        'Aguardando o passageiro confirmar a tarifa integral de R\$ ${amount.toStringAsFixed(2)}.',
+      'DRIVER_RECEIPT_PENDING' =>
+        'O passageiro confirmou a tarifa. Receba R\$ ${amount.toStringAsFixed(2)} e confirme o recebimento no aplicativo.',
+      'GATEWAY_PAYMENT_PENDING' =>
+        'O passageiro confirmou a tarifa integral. Aguardando a confirmação do meio de pagamento.',
       'PENDING' =>
         'Aguardando a decisão do passageiro. Continue a viagem normalmente enquanto isso.',
       'ACCEPTING' =>
@@ -5553,15 +6994,47 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
         'Você confirmou a devolução. Aguardando o passageiro confirmar o recebimento.',
       _ => '',
     };
-    if (message.isEmpty) return const SizedBox.shrink();
+    if (status == 'DRIVER_RECEIPT_PENDING' &&
+        proposalId != null &&
+        serviceId != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: _busy
+                ? null
+                : () => _collectRidePayment(
+                    trip,
+                    trip['paymentMethod'] as String? ?? 'CASH',
+                  ),
+            icon: const Icon(Icons.payments_outlined),
+            label: Text(
+              _busy
+                  ? 'Confirmando...'
+                  : 'Confirmar recebimento de R\$ ${amount.toStringAsFixed(2)}',
+            ),
+          ),
+        ),
+      );
+    }
+    if (message.isEmpty && !hideEarlyDropoffDetails) {
+      return const SizedBox.shrink();
+    }
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(top: 12),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppAppearance.warningSurface,
+        color: hideEarlyDropoffDetails
+            ? AppAppearance.surface
+            : AppAppearance.warningSurface,
         borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
-        border: Border.all(color: AppAppearance.rideWarningBorder),
+        border: Border.all(
+          color: hideEarlyDropoffDetails
+              ? AppAppearance.ridePaymentBorder
+              : AppAppearance.rideWarningBorder,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -5578,6 +7051,10 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                 child: Text(
                   status == 'PENDING'
                       ? 'Proposta aguardando resposta'
+                      : status == 'PROVIDER_APPROVAL_PENDING'
+                      ? 'Pedido de Desembarque Antecipado'
+                      : status == 'DRIVER_RECEIPT_PENDING'
+                      ? 'Confirmação do pagamento pendente'
                       : status == 'CASH_RETURN_PENDING'
                       ? 'Devolução em dinheiro necessária'
                       : 'Cancelamento em processamento',
@@ -5588,14 +7065,54 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(proposal['reason'] as String? ?? ''),
-          if (amount > 0) ...[
-            const SizedBox(height: 4),
-            Text('Valor da devolução: R\$ ${amount.toStringAsFixed(2)}'),
+          if (!hideEarlyDropoffDetails) ...[
+            const SizedBox(height: 6),
+            Text(proposal['reason'] as String? ?? ''),
+            if (amount > 0) ...[
+              const SizedBox(height: 4),
+              Text(
+                isEarlyDropoff || status == 'FARE_CONFIRMATION_PENDING'
+                    ? 'Tarifa integral: R\$ ${amount.toStringAsFixed(2)}'
+                    : 'Valor da corrida: R\$ ${amount.toStringAsFixed(2)}',
+              ),
+            ],
+            const SizedBox(height: 6),
+            Text(message),
           ],
-          const SizedBox(height: 6),
-          Text(message),
+          if (status == 'PROVIDER_APPROVAL_PENDING' &&
+              proposalId != null &&
+              serviceId != null) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _respondToEarlyDropoffProposal(
+                            trip,
+                            proposalId,
+                            accept: false,
+                          ),
+                    child: const Text('Recusar pedido'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _respondToEarlyDropoffProposal(
+                            trip,
+                            proposalId,
+                            accept: true,
+                          ),
+                    child: const Text('Aceitar pedido'),
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (isCashReturnPending &&
               proposalId != null &&
               serviceId != null) ...[
@@ -5631,6 +7148,55 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     );
   }
 
+  Future<void> _respondToEarlyDropoffProposal(
+    Map<String, dynamic> trip,
+    String proposalId, {
+    required bool accept,
+  }) async {
+    final serviceId = trip['id']?.toString();
+    if (serviceId == null || serviceId.isEmpty) return;
+    Map<String, dynamic>? receiptPendingTrip;
+    await _action(() async {
+      final response = await _api.request(
+        'POST',
+        '/services/${Uri.encodeComponent(serviceId)}/'
+            'cancellation-proposals/${Uri.encodeComponent(proposalId)}/'
+            'provider-decision',
+        {'decision': accept ? 'ACCEPT' : 'DECLINE'},
+      );
+      if (accept && response is Map) {
+        final updatedTrip = Map<String, dynamic>.from(response);
+        final proposal = updatedTrip['cancellationProposal'];
+        if (updatedTrip['status'] == 'COMPLETED' &&
+            proposal is Map &&
+            proposal['requestType'] == 'EARLY_DROPOFF' &&
+            proposal['status'] == 'DRIVER_RECEIPT_PENDING') {
+          receiptPendingTrip = updatedTrip;
+        }
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              accept
+                  ? receiptPendingTrip == null
+                        ? 'Pedido aceito. A viagem foi concluída.'
+                        : 'Pedido aceito. Confirme o recebimento em dinheiro.'
+                  : 'Pedido recusado. A viagem continua normalmente.',
+            ),
+          ),
+        );
+      }
+    });
+    final pendingTrip = receiptPendingTrip;
+    if (pendingTrip != null && mounted) {
+      await _collectRidePayment(
+        pendingTrip,
+        pendingTrip['paymentMethod'] as String? ?? 'CASH',
+      );
+    }
+  }
+
   Widget _passengerPanel(
     Map<String, dynamic> passenger, {
     String? serviceId,
@@ -5661,9 +7227,6 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
                   compact: true,
                   passenger: passenger,
                   avatarRadius: 54,
-                  fallbackAvatar: kDebugMode
-                      ? const AssetImage('assets/debug/driver-avatar-male.jpg')
-                      : null,
                   onAvatarTap: (avatar) =>
                       unawaited(_showPassengerPhoto(passengerName, avatar)),
                 ),
@@ -5691,7 +7254,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
     button: true,
     label: 'Conversar com $name',
     child: Material(
-      color: Colors.transparent,
+      color: AppAppearance.paletteTransparent,
       borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
       child: InkWell(
         onTap: () => context.push('/provider/ride-chat/$serviceId'),
@@ -5780,24 +7343,15 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
 
   Widget _waitingDriverPanel(Map<String, dynamic> trip) {
     final startedAt = DateTime.tryParse('${trip['waitingStartedAt'] ?? ''}');
-    final freeUntil = DateTime.tryParse('${trip['waitingFreeUntil'] ?? ''}');
     final elapsed = startedAt == null
         ? Duration.zero
         : DateTime.now().difference(startedAt);
-    final freeRemaining = freeUntil == null
-        ? Duration.zero
-        : freeUntil.difference(DateTime.now());
     final waitingText =
         '${elapsed.inMinutes.toString().padLeft(2, '0')}:${(elapsed.inSeconds % 60).toString().padLeft(2, '0')}';
-    final freeText = freeRemaining.isNegative
-        ? 'Tempo grátis encerrado'
-        : 'Grátis por mais ${freeRemaining.inMinutes}:${(freeRemaining.inSeconds % 60).toString().padLeft(2, '0')}';
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: freeRemaining.isNegative
-            ? AppAppearance.colorFFFFF0F0
-            : AppAppearance.rideWaitingSurface,
+        color: AppAppearance.rideWaitingSurface,
         borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
       ),
       child: Row(
@@ -5806,7 +7360,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Motorista chegou — aguardando passageiro embarcar\n$freeText',
+              'Aguardando o passageiro embarcar. Sem taxa de espera. ${_noShowWaitLabel(trip)}',
               style: const TextStyle(fontWeight: AppAppearance.fontWeightBold),
             ),
           ),
@@ -6729,7 +8283,7 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               ready: _pointMenuLoading || _pointMenuError != null
                   ? null
                   : _pointMenuReady && _pointMenuConnected,
-              tint: const Color(0xFFF2EEFF),
+              tint: AppAppearance.providerSettingsHighlightSurface,
             ),
             ProviderSettingsRow(
               glyph: ProviderProfileGlyph.store,
@@ -6743,6 +8297,13 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
               title: 'Notificações',
               subtitle: 'Receba atualizações importantes',
               onTap: () => context.push('/provider/notifications'),
+              topDivider: true,
+            ),
+            ProviderSettingsRow(
+              glyph: ProviderProfileGlyph.shield,
+              title: 'Contatos de confiança',
+              subtitle: 'Pessoas que receberão o SMS quando você acionar o SOS',
+              onTap: () => context.push('/provider/trusted-contacts'),
               topDivider: true,
             ),
           ],
@@ -6781,15 +8342,9 @@ class _ProviderHomeScreenState extends State<ProviderHomeScreen>
   Widget _profileSettingsCard({Widget? child, List<Widget>? children}) =>
       Container(
         decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(22),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x103B4566),
-              blurRadius: 16,
-              offset: Offset(0, 5),
-            ),
-          ],
+          color: AppAppearance.paletteWhite,
+          borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
+          boxShadow: const [AppAppearance.providerSettingsCardShadow],
         ),
         clipBehavior: Clip.antiAlias,
         child: child ?? Column(children: children ?? const []),

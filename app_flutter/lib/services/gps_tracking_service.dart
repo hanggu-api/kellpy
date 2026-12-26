@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:geolocator/geolocator.dart';
 
+import 'permission_request_coordinator.dart';
+
 class GpsTrackingService {
   GpsTrackingService({
     this.locationServiceEnabledFetcher,
@@ -16,6 +18,10 @@ class GpsTrackingService {
   });
 
   static final GpsTrackingService shared = GpsTrackingService();
+
+  // Reasonable baselines to prevent excessive GPS polling
+  static const int _minDistanceFilterMeters = 5;
+  static const int _minIntervalSeconds = 5;
 
   final Future<bool> Function()? locationServiceEnabledFetcher;
   final Future<LocationPermission> Function()? permissionFetcher;
@@ -37,6 +43,7 @@ class GpsTrackingService {
   int _streamGeneration = 0;
   bool _reconfigureScheduled = false;
   bool _disposed = false;
+  Future<LocationPermission>? _permissionRequest;
 
   Position? get latestPosition => _latestPosition;
 
@@ -47,8 +54,20 @@ class GpsTrackingService {
   Future<LocationPermission> checkPermission() =>
       permissionFetcher?.call() ?? Geolocator.checkPermission();
 
-  Future<LocationPermission> requestPermission() =>
-      permissionRequester?.call() ?? Geolocator.requestPermission();
+  Future<LocationPermission> requestPermission() {
+    final pendingRequest = _permissionRequest;
+    if (pendingRequest != null) return pendingRequest;
+
+    late final Future<LocationPermission> request;
+    request =
+        PermissionRequestCoordinator.run(
+          () => permissionRequester?.call() ?? Geolocator.requestPermission(),
+        ).whenComplete(() {
+          if (identical(_permissionRequest, request)) _permissionRequest = null;
+        });
+    _permissionRequest = request;
+    return request;
+  }
 
   Future<LocationPermission> requestPermissionIfDenied() async {
     var permission = await checkPermission();
@@ -188,11 +207,12 @@ class GpsTrackingService {
               ? candidate
               : current,
         );
+    // Use maximum distanceFilter (least frequent) but enforce minimum for battery
     final distanceFilter = settings
         .map((setting) => setting.distanceFilter)
         .reduce(
-          (current, candidate) => current < candidate ? current : candidate,
-        );
+          (current, candidate) => current > candidate ? current : candidate,
+        ).clamp(_minDistanceFilterMeters, 100);
     final timeLimit = _shortestDuration(
       settings.map((setting) => setting.timeLimit),
     );
@@ -212,13 +232,18 @@ class GpsTrackingService {
             .map((setting) => setting.intervalDuration)
             .whereType<Duration>(),
         if (settings.any((setting) => setting is! AndroidSettings))
-          const Duration(seconds: 5),
+          const Duration(seconds: _minIntervalSeconds),
       ];
       return AndroidSettings(
         accuracy: accuracy,
         distanceFilter: distanceFilter,
         timeLimit: timeLimit,
-        intervalDuration: _shortestDuration(intervals),
+        // Use longest interval (least frequent) but enforce minimum for battery
+        intervalDuration: _clampDuration(
+          _longestDuration(intervals),
+          Duration(seconds: _minIntervalSeconds),
+          const Duration(seconds: 60),
+        ),
         forceLocationManager: androidSettings.any(
           (setting) => setting.forceLocationManager,
         ),
@@ -282,6 +307,20 @@ class GpsTrackingService {
       if (shortest == null || duration < shortest) shortest = duration;
     }
     return shortest;
+  }
+
+  static Duration _longestDuration(Iterable<Duration> durations) {
+    Duration? longest;
+    for (final duration in durations) {
+      if (longest == null || duration > longest) longest = duration;
+    }
+    return longest ?? Duration(seconds: _minIntervalSeconds);
+  }
+
+  static Duration _clampDuration(Duration value, Duration min, Duration max) {
+    if (value < min) return min;
+    if (value > max) return max;
+    return value;
   }
 
   static String _settingsSignature(LocationSettings settings) => jsonEncode({

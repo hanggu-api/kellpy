@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flowai/theme/app_appearance.dart';
 import '../../services/ride_safety_service.dart';
 import '../../theme/brand_theme.dart';
-import '../../utils/avatar_image.dart';
 import '../../utils/geo_distance.dart';
 import '../../utils/ride_time_estimate.dart';
 import '../../widgets/osm_map.dart';
@@ -49,10 +48,10 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
   }
 
   LatLng? _driverLocation() {
-    final driver = _ride?['driver'];
-    if (driver is! Map) return null;
-    final lat = driver['currentLat'];
-    final lng = driver['currentLng'];
+    final location = _ride?['currentLocation'];
+    if (location is! Map) return null;
+    final lat = location['lat'];
+    final lng = location['lng'];
     if (lat is! num || lng is! num) return null;
     return LatLng(lat.toDouble(), lng.toDouble());
   }
@@ -133,26 +132,13 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
         );
       }
     }
-    return markers;
-  }
-
-  List<MapboxVehicleMarker> _vehicleMarkers() {
-    final driver = _ride?['driver'];
-    if (driver is! Map) return const [];
-    final driverLat = driver['currentLat'];
-    final driverLng = driver['currentLng'];
-    if (driverLat is num && driverLng is num) {
-      final vehicleType = driver['vehicleType']?.toString();
-      return [
-        homeMapVehicleMarker(
-          id: 'public-ride-driver',
-          point: LatLng(driverLat.toDouble(), driverLng.toDouble()),
-          vehicleType: vehicleType,
-          title: vehicleType,
-        ),
-      ];
+    final currentLocation = _driverLocation();
+    if (currentLocation != null) {
+      markers.add(
+        homeMapPin(point: currentLocation, semanticLabel: 'Localização atual'),
+      );
     }
-    return const [];
+    return markers;
   }
 
   List<LatLng> _routePoints() {
@@ -180,14 +166,8 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
     final ride = _ride;
     final center =
         _location('originLat', 'originLng') ?? const LatLng(-23.5505, -46.6333);
-    final driver = ride?['driver'];
     final statusLabel = _statusLabel(ride?['status'] as String?);
     final etaMinutes = _estimatedArrivalMinutes();
-    final driverName = driver is Map && driver['name'] is String
-        ? (driver['name'] as String).trim()
-        : '';
-    final driverAvatar = driver is Map ? driver['avatarUrl']?.toString() : null;
-    final driverAvatarProvider = avatarImageProvider(driverAvatar);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Viagem compartilhada')),
@@ -230,8 +210,8 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
                     initialZoom: homeMapZoom,
                     fitPoints: _routePoints(),
                     markers: _markers(),
-                    vehicleMarkers: _vehicleMarkers(),
                     routePoints: _routePoints(),
+                    routeColor: AppAppearance.mapPassengerTripRouteColor,
                   ),
                 ),
                 SafeArea(
@@ -251,70 +231,6 @@ class _PublicRideTrackingScreenState extends State<PublicRideTrackingScreen> {
                                     fontWeight: AppAppearance.fontWeightBold,
                                   ),
                             ),
-                            if (ride?['originAddress'] is String) ...[
-                              const SizedBox(height: AppAppearance.layoutSize8),
-                              Text('Origem: ${ride!['originAddress']}'),
-                            ],
-                            if (ride?['destAddress'] is String) ...[
-                              const SizedBox(height: AppAppearance.layoutSize4),
-                              Text('Destino: ${ride!['destAddress']}'),
-                            ],
-                            if (driver is Map) ...[
-                              const SizedBox(
-                                height: AppAppearance.layoutSize12,
-                              ),
-                              Row(
-                                children: [
-                                  CircleAvatar(
-                                    radius: 22,
-                                    backgroundColor: Theme.of(
-                                      context,
-                                    ).colorScheme.surfaceContainerHighest,
-                                    child: driverAvatarProvider == null
-                                        ? const Icon(Icons.person_rounded)
-                                        : ClipOval(
-                                            child: Image(
-                                              image: driverAvatarProvider,
-                                              width: 44,
-                                              height: 44,
-                                              fit: BoxFit.cover,
-                                              errorBuilder:
-                                                  (
-                                                    context,
-                                                    error,
-                                                    stackTrace,
-                                                  ) => const Icon(
-                                                    Icons.person_rounded,
-                                                  ),
-                                            ),
-                                          ),
-                                  ),
-                                  const SizedBox(
-                                    width: AppAppearance.layoutSize12,
-                                  ),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          driverName.isEmpty
-                                              ? 'Motorista'
-                                              : driverName,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .titleSmall
-                                              ?.copyWith(
-                                                fontWeight: AppAppearance
-                                                    .fontWeightBold,
-                                              ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
                             if (etaMinutes != null) ...[
                               const SizedBox(height: AppAppearance.layoutSize8),
                               Text(

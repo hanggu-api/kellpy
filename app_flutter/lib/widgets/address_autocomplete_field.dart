@@ -568,28 +568,40 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
     }
 
     setState(() => _resolving = false);
-    if (details != null) {
-      final selectedText = normalizeAddressText(
-        details.formattedAddress ?? prediction.description,
+    final selectedText = normalizeAddressText(
+      details.formattedAddress ?? prediction.description,
+    );
+    _selectedText = selectedText;
+    _suppressSearchOnTextChange = true;
+    _textCtrl.value = TextEditingValue(
+      text: selectedText,
+      selection: TextSelection.collapsed(offset: selectedText.length),
+    );
+    _suppressSearchOnTextChange = false;
+    if (sessionToken == null) {
+      LearningService.instance.registerSelection(
+        query: _lastQuery.isNotEmpty ? _lastQuery : _textCtrl.text,
+        intent: _nlpCategory ?? '',
+        label: details.formattedAddress ?? prediction.description,
+        tokenProvider: widget.tokenProvider,
       );
-      _selectedText = selectedText;
-      _suppressSearchOnTextChange = true;
-      _textCtrl.value = TextEditingValue(
-        text: selectedText,
-        selection: TextSelection.collapsed(offset: selectedText.length),
-      );
-      _suppressSearchOnTextChange = false;
-      if (sessionToken == null) {
-        LearningService.instance.registerSelection(
-          query: _lastQuery.isNotEmpty ? _lastQuery : _textCtrl.text,
-          intent: _nlpCategory ?? '',
-          label: details.formattedAddress ?? prediction.description,
-          tokenProvider: widget.tokenProvider,
-        );
-      }
-      widget.onSelectionStarted?.call();
-      widget.onPlaceSelected?.call(details);
     }
+    widget.onSelectionStarted?.call();
+    widget.onPlaceSelected?.call(
+      PlaceLocation(
+        lat: details.lat,
+        lng: details.lng,
+        formattedAddress: details.formattedAddress,
+        addressForDisplay: prediction.description,
+        placeName: prediction.kind == PlacePredictionKind.place
+            ? prediction.mainText
+            : null,
+        businessType: prediction.kind == PlacePredictionKind.place
+            ? prediction.category
+            : null,
+        city: extractAddressCity(prediction.description),
+      ),
+    );
   }
 
   Widget _buildSelectionFailure() {
@@ -623,7 +635,7 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
           ),
           TextButton(
             key: const Key('address-autocomplete-selection-retry'),
-            style: TextButton.styleFrom(
+            style: AppAppearance.textButtonStyle(
               minimumSize: const Size(96, 48),
               padding: const EdgeInsets.symmetric(
                 horizontal: AppAppearance.spacing8,
@@ -835,7 +847,17 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
     );
     widget.onSelectionStarted?.call();
     widget.onPlaceSelected?.call(
-      PlaceLocation(lat: lat, lng: lng, formattedAddress: formatted),
+      PlaceLocation(
+        lat: lat,
+        lng: lng,
+        formattedAddress: formatted,
+        addressForDisplay: address,
+        placeName: place.kind == PlacePredictionKind.place ? name : null,
+        businessType: place.kind == PlacePredictionKind.place
+            ? place.category
+            : null,
+        city: extractAddressCity(address),
+      ),
     );
   }
 
@@ -1110,12 +1132,12 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
           showCheckmark: false,
           materialTapTargetSize: MaterialTapTargetSize.padded,
           visualDensity: VisualDensity.compact,
-          backgroundColor: Colors.white,
-          selectedColor: const Color(0xFFEAF0FF),
+          backgroundColor: AppAppearance.paletteWhite,
+          selectedColor: AppAppearance.destinationFilterSelectedBackground,
           side: BorderSide(
             color: _destinationPlaceFilter == filter
                 ? BrandColors.primary
-                : const Color(0xFFD5D9E2),
+                : AppAppearance.destinationFilterBorder,
           ),
           labelStyle: TextStyle(
             color: _destinationPlaceFilter == filter
@@ -1176,14 +1198,15 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
                     showCheckmark: false,
                     materialTapTargetSize: MaterialTapTargetSize.padded,
                     visualDensity: VisualDensity.compact,
-                    backgroundColor: Colors.white,
-                    selectedColor: const Color(0xFFEAF0FF),
+                    backgroundColor: AppAppearance.paletteWhite,
+                    selectedColor:
+                        AppAppearance.destinationFilterSelectedBackground,
                     side: BorderSide(
                       color:
                           _destinationPlaceFilter ==
                               _DestinationPlaceFilter.markets
                           ? BrandColors.primary
-                          : const Color(0xFFD5D9E2),
+                          : AppAppearance.destinationFilterBorder,
                     ),
                     onSelected: (_) {
                       setState(
@@ -1281,11 +1304,15 @@ class _AddressAutocompleteFieldState extends State<AddressAutocompleteField> {
               ),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(AppAppearance.radiusButton),
-                borderSide: const BorderSide(color: Color(0xFFB6C5E5)),
+                borderSide: const BorderSide(
+                  color: AppAppearance.destinationSearchInputBorder,
+                ),
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(AppAppearance.radiusButton),
-                borderSide: const BorderSide(color: Color(0xFFB6C5E5)),
+                borderSide: const BorderSide(
+                  color: AppAppearance.destinationSearchInputBorder,
+                ),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(AppAppearance.radiusButton),

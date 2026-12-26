@@ -70,6 +70,126 @@ void main() {
     expect(request.canShowStartPin, isFalse);
   });
 
+  test('reads the early-dropoff request type from a ride response', () {
+    final request = ServiceRequest.fromJson({
+      'id': 'ride-1',
+      'clientId': 'client-1',
+      'title': 'Viagem',
+      'category': 'carro',
+      'originLat': -7.1,
+      'originLng': -48.2,
+      'originAddress': 'Origem',
+      'status': 'IN_PROGRESS',
+      'createdAt': epoch.toIso8601String(),
+      'updatedAt': epoch.toIso8601String(),
+      'cancellationProposal': {
+        'id': 'proposal-1',
+        'status': 'PROVIDER_APPROVAL_PENDING',
+        'reason': 'Passageiro Solicitou Desembarque Antecipado',
+        'amountCents': 4100,
+        'requestType': 'EARLY_DROPOFF',
+      },
+    });
+
+    expect(request.cancellationProposal?.requestType, 'EARLY_DROPOFF');
+  });
+
+  test('reads the cancellation policy snapshot for the ride', () {
+    final request = ServiceRequest.fromJson({
+      'id': 'ride-1',
+      'clientId': 'client-1',
+      'title': 'Viagem',
+      'category': 'carro',
+      'originLat': -7.1,
+      'originLng': -48.2,
+      'originAddress': 'Origem',
+      'status': 'ACCEPTED',
+      'createdAt': epoch.toIso8601String(),
+      'updatedAt': epoch.toIso8601String(),
+      'cancellationPolicySnapshot':
+          '{"movementThresholdM":750,"movementFeeCents":0,'
+          '"movementFeePercent":35,"stationaryWaitSeconds":240,'
+          '"movingWaitSeconds":300,"arrivalFeePercent":10,'
+          '"noShowFeePercent":80}',
+    });
+
+    expect(request.cancellationPolicy, isNotNull);
+    expect(request.cancellationPolicy!.movementThresholdM, 750);
+    expect(request.cancellationPolicy!.movementFeePercent, 35);
+    expect(request.cancellationPolicy!.arrivalFeePercent, 10);
+  });
+
+  test('reads the no-show reason on a requeued ride', () {
+    final request = ServiceRequest.fromJson({
+      'id': 'ride-1',
+      'clientId': 'client-1',
+      'title': 'Viagem',
+      'category': 'carro',
+      'originLat': -7.1,
+      'originLng': -48.2,
+      'originAddress': 'Origem',
+      'status': 'PENDING',
+      'cancellationFee': 42.5,
+      'cancellationReason': 'Passageiro ausente confirmado por GPS',
+      'createdAt': epoch.toIso8601String(),
+      'updatedAt': epoch.toIso8601String(),
+    });
+
+    expect(request.cancellationReason, 'Passageiro ausente confirmado por GPS');
+    expect(request.cancellationFee, 42.5);
+  });
+
+  test('shows free cancellation below 500 m and the fee at 500 m', () {
+    final request = ServiceRequest.fromJson({
+      'id': 'ride-1',
+      'clientId': 'client-1',
+      'title': 'Viagem',
+      'category': 'carro',
+      'originLat': -7.1,
+      'originLng': -48.2,
+      'originAddress': 'Origem',
+      'status': 'ACCEPTED',
+      'finalAmount': 8.0,
+      'driverDistanceM': 499,
+      'createdAt': epoch.toIso8601String(),
+      'updatedAt': epoch.toIso8601String(),
+      'cancellationPolicySnapshot':
+          '{"movementThresholdM":500,"movementFeeCents":0,'
+          '"movementFeePercent":50,"stationaryWaitSeconds":240,'
+          '"movingWaitSeconds":300,"arrivalFeePercent":10,'
+          '"noShowFeePercent":80}',
+    });
+
+    expect(request.cancellationFeeLabel, 'Cancelamento grátis');
+    expect(request.cancellationFeePreview, isNull);
+
+    final thresholdRide = request.copyWith(driverDistanceM: 500);
+    expect(thresholdRide.cancellationFeeLabel, 'Taxa de cancelamento');
+    expect(thresholdRide.cancellationFeePreview, 4.0);
+  });
+
+  test('ignores malformed cancellation policy snapshots', () {
+    final request = ServiceRequest.fromJson({
+      'id': 'ride-1',
+      'clientId': 'client-1',
+      'title': 'Viagem',
+      'category': 'carro',
+      'originLat': -7.1,
+      'originLng': -48.2,
+      'originAddress': 'Origem',
+      'status': 'ACCEPTED',
+      'createdAt': epoch.toIso8601String(),
+      'updatedAt': epoch.toIso8601String(),
+      'cancellationPolicySnapshot':
+          '{"movementThresholdM":750,"movementFeeCents":100,'
+          '"movementFeePercent":35,"stationaryWaitSeconds":240,'
+          '"movingWaitSeconds":300,"arrivalFeePercent":10,'
+          '"noShowFeePercent":80}',
+    });
+
+    expect(request.cancellationPolicy, isNull);
+  });
+
   test('falls back safely when a service offer timestamp is invalid', () {
     final offer = ServiceOffer.fromJson({
       'id': 'offer-1',

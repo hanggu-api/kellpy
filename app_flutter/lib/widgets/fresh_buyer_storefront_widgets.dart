@@ -1111,6 +1111,9 @@ class FreshBuyerProductCard extends StatelessWidget {
     this.onAction,
     this.isActionLoading = false,
     this.actionIcon,
+    this.actionColor,
+    this.actionLabel,
+    this.actionImageUrl,
   });
 
   final PlaceCatalogItem product;
@@ -1123,6 +1126,9 @@ class FreshBuyerProductCard extends StatelessWidget {
   final VoidCallback? onAction;
   final bool isActionLoading;
   final IconData? actionIcon;
+  final Color? actionColor;
+  final String? actionLabel;
+  final String? actionImageUrl;
 
   @override
   Widget build(BuildContext context) {
@@ -1290,64 +1296,116 @@ class FreshBuyerProductCard extends StatelessWidget {
                 AppAppearance.spacing7,
               ),
               child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          product.price.trim().isEmpty
-                              ? 'Preço a confirmar'
-                              : product.price,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: AppAppearance.fontSizeBodyCompact,
-                            fontWeight: AppAppearance.fontWeightExtraBold,
+                children: actionLabel == null
+                    ? [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _priceText(product, actionColor),
+                              if (hasDiscount)
+                                Text(
+                                  product.priceOriginal!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: FreshBuyerStorefrontTheme.muted,
+                                    fontSize: AppAppearance.fontSizeCaption,
+                                    decoration:
+                                        AppAppearance.textDecorationLineThrough,
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
-                        if (hasDiscount)
-                          Text(
-                            product.priceOriginal!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: FreshBuyerStorefrontTheme.muted,
-                              fontSize: AppAppearance.fontSizeCaption,
-                              decoration:
-                                  AppAppearance.textDecorationLineThrough,
-                            ),
+                        const SizedBox(width: AppAppearance.layoutSize4),
+                        actionImageUrl != null
+                            ? Image.network(
+                                actionImageUrl!,
+                                width: AppAppearance.layoutSize56,
+                                height: AppAppearance.layoutSize56,
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, _, _) =>
+                                    RemoteAssetImage(
+                                  assetPath:
+                                      'assets/icon/icone2/sacola-de-compras.webp',
+                                  width: AppAppearance.layoutSize56,
+                                  height: AppAppearance.layoutSize56,
+                                  fallbackToLocal: true,
+                                ),
+                              )
+                            : RemoteAssetImage(
+                                assetPath:
+                                    'assets/icon/icone2/sacola-de-compras.webp',
+                                width: AppAppearance.layoutSize56,
+                                height: AppAppearance.layoutSize56,
+                                fallbackToLocal: true,
+                              ),
+                      ]
+                    : [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _priceText(product, actionColor),
+                              if (hasDiscount)
+                                Text(
+                                  product.priceOriginal!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: FreshBuyerStorefrontTheme.muted,
+                                    fontSize: AppAppearance.fontSizeCaption,
+                                    decoration:
+                                        AppAppearance.textDecorationLineThrough,
+                                  ),
+                                ),
+                              const SizedBox(height: AppAppearance.spacing8),
+                              SizedBox(
+                                height: AppAppearance.layoutSize44,
+                                child: FilledButton.icon(
+                                  onPressed: isActionLoading
+                                      ? null
+                                      : onAction ?? onTap,
+                                  style: AppAppearance.filledButtonStyle(
+                                    backgroundColor:
+                                        actionColor ??
+                                        FreshBuyerStorefrontTheme.brand,
+                                    foregroundColor: AppAppearance.paletteWhite,
+                                    minimumSize: const Size(
+                                      AppAppearance.layoutSize0,
+                                      AppAppearance.layoutSize44,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: AppAppearance.spacing8,
+                                    ),
+                                  ),
+                                  icon: isActionLoading
+                                      ? const SizedBox(
+                                          width: AppAppearance.layoutSize16,
+                                          height: AppAppearance.layoutSize16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth:
+                                                AppAppearance.layoutSize2,
+                                            color: AppAppearance.paletteWhite,
+                                          ),
+                                        )
+                                      : Icon(
+                                          actionIcon ??
+                                              Icons.shopping_cart_outlined,
+                                          size: AppAppearance.layoutSize18,
+                                        ),
+                                  label: Text(
+                                    actionLabel!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
+                        ),
                       ],
-                    ),
-                  ),
-                  const SizedBox(width: AppAppearance.layoutSize4),
-                  IconButton(
-                    tooltip: actionTooltip ?? 'Ver detalhes de ${product.name}',
-                    onPressed: isActionLoading ? null : onAction ?? onTap,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 64,
-                      minHeight: 64,
-                    ),
-                    icon: isActionLoading
-                        ? const SizedBox(
-                            width: AppAppearance.layoutSize20,
-                            height: AppAppearance.layoutSize20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: AppAppearance.layoutSize2,
-                            ),
-                          )
-                        : actionIcon == null
-                        ? RemoteAssetImage(
-                            assetPath: 'assets/icon/icone2/sacola-de-compras.webp',
-                            width: AppAppearance.layoutSize56,
-                            height: AppAppearance.layoutSize56,
-                            fallbackToLocal: false,
-                          )
-                        : Icon(actionIcon, size: AppAppearance.layoutSize28),
-                  ),
-                ],
               ),
             ),
           ],
@@ -1355,6 +1413,17 @@ class FreshBuyerProductCard extends StatelessWidget {
       ),
     );
   }
+
+  Widget _priceText(PlaceCatalogItem product, Color? color) => Text(
+    product.price.trim().isEmpty ? 'Preço a confirmar' : product.price,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: TextStyle(
+      color: actionLabel == null ? null : color,
+      fontSize: AppAppearance.fontSizeBodyCompact,
+      fontWeight: AppAppearance.fontWeightExtraBold,
+    ),
+  );
 }
 
 class FreshBuyerEmptyState extends StatelessWidget {

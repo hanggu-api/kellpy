@@ -43,7 +43,7 @@ class RideProgressCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (titleOnly) {
+    if (titleOnly && metrics.isEmpty) {
       return Semantics(
         container: true,
         label: title,
@@ -56,6 +56,67 @@ class RideProgressCard extends StatelessWidget {
             fontWeight: AppAppearance.fontWeightBlack,
             height: 1.2,
           ),
+        ),
+      );
+    }
+
+    if (titleOnly) {
+      final compactLabel = [
+        title,
+        description,
+        ...metrics.map((metric) => '${metric.label}: ${metric.value}'),
+      ].join('. ');
+      return Semantics(
+        container: true,
+        label: compactLabel,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              flex: 2,
+              child: Text(
+                title,
+                key: titleKey,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: BrandColors.ink,
+                  fontSize: AppAppearance.fontSizeBodyLarge,
+                  fontWeight: AppAppearance.fontWeightBlack,
+                  height: 1.2,
+                ),
+              ),
+            ),
+            for (final metric in metrics)
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      metric.value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: BrandColors.ink,
+                        fontSize: AppAppearance.fontSizeSmall,
+                        fontWeight: AppAppearance.fontWeightBlack,
+                      ),
+                    ),
+                    Text(
+                      metric.label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: BrandColors.muted,
+                        fontSize: AppAppearance.fontSizeMicro,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
         ),
       );
     }

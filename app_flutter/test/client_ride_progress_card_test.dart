@@ -64,7 +64,7 @@ void main() {
     );
 
     expect(find.text('Motorista a caminho'), findsOneWidget);
-    expect(find.text('2,4 km'), findsOneWidget);
+    expect(find.text('2 km 400 m'), findsOneWidget);
     expect(find.text('8 min'), findsOneWidget);
     expect(find.text('18 km/h'), findsOneWidget);
     expect(find.textContaining('Etapa '), findsNothing);
@@ -73,6 +73,88 @@ void main() {
       find.byKey(const ValueKey('client-ride-progress-indicator')),
       findsNothing,
     );
+  });
+
+  testWidgets('shows compact live distance and ETA beside the approach title', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: ClientRideProgressCard(
+            status: 'ACCEPTED',
+            titleOnly: true,
+            remainingDistanceKm: 1.234,
+            remainingMinutes: 3,
+            speedKmh: 18,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Motorista a caminho'), findsOneWidget);
+    expect(find.text('1 km 234 m'), findsOneWidget);
+    expect(find.text('3 min'), findsOneWidget);
+    expect(find.text('18 km/h'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('client-ride-progress-card')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('formats distances below one kilometer in whole meters', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: ClientRideProgressCard(
+            status: 'ACCEPTED',
+            titleOnly: true,
+            remainingDistanceKm: 0.999,
+            remainingMinutes: 1,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('999 m'), findsOneWidget);
+    expect(find.text('1 min'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('fits compact approach metrics on a narrow screen', (
+    tester,
+  ) async {
+    final originalSize = tester.view.physicalSize;
+    final originalPixelRatio = tester.view.devicePixelRatio;
+    addTearDown(() {
+      tester.view
+        ..physicalSize = originalSize
+        ..devicePixelRatio = originalPixelRatio;
+    });
+    tester.view
+      ..physicalSize = const Size(320, 800)
+      ..devicePixelRatio = 1;
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Padding(
+            padding: EdgeInsets.all(8),
+            child: ClientRideProgressCard(
+              status: 'ACCEPTED',
+              titleOnly: true,
+              remainingDistanceKm: 2.4,
+              remainingMinutes: 8,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('changes to pickup instructions after driver arrives', (

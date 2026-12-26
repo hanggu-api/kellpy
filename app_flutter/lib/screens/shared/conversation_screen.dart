@@ -98,6 +98,7 @@ class ConversationScreen extends StatefulWidget {
     this.avatarUrl,
     this.avatarSeed,
     this.isClient = false,
+    this.isRideInProgress = false,
     this.rideServiceId,
     this.presencePath,
     this.presenceTargetId,
@@ -124,6 +125,7 @@ class ConversationScreen extends StatefulWidget {
   final Object? avatarUrl;
   final Object? avatarSeed;
   final bool isClient;
+  final bool isRideInProgress;
   final String? rideServiceId;
   final String? presencePath;
   final String? presenceTargetId;
@@ -392,6 +394,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _recording = false;
   bool _rideChatClosed = false;
   bool _attachmentsExpanded = false;
+  String? _passengerSentMessageServiceId;
   bool _loadingModerationTerms = true;
   String? _moderationTermsError;
 
@@ -735,8 +738,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
-  Future<void> _sendText() async {
-    final text = _textController.text.trim();
+  Future<void> _sendText({String? textOverride}) async {
+    final text = (textOverride ?? _textController.text).trim();
     if (text.isEmpty || _sending) return;
     if (_loadingModerationTerms || _moderationTermsError != null) {
       _showError(
@@ -762,7 +765,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       } else {
         await source.sendText(text);
       }
-      _textController.clear();
+      _markPassengerMessageSent();
+      if (textOverride == null) _textController.clear();
       if (_presencePath != null) {
         _setPresence(online: true, isTyping: false);
       }
@@ -772,6 +776,17 @@ class _ConversationScreenState extends State<ConversationScreen>
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  void _markPassengerMessageSent() {
+    final serviceId = widget.rideServiceId;
+    if (!mounted ||
+        !widget.isClient ||
+        serviceId == null ||
+        _passengerSentMessageServiceId == serviceId) {
+      return;
+    }
+    setState(() => _passengerSentMessageServiceId = serviceId);
   }
 
   Future<bool> _sendMedia({
@@ -835,6 +850,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       });
       attached = true;
       succeeded = true;
+      _markPassengerMessageSent();
       if (isAudio && mounted) {
         setState(() {
           final pendingIndex = _messages.indexWhere(
@@ -1298,10 +1314,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     final incomingBubbleColor = AppAppearance.colorFFF0F0F0;
     final outgoingMetaColor = AppAppearance.colorFF737373;
     final messageTextColor = isNewIncomingMessage
-        ? Colors.white
+        ? AppAppearance.paletteWhite
         : AppAppearance.colorFF262626;
     final messageMetaColor = isNewIncomingMessage
-        ? Colors.white70
+        ? AppAppearance.paletteWhite70
         : AppAppearance.colorFF737373;
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
@@ -1472,7 +1488,9 @@ class _ConversationScreenState extends State<ConversationScreen>
                         color: isNewIncomingMessage
                             ? messageMetaColor
                             : AppAppearance.colorFF737373,
-                        fontSize: kind == 'AUDIO' ? 10 : null,
+                        fontSize: kind == 'AUDIO'
+                            ? AppAppearance.fontSizeMicro
+                            : null,
                         height: kind == 'AUDIO' ? 1 : null,
                       ),
                     ),
@@ -1524,9 +1542,111 @@ class _ConversationScreenState extends State<ConversationScreen>
                   ],
                 ),
               ),
+              _arrivalQuickReplyActions(message),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  bool _shouldShowArrivalQuickReplies(_ChatMessage message) {
+    if (!widget.isClient ||
+        widget.isRideInProgress ||
+        message['mine'] == true ||
+        !isDriverArrivalAutomatedEvent(message['automatedEvent']) ||
+        _hasPassengerRespondedAfterArrival(message)) {
+      return false;
+    }
+
+    final messageId = message['id']?.toString();
+    if (messageId == null || messageId.isEmpty) return false;
+
+    final latestArrivalIndex = _messages.lastIndexWhere(
+      (candidate) => isDriverArrivalAutomatedEvent(candidate['automatedEvent']),
+    );
+    if (latestArrivalIndex < 0 ||
+        _messages[latestArrivalIndex]['id']?.toString() != messageId) {
+      return false;
+    }
+
+    return true;
+  }
+
+  bool _hasPassengerRespondedAfterArrival(_ChatMessage message) {
+    final messageId = message['id']?.toString();
+    if (messageId == null || messageId.isEmpty) return false;
+
+    final arrivalIndex = _messages.lastIndexWhere(
+      (candidate) =>
+          candidate['id']?.toString() == messageId &&
+          isDriverArrivalAutomatedEvent(candidate['automatedEvent']),
+    );
+    if (arrivalIndex < 0) return false;
+
+    return _messages
+        .skip(arrivalIndex + 1)
+        .any(
+          (candidate) => candidate['mine'] == true && candidate['id'] != null,
+        );
+  }
+
+  bool _shouldHideArrivalPrompt(_ChatMessage message) =>
+      widget.isClient &&
+      isDriverArrivalAutomatedEvent(message['automatedEvent']) &&
+      (widget.isRideInProgress ||
+          (widget.rideServiceId != null &&
+              _passengerSentMessageServiceId == widget.rideServiceId) ||
+          _hasPassengerRespondedAfterArrival(message));
+
+  Widget _arrivalQuickReplyActions(_ChatMessage message) {
+    if (!_shouldShowArrivalQuickReplies(message)) {
+      return const SizedBox.shrink();
+    }
+
+    return Padding(
+      key: const ValueKey('ride-chat-arrival-quick-replies'),
+      padding: const EdgeInsets.only(top: AppAppearance.spacing8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Responda ao motorista:',
+            style: TextStyle(
+              color: AppAppearance.colorFF262626,
+              fontSize: AppAppearance.fontSizeCaption,
+              fontWeight: AppAppearance.fontWeightSemiBold,
+            ),
+          ),
+          const SizedBox(height: AppAppearance.spacing4),
+          OutlinedButton(
+            key: const ValueKey('ride-chat-arrival-reply-going'),
+            onPressed: _canSend && !_sending
+                ? () => _sendText(textOverride: 'Já estou indo')
+                : null,
+            style: AppAppearance.outlinedButtonStyle(
+              minimumSize: const Size.fromHeight(
+                AppAppearance.controlTouchTarget,
+              ),
+              foregroundColor: AppAppearance.primary,
+            ),
+            child: const Text('Já estou indo'),
+          ),
+          const SizedBox(height: AppAppearance.spacing4),
+          OutlinedButton(
+            key: const ValueKey('ride-chat-arrival-reply-wait'),
+            onPressed: _canSend && !_sending
+                ? () => _sendText(textOverride: 'Ok, espere só um pouco')
+                : null,
+            style: AppAppearance.outlinedButtonStyle(
+              minimumSize: const Size.fromHeight(
+                AppAppearance.controlTouchTarget,
+              ),
+              foregroundColor: AppAppearance.primary,
+            ),
+            child: const Text('Ok, espere só um pouco'),
+          ),
+        ],
       ),
     );
   }
@@ -1965,6 +2085,9 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   Widget _inlineRideChatPreview() {
     final message = _latestIncomingRideMessage;
+    if (message != null && _shouldHideArrivalPrompt(message)) {
+      return const SizedBox.shrink();
+    }
     if (widget.compactInlinePreview) {
       return AnimatedSize(
         duration: const Duration(milliseconds: 220),
@@ -2129,6 +2252,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
 
     final previewText = rideChatMessagePreviewText(message);
+    final showArrivalQuickReplies = _shouldShowArrivalQuickReplies(message);
     return Padding(
       key: const ValueKey('ride-chat-inline-compact-preview'),
       padding: const EdgeInsets.only(top: AppAppearance.spacing8),
@@ -2144,13 +2268,17 @@ class _ConversationScreenState extends State<ConversationScreen>
                 size: AppAppearance.layoutSize20,
               ),
               const SizedBox(width: AppAppearance.spacing8),
-              Text(
-                widget.isClient
-                    ? 'Mensagem do motorista'
-                    : 'Mensagem do passageiro',
-                style: const TextStyle(
-                  color: AppAppearance.colorFF262626,
-                  fontWeight: AppAppearance.fontWeightBold,
+              Expanded(
+                child: Text(
+                  widget.isClient
+                      ? 'Mensagem do motorista'
+                      : 'Mensagem do passageiro',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppAppearance.colorFF262626,
+                    fontWeight: AppAppearance.fontWeightBold,
+                  ),
                 ),
               ),
             ],
@@ -2164,7 +2292,7 @@ class _ConversationScreenState extends State<ConversationScreen>
               children: [
                 Expanded(
                   child: Material(
-                    color: Colors.transparent,
+                    color: AppAppearance.paletteTransparent,
                     child: InkWell(
                       key: const ValueKey(
                         'ride-chat-inline-compact-message-tap',
@@ -2194,29 +2322,36 @@ class _ConversationScreenState extends State<ConversationScreen>
                     ),
                   ),
                 ),
-                SizedBox(width: AppAppearance.spacing4),
-                SizedBox(
-                  width: 96,
-                  height: AppAppearance.controlTouchTarget,
-                  child: TextButton(
-                    key: const ValueKey(
-                      'ride-chat-inline-compact-reply-button',
-                    ),
-                    onPressed: widget.onReply,
-                    style: AppAppearance.textButtonStyle(
-                      minimumSize: Size.fromHeight(
-                        AppAppearance.controlTouchTarget,
+                if (!showArrivalQuickReplies) ...[
+                  SizedBox(width: AppAppearance.spacing4),
+                  SizedBox(
+                    width: 96,
+                    height: AppAppearance.controlTouchTarget,
+                    child: TextButton(
+                      key: const ValueKey(
+                        'ride-chat-inline-compact-reply-button',
                       ),
-                      padding: EdgeInsets.zero,
-                      alignment: Alignment.centerRight,
-                      foregroundColor: AppAppearance.primary,
+                      onPressed: widget.onReply,
+                      style: AppAppearance.textButtonStyle(
+                        minimumSize: Size.fromHeight(
+                          AppAppearance.controlTouchTarget,
+                        ),
+                        padding: EdgeInsets.zero,
+                        alignment: Alignment.centerRight,
+                        foregroundColor: AppAppearance.primary,
+                      ),
+                      child: const Text('Responder'),
                     ),
-                    child: const Text('Responder'),
                   ),
-                ),
+                ],
               ],
             ),
           ),
+          if (showArrivalQuickReplies)
+            Padding(
+              padding: const EdgeInsets.only(left: AppAppearance.layoutSize28),
+              child: _arrivalQuickReplyActions(message),
+            ),
         ],
       ),
     );

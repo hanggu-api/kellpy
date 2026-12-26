@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../theme/app_appearance.dart';
@@ -13,8 +11,7 @@ import '../../services/navigation_service.dart';
 import '../../constants/api_config.dart';
 import '../../theme/provider_theme.dart';
 import '../../models/home_layout.dart';
-import '../../modules/media/media_selection_service.dart';
-import '../../modules/media/in_app_camera_page.dart';
+import '../../modules/media/profile_photo_editor.dart';
 import '../../widgets/block_renderer.dart';
 import '../../widgets/account_deletion_button.dart';
 import '../../widgets/app_ui/app_dialog.dart';
@@ -61,7 +58,6 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
   String? _savedAccountPhone;
   bool _loading = true, _saving = false;
   bool _uploadingAvatar = false;
-  final _avatarPicker = MediaSelectionService();
   bool _editingVehicle = true;
   Map<String, dynamic> _savedVehicle = {};
   double _ratingAvg = 0;
@@ -1225,92 +1221,24 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
     }
   }
 
-  /// Abre o seletor da foto do motorista (câmera/galeria) e envia para
-  /// `PUT /providers/me/avatar`. A foto aparece no cabeçalho e no card do
-  /// veículo (também é exibida ao cliente durante a viagem).
+  /// Abre o editor da foto do motorista e envia para `PUT /providers/me/avatar`.
   Future<void> _changeAvatar() async {
+    if (_uploadingAvatar) return;
     final auth = context.read<AuthProvider>();
-    final hasPhoto = avatarImageProvider(auth.user?.avatarUrl) != null;
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      useSafeArea: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetContext) => SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Theme.of(sheetContext).colorScheme.outlineVariant,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Foto do perfil',
-                  style: Theme.of(sheetContext).textTheme.titleMedium,
-                ),
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_camera_outlined),
-              title: const Text('Tirar foto'),
-              onTap: () => Navigator.of(sheetContext).pop('camera'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Escolher da galeria'),
-              onTap: () => Navigator.of(sheetContext).pop('gallery'),
-            ),
-            if (hasPhoto)
-              ListTile(
-                leading: const Icon(Icons.delete_outline),
-                title: const Text('Remover foto'),
-                onTap: () => Navigator.of(sheetContext).pop('remove'),
-              ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-    if (action == null || !mounted) return;
-    if (action == 'remove') {
-      await _saveAvatar('');
-      return;
+    try {
+      final avatarUrl = await selectProfileAvatar(
+        context,
+        hasCurrentPhoto: avatarImageProvider(auth.user?.avatarUrl) != null,
+      );
+      if (avatarUrl == null || !mounted) return;
+      await _saveAvatar(avatarUrl);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Não foi possível preparar a foto.')),
+        );
+      }
     }
-    final file = action == 'camera'
-        ? await InAppCameraPage.capture(
-            context,
-            allowedModes: const {CameraCaptureMode.photo},
-            imageQuality: 60,
-            maxWidth: 512,
-            maxHeight: 512,
-          )
-        : await _avatarPicker.pickImage(
-            imageQuality: 60,
-            maxWidth: 512,
-            maxHeight: 512,
-          );
-    if (file == null || !mounted) return;
-    final bytes = await file.readAsBytes();
-    if (bytes.isEmpty) return;
-    final mime = file.mimeType?.isNotEmpty == true
-        ? file.mimeType!
-        : 'image/jpeg';
-    final dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
-    await _saveAvatar(dataUrl);
   }
 
   Future<void> _saveAvatar(String dataUrl) async {
@@ -1322,6 +1250,15 @@ class _ProviderProfileScreenState extends State<ProviderProfileScreen>
       if (!mounted) return;
       final saved = response is Map ? response['avatarUrl'] as String? : null;
       context.read<AuthProvider>().updateUserAvatar(saved);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            dataUrl.isEmpty
+                ? 'Foto do perfil removida.'
+                : 'Foto do perfil atualizada.',
+          ),
+        ),
+      );
       setState(() {});
     } catch (e) {
       if (!mounted) return;

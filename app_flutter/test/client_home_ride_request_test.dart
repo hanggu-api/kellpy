@@ -10,6 +10,7 @@ import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flowai/models/home_layout.dart';
+import 'package:flowai/models/service_model.dart';
 import 'package:flowai/models/user_model.dart';
 import 'package:flowai/providers/auth_provider.dart';
 import 'package:flowai/providers/service_provider.dart';
@@ -20,11 +21,101 @@ import 'package:flowai/widgets/payment_method_info.dart';
 import 'package:flowai/widgets/remote_asset_image.dart';
 import 'package:flowai/widgets/screen_layout_body.dart';
 import 'package:flowai/widgets/destination_card_widgets.dart';
+import 'package:flowai/widgets/early_dropoff_confirmation_card.dart';
 import 'package:flowai/widgets/map_with_dynamic_panel.dart';
 import 'package:flowai/widgets/osm_map.dart';
+import 'package:flowai/widgets/ride_cancellation_dialog.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('cancellation quote is zero below the movement threshold', () {
+    final request = ServiceRequest.fromJson({
+      'id': 'ride-1',
+      'clientId': 'client-1',
+      'title': 'Viagem',
+      'category': 'carro',
+      'originLat': -7.1,
+      'originLng': -48.2,
+      'originAddress': 'Origem',
+      'status': 'ACCEPTED',
+      'suggestedPrice': 8,
+      'driverDistanceM': 499,
+      'cancellationPolicySnapshot': jsonEncode({
+        'movementThresholdM': 500,
+        'movementFeeCents': 400,
+        'movementFeePercent': 0,
+        'stationaryWaitSeconds': 240,
+        'movingWaitSeconds': 420,
+        'arrivalFeePercent': 10,
+        'noShowFeePercent': 80,
+      }),
+    });
+
+    expect(rideCancellationQuoteFor(request).amountCents, 0);
+    expect(
+      rideCancellationQuoteFor(request).label,
+      'Taxa de cancelamento: R\$ 0,00',
+    );
+  });
+
+  test('cancellation quote exposes the fee at the movement threshold', () {
+    final request = ServiceRequest.fromJson({
+      'id': 'ride-1',
+      'clientId': 'client-1',
+      'title': 'Viagem',
+      'category': 'carro',
+      'originLat': -7.1,
+      'originLng': -48.2,
+      'originAddress': 'Origem',
+      'status': 'ACCEPTED',
+      'suggestedPrice': 8,
+      'driverDistanceM': 500,
+      'cancellationPolicySnapshot': jsonEncode({
+        'movementThresholdM': 500,
+        'movementFeeCents': 400,
+        'movementFeePercent': 0,
+        'stationaryWaitSeconds': 240,
+        'movingWaitSeconds': 420,
+        'arrivalFeePercent': 10,
+        'noShowFeePercent': 80,
+      }),
+    });
+
+    expect(rideCancellationQuoteFor(request).amountCents, 400);
+    expect(
+      rideCancellationQuoteFor(request).label,
+      'Taxa de cancelamento: R\$ 4,00',
+    );
+  });
+
+  test(
+    'cancellation quote stays unavailable until driver distance is known',
+    () {
+      final request = ServiceRequest.fromJson({
+        'id': 'ride-1',
+        'clientId': 'client-1',
+        'title': 'Viagem',
+        'category': 'carro',
+        'originLat': -7.1,
+        'originLng': -48.2,
+        'originAddress': 'Origem',
+        'status': 'ACCEPTED',
+        'suggestedPrice': 8,
+        'cancellationPolicySnapshot': jsonEncode({
+          'movementThresholdM': 500,
+          'movementFeeCents': 400,
+          'movementFeePercent': 0,
+          'stationaryWaitSeconds': 240,
+          'movingWaitSeconds': 420,
+          'arrivalFeePercent': 10,
+          'noShowFeePercent': 80,
+        }),
+      });
+
+      expect(rideCancellationQuoteFor(request).isKnown, isFalse);
+    },
+  );
 
   test('cash and other payment methods use their matching icon assets', () {
     expect(
@@ -36,6 +127,223 @@ void main() {
       'assets/icon/icone2/017-pagamento.webp',
     );
   });
+
+  test('routes a paid early dropoff to rating after driver confirmation', () {
+    ServiceRequest completedRide({
+      String paymentMethod = 'CASH',
+      String paymentStatus = 'PAID',
+      String? proposalStatus,
+      String? requestType,
+    }) => ServiceRequest.fromJson({
+      'id': 'ride-1',
+      'clientId': 'client-1',
+      'title': 'Viagem',
+      'category': 'carro',
+      'originLat': -7.1,
+      'originLng': -48.2,
+      'originAddress': 'Origem',
+      'status': 'COMPLETED',
+      'paymentMethod': paymentMethod,
+      'paymentStatus': paymentStatus,
+      'createdAt': DateTime.utc(2026).toIso8601String(),
+      'updatedAt': DateTime.utc(2026).toIso8601String(),
+      if (proposalStatus != null && requestType != null)
+        'cancellationProposal': {
+          'id': 'proposal-1',
+          'status': proposalStatus,
+          'requestType': requestType,
+        },
+    });
+
+    expect(
+      completedClientRideRoute(
+        completedRide(
+          proposalStatus: 'COMPLETED',
+          requestType: 'EARLY_DROPOFF',
+        ),
+      ),
+      '/client/rating/ride-1',
+    );
+    expect(completedClientRideRoute(completedRide()), '/client/home');
+    expect(
+      completedClientRideRoute(
+        completedRide(
+          paymentMethod: 'MERCADOPAGO_POINT',
+          paymentStatus: 'PENDING',
+        ),
+      ),
+      '/client/home',
+    );
+    expect(
+      completedClientRideRoute(
+        completedRide(
+          proposalStatus: 'DRIVER_RECEIPT_PENDING',
+          requestType: 'EARLY_DROPOFF',
+        ),
+      ),
+      isNull,
+    );
+    expect(
+      completedClientRideRoute(
+        completedRide(
+          paymentMethod: 'MERCADOPAGO_CARD',
+          paymentStatus: 'PENDING',
+        ),
+      ),
+      '/client/home',
+    );
+  });
+
+  testWidgets(
+    'does not refresh initial ride quotes after the home is disposed',
+    (tester) async {
+      final previousGeolocator = GeolocatorPlatform.instance;
+      GeolocatorPlatform.instance = _LocationAvailablePlatform();
+      addTearDown(() => GeolocatorPlatform.instance = previousGeolocator);
+
+      final auth = _AuthenticatedAuthProvider();
+      addTearDown(auth.dispose);
+
+      final nearbyRequestStarted = Completer<void>();
+      final directionsRequestStarted = Completer<void>();
+      final directionsResponse = Completer<http.Response>();
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/client/home',
+            builder: (context, state) {
+              final category = state.uri.queryParameters['rideRequest'];
+              final latitude = double.tryParse(
+                state.uri.queryParameters['rideLat'] ?? '',
+              );
+              final longitude = double.tryParse(
+                state.uri.queryParameters['rideLng'] ?? '',
+              );
+              return ClientHomeScreen(
+                openTransportRequest: category == 'carro' || category == 'moto',
+                initialRideCategory: category,
+                initialDestination: latitude == null || longitude == null
+                    ? null
+                    : PlaceLocation(
+                        lat: latitude,
+                        lng: longitude,
+                        formattedAddress: 'Rua de destino',
+                      ),
+                showMapTiles: false,
+              );
+            },
+          ),
+        ],
+        initialLocation: '/client/home',
+      );
+      addTearDown(router.dispose);
+
+      await http.runWithClient(
+        () async {
+          final service = ServiceProvider(
+            () => auth.token,
+            client: http.Client(),
+          );
+          addTearDown(service.dispose);
+
+          await tester.pumpWidget(
+            MultiProvider(
+              providers: [
+                ChangeNotifierProvider<AuthProvider>.value(value: auth),
+                ChangeNotifierProvider<ServiceProvider>.value(value: service),
+              ],
+              child: MaterialApp.router(routerConfig: router),
+            ),
+          );
+          for (
+            var attempt = 0;
+            attempt < 60 && !nearbyRequestStarted.isCompleted;
+            attempt++
+          ) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(nearbyRequestStarted.isCompleted, isTrue);
+          for (var attempt = 0; attempt < 10; attempt++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+
+          router.go(
+            '/client/home?rideRequest=carro&rideLat=-5.53&rideLng=-47.47',
+          );
+          for (
+            var attempt = 0;
+            attempt < 60 && !directionsRequestStarted.isCompleted;
+            attempt++
+          ) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(directionsRequestStarted.isCompleted, isTrue);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          directionsResponse.complete(http.Response('{}', 200));
+          for (var attempt = 0; attempt < 5; attempt++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(tester.takeException(), isNull);
+        },
+        () => MockClient((request) async {
+          if (request.url.path.endsWith('/ride-debts/me')) {
+            return http.Response(jsonEncode({'debts': []}), 200);
+          }
+          if (request.url.path.endsWith('/geo/providers/nearby')) {
+            if (!nearbyRequestStarted.isCompleted) {
+              nearbyRequestStarted.complete();
+            }
+            return http.Response('[]', 200);
+          }
+          if (request.url.path.endsWith('/geo/directions')) {
+            if (!directionsRequestStarted.isCompleted) {
+              directionsRequestStarted.complete();
+            }
+            return directionsResponse.future;
+          }
+          if (request.url.path.endsWith('/client/store-orders')) {
+            return http.Response('[]', 200);
+          }
+          if (request.url.path.endsWith('/layout/home')) {
+            return http.Response(
+              jsonEncode({
+                'key': 'CLIENT',
+                'title': 'Home',
+                'version': 1,
+                'source': 'none',
+                'blocks': [],
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/services/pricing-config')) {
+            return http.Response(
+              jsonEncode({
+                'availablePaymentMethods': ['CASH'],
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith(
+            '/payments/mercadopago-card/availability',
+          )) {
+            return http.Response(
+              jsonEncode({'available': false, 'cardSaved': false}),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/services/quote')) {
+            return http.Response(
+              jsonEncode({'amount': 10, 'fareQuoteToken': 'test-quote'}),
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+    },
+  );
 
   testWidgets(
     'ride request renders vehicle cards and quiet preference from the remote document',
@@ -154,6 +462,11 @@ void main() {
         ],
       };
       Map<String, dynamic>? submittedRidePayload;
+      var hasRideDebt = false;
+      var paidDebts = 0;
+      var debtPaymentCount = 0;
+      var delayNextPaymentStatus = false;
+      Completer<http.Response>? delayedPaymentStatus;
       final createdRide = {
         'id': 'created-ride-id',
         'clientId': 'test-passenger',
@@ -401,22 +714,111 @@ void main() {
           );
 
           GeolocatorPlatform.instance = _LocationAvailablePlatform();
+          hasRideDebt = true;
           router.go(
             '/client/home?rideRequest=carro&rideLat=-5.54&rideLng=-47.48&rideAddress=Rua Nova',
           );
-          final carOption = find.byKey(const ValueKey('ride-option-carro'));
-          final requestButton = find.text('Procurar motorista de carro');
           for (var attempt = 0; attempt < 30; attempt++) {
             await tester.pump(const Duration(milliseconds: 100));
-            if (carOption.evaluate().isNotEmpty &&
-                requestButton.evaluate().isNotEmpty) {
+            if (find
+                .byKey(const ValueKey('client-ride-debt-payment-screen'))
+                .evaluate()
+                .isNotEmpty) {
               break;
             }
           }
-          expect(carOption, findsOneWidget);
-          expect(requestButton, findsOneWidget);
-          await tester.tap(carOption);
+          expect(find.text('Confirme sua viagem'), findsNothing);
+          expect(
+            find.byKey(const ValueKey('client-ride-debt-payment-screen')),
+            findsOneWidget,
+          );
+          expect(find.textContaining('Motorista teste'), findsOneWidget);
+          expect(find.text('R\$ 6,51'), findsOneWidget);
+          expect(find.text('pix-code-1'), findsOneWidget);
+          expect(submittedRidePayload, isNull);
+
+          final qrImage = find.byWidgetPredicate(
+            (widget) => widget is Image && widget.image is MemoryImage,
+          );
+          expect(qrImage, findsOneWidget);
+          final qrImageProvider = tester.widget<Image>(qrImage).image;
+          final buttonLabel = find.text('Já paguei, consultar');
+          final paymentButton = find.ancestor(
+            of: buttonLabel,
+            matching: find.byType(FilledButton),
+          );
+          expect(paymentButton, findsOneWidget);
+          delayNextPaymentStatus = true;
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
           await tester.pump();
+          expect(buttonLabel, findsOneWidget);
+          expect(
+            tester.widget<FilledButton>(paymentButton).onPressed,
+            isNotNull,
+          );
+          expect(tester.widget<Image>(qrImage).image, same(qrImageProvider));
+          delayedPaymentStatus!.complete(
+            http.Response(
+              jsonEncode({
+                'payment': {
+                  'id': 'ride-debt-payment-1',
+                  'status': 'PENDING',
+                  'qrCode': 'pix-code-1',
+                  'qrCodeBase64':
+                      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+                },
+              }),
+              200,
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(buttonLabel, findsOneWidget);
+          expect(tester.widget<Image>(qrImage).image, same(qrImageProvider));
+
+          await tester.tap(find.text('Já paguei, consultar'));
+          for (var attempt = 0; attempt < 30; attempt++) {
+            await tester.pump(const Duration(milliseconds: 100));
+            if (find
+                .textContaining('Motorista segundo')
+                .evaluate()
+                .isNotEmpty) {
+              break;
+            }
+          }
+          expect(find.textContaining('Motorista segundo'), findsOneWidget);
+          expect(find.text('R\$ 1,99'), findsOneWidget);
+          expect(find.text('pix-code-2'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('client-ride-debt-return-to-request')),
+            findsNothing,
+          );
+          await tester.tap(find.text('Já paguei, consultar'));
+          for (var attempt = 0; attempt < 30; attempt++) {
+            await tester.pump(const Duration(milliseconds: 100));
+            if (find
+                .byKey(const ValueKey('client-ride-debt-return-to-request'))
+                .evaluate()
+                .isNotEmpty) {
+              break;
+            }
+          }
+          expect(
+            find.byKey(const ValueKey('client-ride-debt-return-to-request')),
+            findsOneWidget,
+          );
+          await tester.tap(
+            find.byKey(const ValueKey('client-ride-debt-return-to-request')),
+          );
+          await tester.pumpAndSettle();
+          expect(submittedRidePayload, isNull);
+          expect(find.text('Confirme sua viagem'), findsOneWidget);
+          await tester.tap(find.byKey(const ValueKey('ride-option-carro')));
+          await tester.pump();
+          final requestButton = find.text('Procurar motorista de carro');
+
           await tester.ensureVisible(requestButton);
           await tester.tap(requestButton);
           for (var attempt = 0; attempt < 50; attempt++) {
@@ -471,6 +873,67 @@ void main() {
             submittedRidePayload =
                 jsonDecode(request.body) as Map<String, dynamic>;
             return http.Response(jsonEncode(createdRide), 201);
+          }
+          if (request.method == 'GET' &&
+              request.url.path.endsWith('/ride-debts/me')) {
+            final outstandingDebts = [
+              {
+                'creditorProviderId': 'driver-1',
+                'creditorName': 'Motorista teste',
+                'amountCents': 452,
+              },
+              {
+                'creditorProviderId': 'driver-2',
+                'creditorName': 'Motorista segundo',
+                'amountCents': 199,
+              },
+            ];
+            return http.Response(
+              jsonEncode({
+                'debts': hasRideDebt
+                    ? outstandingDebts.skip(paidDebts).toList()
+                    : const [],
+              }),
+              200,
+            );
+          }
+          if (request.method == 'POST' &&
+              request.url.path.endsWith('/ride-debts/payments')) {
+            debtPaymentCount++;
+            return http.Response(
+              jsonEncode({
+                'payment': {
+                  'id': 'ride-debt-payment-$debtPaymentCount',
+                  'status': 'PENDING',
+                  'qrCode': 'pix-code-$debtPaymentCount',
+                  'qrCodeBase64':
+                      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+                },
+              }),
+              201,
+            );
+          }
+          if (request.method == 'GET' &&
+              request.url.path.contains('/ride-debts/payments/')) {
+            final paymentId = request.url.pathSegments.last;
+            if (delayNextPaymentStatus) {
+              delayNextPaymentStatus = false;
+              delayedPaymentStatus = Completer<http.Response>();
+              return delayedPaymentStatus!.future;
+            }
+            paidDebts = int.parse(paymentId.split('-').last);
+            return http.Response(
+              jsonEncode({
+                'payment': {
+                  'id': paymentId,
+                  'status': 'PAID',
+                  'qrCode': 'pix-code-$paidDebts',
+                  'qrCodeBase64':
+                      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+                },
+              }),
+              200,
+            );
           }
           if (request.method == 'GET' &&
               request.url.path.endsWith('/services/created-ride-id')) {
@@ -821,8 +1284,19 @@ void main() {
           tester.view.resetViewInsets();
           await tester.pump(const Duration(milliseconds: 100));
 
-          await tester.ensureVisible(find.text('Cancelar viagem'));
-          await tester.tap(find.text('Cancelar viagem'));
+          final cancelRideLabel = find.text('Cancelar grátis viagem');
+          await tester.ensureVisible(cancelRideLabel);
+          final cancelRideText = tester.widget<Text>(cancelRideLabel);
+          expect(cancelRideText.semanticsLabel, 'Cancelar grátis viagem');
+          final cancelRideWords = (cancelRideText.textSpan! as TextSpan)
+              .children!
+              .cast<TextSpan>();
+          expect(cancelRideWords.map((word) => word.style?.color), [
+            AppAppearance.appRed,
+            AppAppearance.positive,
+            AppAppearance.destino,
+          ]);
+          await tester.tap(cancelRideLabel);
           await tester.pump();
 
           expect(router.state.uri.path, '/client/home');
@@ -939,6 +1413,9 @@ void main() {
               }),
               200,
             );
+          }
+          if (request.url.path.endsWith('/ride-debts/me')) {
+            return http.Response(jsonEncode({'debts': []}), 200);
           }
           if (request.url.path.endsWith('/geo/reverse')) {
             return http.Response(
@@ -1266,6 +1743,7 @@ void main() {
             'vehicleType': 'carro',
             'vehicleModel': 'Onix',
             'vehicleColor': 'Azul',
+            'avatarUrl': 'https://social.example/joao.png',
           },
         ],
         'createdAt': '2026-11-17T00:00:00.000Z',
@@ -1330,6 +1808,15 @@ void main() {
             findsNothing,
           );
           expect(find.text('Motorista teste'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(
+                const ValueKey('notified-driver-avatar-notified-driver-1'),
+              ),
+              matching: find.byIcon(Icons.person_rounded),
+            ),
+            findsOneWidget,
+          );
           expect(
             requestedPaths.where((path) => path.endsWith('/services')),
             isEmpty,
@@ -1478,6 +1965,7 @@ void main() {
           );
           ride
             ..['status'] = 'ACCEPTED'
+            ..['driverDistanceM'] = 499
             ..['assignedDriver'] = {
               'id': 'assigned-driver-id',
               'name': 'Motorista designado',
@@ -1488,7 +1976,16 @@ void main() {
               'speedKmh': 25.0,
               'locationUpdatedAt': staleDriverLocationUpdatedAt
                   .toIso8601String(),
-            };
+            }
+            ..['cancellationPolicySnapshot'] = jsonEncode({
+              'movementThresholdM': 500,
+              'movementFeeCents': 0,
+              'movementFeePercent': 50,
+              'stationaryWaitSeconds': 300,
+              'movingWaitSeconds': 300,
+              'arrivalFeePercent': 0,
+              'noShowFeePercent': 100,
+            });
           for (var attempt = 0; attempt < 240; attempt++) {
             await tester.pump(const Duration(milliseconds: 100));
             if (find.byType(OsmMap).evaluate().isNotEmpty &&
@@ -1580,9 +2077,142 @@ void main() {
             const LatLng(-5.5302, -47.4701),
           );
 
-          ride['status'] = 'CANCELLED';
+          expect(find.text('Cancelar viagem'), findsOneWidget);
+          expect(find.text('Cancelamento grátis'), findsOneWidget);
+          expect(find.text('R\$ 4,00'), findsNothing);
+          expect(
+            find.byKey(const ValueKey('tracking-cancellation-fee-preview')),
+            findsOneWidget,
+          );
+
+          final cancelRideButton = find.text('Cancelar viagem');
+          await tester.ensureVisible(cancelRideButton);
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.tap(cancelRideButton);
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.text('Taxa de cancelamento: R\$ 0,00'), findsOneWidget);
+          expect(find.text('Pagar taxa agora'), findsNothing);
+          expect(
+            find.byKey(const ValueKey('ride-cancellation-cancel-free')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('ride-cancellation-back')),
+            findsOneWidget,
+          );
+          await tester.tap(find.text('Voltar sem cancelar'));
+          await tester.pump(const Duration(milliseconds: 300));
+
+          ride['driverDistanceM'] = 500;
           await tester.pump(const Duration(seconds: 20));
           await tester.pump();
+          expect(find.text('Taxa de cancelamento'), findsOneWidget);
+          expect(find.text('R\$ 4,00'), findsOneWidget);
+          await tester.ensureVisible(cancelRideButton);
+          await tester.tap(cancelRideButton);
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.text('Taxa de cancelamento: R\$ 4,00'), findsOneWidget);
+          expect(find.text('Pagar taxa agora'), findsOneWidget);
+          expect(find.text('Cancelar e pagar depois'), findsOneWidget);
+          expect(find.text('Voltar sem cancelar'), findsOneWidget);
+          final buttonColors = {
+            ValueKey('ride-cancellation-pay-now'):
+                AppAppearance.ridePaymentGreen,
+            ValueKey('ride-cancellation-pay-later'): AppAppearance.foodPrimary,
+          };
+          final buttonRects = <Rect>[];
+          for (final entry in buttonColors.entries) {
+            final finder = find.byKey(entry.key);
+            final button = tester.widget<FilledButton>(finder);
+            expect(button.style?.foregroundColor?.resolve({}), Colors.white);
+            expect(button.style?.backgroundColor?.resolve({}), entry.value);
+            buttonRects.add(tester.getRect(finder));
+          }
+          final dialogRect = tester.getRect(find.byType(AlertDialog));
+          expect(buttonRects[0].left, closeTo(dialogRect.left + 12, 1));
+          expect(buttonRects[1].right, closeTo(dialogRect.right - 12, 1));
+          expect(buttonRects[0].width, closeTo(buttonRects[1].width, 1));
+          expect(buttonRects[0].right, lessThan(buttonRects[1].left));
+          expect(buttonRects[0].width, greaterThan(150));
+          expect(
+            buttonRects[0].center.dy,
+            closeTo(buttonRects[1].center.dy, 1),
+          );
+          for (final label in ['Pagar taxa agora', 'Cancelar e pagar depois']) {
+            expect(tester.widget<Text>(find.text(label)).style?.fontSize, 16);
+          }
+          final backButton = tester.widget<TextButton>(
+            find.byKey(const ValueKey('ride-cancellation-back')),
+          );
+          expect(
+            backButton.style?.foregroundColor?.resolve({}),
+            AppAppearance.appRed,
+          );
+          expect(
+            tester
+                .widget<Text>(find.text('Voltar sem cancelar'))
+                .style
+                ?.fontSize,
+            16,
+          );
+          expect(
+            tester
+                .getRect(find.byKey(const ValueKey('ride-cancellation-back')))
+                .top,
+            greaterThan(buttonRects[0].bottom),
+          );
+          await tester.tap(find.text('Voltar sem cancelar'));
+          await tester.pump(const Duration(milliseconds: 300));
+
+          ride['cancellationPolicySnapshot'] = jsonEncode({
+            'movementThresholdM': 500,
+            'movementFeeCents': 250,
+            'movementFeePercent': 0,
+            'stationaryWaitSeconds': 300,
+            'movingWaitSeconds': 300,
+            'arrivalFeePercent': 0,
+            'noShowFeePercent': 100,
+          });
+          await tester.pump(const Duration(seconds: 20));
+          await tester.pump();
+          expect(find.text('Taxa de cancelamento'), findsOneWidget);
+          expect(find.text('R\$ 2,50'), findsOneWidget);
+
+          await tester.ensureVisible(cancelRideButton);
+          await tester.tap(cancelRideButton);
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.text('Taxa de cancelamento: R\$ 2,50'), findsOneWidget);
+          await tester.tap(find.text('Pagar taxa agora'));
+          final checkPaymentButton = find.text('Já paguei, consultar');
+          for (var attempt = 0; attempt < 40; attempt++) {
+            await tester.pump(const Duration(milliseconds: 100));
+            if (checkPaymentButton.evaluate().isNotEmpty) {
+              break;
+            }
+          }
+          expect(
+            find.byKey(const ValueKey('client-ride-debt-payment-screen')),
+            findsOneWidget,
+          );
+          expect(checkPaymentButton, findsOneWidget);
+          await tester.tap(checkPaymentButton);
+          for (var attempt = 0; attempt < 40; attempt++) {
+            await tester.pump(const Duration(milliseconds: 100));
+            if (find
+                .byKey(const ValueKey('client-ride-debt-payment-screen'))
+                .evaluate()
+                .isEmpty) {
+              break;
+            }
+          }
+          expect(
+            requestedPaths.any((path) => path.endsWith('/ride-debts/payments')),
+            isTrue,
+          );
+          expect(
+            find.byKey(const ValueKey('client-ride-debt-payment-screen')),
+            findsNothing,
+          );
           expect(find.text('SUA VIAGEM'), findsNothing);
           expect(
             find.byKey(const ValueKey('tracking-estimate-payment-label-row')),
@@ -1593,6 +2223,51 @@ void main() {
         },
         () => MockClient((request) async {
           requestedPaths.add(request.url.path);
+          if (request.url.path.endsWith('/services/active-ride-id/status')) {
+            ride['status'] = 'CANCELLED';
+            ride['cancellationFee'] = 2.5;
+            return http.Response(jsonEncode(ride), 200);
+          }
+          if (request.url.path.endsWith('/ride-debts/me')) {
+            final debts =
+                requestedPaths
+                        .where((path) => path.endsWith('/ride-debts/me'))
+                        .length ==
+                    1
+                ? [
+                    {
+                      'id': 'ride-debt-1',
+                      'creditorProviderId': 'driver-1',
+                      'creditorName': 'Motorista teste',
+                      'amountCents': 250,
+                    },
+                  ]
+                : const [];
+            return http.Response(jsonEncode({'debts': debts}), 200);
+          }
+          if (request.url.path.endsWith('/ride-debts/payments') &&
+              request.method == 'POST') {
+            return http.Response(
+              jsonEncode({
+                'payment': {
+                  'id': 'ride-debt-payment-1',
+                  'status': 'PENDING',
+                  'qrCode': 'cancel-pix-code',
+                },
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith(
+            '/ride-debts/payments/ride-debt-payment-1',
+          )) {
+            return http.Response(
+              jsonEncode({
+                'payment': {'id': 'ride-debt-payment-1', 'status': 'PAID'},
+              }),
+              200,
+            );
+          }
           if (request.url.path.endsWith('/services')) {
             return http.Response(jsonEncode([ride]), 200);
           }
@@ -1663,7 +2338,7 @@ void main() {
         'destAddress': 'Rua de destino',
         'paymentMethod': 'CASH',
         'suggestedPrice': 11.5,
-        'status': 'ACCEPTED',
+        'status': 'IN_PROGRESS',
         'assignedDriver': {
           'id': 'assigned-driver-id',
           'name': 'Motorista teste',
@@ -1672,7 +2347,7 @@ void main() {
           'vehicleColor': 'Vermelho',
           'vehicleModel': 'Polo',
           'vehiclePlate': 'AER32R4',
-          'avatarUrl': null,
+          'avatarUrl': 'data:image/png;base64,YQ==',
           'ratingAvg': 4.9,
           'ratingCount': 12,
           'lat': -5.5301,
@@ -1682,6 +2357,7 @@ void main() {
         'createdAt': '2026-11-17T00:00:00.000Z',
         'updatedAt': '2026-11-17T00:00:00.000Z',
       };
+      var earlyDropoffRequestCount = 0;
       final router = GoRouter(
         routes: [
           GoRoute(
@@ -1731,7 +2407,19 @@ void main() {
             }
           }
 
-          expect(find.text('Motorista a caminho'), findsOneWidget);
+          expect(find.text('Viagem em andamento'), findsOneWidget);
+          expect(find.text('Antecipar desembarque'), findsOneWidget);
+          expect(find.text('Cancelar viagem'), findsNothing);
+          final trackingLayout = tester.widget<MapWithDynamicPanel>(
+            find.byKey(const ValueKey('client-ride-tracking-layout')),
+          );
+          expect(trackingLayout.minimumMapHeight, lessThanOrEqualTo(320));
+          expect(
+            tester.getRect(find.text('Antecipar desembarque')).bottom,
+            lessThanOrEqualTo(
+              tester.view.physicalSize.height / tester.view.devicePixelRatio,
+            ),
+          );
           expect(find.text('SUA VIAGEM'), findsNothing);
           expect(
             find.byKey(const ValueKey('client-home-find-driver-ar')),
@@ -1825,12 +2513,71 @@ void main() {
           final locationPhotoArea = find.byKey(
             const ValueKey('ride-location-photo-area'),
           );
-          expect(locationPhotoArea, findsOneWidget);
-          final locationPhotoAreaSize = tester.getSize(locationPhotoArea);
+          expect(locationPhotoArea, findsNothing);
+          final earlyDropoffButton = find.text('Antecipar desembarque');
+          await tester.tap(earlyDropoffButton);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
           expect(
-            locationPhotoAreaSize.height,
-            closeTo(locationPhotoAreaSize.width * 9 / 16, 0.01),
+            find.byKey(const ValueKey('early-dropoff-confirmation-card')),
+            findsOneWidget,
           );
+          expect(
+            trackingLayout.scrollController!.position.maxScrollExtent,
+            greaterThan(0),
+          );
+          expect(
+            trackingLayout.scrollController!.position.pixels,
+            greaterThan(0),
+          );
+          final continueTravelButton = find.ancestor(
+            of: find.text('Continuar viajando'),
+            matching: find.byType(TextButton),
+          );
+          final requestDropoffButton = find.ancestor(
+            of: find.text('Solicitar desembarque'),
+            matching: find.byType(FilledButton),
+          );
+          final continueTravelRect = tester.getRect(continueTravelButton);
+          final requestDropoffRect = tester.getRect(requestDropoffButton);
+          expect(
+            continueTravelRect.center.dy,
+            closeTo(requestDropoffRect.center.dy, 1),
+          );
+          expect(
+            continueTravelRect.right,
+            lessThanOrEqualTo(requestDropoffRect.left),
+          );
+          expect(
+            requestDropoffRect.bottom,
+            lessThanOrEqualTo(
+              tester.view.physicalSize.height / tester.view.devicePixelRatio,
+            ),
+          );
+          tester
+              .widget<EarlyDropoffConfirmationCard>(
+                find.byType(EarlyDropoffConfirmationCard),
+              )
+              .onConfirm();
+          for (var attempt = 0; attempt < 10; attempt++) {
+            await tester.pump(const Duration(milliseconds: 100));
+            if (find
+                .byKey(const ValueKey('early-dropoff-waiting-card'))
+                .evaluate()
+                .isNotEmpty) {
+              break;
+            }
+          }
+          expect(earlyDropoffRequestCount, 1);
+          expect(
+            find.byKey(const ValueKey('early-dropoff-waiting-card')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('early-dropoff-confirmation-card')),
+            findsNothing,
+          );
+
           final photo = find.byKey(const ValueKey('tracking-driver-photo'));
           final photoSize = tester.getSize(photo);
           final cardContentSize = tester.getSize(
@@ -1841,7 +2588,20 @@ void main() {
           final photoImage = tester.widget<Image>(
             find.descendant(of: photo, matching: find.byType(Image)),
           );
-          expect(photoImage.image, isA<AssetImage>());
+          expect(photoImage.image, isA<ResizeImage>());
+          final avatarProvider = photoImage.image;
+          await tester.pump(const Duration(seconds: 1));
+          expect(
+            identical(
+              tester
+                  .widget<Image>(
+                    find.descendant(of: photo, matching: find.byType(Image)),
+                  )
+                  .image,
+              avatarProvider,
+            ),
+            isTrue,
+          );
           await tester.ensureVisible(photo);
           await tester.tap(photo);
           await tester.pump();
@@ -1855,9 +2615,59 @@ void main() {
           await tester.pump(const Duration(milliseconds: 300));
           expect(find.byType(Dialog), findsNothing);
 
+          ride['status'] = 'ACCEPTED';
+          final acceptedRide = await service.refreshService('active-ride-id');
+          expect(acceptedRide?.status, 'ACCEPTED');
+          await tester.pump();
+          expect(locationPhotoArea, findsNothing);
+
+          ride['status'] = 'COMPLETED';
+          ride['paymentStatus'] = 'PAID';
+          final completedRide = await service.refreshService('active-ride-id');
+          expect(completedRide?.status, 'COMPLETED');
+          expect(completedRide?.paymentStatus, 'PAID');
+          for (var attempt = 0; attempt < 40; attempt++) {
+            await tester.pump(const Duration(milliseconds: 100));
+            if (find
+                .byKey(const ValueKey('client-home-bottom-navigation-visible'))
+                .evaluate()
+                .isNotEmpty) {
+              break;
+            }
+          }
+          expect(
+            router.routerDelegate.currentConfiguration.uri.path,
+            '/client/home',
+          );
+          expect(
+            find.byKey(const ValueKey('client-home-bottom-navigation-visible')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('client-ride-tracking-layout')),
+            findsNothing,
+          );
+
           await tester.pumpWidget(const SizedBox.shrink());
         },
         () => MockClient((request) async {
+          if (request.method == 'POST' &&
+              request.url.path.endsWith('/early-dropoff-proposals')) {
+            earlyDropoffRequestCount += 1;
+            return http.Response(
+              jsonEncode({
+                ...ride,
+                'cancellationProposal': {
+                  'id': 'early-dropoff-proposal',
+                  'status': 'PROVIDER_APPROVAL_PENDING',
+                  'reason': 'Passageiro solicitou Desembarque Antecipado',
+                  'amountCents': 1150,
+                  'requestType': 'EARLY_DROPOFF',
+                },
+              }),
+              201,
+            );
+          }
           if (request.url.path.endsWith('/services')) {
             return http.Response(jsonEncode([ride]), 200);
           }
@@ -1909,6 +2719,125 @@ void main() {
       );
     },
   );
+
+  testWidgets('opens the requeue decision from a driver-cancellation push', (
+    tester,
+  ) async {
+    final previousGeolocator = GeolocatorPlatform.instance;
+    GeolocatorPlatform.instance = _LocationUnavailablePlatform();
+    addTearDown(() => GeolocatorPlatform.instance = previousGeolocator);
+
+    final auth = _AuthenticatedAuthProvider();
+    addTearDown(auth.dispose);
+    final ride = {
+      'id': 'ride-requeued-push',
+      'clientId': 'test-passenger',
+      'title': 'Corrida VeloDireto',
+      'category': 'carro',
+      'originLat': -5.53,
+      'originLng': -47.47,
+      'originAddress': 'Rua de origem',
+      'destLat': -5.52,
+      'destLng': -47.45,
+      'destAddress': 'Rua de destino',
+      'paymentMethod': 'CASH',
+      'suggestedPrice': 15.0,
+      'status': 'PENDING',
+      'createdAt': DateTime.now().toUtc().toIso8601String(),
+      'updatedAt': DateTime.now().toUtc().toIso8601String(),
+    };
+    final requestedPaths = <String>[];
+    final serviceId = ride['id']! as String;
+    final retryAt = DateTime.now().add(const Duration(seconds: 5));
+    final router = GoRouter(
+      routes: [
+        GoRoute(
+          path: '/client/home',
+          builder: (_, _) => ClientHomeScreen(
+            showMapTiles: false,
+            initialDriverCancellationServiceId: serviceId,
+            initialDriverCancellationRetryAt: retryAt,
+          ),
+        ),
+      ],
+      initialLocation: '/client/home',
+    );
+    addTearDown(router.dispose);
+
+    await http.runWithClient(
+      () async {
+        final service = ServiceProvider(
+          () => auth.token,
+          userIdProvider: () => auth.user?.id,
+          client: http.Client(),
+        );
+        addTearDown(service.dispose);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<AuthProvider>.value(value: auth),
+              ChangeNotifierProvider<ServiceProvider>.value(value: service),
+            ],
+            child: MaterialApp.router(routerConfig: router),
+          ),
+        );
+
+        for (var attempt = 0; attempt < 30; attempt++) {
+          await tester.pump(const Duration(milliseconds: 100));
+          if (find
+              .text('O motorista cancelou a viagem')
+              .evaluate()
+              .isNotEmpty) {
+            break;
+          }
+        }
+
+        expect(find.text('Cancelar viagem'), findsOneWidget);
+        expect(find.text('Buscar outro motorista'), findsOneWidget);
+
+        await tester.tap(find.text('Buscar outro motorista'));
+        for (var attempt = 0; attempt < 20; attempt++) {
+          await tester.pump(const Duration(milliseconds: 100));
+          if (requestedPaths.any((path) => path.endsWith('/redispatch'))) {
+            break;
+          }
+        }
+
+        expect(
+          requestedPaths.any(
+            (path) => path.endsWith('/services/$serviceId/redispatch'),
+          ),
+          isTrue,
+        );
+        expect(find.text('O motorista cancelou a viagem'), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      () => MockClient((request) async {
+        requestedPaths.add(request.url.path);
+        if (request.method == 'POST' &&
+            request.url.path.endsWith('/redispatch')) {
+          return http.Response(jsonEncode({'dispatchQueued': true}), 202);
+        }
+        if (request.url.path.endsWith('/services/$serviceId')) {
+          return http.Response(jsonEncode(ride), 200);
+        }
+        if (request.url.path.endsWith('/layout/home')) {
+          return http.Response(
+            jsonEncode({
+              'key': 'CLIENT',
+              'title': 'Home',
+              'version': 1,
+              'source': 'none',
+              'blocks': [],
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+  });
 }
 
 class _AuthenticatedAuthProvider extends AuthProvider {

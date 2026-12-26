@@ -10,7 +10,6 @@ class OfferPassengerSummary extends StatelessWidget {
   final bool compact;
   final double avatarRadius;
   final ValueChanged<ImageProvider<Object>>? onAvatarTap;
-  final ImageProvider<Object>? fallbackAvatar;
 
   const OfferPassengerSummary({
     super.key,
@@ -18,7 +17,6 @@ class OfferPassengerSummary extends StatelessWidget {
     this.compact = false,
     this.avatarRadius = 32,
     this.onAvatarTap,
-    this.fallbackAvatar,
   });
 
   @override
@@ -29,13 +27,11 @@ class OfferPassengerSummary extends StatelessWidget {
             (passenger['name'] as String).trim().isNotEmpty
         ? (passenger['name'] as String).trim()
         : 'Passageiro';
-    final avatar =
-        avatarImageProvider(
-          passenger['avatarUrl'] is String
-              ? passenger['avatarUrl'] as String
-              : null,
-        ) ??
-        fallbackAvatar;
+    final avatar = avatarImageProvider(
+      passenger['avatarUrl'] is String
+          ? passenger['avatarUrl'] as String
+          : null,
+    );
     final completedTrips = _integer(passenger['completedTrips']) ?? 0;
     final rating = _number(passenger['ratingAvg']);
     final ratingCount = _integer(passenger['ratingCount']) ?? 0;
@@ -80,6 +76,7 @@ class OfferPassengerSummary extends StatelessWidget {
                         : Image(
                             image: avatar,
                             fit: BoxFit.cover,
+                            gaplessPlayback: true,
                             errorBuilder: (_, _, _) => fallback,
                           ),
                   ),

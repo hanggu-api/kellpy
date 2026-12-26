@@ -1,7 +1,7 @@
-import path from 'node:path';
 import { prisma } from './prisma';
 import { haversineKm } from './geo';
 import { nameSimilarity } from './place_profile';
+import { menuImageUrl } from './menu_image_url';
 import { parseOptionPriceCents, parsePriceCents } from './place_menu_options';
 
 export { parseOptionPriceCents, parsePriceCents } from './place_menu_options';
@@ -78,7 +78,7 @@ function parseCategories(raw: unknown): PlaceMenuCategory[] {
         price,
         priceCents: parsePriceCents(price),
         priceOriginal: typeof it.priceOriginal === 'string' && it.priceOriginal ? it.priceOriginal : null,
-        imageUrl: typeof it.imageFile === 'string' && it.imageFile ? menuPhotoUrl(it.imageFile) : null,
+        imageUrl: typeof it.imageFile === 'string' ? menuImageUrl(it.imageFile) : null,
         optionGroups: parseOptionGroups(it.optionGroups, categoryIndex, itemIndex),
       });
     }
@@ -182,22 +182,4 @@ export async function getPlaceMenu(params: {
     categories,
     itemCount: categories.reduce((acc, c) => acc + c.items.length, 0),
   };
-}
-
-/** Caminho relativo (o app prefixa com ApiConfig.baseUrl). */
-export function menuPhotoUrl(imageFile: string): string {
-  return `/geo/places/menu/photo/${encodeURIComponent(imageFile)}`;
-}
-
-// Arquivos de foto servidos de data/menu_images — nome estrito para
-// barrar path traversal (sem "/", ".." ou caracteres fora do esperado).
-const MENU_IMAGE_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*\.(?:jpg|jpeg|png|webp)$/i;
-
-export function isAllowedMenuImage(file: string): boolean {
-  return MENU_IMAGE_FILE_RE.test(file);
-}
-
-// dist/routes → backend/... e src/routes → backend/... (mesmo relativo).
-export function menuImagesDir(): string {
-  return path.resolve(__dirname, '../../data/menu_images');
 }

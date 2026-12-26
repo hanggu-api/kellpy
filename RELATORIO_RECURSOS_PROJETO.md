@@ -273,7 +273,7 @@ No legado Node havia ainda `setInterval` de 10 s (renovar ofertas), 15 s (outbox
 
 - `imageVariants.ts`: exige `w`/`q` válidos (quality allowlist), gera WebP, cacheia no Cache API de borda (`caches.default`) com `waitUntil`. Desenho correto.
 - Resíduo: garantir que **todo** payload de lista de loja/produto monte URL com variante (alguns caminhos usam URL original do R2). Estimativa: tráfego de imagens originais **−40% a −70%** nos caminhos hoje sem variante; egresso R2/origin cai junto. Validar por amostragem de URLs nos payloads.
-- `backend/data/menu_images/` (~16 MB, 1.318 JPGs no total do backend): dado de seed/importação. Manter fora do artefato de deploy; servir via R2 com variante. Não é custo de runtime, é custo de repo/deploy.
+- As cópias locais do catálogo (`backend/data/menu_images/` e `backend/data/menu_images_webp/`) foram removidas após a migração: D1 mantém os URLs das variantes e o Worker serve os bytes do R2. O endpoint legado de filesystem foi removido; os JSONs de mapeamento e scripts de importação foram preservados.
 
 ---
 
@@ -405,3 +405,120 @@ O projeto **não** tem um único vilão: tem (a) um celular que acorda demais �
 - **−5 a −6 GB** de disco local liberados com limpeza de build/caches (remedição de 14/12) — ganho imediato, sem tocar em produto.
 
 Recomendação final (confirmada na revisão de 14/12/2026, quando apenas F6 estava parcialmente feito): executar a Semana 1 (barata, baixo risco), instrumentar baseline, e só então aplicar os itens estruturais (F1, F7–F8, B1, B8) medindo cada um — é a diferença entre "taxa estimada" e "taxa comprovada" neste relatório.
+
+## 12. Correções do fluxo de cancelamento — 18/12/2026
+
+As três correções solicitadas para o cancelamento foram implementadas na ordem revisada:
+
+1. **Taxa após a chegada:** o Worker agora calcula a taxa configurada em `arrivalFeePercent` quando o passageiro cancela uma corrida em `ARRIVED` e a viagem ainda não está marcada como paga. Quando devida, ela também é registrada como dívida pendente no ledger do motorista. Corridas pagas continuam sem cobrança adicional; a verificação de GPS para cancelamentos antes da chegada foi preservada.
+2. **Prévia antes da chegada:** a Home informa que a prévia é condicional ao motorista percorrer o limite configurado, identifica se o cálculo é percentual ou uma taxa fixa e mostra o valor correspondente. Em `ARRIVED`, usa a taxa percentual específica dessa etapa.
+3. **Aviso de ausência:** a confirmação de cancelamento na Home passou a usar os tempos configurados para motorista parado/em movimento e o percentual de ausência da política da corrida, em vez de afirmar um prazo fixo de cinco minutos e tarifa integral. Quando aplicável, informa o valor estimado e que a dívida será paga via Pix antes de solicitar outra corrida; corridas já pagas não exibem cobrança adicional.
+
+**Validação executada:**
+
+- `npx vitest run src/worker.test.ts`: **281 testes aprovados**.
+- `flutter test test/client_home_ride_request_test.dart`: **13 testes aprovados**.
+- `flutter analyze lib/screens/client/client_home.dart test/client_home_ride_request_test.dart`: sem problemas.
+- `npx tsc --noEmit -p tsconfig.worker.json`: concluído sem erros.
+- ESLint nos dois arquivos do Worker: sem erros; restaram três avisos de variáveis não utilizadas em trechos preexistentes e não relacionados.
+- `git diff --check`: sem erros.
+
+Não houve publicação em produção nesta etapa.
+
+## 13. Clareza dos avisos de cancelamento — 18/12/2026
+
+1. **Taxa de ausência:** as confirmações em `ARRIVED` agora explicam que a taxa por ausência só pode ser confirmada se o passageiro mantiver a corrida ativa e não embarcar. Cancelar a corrida agora não é apresentado como gatilho para uma cobrança futura de ausência.
+2. **GPS insuficiente:** permanece a decisão de bloquear o cancelamento até haver dados de GPS suficientes. A resposta informa que o cancelamento não foi concluído, a corrida segue ativa, nenhuma taxa foi lançada e o passageiro deve aguardar a atualização do GPS antes de tentar novamente.
+
+**Validação executada:**
+
+- `npx vitest run src/worker.test.ts`: **281 testes aprovados**.
+- `npx eslint src/worker.test.ts`: sem erros; `src/worker.ts` foi ignorado pela configuração ESLint.
+- `npx tsc --noEmit -p tsconfig.worker.json`: concluído sem erros.
+- `npm run build`: dry-run de produção concluído sem erros; não publicou o Worker.
+- Teste Flutter focado no texto de cancelamento: aprovado; `flutter analyze` nos dois ecrãs e no teste: sem problemas.
+- O arquivo Flutter completo ainda apresenta falhas em três testes de widget não relacionados a esta alteração: encerramento da Home, seleção de destino e recuperação inicial.
+- `git diff --check`: sem erros.
+
+Não houve publicação em produção nesta etapa.
+
+## 14. Corrigindo viewport sem altura no início da Home — 18/12/2026
+
+O log mostrava primeiro `Vertical viewport was given unbounded height` no `CustomScrollView` de `ClientStoreDiscoverySection`. Na Home, esse viewport era colocado dentro de outro scroll vertical e ainda recebia o mesmo `ScrollController`, deixando o viewport interno sem limite de altura. Os erros de `RenderBox` e semântica eram consequências dessa falha inicial de layout.
+
+No modo não expandido, o `CustomScrollView` agora calcula sua altura pelo conteúdo, não tenta rolar independentemente e não compartilha o controller do scroll externo. No modo expandido, usa o controller próprio. Isso mantém a rolagem da Home responsável pelo conteúdo da seção e evita viewports verticais aninhados sem constraints.
+
+**Validação executada:**
+
+- `flutter test --concurrency=1 test/client_home_ride_request_test.dart`: **13 testes aprovados**, incluindo os cenários de Home que antes geravam exceções de layout.
+- `flutter analyze` nos arquivos alterados: sem erros; permanece um aviso informativo preexistente sobre `cacheExtent` depreciado em `client_explore_screen.dart`.
+- `git diff --check`: sem erros.
+
+Não houve publicação em produção nesta etapa.
+
+## 15. Evitando acesso ambíguo ao ScrollController — 18/12/2026
+
+O novo log identifica uma segunda falha: `ScrollController.position` foi acessado enquanto o controller estava conectado a mais de um scroll view. `hasClients` confirma que existe pelo menos um cliente, mas não garante que exista apenas um.
+
+A descoberta agora verifica todas as posições anexadas para detectar quando a seção está perto do fim. A atualização do menu fixo também usa as posições disponíveis, e a restauração da âncora usa o caminho de visibilidade do Flutter quando há múltiplos clientes. Os atalhos da Home para rolar ao topo/fim animam cada posição individualmente.
+
+Foi adicionado um teste de regressão que conecta dois scroll views ao mesmo controller e dispara uma rolagem, reproduzindo a falha reportada.
+
+**Validação executada:**
+
+- Teste de regressão `handles a Home scroll controller attached to multiple views`: aprovado.
+- `flutter test --concurrency=1 test/client_home_ride_request_test.dart`: **13 testes aprovados**.
+- `flutter analyze` nos arquivos alterados: sem erros; resta a informação de depreciação de `cacheExtent`.
+- A execução completa de `client_store_discovery_test.dart` ainda falha em outras verificações de layout/paginação, além do teste de regressão que passou.
+- `git diff --check`: sem erros.
+
+Não houve publicação em produção nesta etapa.
+
+## 16. Rolagem consistente e listas longas — 18/12/2026
+
+Foi centralizada a política de rolagem da aplicação em `AppScrollBehavior`, herdando a física nativa do Flutter: Android mantém o movimento de limite do Material e iOS mantém o efeito de retorno. A configuração vale para as telas da aplicação, sem impor uma física uniforme à Web ou às plataformas móveis.
+
+As listagens verticais de profissionais próximos e do histórico de pedidos da loja agora constroem os itens sob demanda. A revisão também confirmou que descoberta, farmácia, entregas, cardápios e listas reordenáveis já usam `ListView.builder`, `ListView.separated` ou slivers preguiçosos. Grades, carrosséis horizontais e a navegação inferior não foram alterados.
+
+**Validação executada:**
+
+- `flutter test --concurrency=1 test/app_scroll_behavior_test.dart test/client_service_professionals_screen_test.dart test/provider_store_dashboard_screen_test.dart`: **17 testes aprovados**.
+- `flutter analyze` nos arquivos tocados, exceto `main.dart`: sem problemas. Ao incluir `main.dart`, permanece um aviso preexistente de import não utilizado (`native_client_location_sync_service.dart`).
+- O build Web não foi executado, conforme solicitado.
+- `git diff --check`: sem erros.
+
+Não houve publicação em produção nesta etapa.
+
+## 17. Aviso dinâmico da taxa por distância — 19/12/2026
+
+O aviso da corrida agora acompanha a distância percorrida pelo motorista, calculada no Worker com a mesma sequência de pontos GPS usada para validar o cancelamento. A API entrega `driverDistanceM` ao passageiro responsável pela corrida; quando os dados ainda não permitem confirmar a distância, a interface não afirma que o cancelamento é grátis.
+
+Antes do limite configurado (500 m na política padrão), o app mostra somente **“Cancelamento grátis”**. Ao atingir o limite, mostra **“Taxa de cancelamento”** e o valor da política da corrida — 50% da tarifa na configuração padrão. O diálogo de confirmação usa a mesma prévia. O estado `ARRIVED` continua seguindo sua política própria.
+
+**Validação executada:**
+
+- `npx vitest run src/worker.test.ts`: **282 testes aprovados**.
+- `flutter test test/service_model_test.dart test/client_home_ride_request_test.dart`: **24 testes aprovados**.
+- `flutter analyze` nos três arquivos Flutter alterados: sem problemas.
+- `npm run typecheck`: concluído sem erros.
+- `npm run lint`: sem erros; restaram avisos preexistentes em outros trechos.
+- `npm run build`: dry-run de produção concluído sem erros.
+- `git diff --check`: sem erros.
+
+O Worker foi publicado posteriormente; detalhes na seção 18.
+
+## 18. Opções de cancelamento e publicação do Worker — 19/12/2026
+
+O modal compartilhado pelas telas da Home e de status mostra a taxa efetiva. Com taxa zero, exibe **“Taxa de cancelamento: R$ 0,00”** e oferece somente cancelar ou voltar. Com taxa positiva, apresenta três ações horizontais: pagar agora (verde), cancelar e pagar depois (azul) ou voltar sem cancelar (vermelho). Se a taxa não puder ser calculada com segurança, o modal não permite cancelar até a cotação estar disponível.
+
+Ao escolher pagar agora, a corrida é cancelada e a tela Pix existente é aberta. A confirmação retorna automaticamente à Home; se o passageiro sair do Pix sem confirmar, a corrida continua cancelada e a taxa permanece pendente. O fluxo de desembarque antecipado durante `IN_PROGRESS` foi preservado.
+
+**Publicação e validação:**
+
+- Worker `uber-backend` publicado com `wrangler.production.toml`, versão `495beb13-8849-40c2-b1b8-690c9c0f9b03`.
+- Backup D1 de produção exportado antes do deploy; a lista remota confirmou que não havia migrações pendentes, portanto nenhuma migração foi aplicada.
+- `GET /health` retornou `status: ok`; consulta de verificação `SELECT 1` no D1 também passou.
+- Wrangler tail conectou ao Worker durante o smoke test; não houve entradas de erro.
+- `npx vitest run src`: **1.267 testes aprovados**; `npm run typecheck` sem erros; `npm run lint` sem erros (25 avisos existentes); `npm run build` dry-run de produção concluído.
+- Testes Flutter do modal e Pix: **25 aprovados**; análise Flutter sem problemas.
+- A interface Flutter não foi publicada como APK/loja; esta publicação abrangeu somente o Worker. Build Web não executado.

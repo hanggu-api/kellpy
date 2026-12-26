@@ -372,6 +372,33 @@ void main() {
           );
           expect(find.byType(NavigationBar), findsOneWidget);
 
+          final firstHomePlace = find.text('Local da Home 0');
+          await _pumpUntilFound(tester, firstHomePlace);
+          expect(firstHomePlace, findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('client-explore-search-button')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('client-explore-category-scroll')),
+            findsOneWidget,
+          );
+          await Scrollable.ensureVisible(
+            tester.element(firstHomePlace),
+            alignment: 0.7,
+          );
+          await tester.pumpAndSettle();
+          final firstHomePlaceTop = tester.getTopLeft(firstHomePlace).dy;
+          await tester.dragFrom(
+            tester.getCenter(firstHomePlace),
+            const Offset(0, -220),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            tester.getTopLeft(firstHomePlace).dy,
+            lessThan(firstHomePlaceTop),
+          );
+
           final navigationBar = tester.widget<NavigationBar>(
             find.byType(NavigationBar),
           );
@@ -423,9 +450,22 @@ void main() {
           if (request.url.path.endsWith('/places/explore')) {
             return http.Response(
               jsonEncode({
-                'places': <Object>[],
+                'places': [
+                  for (var index = 0; index < 12; index++)
+                    {
+                      'id': 'home-place-$index',
+                      'slug': 'home-place-$index',
+                      'name': 'Local da Home $index',
+                      'type': 'market',
+                      'location': {
+                        'lat': -5.54,
+                        'lng': -47.46,
+                        'address': 'Imperatriz - MA',
+                      },
+                    },
+                ],
                 'hasMore': false,
-                'nextOffset': 0,
+                'nextOffset': 12,
               }),
               200,
             );

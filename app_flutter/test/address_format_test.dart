@@ -39,7 +39,9 @@ void main() {
 
     test('remove o pais e normaliza CEP sem mascara', () {
       expect(
-        normalizeAddressText('Av. Brasil, 1500, Imperatriz - MA, 65910 150, Brasil'),
+        normalizeAddressText(
+          'Av. Brasil, 1500, Imperatriz - MA, 65910 150, Brasil',
+        ),
         'Avenida Brasil, 1500, 65910-150',
       );
     });
@@ -64,18 +66,62 @@ void main() {
         ),
         'Rua Duque de Cxaias, 310 - Vila Lobão, 65910-150',
       );
-      expect(normalizeAddressText('Rua Sem Bairro, 90, Imperatriz'),
-          'Rua Sem Bairro, 90');
+      expect(
+        normalizeAddressText('Rua Sem Bairro, 90, Imperatriz'),
+        'Rua Sem Bairro, 90',
+      );
+    });
+
+    test('inclui cidade e omite CEP para o cartão do destino', () {
+      expect(
+        normalizeAddressText(
+          'Laboratorio Antoniolli, R. Duque de Caxias, '
+          '310 - Vila Lobão, Imperatriz - MA, 65910-150, Brasil',
+          includePlaceName: false,
+          includePostalCode: false,
+          includeCity: true,
+        ),
+        'Rua Duque de Caxias, 310 - Vila Lobão, Imperatriz',
+      );
+    });
+
+    test('omite estado separado e ainda mostra a cidade', () {
+      expect(
+        normalizeAddressText(
+          'Rua Central, 45, Centro, Imperatriz, MA, 65910-150, Brasil',
+          includePlaceName: false,
+          includePostalCode: false,
+          includeCity: true,
+        ),
+        'Rua Central, 45 - Centro, Imperatriz',
+      );
+    });
+
+    test('usa a cidade original quando o endereço do mapa não a traz', () {
+      expect(
+        normalizeAddressText(
+          'Rua Central, 45 - Centro',
+          includePlaceName: false,
+          includePostalCode: false,
+          includeCity: true,
+          fallbackCity: 'Imperatriz',
+        ),
+        'Rua Central, 45 - Centro, Imperatriz',
+      );
     });
 
     test('trata o trecho antes do logradouro como nome do POI', () {
-      expect(normalizeAddressText('Padaria do Ze, Rua Teste'),
-          'Padaria do Ze, Rua Teste');
+      expect(
+        normalizeAddressText('Padaria do Ze, Rua Teste'),
+        'Padaria do Ze, Rua Teste',
+      );
     });
 
     test('mantem texto sem partes reconheciveis', () {
-      expect(normalizeAddressText('Minha localizacao atual'),
-          'Minha localizacao atual');
+      expect(
+        normalizeAddressText('Minha localizacao atual'),
+        'Minha localizacao atual',
+      );
       expect(normalizeAddressText(''), '');
       expect(normalizeAddressText(null), '');
     });
@@ -100,10 +146,14 @@ void main() {
     });
 
     test('omite partes vazias sem separador pendurado', () {
-      expect(formatAddressParts(street: 'Rua A', neighborhood: 'Centro'),
-          'Rua A - Centro');
-      expect(formatAddressParts(street: 'Rua A', number: '10', city: 'Imperatriz'),
-          'Rua A, 10');
+      expect(
+        formatAddressParts(street: 'Rua A', neighborhood: 'Centro'),
+        'Rua A - Centro',
+      );
+      expect(
+        formatAddressParts(street: 'Rua A', number: '10', city: 'Imperatriz'),
+        'Rua A, 10',
+      );
       expect(formatAddressParts(), '');
     });
   });

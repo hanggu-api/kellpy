@@ -498,7 +498,7 @@ class _InAppCameraPageState extends State<InAppCameraPage>
                     : _formatDuration(remaining),
                 style: const TextStyle(
                   color: AppAppearance.paletteWhite,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: AppAppearance.fontWeightSemiBold,
                 ),
               ),
             ),

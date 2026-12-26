@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/api_config.dart';
+import '../models/pharmacy_prescription_request.dart';
 import '../models/promotion_artwork_design.dart';
 import '../models/store.dart';
 import '../models/store_link_request.dart';
@@ -36,6 +37,218 @@ class ClientStoreCartSnapshot {
 
   final Map<String, dynamic>? cart;
   final int revision;
+}
+
+class StoreDiningTableData {
+  const StoreDiningTableData({
+    required this.id,
+    required this.label,
+    required this.publicId,
+    required this.active,
+    required this.sessionOpen,
+    this.sessionId,
+    this.expiresAt,
+  });
+
+  final String id;
+  final String label;
+  final String publicId;
+  final bool active;
+  final bool sessionOpen;
+  final String? sessionId;
+  final DateTime? expiresAt;
+
+  factory StoreDiningTableData.fromJson(Map<String, dynamic> json) {
+    final id = json['id'];
+    final label = json['label'];
+    final publicId = json['publicId'];
+    if (id is! String ||
+        id.isEmpty ||
+        label is! String ||
+        label.isEmpty ||
+        publicId is! String ||
+        publicId.isEmpty) {
+      throw const FormatException('Uma mesa da loja está inválida.');
+    }
+    final sessionId = _storeServiceOptionalText(json['sessionId']);
+    return StoreDiningTableData(
+      id: id,
+      label: label,
+      publicId: publicId,
+      active: _storeServiceBool(json['active']),
+      sessionOpen: json['sessionOpen'] == true || sessionId != null,
+      sessionId: sessionId,
+      expiresAt: DateTime.tryParse(json['expiresAt'] as String? ?? ''),
+    );
+  }
+}
+
+class StoreDiningTableResolution {
+  const StoreDiningTableResolution({
+    required this.tableId,
+    required this.label,
+    required this.publicId,
+    required this.storeId,
+    required this.storeSlug,
+    required this.storeName,
+    required this.sessionId,
+    required this.expiresAt,
+  });
+
+  final String tableId;
+  final String label;
+  final String publicId;
+  final String storeId;
+  final String storeSlug;
+  final String storeName;
+  final String sessionId;
+  final DateTime expiresAt;
+
+  factory StoreDiningTableResolution.fromJson(Map<String, dynamic> json) {
+    final tableId = json['tableId'];
+    final label = json['label'];
+    final publicId = json['publicId'];
+    final storeId = json['storeId'];
+    final storeSlug = json['storeSlug'];
+    final storeName = json['storeName'];
+    final sessionId = json['sessionId'];
+    final expiresAt = DateTime.tryParse(json['expiresAt'] as String? ?? '');
+    if ([
+          tableId,
+          label,
+          publicId,
+          storeId,
+          storeSlug,
+          storeName,
+          sessionId,
+        ].any((value) => value is! String || value.isEmpty) ||
+        expiresAt == null) {
+      throw const FormatException('O QR da mesa retornou dados inválidos.');
+    }
+    return StoreDiningTableResolution(
+      tableId: tableId as String,
+      label: label as String,
+      publicId: publicId as String,
+      storeId: storeId as String,
+      storeSlug: storeSlug as String,
+      storeName: storeName as String,
+      sessionId: sessionId as String,
+      expiresAt: expiresAt,
+    );
+  }
+}
+
+class StoreWaiterStore {
+  const StoreWaiterStore({
+    required this.storeId,
+    required this.slug,
+    required this.name,
+  });
+
+  final String storeId;
+  final String slug;
+  final String name;
+
+  factory StoreWaiterStore.fromJson(Map<String, dynamic> json) {
+    final storeId = json['storeId'];
+    final slug = json['slug'];
+    final name = json['name'];
+    if (storeId is! String ||
+        storeId.isEmpty ||
+        slug is! String ||
+        slug.isEmpty ||
+        name is! String ||
+        name.isEmpty) {
+      throw const FormatException(
+        'Uma loja vinculada ao garçom está inválida.',
+      );
+    }
+    return StoreWaiterStore(storeId: storeId, slug: slug, name: name);
+  }
+}
+
+class StoreStaffMember {
+  const StoreStaffMember({
+    required this.userId,
+    required this.name,
+    required this.role,
+    this.createdAt,
+  });
+
+  final String userId;
+  final String name;
+  final String role;
+  final DateTime? createdAt;
+
+  factory StoreStaffMember.fromJson(Map<String, dynamic> json) {
+    final userId = json['userId'];
+    final name = json['name'];
+    final role = json['role'];
+    if (userId is! String ||
+        userId.isEmpty ||
+        name is! String ||
+        role is! String) {
+      throw const FormatException('Um colaborador da loja está inválido.');
+    }
+    return StoreStaffMember(
+      userId: userId,
+      name: name,
+      role: role,
+      createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
+    );
+  }
+}
+
+class StoreDiningSessionData {
+  const StoreDiningSessionData({
+    required this.id,
+    required this.openedAt,
+    required this.expiresAt,
+  });
+
+  final String id;
+  final DateTime openedAt;
+  final DateTime expiresAt;
+
+  factory StoreDiningSessionData.fromJson(Map<String, dynamic> json) {
+    final id = json['id'];
+    final openedAt = DateTime.tryParse(json['openedAt'] as String? ?? '');
+    final expiresAt = DateTime.tryParse(json['expiresAt'] as String? ?? '');
+    if (id is! String || id.isEmpty || openedAt == null || expiresAt == null) {
+      throw const FormatException('A sessão da mesa está inválida.');
+    }
+    return StoreDiningSessionData(
+      id: id,
+      openedAt: openedAt,
+      expiresAt: expiresAt,
+    );
+  }
+}
+
+class StoreStaffInviteData {
+  const StoreStaffInviteData({
+    required this.id,
+    required this.code,
+    required this.expiresAt,
+  });
+
+  final String id;
+  final String code;
+  final DateTime expiresAt;
+
+  factory StoreStaffInviteData.fromJson(Map<String, dynamic> json) {
+    final id = json['id'];
+    final code = json['code'];
+    final expiresAt = DateTime.tryParse(json['expiresAt'] as String? ?? '');
+    if (id is! String ||
+        id.isEmpty ||
+        code is! String ||
+        code.isEmpty ||
+        expiresAt == null) {
+      throw const FormatException('O convite de garçom está inválido.');
+    }
+    return StoreStaffInviteData(id: id, code: code, expiresAt: expiresAt);
+  }
 }
 
 class StoreDeliveryAddressPreference {
@@ -1596,6 +1809,117 @@ class StoreService {
     }
   }
 
+  Future<PharmacyPrescriptionRequest> submitPharmacyPrescription({
+    required String storeId,
+    required String contentType,
+    required Uint8List bytes,
+  }) async {
+    const allowedContentTypes = {
+      'application/pdf',
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+    };
+    const maxBytes = 10 * 1024 * 1024;
+    if (storeId.trim().isEmpty ||
+        bytes.isEmpty ||
+        bytes.length > maxBytes ||
+        !allowedContentTypes.contains(contentType)) {
+      throw ArgumentError('Escolha uma foto ou PDF de até 10 MB.');
+    }
+
+    final uri = Uri.parse(
+      '${ApiConfig.storeApiBaseUrl}/service-marketplace/pharmacy-prescriptions',
+    ).replace(queryParameters: {'storeId': storeId});
+    final response = await _client
+        .post(
+          uri,
+          headers: {..._headers, 'Content-Type': contentType},
+          body: bytes,
+        )
+        .timeout(const Duration(seconds: 30));
+    dynamic body;
+    try {
+      body = jsonDecode(response.body);
+    } on FormatException {
+      throw const FormatException('Resposta inválida ao enviar a receita.');
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final message = body is Map && body['error'] is String
+          ? body['error'] as String
+          : 'Não foi possível enviar a receita (HTTP ${response.statusCode}).';
+      throw StoreApiException(message, statusCode: response.statusCode);
+    }
+    if (body is! Map) {
+      throw const FormatException('Resposta inválida ao enviar a receita.');
+    }
+    return PharmacyPrescriptionRequest.fromJson(
+      Map<String, dynamic>.from(body),
+    );
+  }
+
+  Future<List<PharmacyPrescriptionRequest>>
+  getCustomerPharmacyPrescriptions() async => (await _getMapList(
+    Uri.parse(
+      '${ApiConfig.storeApiBaseUrl}/service-marketplace/pharmacy-prescriptions',
+    ),
+    'receitas enviadas',
+  )).map(PharmacyPrescriptionRequest.fromJson).toList(growable: false);
+
+  Future<List<PharmacyPrescriptionRequest>> getManagedPharmacyPrescriptions(
+    String storeId,
+  ) async => (await _getMapList(
+    Uri.parse(
+      '${ApiConfig.storeApiBaseUrl}/service-marketplace/provider/stores/'
+      '${Uri.encodeComponent(storeId)}/pharmacy-prescriptions',
+    ),
+    'receitas para revisar',
+  )).map(PharmacyPrescriptionRequest.fromJson).toList(growable: false);
+
+  Future<Uint8List> getManagedPharmacyPrescriptionFile({
+    required String storeId,
+    required String requestId,
+  }) async {
+    final uri = Uri.parse(
+      '${ApiConfig.storeApiBaseUrl}/service-marketplace/provider/stores/'
+      '${Uri.encodeComponent(storeId)}/pharmacy-prescriptions/'
+      '${Uri.encodeComponent(requestId)}/file',
+    );
+    final response = await _client
+        .get(uri, headers: _headers)
+        .timeout(const Duration(seconds: 30));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      var message =
+          'Não foi possível abrir o arquivo (HTTP ${response.statusCode}).';
+      try {
+        final body = jsonDecode(response.body);
+        if (body is Map && body['error'] is String) {
+          message = body['error'] as String;
+        }
+      } on FormatException {
+        // Keep the HTTP status message when the response is not JSON.
+      }
+      throw StoreApiException(message, statusCode: response.statusCode);
+    }
+    return response.bodyBytes;
+  }
+
+  Future<void> reviewPharmacyPrescription({
+    required String storeId,
+    required String requestId,
+    String? note,
+  }) async {
+    await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/service-marketplace/provider/stores/'
+        '${Uri.encodeComponent(storeId)}/pharmacy-prescriptions/'
+        '${Uri.encodeComponent(requestId)}/review',
+      ),
+      {'note': note?.trim() ?? ''},
+    );
+  }
+
   Future<List<StoreServiceRequest>> getCustomerStoreServiceRequests() async =>
       (await _getMapList(
         Uri.parse('${ApiConfig.storeApiBaseUrl}/client/store-service-requests'),
@@ -2942,12 +3266,148 @@ class StoreService {
     return options.pixAvailable;
   }
 
+  Future<StoreDiningTableResolution> resolveDiningTable(String publicId) async {
+    if (publicId.trim().isEmpty) {
+      throw ArgumentError('Identificador de mesa inválido.');
+    }
+    final body = await _get(
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/client/dining-tables/${Uri.encodeComponent(publicId)}',
+      ),
+    );
+    if (body is! Map) {
+      throw const FormatException('Resposta inválida para o QR da mesa.');
+    }
+    return StoreDiningTableResolution.fromJson(Map<String, dynamic>.from(body));
+  }
+
+  Future<List<StoreDiningTableData>> getStoreDiningTables(
+    String storeId,
+  ) async => (await _getMapList(
+    Uri.parse(
+      '${ApiConfig.storeApiBaseUrl}/provider/stores/${Uri.encodeComponent(storeId)}/dining-tables',
+    ),
+    'as mesas da loja',
+  )).map(StoreDiningTableData.fromJson).toList(growable: false);
+
+  Future<StoreDiningTableData> createStoreDiningTable({
+    required String storeId,
+    required String label,
+  }) async {
+    final body = await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/${Uri.encodeComponent(storeId)}/dining-tables',
+      ),
+      {'label': label},
+    );
+    if (body is! Map) {
+      throw const FormatException('Resposta inválida ao criar mesa.');
+    }
+    return StoreDiningTableData.fromJson(Map<String, dynamic>.from(body));
+  }
+
+  Future<StoreDiningSessionData> openDiningSession({
+    required String storeId,
+    required String tableId,
+    bool asWaiter = false,
+  }) async {
+    final prefix = asWaiter ? '/client/store-staff' : '/provider/stores';
+    final body = await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}$prefix/${Uri.encodeComponent(storeId)}/dining-tables/${Uri.encodeComponent(tableId)}/sessions',
+      ),
+    );
+    if (body is! Map) {
+      throw const FormatException('Resposta inválida ao abrir mesa.');
+    }
+    return StoreDiningSessionData.fromJson(Map<String, dynamic>.from(body));
+  }
+
+  Future<void> closeDiningSession({
+    required String storeId,
+    required String sessionId,
+    bool asWaiter = false,
+  }) async {
+    final prefix = asWaiter ? '/client/store-staff' : '/provider/stores';
+    await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}$prefix/${Uri.encodeComponent(storeId)}/dining-sessions/${Uri.encodeComponent(sessionId)}/close',
+      ),
+    );
+  }
+
+  Future<StoreStaffInviteData> createWaiterInvite(String storeId) async {
+    final body = await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/${Uri.encodeComponent(storeId)}/staff-invitations',
+      ),
+    );
+    if (body is! Map) {
+      throw const FormatException('Resposta inválida ao gerar convite.');
+    }
+    return StoreStaffInviteData.fromJson(Map<String, dynamic>.from(body));
+  }
+
+  Future<List<StoreStaffMember>> getStoreStaff(
+    String storeId,
+  ) async => (await _getMapList(
+    Uri.parse(
+      '${ApiConfig.storeApiBaseUrl}/provider/stores/${Uri.encodeComponent(storeId)}/staff',
+    ),
+    'os garçons da loja',
+  )).map(StoreStaffMember.fromJson).toList(growable: false);
+
+  Future<void> revokeStoreStaff({
+    required String storeId,
+    required String userId,
+  }) async {
+    await _mutate(
+      'DELETE',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/provider/stores/${Uri.encodeComponent(storeId)}/staff/${Uri.encodeComponent(userId)}',
+      ),
+    );
+  }
+
+  Future<List<StoreWaiterStore>> getWaiterStores() async => (await _getMapList(
+    Uri.parse('${ApiConfig.storeApiBaseUrl}/client/store-staff'),
+    'as lojas vinculadas ao garçom',
+  )).map(StoreWaiterStore.fromJson).toList(growable: false);
+
+  Future<List<StoreDiningTableData>> getWaiterDiningTables(
+    String storeId,
+  ) async => (await _getMapList(
+    Uri.parse(
+      '${ApiConfig.storeApiBaseUrl}/client/store-staff/${Uri.encodeComponent(storeId)}/dining-tables',
+    ),
+    'as mesas para atendimento',
+  )).map(StoreDiningTableData.fromJson).toList(growable: false);
+
+  Future<void> acceptWaiterInvite(String code) async {
+    final body = await _mutate(
+      'POST',
+      Uri.parse(
+        '${ApiConfig.storeApiBaseUrl}/client/store-staff-invitations/accept',
+      ),
+      {'code': code.trim()},
+    );
+    if (body is! Map || body['role'] != 'WAITER') {
+      throw const FormatException('Resposta inválida ao aceitar convite.');
+    }
+  }
+
   Future<StoreOrderReceipt> createOrder({
     required String slug,
     required List<StoreOrderLineInput> items,
     required String deliveryMethod,
     required String idempotencyKey,
     String paymentMethod = 'CONTACT_STORE',
+    String orderChannel = 'STORE',
+    String? tablePublicId,
     String? deliveryQuoteId,
     String? deliveryAddress,
     String? notes,
@@ -2967,6 +3427,8 @@ class StoreService {
             body: jsonEncode({
               'items': items.map((item) => item.toJson()).toList(),
               'deliveryMethod': deliveryMethod,
+              if (orderChannel != 'STORE') 'orderChannel': orderChannel,
+              'tablePublicId': ?tablePublicId,
               if (paymentMethod != 'CONTACT_STORE')
                 'paymentMethod': paymentMethod,
               'deliveryQuoteId': ?deliveryQuoteId,
@@ -3014,6 +3476,8 @@ class StoreService {
   Future<StoreOrderReceipt> createPixPayment({
     required String slug,
     required String orderId,
+    String? guestAccessToken,
+    String? guestEmail,
   }) async {
     final body = await _mutate(
       'POST',
@@ -3021,7 +3485,10 @@ class StoreService {
         '${ApiConfig.storeApiBaseUrl}/stores/${Uri.encodeComponent(slug)}'
         '/orders/${Uri.encodeComponent(orderId)}/payments/pix',
       ),
-      const {},
+      {if (guestEmail != null) 'email': guestEmail.trim()},
+      guestAccessToken == null
+          ? null
+          : {'X-Dining-Guest-Token': guestAccessToken},
     );
     if (body is! Map) {
       throw const FormatException('Resposta inválida ao iniciar o Pix.');
@@ -3032,12 +3499,16 @@ class StoreService {
   Future<StoreOrderReceipt> getOrderPayment({
     required String slug,
     required String orderId,
+    String? guestAccessToken,
   }) async {
     final body = await _get(
       Uri.parse(
         '${ApiConfig.storeApiBaseUrl}/stores/${Uri.encodeComponent(slug)}'
         '/orders/${Uri.encodeComponent(orderId)}/payment',
       ),
+      guestAccessToken == null
+          ? null
+          : {'X-Dining-Guest-Token': guestAccessToken},
     );
     if (body is! Map) {
       throw const FormatException(
@@ -3205,10 +3676,12 @@ class StoreService {
     );
   }
 
-  Future<dynamic> _get(Uri uri) async {
+  Future<dynamic> _get(Uri uri, [Map<String, String>? extraHeaders]) async {
     try {
+      final headers = {..._headers};
+      if (extraHeaders != null) headers.addAll(extraHeaders);
       final response = await _client
-          .get(uri, headers: _headers)
+          .get(uri, headers: headers)
           .timeout(const Duration(seconds: 12));
       if (response.statusCode < 200 || response.statusCode >= 300) {
         AppLogger.warn(

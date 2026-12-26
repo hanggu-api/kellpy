@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_appearance.dart';
 import '../utils/ride_gps_diagnostics.dart';
 
 class RideGpsDiagnosticsPanel extends StatelessWidget {
@@ -31,16 +32,16 @@ class RideGpsDiagnosticsPanel extends StatelessWidget {
       label: 'Diagnóstico GPS do motorista',
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.78),
-          borderRadius: BorderRadius.circular(10),
+          color: AppAppearance.paletteBlack.withValues(alpha: 0.78),
+          borderRadius: BorderRadius.circular(AppAppearance.radiusSmall),
         ),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
           child: DefaultTextStyle(
             style: const TextStyle(
-              color: Colors.white,
-              fontSize: 10,
-              height: 1.25,
+              color: AppAppearance.paletteWhite,
+              fontSize: AppAppearance.fontSizeMicro,
+              height: AppAppearance.layoutSize1_25,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -50,7 +51,9 @@ class RideGpsDiagnosticsPanel extends StatelessWidget {
                   'GPS motorista · WS ${webSocketConnected ? 'conectado' : 'desconectado'}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                  style: const TextStyle(
+                    fontWeight: AppAppearance.fontWeightBold,
+                  ),
                 ),
                 const SizedBox(height: 2),
                 Text(

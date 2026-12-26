@@ -73,6 +73,51 @@ void main() {
     },
   );
 
+  test('persists a table context and prevents mixing active tables', () async {
+    final cart = StoreCart();
+    expect(
+      cart.attachDiningTable(
+        storeKey: 'store-1',
+        storeSlug: 'smille-foods',
+        storeName: 'Smille Foods',
+        tablePublicId: 'public-table-1',
+        tableLabel: 'Mesa 1',
+        orderChannel: 'QR',
+      ),
+      isTrue,
+    );
+    cart.addProduct(
+      storeKey: 'store-1',
+      storeSlug: 'smille-foods',
+      storeName: 'Smille Foods',
+      storePhone: null,
+      product: product,
+      selectedOptions: const [],
+      quantity: 1,
+      note: '',
+    );
+    await cart.flushPendingChanges();
+
+    expect(cart.toJson(), containsPair('orderChannel', 'QR'));
+    expect(cart.toJson(), containsPair('tablePublicId', 'public-table-1'));
+    expect(
+      cart.attachDiningTable(
+        storeKey: 'store-1',
+        storeSlug: 'smille-foods',
+        storeName: 'Smille Foods',
+        tablePublicId: 'public-table-2',
+        tableLabel: 'Mesa 2',
+        orderChannel: 'QR',
+      ),
+      isFalse,
+    );
+
+    cart.clear();
+    expect(cart.diningOrderChannel, 'STORE');
+    expect(cart.diningTablePublicId, isNull);
+    cart.dispose();
+  });
+
   test('keeps the cart store protected but allows main navigation', () async {
     final cart = StoreCart();
     cart.addProduct(

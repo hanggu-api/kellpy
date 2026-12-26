@@ -2,13 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../models/service_model.dart';
 import '../theme/brand_theme.dart';
-import 'remote_asset_image.dart';
 import 'package:flowai/theme/app_appearance.dart';
 
 /// Card exibido ao passageiro enquanto a corrida está sendo notificada.
 ///
-/// Mostra o veículo do prestador que recebeu a notificação e, logo abaixo,
-/// um círculo pulsante indicando que o prestador ainda não respondeu.
+/// Mostra os dados básicos do veículo e um avatar neutro até que um motorista
+/// aceite a corrida.
 /// Não aparece quando a corrida já tem motorista atribuído.
 class NotifyingDriverCard extends StatefulWidget {
   final List<NotifiedDriver> drivers;
@@ -95,25 +94,26 @@ class _NotifyingDriverCardState extends State<NotifyingDriverCard>
       driver.vehicleColor,
       driver.vehicleModel,
     ].whereType<String>().where((value) => value.isNotEmpty).join(' • ');
+    final neutralAvatar = Container(
+      key: ValueKey('notified-driver-avatar-${driver.id}'),
+      width: 48,
+      height: 48,
+      decoration: BoxDecoration(
+        color: BrandColors.primary.withValues(alpha: 0.12),
+        shape: BoxShape.circle,
+      ),
+      child: const Icon(
+        Icons.person_rounded,
+        color: BrandColors.primary,
+        size: 32,
+      ),
+    );
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
         children: [
-          Container(
-            width: 52,
-            height: 44,
-            padding: const EdgeInsets.all(5),
-            decoration: BoxDecoration(
-              color: AppAppearance.surface,
-              borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
-            ),
-            child: RemoteAssetImage(
-              assetPath: driver.isMoto
-                  ? 'assets/icon/icone2/motorcycle.webp'
-                  : 'assets/icon/icone2/car.webp',
-              fit: BoxFit.contain,
-            ),
-          ),
+          neutralAvatar,
           const SizedBox(width: 12),
           Expanded(
             child: Column(

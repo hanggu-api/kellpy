@@ -14,10 +14,24 @@ plugins {
 // Mapbox: lemos o token PÚBLICO (pk.*) para injetar no AndroidManifest
 // e o token SECRETO (sk.*, DOWNLOADS:READ) segue só no ambiente local
 // (gradle.properties / variável de ambiente) — nunca versionado.
-// Prioridade: -P MAPBOX_PUBLIC_TOKEN > gradle.properties > env.
+// Prioridade: -P MAPBOX_PUBLIC_TOKEN > gradle.properties > env > .env local.
 val mapboxPublicToken: String = (project.findProperty("MAPBOX_PUBLIC_TOKEN") as String?)
     ?: (project.findProperty("MAPBOX_ACCESS_TOKEN") as String?)
     ?: System.getenv("MAPBOX_PUBLIC_TOKEN")
+    ?: run {
+        val envFile = rootProject.file("../.env")
+        if (envFile.exists()) {
+            envFile.readLines()
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("MAPBOX_PUBLIC_TOKEN=") }
+                ?.substringAfter("=")
+                ?.trim()
+                ?.trim('"', '\'')
+                ?.takeIf { it.startsWith("pk.") }
+        } else {
+            null
+        }
+    }
     ?: ""
 val mapboxDownloadsToken: String = (project.findProperty("MAPBOX_DOWNLOADS_TOKEN") as String?) ?: ""
 val signingProperties = Properties().apply {
@@ -29,7 +43,7 @@ val signingProperties = Properties().apply {
 
 android {
     namespace = "com.flowai.app"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -76,6 +90,7 @@ android {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("androidx.lifecycle:lifecycle-runtime:2.10.0")
+    implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation(platform("androidx.compose:compose-bom:2026.03.00"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")

@@ -443,8 +443,12 @@ Marker homeMapVehiclePin({
     angle: keepUpright ? 0 : (headingDegrees ?? 0) * math.pi / 180,
     child: RemoteAssetImage(
       assetPath: homeMapVehicleAssetPath(vehicleType),
-      width: AppAppearance.mapVehicleImageSize,
-      height: AppAppearance.mapVehicleImageSize,
+      width: vehicleType?.toLowerCase().contains('moto') == true
+          ? AppAppearance.mapVehiclePinSize
+          : AppAppearance.mapVehicleImageWidth,
+      height: vehicleType?.toLowerCase().contains('moto') == true
+          ? AppAppearance.mapVehiclePinSize
+          : AppAppearance.mapVehicleImageHeight,
       fit: BoxFit.contain,
     ),
   ),
@@ -540,21 +544,52 @@ List<LatLng> rideArrivalGuidanceRoute({
 List<Polyline> rideTrackingRoutePolylines({
   required List<LatLng> toPassenger,
   required List<LatLng> passengerTrip,
+  List<List<LatLng>> completedRouteSegments = const [],
   List<LatLng> arrivalGuidanceLine = const [],
   bool showToPassenger = true,
+  bool isPassengerScreen = false,
+  bool showPassengerTrip = true,
+  String? tripStatus,
 }) {
-  Polyline route(List<LatLng> points) => Polyline(
+  final bool inProgress = tripStatus == 'IN_PROGRESS';
+
+  Polyline route(List<LatLng> points, {Color? color}) => Polyline(
     points: points,
-    color: AppAppearance.mapTrackingRouteColor,
+    color: color ?? AppAppearance.mapTrackingRouteColor,
     strokeWidth: AppAppearance.mapTrackingRouteWidth,
     borderColor: AppAppearance.mapRouteBorderColor,
     borderStrokeWidth: AppAppearance.mapRouteBorderWidth,
   );
 
-  return [
-    if (showToPassenger && toPassenger.length >= 2) route(toPassenger),
-    if (passengerTrip.length >= 2) route(passengerTrip),
-    if (arrivalGuidanceLine.length >= 2)
+  Polyline dottedRoute(List<LatLng> points, {Color? color}) => Polyline(
+    points: points,
+    color: color ?? AppAppearance.mapCompletedRouteColor,
+    strokeWidth: AppAppearance.mapTrackingRouteWidth,
+    pattern: const StrokePattern.dotted(spacingFactor: 2),
+    borderColor: AppAppearance.mapRouteBorderColor,
+    borderStrokeWidth: AppAppearance.mapRouteBorderWidth,
+  );
+
+  final polylines = <Polyline>[];
+
+  // Rota do motorista até o passageiro (sempre azul sólida).
+  if (showToPassenger && toPassenger.length >= 2) {
+    polylines.add(route(toPassenger, color: AppAppearance.mapTrackingRouteColor));
+  }
+
+  // Rota do passageiro até o destino (apenas se mostrar).
+  // - Antes de iniciar (não IN_PROGRESS): cinza pontilhado (trajeto planejado).
+  // - Após iniciar (IN_PROGRESS): azul sólida (rota ativa).
+  if (showPassengerTrip && passengerTrip.length >= 2) {
+    if (!inProgress) {
+      polylines.add(dottedRoute(passengerTrip));
+    } else {
+      polylines.add(route(passengerTrip, color: AppAppearance.mapPassengerTripRouteColor));
+    }
+  }
+
+  if (arrivalGuidanceLine.length >= 2) {
+    polylines.add(
       Polyline(
         points: arrivalGuidanceLine,
         color: AppAppearance.mapTrackingRouteColor,
@@ -563,7 +598,10 @@ List<Polyline> rideTrackingRoutePolylines({
         borderColor: AppAppearance.mapRouteBorderColor,
         borderStrokeWidth: AppAppearance.mapRouteBorderWidth,
       ),
-  ];
+    );
+  }
+
+  return polylines;
 }
 
 class MapPitchToggle extends StatelessWidget {
@@ -1261,8 +1299,12 @@ class _VehicleMarkerLayerState extends State<_VehicleMarkerLayer>
             ? _PulsingVehicle(assetPath: vehicle.assetPath)
             : RemoteAssetImage(
                 assetPath: vehicle.assetPath,
-                width: AppAppearance.mapVehicleImageSize,
-                height: AppAppearance.mapVehicleImageSize,
+                width: vehicle.assetPath.contains('motorcycle')
+                    ? AppAppearance.mapVehiclePinSize
+                    : AppAppearance.mapVehicleImageWidth,
+                height: vehicle.assetPath.contains('motorcycle')
+                    ? AppAppearance.mapVehiclePinSize
+                    : AppAppearance.mapVehicleImageHeight,
               ),
       ),
     );
@@ -1655,8 +1697,12 @@ class _PulsingVehicleState extends State<_PulsingVehicle>
     ),
     child: RemoteAssetImage(
       assetPath: widget.assetPath,
-      width: AppAppearance.mapVehicleImageSize,
-      height: AppAppearance.mapVehicleImageSize,
+      width: widget.assetPath.contains('motorcycle')
+          ? AppAppearance.mapVehiclePinSize
+          : AppAppearance.mapVehicleImageWidth,
+      height: widget.assetPath.contains('motorcycle')
+          ? AppAppearance.mapVehiclePinSize
+          : AppAppearance.mapVehicleImageHeight,
     ),
   );
 }

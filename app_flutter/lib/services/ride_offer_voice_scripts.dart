@@ -1,3 +1,5 @@
+import 'driver_offer_notification.dart';
+
 class RideOfferVoiceScripts {
   const RideOfferVoiceScripts._();
 
@@ -17,10 +19,9 @@ class RideOfferVoiceScripts {
 
   static String announcement({
     required double offerAmount,
-    required double? farePerKm,
+    required double? distanceToPickupKm,
     required double? tripDistanceKm,
     required String pickupAddress,
-    required String destinationAddress,
   }) {
     final parts = <String>[
       'Nova corrida.',
@@ -28,25 +29,68 @@ class RideOfferVoiceScripts {
         'Valor da corrida: ${_currency(offerAmount)}.'
       else
         'Valor da corrida indisponível.',
-      if (farePerKm == null)
-        'Valor por quilômetro da viagem indisponível.'
+      if (distanceToPickupKm == null || !distanceToPickupKm.isFinite)
+        'Distância até o embarque não informada.'
       else
-        '${_currency(farePerKm)} por quilômetro da viagem.',
+        'Distância até o embarque: '
+            '${distanceToPickupKm.toStringAsFixed(1).replaceAll('.', ',')} '
+            'quilômetros.',
       if (tripDistanceKm != null && tripDistanceKm.isFinite)
         'Distância da viagem: '
             '${tripDistanceKm.toStringAsFixed(1).replaceAll('.', ',')} '
             'quilômetros.',
       'Embarque: ${_address(pickupAddress, fallback: 'endereço não informado')}.',
-      'Destino: ${_address(destinationAddress, fallback: 'endereço não informado')}.',
-      'Para aceitar esta corrida, diga “aceitar”.',
+      'Após o sinal, diga “aceitar” ou “recusar”.',
     ];
     return parts.join(' ');
   }
 
-  static bool isAcceptCommand(String recognizedWords) => RegExp(
-    r'^\s*aceitar(?:\s+corrida)?\s*[.!?]*\s*$',
-    caseSensitive: false,
-  ).hasMatch(recognizedWords);
+  static String deliveryAnnouncement({
+    required double? fee,
+    required double? distanceKm,
+    required String pickupAddress,
+  }) {
+    final parts = <String>[
+      'Nova entrega.',
+      if (fee != null && fee.isFinite && fee > 0)
+        'Valor da entrega: ${_currency(fee)}.'
+      else
+        'Valor da entrega indisponível.',
+      if (distanceKm != null && distanceKm.isFinite)
+        'Distância: ${distanceKm.toStringAsFixed(1).replaceAll('.', ',')} '
+            'quilômetros.'
+      else
+        'Distância não informada.',
+      'Retirada: ${_address(pickupAddress, fallback: 'endereço não informado')}.',
+      'Após o sinal, diga “aceitar” ou “recusar”.',
+    ];
+    return parts.join(' ');
+  }
+
+  /// Anúncio quando a viagem está a ~200m do desembarque (destino).
+  static String dropoffApproaching() {
+    return 'Estamos chegando ao desembarque. '
+        'Levante-se, pegue seus pertences. '
+        'Abra a porta do carro. '
+        'Após confirmar que é seguro.';
+  }
+
+  static DriverOfferAction? command(String recognizedWords) {
+    final command = recognizedWords
+        .toLowerCase()
+        .trim()
+        .replaceAll(RegExp(r'[.!?]+$'), '')
+        .trim();
+    if (RegExp(r'^aceitar(?:\s+corrida)?$').hasMatch(command)) {
+      return DriverOfferAction.accept;
+    }
+    if (RegExp(
+      r'^recusar(?:\s+(?:oferta|corrida|entrega))?$',
+    ).hasMatch(command)) {
+      return DriverOfferAction.decline;
+    }
+    return null;
+  }
 
   static String _address(String value, {required String fallback}) {
     final address = value.trim().replaceAll(RegExp(r'\s+'), ' ');

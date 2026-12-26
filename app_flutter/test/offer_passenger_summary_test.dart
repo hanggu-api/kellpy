@@ -44,26 +44,6 @@ void main() {
     expect(find.text('Data de cadastro indisponível'), findsOneWidget);
   });
 
-  testWidgets('uses the supplied demo avatar when the passenger has no photo', (
-    tester,
-  ) async {
-    const demoAvatar = AssetImage('assets/debug/driver-avatar-male.jpg');
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
-          body: OfferPassengerSummary(
-            compact: true,
-            passenger: {'name': 'Passageiro'},
-            fallbackAvatar: demoAvatar,
-          ),
-        ),
-      ),
-    );
-
-    final image = tester.widget<Image>(find.byType(Image));
-    expect(image.image, same(demoAvatar));
-  });
-
   testWidgets('compact summary shows passenger icon, name, trips, and rating', (
     tester,
   ) async {
@@ -119,6 +99,7 @@ void main() {
 
     final photo = find.byKey(const ValueKey('passenger-profile-photo'));
     expect(tester.getSize(photo).height, 108);
+    expect(tester.widget<Image>(find.byType(Image)).gaplessPlayback, isTrue);
     expect(find.text('12 viagens'), findsOneWidget);
     expect(find.text('4,8'), findsOneWidget);
     await tester.tap(photo);

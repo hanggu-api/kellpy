@@ -1,8 +1,13 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { mercadoPagoOAuthCallbackPage } from './lib/mercadoPagoOAuthCallbackPage';
+import {
+  DINING_GUEST_USER_ID,
+  verifyDiningGuestOrderToken,
+} from './lib/diningGuestOrderToken';
 
 type StoreMercadoPagoEnvironment = {
   DB: D1Database;
+  JWT_SECRET?: string;
   MERCADOPAGO_CLIENT_ID?: string;
   MERCADOPAGO_CLIENT_SECRET?: string;
   MERCADOPAGO_REDIRECT_URI?: string;
@@ -1360,6 +1365,7 @@ async function createPixPayment(
     totalCents: number;
   },
   json: JsonResponse,
+  guestEmail?: string,
 ): Promise<Response> {
   if (order.paymentMethod !== 'PIX') {
     return jsonResponse(
@@ -1379,11 +1385,20 @@ async function createPixPayment(
     const existing = await orderPaymentRecord(env, order.id);
     return jsonResponse(json, paymentSummary(existing, order));
   }
-  if (!order.userEmail?.trim()) {
+  const payerEmail = (guestEmail ?? order.userEmail)?.trim().toLowerCase();
+  if (
+    !payerEmail ||
+    payerEmail.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payerEmail)
+  ) {
     return jsonResponse(
       json,
-      { error: 'Cadastre um e-mail válido no perfil antes de pagar por Pix.' },
-      422,
+      {
+        error: guestEmail
+          ? 'Informe um e-mail válido para receber o comprovante Pix.'
+          : 'Cadastre um e-mail válido no perfil antes de pagar por Pix.',
+      },
+      guestEmail ? 400 : 422,
     );
   }
   if (order.totalCents <= storeApplicationFeeCents) {
@@ -1463,7 +1478,7 @@ async function createPixPayment(
         transaction_amount: Number((order.totalCents / 100).toFixed(2)),
         description: `Pedido ${order.storeName}`.slice(0, 255),
         payment_method_id: 'pix',
-        payer: { email: order.userEmail.trim() },
+        payer: { email: payerEmail },
         external_reference: order.id,
         application_fee: Number((storeApplicationFeeCents / 100).toFixed(2)),
         notification_url: webhookUrl.toString(),
@@ -1579,11 +1594,80 @@ export async function handleStoreOrderPaymentRequest(
     /^\/stores\/([^/]+)\/orders\/([^/]+)\/(?:payments\/pix|payment)$/,
   );
   if (!match) return null;
+  const slug = decodeURIComponent(match[1]!);
+  const orderId = decodeURIComponent(match[2]!);
+  if (user.role === 'PUBLIC') {
+    if (!env.JWT_SECRET?.trim()) {
+      return jsonResponse(json, { error: 'Acesso ao pedido indisponível.' }, 503);
+    }
+    const token = request.headers.get('X-Dining-Guest-Token')?.trim() ?? '';
+    const claims = await verifyDiningGuestOrderToken(env.JWT_SECRET, token);
+    if (!claims || claims.orderId !== orderId) {
+      return jsonResponse(json, { error: 'Pedido não encontrado.' }, 404);
+    }
+    const guestOrder = await env.DB.prepare(
+      `SELECT o."id",o."storeId",s."name" AS "storeName",o."userId",
+              NULL AS "userEmail",o."paymentMethod",o."paymentStatus",
+              o."totalCents",o."status"
+       FROM "StoreDiningGuestOrder" guest
+       JOIN "StoreOrder" o ON o."id"=guest."orderId"
+       JOIN "Store" s ON s."id"=o."storeId"
+       WHERE s."slug"=? AND o."id"=? AND o."userId"=?
+         AND o."orderChannel"='QR' AND o."diningSessionId"=guest."sessionId"
+         AND guest."sessionId"=? AND guest."expiresAt"=?
+         AND guest."expiresAt">? LIMIT 1`,
+    )
+      .bind(
+        slug,
+        orderId,
+        DINING_GUEST_USER_ID,
+        claims.sessionId,
+        claims.expiresAt,
+        new Date().toISOString(),
+      )
+      .first<{
+        id: string;
+        storeId: string;
+        storeName: string;
+        userId: string;
+        userEmail: string | null;
+        paymentMethod: string;
+        paymentStatus: string;
+        totalCents: number;
+        status: string;
+      }>();
+    if (!guestOrder) {
+      return jsonResponse(json, { error: 'Pedido não encontrado.' }, 404);
+    }
+    if (request.method === 'GET' && path.endsWith('/payment')) {
+      const payment = await orderPaymentRecord(env, guestOrder.id);
+      return jsonResponse(json, paymentSummary(payment, guestOrder));
+    }
+    if (request.method === 'POST' && path.endsWith('/payments/pix')) {
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse(json, { error: 'Corpo JSON inválido.' }, 400);
+      }
+      const email =
+        body && typeof body === 'object' && !Array.isArray(body)
+          ? (body as Record<string, unknown>).email
+          : null;
+      if (typeof email !== 'string') {
+        return jsonResponse(
+          json,
+          { error: 'Informe um e-mail válido para receber o comprovante Pix.' },
+          400,
+        );
+      }
+      return createPixPayment(env, guestOrder, json, email);
+    }
+    return jsonResponse(json, { error: 'Rota de pagamento não encontrada.' }, 404);
+  }
   if (user.role !== 'CLIENT') {
     return jsonResponse(json, { error: 'Somente clientes podem acessar este pedido.' }, 403);
   }
-  const slug = decodeURIComponent(match[1]!);
-  const orderId = decodeURIComponent(match[2]!);
   const order = await env.DB.prepare(
     `SELECT o."id",o."storeId",s."name" AS "storeName",o."userId",
             u."email" AS "userEmail",o."paymentMethod",o."paymentStatus",

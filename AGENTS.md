@@ -75,7 +75,23 @@ Constraints for each level:
 
 ## Cloudflare backend deployment
 
+- Automatically publish every requested backend change to production after backend tests, lint, typechecks, and the production build pass; do not wait for a separate publish request.
+- Keep each publication scoped to the requested change. Isolate it from unrelated local modifications, and do not bundle or deploy unrelated pending work without the user's approval.
 - After backend changes, run the backend tests, lint, typechecks, and production build before publishing the Worker.
+- After publishing, verify the production health endpoint, Worker logs, and critical user flows.
 - Back up production D1 before migrations; do not apply migrations that can delete or irreversibly alter production data without an approved recovery plan.
 - Publish with the matching Wrangler production configuration only after validation.
-- Verify the production health endpoint, Worker logs, and critical user flows after deployment.
+
+## Flutter feature validation and APK delivery
+
+- Implement multi-step app work in small, end-to-end feature slices. For each slice, trace the UI, service/API, backend authorization, persistence, and failure states; add or update focused tests and run them before starting the next slice.
+- Prefer the smallest maintainable solution that fits the existing Flutter, Cloudflare Worker, D1, and R2 architecture. Choose modern, lightweight, secure patterns; reuse existing components and dependencies when suitable, and add dependencies only when a concrete need is demonstrated.
+- Enforce authorization and input validation in the backend. Do not rely on hidden UI controls for access control, expose sensitive data in logs, or silently report success after partial failure.
+- Run all relevant focused Flutter and backend tests, analysis, lint, typechecks, and production builds before creating the final mobile artifact. Fix regressions introduced by the task; report unrelated pre-existing failures separately.
+- Generate the Android debug APK only after those validations pass, using:
+
+  ```bash
+  cd app_flutter && flutter build apk --debug
+  ```
+
+- Do not build Flutter Web or publish/deploy Cloudflare Pages as part of an APK-only request. Follow the Cloudflare Worker deployment rules above when backend changes are in scope.

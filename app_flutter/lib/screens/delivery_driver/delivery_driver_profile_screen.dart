@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -8,12 +6,11 @@ import 'package:provider/provider.dart';
 import 'package:flowai/theme/app_appearance.dart';
 import '../../providers/auth_provider.dart';
 import '../../modules/media/media_selection_service.dart';
-import '../../modules/media/in_app_camera_page.dart';
+import '../../modules/media/profile_photo_editor.dart';
 import '../../services/store_service.dart';
 import '../../services/verification_service.dart';
 import '../../theme/provider_theme.dart';
 import '../../utils/avatar_image.dart';
-import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/driver_profile_header.dart';
 import '../../widgets/logout_confirmation_dialog.dart';
 import '../../widgets/vehicle_form_fields.dart';
@@ -244,66 +241,15 @@ class _DeliveryDriverProfileScreenState
   }
 
   Future<void> _changeAvatar() async {
+    if (_uploadingAvatar) return;
     final auth = context.read<AuthProvider>();
-    final hasPhoto = avatarImageProvider(auth.user?.avatarUrl) != null;
     try {
-      final action = await showAppFullScreenBottomSheet<String>(
-        context: context,
-        builder: (sheetContext) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.photo_camera_outlined),
-                title: const Text('Tirar foto'),
-                onTap: () => Navigator.of(sheetContext).pop('camera'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_library_outlined),
-                title: const Text('Escolher da galeria'),
-                onTap: () => Navigator.of(sheetContext).pop('gallery'),
-              ),
-              if (hasPhoto)
-                ListTile(
-                  leading: const Icon(Icons.delete_outline),
-                  title: const Text('Remover foto'),
-                  onTap: () => Navigator.of(sheetContext).pop('remove'),
-                ),
-            ],
-          ),
-        ),
+      final avatarUrl = await selectProfileAvatar(
+        context,
+        hasCurrentPhoto: avatarImageProvider(auth.user?.avatarUrl) != null,
       );
-      if (action == null || !mounted) return;
-      if (action == 'remove') {
-        await _saveAvatar('');
-        return;
-      }
-      final file = action == 'camera'
-          ? await InAppCameraPage.capture(
-              context,
-              allowedModes: const {CameraCaptureMode.photo},
-              imageQuality: 60,
-              maxWidth: 512,
-              maxHeight: 512,
-            )
-          : await _picker.pickImage(
-              imageQuality: 60,
-              maxWidth: 512,
-              maxHeight: 512,
-            );
-      if (file == null || !mounted) return;
-      final bytes = await file.readAsBytes();
-      if (bytes.isEmpty) throw StateError('A imagem selecionada está vazia.');
-      if (bytes.length > 512 * 1024) {
-        throw StateError('A foto deve ter no máximo 512KB.');
-      }
-      final mime = file.mimeType?.isNotEmpty == true
-          ? file.mimeType!
-          : 'image/jpeg';
-      if (!const {'image/jpeg', 'image/png', 'image/webp'}.contains(mime)) {
-        throw StateError('Use uma foto JPEG, PNG ou WebP.');
-      }
-      await _saveAvatar('data:$mime;base64,${base64Encode(bytes)}');
+      if (avatarUrl == null || !mounted) return;
+      await _saveAvatar(avatarUrl);
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -319,7 +265,13 @@ class _DeliveryDriverProfileScreenState
       await context.read<AuthProvider>().saveUserAvatar(dataUrl);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Foto do perfil atualizada.')),
+        SnackBar(
+          content: Text(
+            dataUrl.isEmpty
+                ? 'Foto do perfil removida.'
+                : 'Foto do perfil atualizada.',
+          ),
+        ),
       );
     } catch (error) {
       if (mounted) {

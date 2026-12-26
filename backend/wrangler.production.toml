@@ -40,3 +40,7 @@ head_sampling_rate = 1
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+[vars]
+DEPLOYMENT_ENV = "production"
+# CORS_ORIGIN is provisioned as a Worker secret for isolated configuration updates.

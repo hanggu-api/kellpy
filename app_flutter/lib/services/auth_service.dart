@@ -126,6 +126,7 @@ class AuthService {
     try {
       response = switch (method) {
         'GET' => await _client.get(uri, headers: headers),
+        'PUT' => await _client.put(uri, headers: headers, body: payload),
         'PATCH' => await _client.patch(uri, headers: headers, body: payload),
         'DELETE' => await _client.delete(uri, headers: headers, body: payload),
         _ => await _client.post(uri, headers: headers, body: payload),

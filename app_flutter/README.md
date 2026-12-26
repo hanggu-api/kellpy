@@ -2,6 +2,13 @@
 
 Aplicativo Flutter de mobilidade local para passageiros e prestadores.
 
+## Configuração do mapa
+
+Para compilações Android, informe o token público do Mapbox (`pk.*`) por
+`-P MAPBOX_PUBLIC_TOKEN=...`, pela variável de ambiente `MAPBOX_PUBLIC_TOKEN`
+ou pelo arquivo local `.env`. O Gradle usa o `.env` somente como fallback local
+e nunca inclui o token secreto no repositório.
+
 ## Cloudflare e layouts remotos
 
 O app usa os layouts publicados no Cloudflare Worker com dados do D1. Sem URLs
@@ -27,25 +34,50 @@ sensíveis continuam nativos no app.
 
 Corridas e entregas usam o contrato compartilhado `LiveLocationSession` no app
 e `liveLocation.ts` no Worker. Cada amostra contém coordenadas, precisão,
-horário de captura, identificador do fluxo e sequência. Durante uma corrida ou
-uma entrega em andamento, motorista, passageiro e entregador enviam GPS somente
-por WebSocket autenticado. O `RideRoom` valida e ordena as amostras, distribui
+horário de captura, identificador do fluxo e sequência. No Android, o
+`FastLocationSyncService` coleta e publica a localização do motorista
+diretamente em `POST /providers/location`, sem um publicador duplicado no
+Flutter. O Worker identifica o motorista pela autenticação, associa uma corrida
+ativa e encaminha a posição ao `RideRoom`; a cadência nativa é de 10 segundos
+sem corrida e 1 segundo durante a corrida, ajustada pela resposta do servidor.
+Após `ARRIVED`, o Worker preserva a posição congelada e recomenda 30 segundos.
+O serviço para quando o motorista fica offline. O ACK do endpoint confirma se
+a posição foi aceita e persistida. No iOS e nos demais fluxos ao vivo, o app
+usa WebSocket autenticado. O `RideRoom` valida e ordena as amostras, distribui
 `location:update`, envia `location:snapshot` ao conectar e mantém apenas a
 posição mais recente por participante. O histórico das corridas é persistido
 separadamente no D1 com amostragem mínima de cinco segundos. Na reconexão, o app
-mantém somente a amostra mais recente ainda válida; não há fallback HTTP para
-envio de GPS ativo. A disponibilidade do motorista e do entregador fora do
-rastreamento ativo continua usando HTTP. Em pedidos de entrega, somente o
-entregador transmite GPS; o cliente compartilha apenas o endereço fixo de
-destino. Consultas REST de estado da corrida continuam independentes do canal
-de localização.
+mantém somente a amostra mais recente ainda válida. A disponibilidade do
+motorista e do entregador fora do rastreamento ativo continua usando HTTP. Em
+pedidos de entrega, somente o entregador transmite GPS; o cliente compartilha
+apenas o endereço fixo de destino. Consultas REST de estado da corrida
+continuam independentes do canal de localização.
 
-Antes de confirmar a chegada, o motorista espera o ACK do WebSocket indicando
-que a posição atual foi gravada no servidor; sem essa confirmação, a chegada
-não avança. Enquanto o estado for `ARRIVED`, o motorista só publica uma nova
-posição quando o deslocamento superar o limite mínimo de 5 m, ajustado pela
-precisão reportada pelo GPS. O passageiro usa o snapshot salvo e recebe novas
-posições por WebSocket, sem buscar coordenadas por polling HTTP.
+Na tela de mapa do motorista Android, o painel de sincronização permanece
+visível e mostra o JSON enviado pelo GPS, a resposta HTTP recebida do Worker e
+se a localização foi aceita e persistida. A resposta inclui `receivedLocation`
+com coordenadas e horários de captura e recebimento. As coordenadas exibidas
+são dados precisos de localização e ficam visíveis enquanto essa tela estiver
+aberta.
+
+Antes de confirmar a chegada, o motorista espera a confirmação de persistência
+da posição atual — pelo serviço nativo/HTTP no Android ou pelo WebSocket nos
+demais fluxos —; sem essa confirmação, a chegada não avança. O backend mantém o
+congelamento da posição após `ARRIVED`. O passageiro usa o snapshot salvo e
+recebe novas posições por WebSocket, sem buscar coordenadas por polling HTTP.
+
+## Resposta por voz às ofertas do motorista
+
+Ao abrir uma notificação de nova corrida ou entrega, o app abre a oferta e lê
+em português do Brasil o valor, as distâncias disponíveis e o endereço de
+embarque/retirada. Após a leitura, o reconhecimento de fala ouve por até 10
+segundos os comandos **“aceitar”** e **“recusar”**; os botões existentes
+continuam disponíveis como alternativa. O reconhecimento só fica ativo com a
+oferta aberta. No Android, o app tenta usar o motor Google TTS quando instalado
+e seleciona uma voz feminina pt-BR quando disponível; no iOS, usa as vozes do
+sistema. Se essa voz não estiver instalada, usa a voz padrão do aparelho. A
+disponibilidade do reconhecimento e das vozes varia por aparelho e pelas
+permissões de microfone e fala.
 
 ## Imagens remotas no Cloudflare R2
 
@@ -74,6 +106,19 @@ node tools/migrate_app_assets.mjs --env production --dry-run
 O envio real sobrescreve os objetos correspondentes e atualiza os metadados no
 D1. A função Pages aplica cache de cinco minutos, portanto substituições ficam
 disponíveis sem publicar uma nova versão do app.
+
+## Receitas para farmácias
+
+Na vitrine de uma farmácia, a opção **Receita** permite que o cliente envie
+uma foto JPG/PNG/WEBP ou um PDF de até 10 MB para análise manual. O Worker
+valida o formato, grava o arquivo no R2 privado e registra a solicitação no D1.
+Somente o cliente que enviou e administradores autenticados daquela farmácia
+podem consultar a solicitação; o arquivo não recebe URL pública. A farmácia
+acessa a fila em **Mais > Receitas para revisar**, adiciona uma observação
+opcional e marca a solicitação como revisada. Após essa ação, o Worker exclui
+o arquivo do R2; o D1 mantém os metadados da solicitação, o status e a
+observação. OCR, tratamento e lembretes de medicamentos não fazem parte deste
+fluxo.
 
 ## Aparência Flutter
 

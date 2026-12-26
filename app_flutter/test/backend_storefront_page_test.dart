@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -186,6 +187,154 @@ void main() {
       expect(tester.takeException(), isNull);
     }, () => client);
     client.close();
+  });
+
+  testWidgets('renders pharmacy storefront with shopping-first layout', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(393, 852);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    final cart = StoreCart();
+    addTearDown(cart.dispose);
+    final store = StoreData.fromJson({
+      'id': 'pharmacy-1',
+      'slug': 'farmacia-teste',
+      'name': 'Farmácia Central',
+      'type': 'pharmacy',
+      'status': 'active',
+      'openNow': true,
+      'deliveryEnabled': true,
+      'location': {'address': 'Centro'},
+    });
+    final client = MockClient((request) async {
+      if (request.url.path.endsWith('/catalog')) {
+        return http.Response(
+          jsonEncode({
+            'storeId': 'pharmacy-1',
+            'slug': 'farmacia-teste',
+            'name': 'Farmácia Central',
+            'categories': [
+              {
+                'id': 'medicine',
+                'name': 'Medicamentos',
+                'slug': 'medicamentos',
+              },
+              {
+                'id': 'care',
+                'name': 'Cuidados com a Pele',
+                'slug': 'cuidados-com-a-pele',
+              },
+            ],
+            'products': [
+              {
+                'id': 'featured-medicine',
+                'name': 'Medicamento em destaque',
+                'description': 'Produto de teste.',
+                'priceCents': 1690,
+                'categoryId': 'medicine',
+                'category': 'Medicamentos',
+                'featured': true,
+              },
+              {
+                'id': 'regular-medicine',
+                'name': 'Outro medicamento',
+                'description': 'Produto de teste.',
+                'priceCents': 1290,
+                'categoryId': 'medicine',
+                'category': 'Medicamentos',
+              },
+            ],
+            'services': [],
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final service = StoreService(client: client, tokenProvider: _noToken);
+    addTearDown(service.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: cart,
+        child: MaterialApp(
+          home: BackendStorefrontPage(
+            slug: store.slug,
+            initialStore: store,
+            storeService: service,
+            tokenProvider: _noToken,
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(find.byKey(const ValueKey('pharmacy-promo-banner')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('pharmacy-category-carousel')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('pharmacy-bottom-navigation')),
+      findsOneWidget,
+    );
+    for (final label in [
+      'Início',
+      'Categorias',
+      'Receita',
+      'Cesta',
+      'Perfil',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+    for (final value in ['all', 'medicamentos', 'cuidados-com-a-pele']) {
+      final categoryIcon = find.byKey(
+        ValueKey('pharmacy-category-icon-$value'),
+      );
+      expect(categoryIcon, findsOneWidget);
+      expect(tester.widget(categoryIcon), isA<FaIcon>());
+      expect(
+        find.ancestor(
+          of: categoryIcon,
+          matching: find.byWidgetPredicate((widget) {
+            if (widget is! Container) return false;
+            final decoration = widget.decoration;
+            return decoration is BoxDecoration &&
+                decoration.shape == BoxShape.circle;
+          }),
+        ),
+        findsNothing,
+      );
+    }
+    expect(find.byType(SliverAppBar), findsNothing);
+    expect(find.byKey(const ValueKey('store-profile-card')), findsNothing);
+    expect(find.text('Farmácia Central'), findsOneWidget);
+    expect(find.text('Produtos em destaque'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('pharmacy-navigation-categories')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('pharmacy-navigation-prescription')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Enviar receita'), findsOneWidget);
+    expect(
+      find.textContaining('A equipe da farmácia fará a análise manual.'),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -500));
+    await tester.pumpAndSettle();
+    expect(find.text('Medicamento em destaque'), findsOneWidget);
+    expect(find.text('Ver produto'), findsWidgets);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('loads a registered store and filters its Cloudflare catalog', (
@@ -538,9 +687,7 @@ void main() {
       await tester.ensureVisible(find.text('Suco natural').first);
       await tester.pumpAndSettle();
       expect(find.text('Ver detalhes'), findsNothing);
-      final detailsButton = find.byTooltip('Ver detalhes de Suco natural');
-      expect(detailsButton, findsOneWidget);
-      await tester.tap(detailsButton);
+      await tester.tap(find.text('Suco natural').first);
       await tester.pumpAndSettle();
       expect(find.byType(StoreProductPage), findsOneWidget);
       expect(find.text('Suco natural'), findsWidgets);

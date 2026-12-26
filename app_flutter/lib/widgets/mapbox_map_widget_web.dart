@@ -196,8 +196,12 @@ class _MapboxMapWidgetWebState extends State<MapboxMapWidget> {
                   child: m is MapboxVehicleMarker
                       ? RemoteAssetImage(
                           assetPath: m.assetPath,
-                          width: AppAppearance.mapVehicleIconSize,
-                          height: AppAppearance.mapVehicleIconSize,
+                          width: m.assetPath.contains('motorcycle')
+                              ? AppAppearance.mapVehicleMarkerSize
+                              : AppAppearance.mapVehicleIconWidth,
+                          height: m.assetPath.contains('motorcycle')
+                              ? AppAppearance.mapVehicleMarkerSize
+                              : AppAppearance.mapVehicleIconHeight,
                         )
                       : const Icon(
                           Icons.location_on,

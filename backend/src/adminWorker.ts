@@ -1,9 +1,13 @@
 import { decodePolylineCoordinates, distanceBetweenCoordinatesMeters, secondsBetween } from './lib/rideTelemetry';
 import {
+  parseRideCancellationGeofence,
   parseRideCancellationPolicy,
   validateRideCancellationPolicyValues,
+  type RideCancellationGeofence,
   type RideCancellationPolicy,
+  type RideCancellationPolicyValues,
 } from './lib/rideCancellationPolicy';
+import type { RidePointCompletionSettlement } from './lib/ridePointCompletion';
 
 type AdminUser = { id: string; role: string; sessionVersion: number };
 type Row = Record<string, any>;
@@ -33,6 +37,16 @@ type AdminEnv = {
     get(key: string): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null>;
   };
   JWT_SECRET: string;
+};
+export type AdminCompletionDependencies = {
+  settlePointRideCompletion?: (
+    serviceId: string,
+    finalAmount: number | null,
+  ) => Promise<RidePointCompletionSettlement | Response>;
+  afterRideCompleted?: (
+    serviceId: string,
+    settlement: RidePointCompletionSettlement | null,
+  ) => Promise<void>;
 };
 
 const SERVICE_STATUSES = [
@@ -139,7 +153,7 @@ async function updateRideCancellationPolicy(
   const result = await env.DB.batch([
     env.DB.prepare(`
       UPDATE "RideCancellationPolicy" SET
-        "version"=?,"movementThresholdM"=?,"movementFeeCents"=?,"passengerAbsenceRadiusM"=?,
+        "version"=?,"movementThresholdM"=?,"movementFeeCents"=?,"movementFeePercent"=?,"passengerAbsenceRadiusM"=?,
         "stationaryWaitSeconds"=?,"movingWaitSeconds"=?,"passengerMovementThresholdM"=?,
         "driverArrivalRadiusM"=?,"gpsFreshnessSeconds"=?,"arrivalFeePercent"=?,
         "noShowFeePercent"=?,"platformFeeCents"=?,"updatedById"=?,"updatedAt"=?
@@ -148,6 +162,7 @@ async function updateRideCancellationPolicy(
       version,
       values.movementThresholdM,
       values.movementFeeCents,
+      values.movementFeePercent,
       values.passengerAbsenceRadiusM,
       values.stationaryWaitSeconds,
       values.movingWaitSeconds,
@@ -177,6 +192,292 @@ async function updateRideCancellationPolicy(
     snapshot,
   }, requestIp(request));
   return json({ policy: snapshot });
+}
+
+type RideCancellationPolicyScopeRow = {
+  id: string;
+  name: string;
+  priority: number;
+  geofenceJson: string;
+  version: number;
+  policySnapshot: string;
+  active: number;
+  updatedById: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+function serializedRideCancellationScope(row: RideCancellationPolicyScopeRow): {
+  id: string;
+  name: string;
+  priority: number;
+  geofence: RideCancellationGeofence;
+  version: number;
+  policy: RideCancellationPolicy;
+  active: boolean;
+  updatedById: string | null;
+  createdAt: string;
+  updatedAt: string;
+} | null {
+  const geofence = parseRideCancellationGeofence(parseJson(row.geofenceJson));
+  const snapshot = parseJson(row.policySnapshot);
+  const policy = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)
+    ? parseRideCancellationPolicy(snapshot as Record<string, unknown>)
+    : null;
+  if (
+    !geofence ||
+    !policy ||
+    policy.version !== Number(row.version) ||
+    !Number.isSafeInteger(Number(row.priority))
+  ) {
+    return null;
+  }
+  return {
+    id: row.id,
+    name: row.name,
+    priority: Number(row.priority),
+    geofence,
+    version: policy.version,
+    policy,
+    active: Number(row.active) === 1,
+    updatedById: row.updatedById,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+async function rideCancellationPolicyScopes(env: AdminEnv): Promise<Response> {
+  const rows = await all<RideCancellationPolicyScopeRow>(
+    env,
+    `SELECT "id","name","priority","geofenceJson","version","policySnapshot","active","updatedById","createdAt","updatedAt"
+     FROM "RideCancellationPolicyScope" ORDER BY "active" DESC,"priority" DESC,"id" ASC`,
+  );
+  const scopes = rows.map(serializedRideCancellationScope);
+  if (scopes.some((scope) => scope === null)) {
+    console.error('Configuração de um escopo da política de cancelamento inválida');
+    return error('A configuração de uma área está inválida. Revise-a antes de editar.', 503);
+  }
+  return json({ scopes });
+}
+
+function parseScopePolicy(input: Record<string, unknown>): {
+  name: string;
+  priority: number;
+  geofence: RideCancellationGeofence;
+  values: RideCancellationPolicyValues;
+} | null {
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  const priority = input.priority;
+  const geofence = parseRideCancellationGeofence(input.geofence);
+  const policy = input.policy;
+  const values = policy && typeof policy === 'object' && !Array.isArray(policy)
+    ? validateRideCancellationPolicyValues(policy as Record<string, unknown>)
+    : null;
+  if (
+    !name ||
+    name.length > 100 ||
+    typeof priority !== 'number' ||
+    !Number.isSafeInteger(priority) ||
+    priority < -100_000 ||
+    priority > 100_000 ||
+    !geofence ||
+    !values
+  ) {
+    return null;
+  }
+  return { name, priority, geofence, values };
+}
+
+async function createRideCancellationPolicyScope(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+): Promise<Response> {
+  const input = await request.json().catch(() => null) as Record<string, unknown> | null;
+  const parsed = input && !Array.isArray(input) ? parseScopePolicy(input) : null;
+  if (!parsed) return error('A área ou a política contém campos inválidos.', 400);
+
+  const id = crypto.randomUUID();
+  const version = 1;
+  const updatedAt = new Date().toISOString();
+  const policy: RideCancellationPolicy = { version, ...parsed.values };
+  const result = await env.DB.batch([
+    env.DB.prepare(`
+      INSERT INTO "RideCancellationPolicyScope"
+        ("id","name","priority","geofenceJson","version","policySnapshot","active","updatedById","createdAt","updatedAt")
+      VALUES (?,?,?,?,?,?,1,?,?,?)
+    `).bind(
+      id,
+      parsed.name,
+      parsed.priority,
+      JSON.stringify(parsed.geofence),
+      version,
+      JSON.stringify(policy),
+      actor.id,
+      updatedAt,
+      updatedAt,
+    ),
+    env.DB.prepare(`
+      INSERT INTO "RideCancellationPolicyScopeVersion" ("scopeId","version","snapshot","updatedById","createdAt")
+      SELECT ?,?,?,?,? WHERE EXISTS (
+        SELECT 1 FROM "RideCancellationPolicyScope"
+        WHERE "id"=? AND "version"=? AND "updatedById"=? AND "updatedAt"=?
+      )
+    `).bind(id, version, JSON.stringify(policy), actor.id, updatedAt, id, version, actor.id, updatedAt),
+  ]);
+  if (result[0]?.meta.changes !== 1 || result[1]?.meta.changes !== 1) {
+    return error('Não foi possível salvar a área de cancelamento.', 409);
+  }
+  await audit(env, actor.id, 'RIDE_CANCELLATION_SCOPE_CREATED', 'RideCancellationPolicyScope', id, {
+    name: parsed.name,
+    priority: parsed.priority,
+    geofence: parsed.geofence,
+    policy,
+  }, requestIp(request));
+  return json({
+    scope: {
+      id,
+      name: parsed.name,
+      priority: parsed.priority,
+      geofence: parsed.geofence,
+      version,
+      policy,
+      active: true,
+      updatedById: actor.id,
+      createdAt: updatedAt,
+      updatedAt,
+    },
+  }, 201);
+}
+
+async function updateRideCancellationPolicyScope(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+  id: string,
+): Promise<Response> {
+  const input = await request.json().catch(() => null) as Record<string, unknown> | null;
+  const parsed = input && !Array.isArray(input) ? parseScopePolicy(input) : null;
+  const expectedVersion = input?.expectedVersion;
+  if (
+    !parsed ||
+    !Number.isSafeInteger(expectedVersion) ||
+    Number(expectedVersion) < 1
+  ) {
+    return error('A área, a política ou a versão contém campos inválidos.', 400);
+  }
+  const row = await first<RideCancellationPolicyScopeRow>(
+    env,
+    'SELECT * FROM "RideCancellationPolicyScope" WHERE "id"=?',
+    id,
+  );
+  const current = row ? serializedRideCancellationScope(row) : null;
+  if (!current) return error('Área de cancelamento não encontrada ou inválida.', row ? 503 : 404);
+  if (!current.active || current.version !== Number(expectedVersion)) {
+    return json({
+      error: 'A área foi atualizada ou desativada por outra pessoa. Recarregue antes de salvar.',
+      currentVersion: current.version,
+    }, 409);
+  }
+
+  const version = current.version + 1;
+  const updatedAt = new Date().toISOString();
+  const policy: RideCancellationPolicy = { version, ...parsed.values };
+  const result = await env.DB.batch([
+    env.DB.prepare(`
+      UPDATE "RideCancellationPolicyScope" SET
+        "name"=?,"priority"=?,"geofenceJson"=?,"version"=?,"policySnapshot"=?,"updatedById"=?,"updatedAt"=?
+      WHERE "id"=? AND "version"=? AND "active"=1
+    `).bind(
+      parsed.name,
+      parsed.priority,
+      JSON.stringify(parsed.geofence),
+      version,
+      JSON.stringify(policy),
+      actor.id,
+      updatedAt,
+      id,
+      expectedVersion,
+    ),
+    env.DB.prepare(`
+      INSERT INTO "RideCancellationPolicyScopeVersion" ("scopeId","version","snapshot","updatedById","createdAt")
+      SELECT ?,?,?,?,? WHERE EXISTS (
+        SELECT 1 FROM "RideCancellationPolicyScope"
+        WHERE "id"=? AND "version"=? AND "updatedById"=? AND "updatedAt"=? AND "active"=1
+      )
+    `).bind(id, version, JSON.stringify(policy), actor.id, updatedAt, id, version, actor.id, updatedAt),
+  ]);
+  if (result[0]?.meta.changes !== 1 || result[1]?.meta.changes !== 1) {
+    return json({ error: 'A área foi atualizada por outra pessoa. Recarregue antes de salvar.' }, 409);
+  }
+  await audit(env, actor.id, 'RIDE_CANCELLATION_SCOPE_UPDATED', 'RideCancellationPolicyScope', id, {
+    previousVersion: current.version,
+    policy,
+  }, requestIp(request));
+  return json({
+    scope: {
+      id,
+      name: parsed.name,
+      priority: parsed.priority,
+      geofence: parsed.geofence,
+      version,
+      policy,
+      active: true,
+      updatedById: actor.id,
+      createdAt: current.createdAt,
+      updatedAt,
+    },
+  });
+}
+
+async function deactivateRideCancellationPolicyScope(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+  id: string,
+): Promise<Response> {
+  const expectedVersion = new URL(request.url).searchParams.get('expectedVersion');
+  if (!expectedVersion || !/^[1-9]\d*$/.test(expectedVersion)) {
+    return error('Informe expectedVersion para desativar a área.', 400);
+  }
+  const row = await first<RideCancellationPolicyScopeRow>(
+    env,
+    'SELECT * FROM "RideCancellationPolicyScope" WHERE "id"=?',
+    id,
+  );
+  const current = row ? serializedRideCancellationScope(row) : null;
+  if (!current) return error('Área de cancelamento não encontrada ou inválida.', row ? 503 : 404);
+  if (!current.active || current.version !== Number(expectedVersion)) {
+    return json({
+      error: 'A área foi atualizada ou desativada por outra pessoa. Recarregue antes de desativar.',
+      currentVersion: current.version,
+    }, 409);
+  }
+  const version = current.version + 1;
+  const updatedAt = new Date().toISOString();
+  const policy: RideCancellationPolicy = { ...current.policy, version };
+  const result = await env.DB.batch([
+    env.DB.prepare(`
+      UPDATE "RideCancellationPolicyScope" SET
+        "active"=0,"version"=?,"policySnapshot"=?,"updatedById"=?,"updatedAt"=?
+      WHERE "id"=? AND "version"=? AND "active"=1
+    `).bind(version, JSON.stringify(policy), actor.id, updatedAt, id, expectedVersion),
+    env.DB.prepare(`
+      INSERT INTO "RideCancellationPolicyScopeVersion" ("scopeId","version","snapshot","updatedById","createdAt")
+      SELECT ?,?,?,?,? WHERE EXISTS (
+        SELECT 1 FROM "RideCancellationPolicyScope"
+        WHERE "id"=? AND "version"=? AND "updatedById"=? AND "updatedAt"=? AND "active"=0
+      )
+    `).bind(id, version, JSON.stringify(policy), actor.id, updatedAt, id, version, actor.id, updatedAt),
+  ]);
+  if (result[0]?.meta.changes !== 1 || result[1]?.meta.changes !== 1) {
+    return json({ error: 'A área foi atualizada por outra pessoa. Recarregue antes de desativar.' }, 409);
+  }
+  await audit(env, actor.id, 'RIDE_CANCELLATION_SCOPE_DEACTIVATED', 'RideCancellationPolicyScope', id, {
+    previousVersion: current.version,
+    version,
+  }, requestIp(request));
+  return json({ scope: { id, version, active: false } });
 }
 
 function pageParams(url: URL): { page: number; take: number; skip: number } | null {
@@ -309,7 +610,7 @@ async function rideOperations(env: AdminEnv, url: URL): Promise<Response> {
   const days = boundedInt(url.searchParams.get('days'), 30, 1, 90);
   const since = sinceDate(days);
   const sinceIso = since.toISOString();
-  const [activeRows, incidents, failedPayments, completedUnpaid, rides] = await Promise.all([
+  const [activeRows, incidents, failedPayments, completedUnpaid, rides, cancellations] = await Promise.all([
     all<{ status: string; count: number }>(env, `
       SELECT "status",COUNT(*) AS count FROM "ServiceRequest"
       WHERE "status" IN (?,?,?,?,?,?,?) GROUP BY "status"
@@ -320,6 +621,25 @@ async function rideOperations(env: AdminEnv, url: URL): Promise<Response> {
     all<Row>(env, `
       SELECT "id","createdAt","driverAcceptedAt","driverMovedAt","arrivedAt","pinVerifiedAt","paidAt"
       FROM "ServiceRequest" WHERE "createdAt">=? ORDER BY "createdAt" DESC LIMIT 1000
+    `, sinceIso),
+    all<Row>(env, `
+      SELECT s."id",s."title",s."status" AS "serviceStatus",s."clientId",s."cancelledBy",
+        s."cancellationReason",s."createdAt",s."updatedAt",s."driverAcceptedAt",s."driverMovedAt",
+        s."arrivedAt",s."pinVerifiedAt",c."name" AS "clientName",d."id" AS "driverUserId",
+        d."name" AS "providerName",cp."id" AS "proposalId",cp."status" AS "proposalStatus",
+        cp."reason" AS "proposalReason",cp."requestType" AS "proposalType",
+        cp."updatedAt" AS "proposalUpdatedAt"
+      FROM "ServiceRequest" s
+      JOIN "User" c ON c."id"=s."clientId"
+      LEFT JOIN "Provider" p ON p."id"=s."providerId"
+      LEFT JOIN "User" d ON d."id"=p."userId"
+      LEFT JOIN "RideCancellationProposal" cp ON cp."id"=(
+        SELECT p2."id" FROM "RideCancellationProposal" p2
+        WHERE p2."serviceRequestId"=s."id"
+        ORDER BY p2."createdAt" DESC,p2."id" DESC LIMIT 1
+      )
+      WHERE s."createdAt">=? AND (s."status"='CANCELLED' OR cp."id" IS NOT NULL)
+      ORDER BY COALESCE(cp."updatedAt",s."updatedAt") DESC LIMIT 50
     `, sinceIso),
   ]);
   const ids = rides.map((ride) => String(ride.id));
@@ -333,6 +653,38 @@ async function rideOperations(env: AdminEnv, url: URL): Promise<Response> {
   const completedAt = new Map(completionEvents.map((event) => [event.entityId, event.createdAt]));
   const diff = (start: string | null, end: string | null) => secondsBetween(start, end);
   const activeByStatus = Object.fromEntries(activeRows.map((row) => [row.status, Number(row.count)]));
+  const cancellationActivities = cancellations.map((row) => ({
+    id: row.proposalId ?? row.id,
+    serviceId: row.id,
+    title: row.title,
+    type: row.proposalId ? 'PROPOSAL' : 'CANCELLATION',
+    status: row.proposalStatus ?? row.serviceStatus,
+    serviceStatus: row.serviceStatus,
+    initiator: row.proposalId
+      ? row.proposalType === 'EARLY_DROPOFF' ? 'PASSENGER' : 'DRIVER'
+      : row.cancelledBy === row.clientId
+        ? 'PASSENGER'
+        : row.cancelledBy === row.driverUserId
+          ? 'DRIVER'
+          : row.cancelledBy
+            ? 'OPERATOR'
+            : 'UNKNOWN',
+    reason: row.proposalReason ?? row.cancellationReason,
+    stage: row.serviceStatus === 'CANCELLED'
+      ? row.pinVerifiedAt
+        ? 'IN_PROGRESS'
+        : row.arrivedAt
+          ? 'ARRIVED'
+          : row.driverMovedAt
+            ? 'DRIVER_EN_ROUTE'
+            : row.driverAcceptedAt
+              ? 'ACCEPTED'
+              : 'DISPATCH'
+      : row.serviceStatus,
+    activityAt: row.proposalUpdatedAt ?? row.updatedAt,
+    clientName: row.clientName,
+    providerName: row.providerName,
+  }));
   return json({
     days,
     since: since.toISOString(),
@@ -340,6 +692,7 @@ async function rideOperations(env: AdminEnv, url: URL): Promise<Response> {
     incidentsToReview: Number(incidents?.count ?? 0),
     failedPayments: Number(failedPayments?.count ?? 0),
     completedUnpaid: Number(completedUnpaid?.count ?? 0),
+    cancellations: cancellationActivities,
     averages: {
       requestToAcceptance: averageSeconds(rides.map((ride) => diff(ride.createdAt, ride.driverAcceptedAt))),
       driverDepartureToPickup: averageSeconds(rides.map((ride) => diff(ride.driverMovedAt, ride.arrivedAt))),
@@ -1604,14 +1957,25 @@ async function serviceDetail(env: AdminEnv, serviceId: string): Promise<Response
   });
 }
 
-async function updateService(request: Request, env: AdminEnv, actor: AdminUser, serviceId: string): Promise<Response> {
+async function updateService(
+  request: Request,
+  env: AdminEnv,
+  actor: AdminUser,
+  serviceId: string,
+  dependencies: AdminCompletionDependencies,
+): Promise<Response> {
   const input = await request.json().catch(() => null) as Record<string, unknown> | null;
   if (!input || typeof input !== 'object') return error('Corpo da solicitação inválido', 400);
-  const service = await first<Row>(env, `SELECT "id","status","finalAmount","title" FROM "ServiceRequest" WHERE "id"=?`, serviceId);
+  const service = await first<Row>(
+    env,
+    `SELECT "id","status","finalAmount","title","paymentMethod","paymentStatus" FROM "ServiceRequest" WHERE "id"=?`,
+    serviceId,
+  );
   if (!service) return error('Viagem não encontrada', 404);
   const updates: string[] = [];
   const values: unknown[] = [];
   let nextStatus: string | null = null;
+  let nextFinalAmount = service.finalAmount == null ? null : Number(service.finalAmount);
   if (input.status !== undefined) {
     const status = String(input.status);
     if (!SERVICE_STATUSES.includes(status)) return error('Status inválido', 400);
@@ -1629,6 +1993,7 @@ async function updateService(request: Request, env: AdminEnv, actor: AdminUser, 
     const amount = Number(input.finalAmount);
     if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000) return error('Valor final inválido', 400);
     updates.push('"finalAmount"=?'); values.push(amount.toFixed(2));
+    nextFinalAmount = amount;
   }
   if (input.title !== undefined) {
     const title = String(input.title).trim();
@@ -1636,13 +2001,147 @@ async function updateService(request: Request, env: AdminEnv, actor: AdminUser, 
     updates.push('"title"=?'); values.push(title);
   }
   if (!updates.length) return error('Nenhum campo editável foi enviado', 400);
+  let settlement: RidePointCompletionSettlement | null = null;
+  if (
+    nextStatus === 'COMPLETED' &&
+    service.paymentMethod === 'MERCADOPAGO_POINT' &&
+    service.paymentStatus !== 'PAID'
+  ) {
+    if (!dependencies.settlePointRideCompletion) {
+      return error('Não foi possível processar a cobrança Point desta viagem.', 503);
+    }
+    const result = await dependencies.settlePointRideCompletion(serviceId, nextFinalAmount);
+    if (result instanceof Response) return result;
+    settlement = { ...result, amount: Number(nextFinalAmount ?? result.amount) };
+    updates.push(
+      '"paymentMethod"=?',
+      '"paymentStatus"=?',
+      '"paymentGateway"=?',
+      '"paymentExternalId"=?',
+      '"paidAt"=?',
+    );
+    values.push(
+      settlement.kind,
+      'PAID',
+      settlement.kind === 'CASH' ? null : 'MERCADOPAGO',
+      settlement.kind === 'CASH' ? null : settlement.pointExternalId,
+      settlement.paidAt,
+    );
+  }
+  const updatedAt = settlement?.paidAt ?? new Date().toISOString();
   updates.push('"updatedAt"=?');
-  values.push(new Date().toISOString(), serviceId);
-  await env.DB.prepare(`UPDATE "ServiceRequest" SET ${updates.join(',')} WHERE "id"=?`).bind(...values).run();
+  values.push(updatedAt, serviceId);
+  const where = settlement
+    ? `WHERE "id"=? AND "status"='IN_PROGRESS' AND "paymentMethod"='MERCADOPAGO_POINT'
+       AND "paymentStatus" IN ('PENDING','AUTHORIZED','FAILED','REFUNDED')
+       ${
+         settlement.kind === 'CASH'
+           ? `AND NOT EXISTS (
+               SELECT 1 FROM "PaymentTransaction" pt
+               WHERE pt."serviceRequestId"="ServiceRequest"."id"
+                 AND pt."method"='MERCADOPAGO_POINT' AND pt."status"='PAID'
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM "PointPayment" pp
+               WHERE pp."id"=? AND pp."status"='PAID'
+             )`
+           : ''
+       }`
+    : 'WHERE "id"=?';
+  if (settlement?.kind === 'CASH') values.push(settlement.pointTransactionId ?? '');
+  const serviceUpdate = env.DB.prepare(
+    `UPDATE "ServiceRequest" SET ${updates.join(',')} ${where}`,
+  ).bind(...values);
+  if (settlement) {
+    const statements: AdminStatement[] = [];
+    if (settlement.pointTransactionId) {
+      const transactionGuard = settlement.kind === 'CASH'
+        ? "('PENDING','AUTHORIZED','FAILED','REFUNDED')"
+        : "('PENDING','AUTHORIZED','FAILED','REFUNDED','PAID')";
+      const ledgerGuard = settlement.kind === 'CASH'
+        ? "('PENDING','AUTHORIZED','FAILED')"
+        : "('PENDING','AUTHORIZED','FAILED','REFUNDED','PAID')";
+      statements.push(
+        env.DB.prepare(
+        `UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=COALESCE(?,"providerPayload"),"updatedAt"=?
+         WHERE "id"=? AND "status" IN ${transactionGuard}`,
+        ).bind(
+          settlement.pointTransactionStatus,
+          settlement.pointProviderPayload,
+          settlement.paidAt,
+          settlement.pointTransactionId,
+        ),
+        env.DB.prepare(
+        `UPDATE "PointPayment" SET "status"=?,"paidAt"=COALESCE(?,"paidAt"),"updatedAt"=?
+         WHERE "id"=? AND "status" IN ${ledgerGuard}`,
+        ).bind(
+          settlement.pointTransactionStatus,
+          settlement.kind === 'MERCADOPAGO_POINT' ? settlement.paidAt : null,
+          settlement.paidAt,
+          settlement.pointTransactionId,
+        ),
+      );
+    }
+    const serviceUpdateIndex = statements.length;
+    statements.push(serviceUpdate);
+    if (settlement.kind === 'CASH') {
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO "PaymentTransaction"
+            ("id","serviceRequestId","method","status","amount","idempotencyKey","providerPayload","createdAt","updatedAt")
+           SELECT ?,?,'CASH','PAID',?,?,?,?,?
+           WHERE EXISTS (
+             SELECT 1 FROM "ServiceRequest"
+             WHERE "id"=? AND "status"='COMPLETED' AND "paymentMethod"='CASH'
+               AND "paymentStatus"='PAID' AND "paidAt"=?
+           )
+           ON CONFLICT("idempotencyKey") DO UPDATE SET
+             "status"='PAID',"amount"=excluded."amount",
+             "providerPayload"=excluded."providerPayload","updatedAt"=excluded."updatedAt"`,
+        ).bind(
+          crypto.randomUUID(),
+          serviceId,
+          settlement.amount,
+          `cash:${serviceId}`,
+          JSON.stringify({
+            source: 'ADMIN_SUPPORT_COMPLETION',
+            settledDirectlyToProvider: true,
+          }),
+          settlement.paidAt,
+          settlement.paidAt,
+          serviceId,
+          settlement.paidAt,
+        ),
+      );
+    }
+    const result = await env.DB.batch(statements);
+    if (result[serviceUpdateIndex]?.meta.changes !== 1) {
+      return error('O estado do pagamento mudou. Atualize a viagem antes de concluir.', 409);
+    }
+  } else {
+    const result = await serviceUpdate.run();
+    if (nextStatus === 'COMPLETED' && result.meta.changes !== 1) {
+      return error('A viagem foi alterada por outra sessão. Atualize e tente novamente.', 409);
+    }
+  }
   await audit(env, actor.id, nextStatus ? 'SERVICE_UPDATED_STATUS' : 'SERVICE_UPDATED', 'ServiceRequest', serviceId, {
     before: { status: service.status, finalAmount: service.finalAmount },
-    after: input,
+    after: {
+      ...input,
+      ...(settlement
+        ? {
+            paymentSettlement: {
+              method: settlement.kind,
+              status: 'PAID',
+              pointOrderId: settlement.pointExternalId,
+            },
+          }
+        : {}),
+    },
   }, requestIp(request));
+  if (nextStatus === 'COMPLETED') {
+    await dependencies.afterRideCompleted?.(serviceId, settlement);
+  }
   return serviceDetail(env, serviceId);
 }
 
@@ -2244,6 +2743,7 @@ export async function handleAdminRequest(
   env: AdminEnv,
   actor: AdminUser,
   path: string,
+  dependencies: AdminCompletionDependencies = {},
 ): Promise<Response | null> {
   if (!path.startsWith('/admin/')) return null;
   if (actor.role !== 'ADMIN' && actor.role !== 'STORE_ADMIN') return error('Acesso negado', 403);
@@ -2264,6 +2764,34 @@ export async function handleAdminRequest(
   if (path === '/admin/ride-cancellation-policy' && method === 'PUT') {
     if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
     return updateRideCancellationPolicy(request, env, actor);
+  }
+  if (path === '/admin/ride-cancellation-policy/scopes' && method === 'GET') {
+    return rideCancellationPolicyScopes(env);
+  }
+  if (path === '/admin/ride-cancellation-policy/scopes' && method === 'POST') {
+    if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+    return createRideCancellationPolicyScope(request, env, actor);
+  }
+  const cancellationScopeMatch = path.match(/^\/admin\/ride-cancellation-policy\/scopes\/([^/]+)$/);
+  if (cancellationScopeMatch && method === 'PUT') {
+    if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+    let id: string;
+    try {
+      id = decodeURIComponent(cancellationScopeMatch[1]!);
+    } catch {
+      return error('Identificador de área inválido.', 400);
+    }
+    return updateRideCancellationPolicyScope(request, env, actor, id);
+  }
+  if (cancellationScopeMatch && method === 'DELETE') {
+    if (actor.role !== 'ADMIN') return error('Acesso negado', 403);
+    let id: string;
+    try {
+      id = decodeURIComponent(cancellationScopeMatch[1]!);
+    } catch {
+      return error('Identificador de área inválido.', 400);
+    }
+    return deactivateRideCancellationPolicyScope(request, env, actor, id);
   }
   if (path === '/admin/ride-operations' && method === 'GET') return rideOperations(env, url);
   if (path === '/admin/ride-operations/incidents' && method === 'GET') return incidentQueue(env, url);
@@ -2342,7 +2870,7 @@ export async function handleAdminRequest(
   if (match) {
     const id = decodeURIComponent(match[1]!);
     if (method === 'GET') return serviceDetail(env, id);
-    if (method === 'PATCH') return updateService(request, env, actor, id);
+    if (method === 'PATCH') return updateService(request, env, actor, id, dependencies);
   }
   match = path.match(/^\/admin\/services\/([^/]+)\/archive$/);
   if (match && method === 'POST') {

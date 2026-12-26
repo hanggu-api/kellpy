@@ -35,7 +35,9 @@ void main() {
     try {
       service.connect();
       expect(
-        (await dispatched.future.timeout(const Duration(seconds: 5)))['serviceId'],
+        (await dispatched.future.timeout(
+          const Duration(seconds: 5),
+        ))['serviceId'],
         'ride-2',
       );
     } finally {
@@ -113,6 +115,7 @@ void main() {
           'id': 'provider-1',
           'name': 'Joao da Silva',
           'vehicleType': 'carro',
+          'avatarUrl': 'https://social.example/joao.png',
           'vehicleColor': 'Prata',
           'vehicleModel': 'Onix',
           'vehiclePlate': 'ABC1D23',
@@ -125,6 +128,10 @@ void main() {
 
     expect(request.notifiedDrivers, hasLength(2));
     expect(request.notifiedDrivers.first.name, 'Joao da Silva');
+    expect(
+      request.notifiedDrivers.first.avatarUrl,
+      'https://social.example/joao.png',
+    );
     expect(request.notifiedDrivers.first.vehiclePlate, 'ABC1D23');
     expect(request.notifiedDrivers.first.isMoto, isFalse);
     expect(request.notifiedDrivers.last.isMoto, isTrue);
@@ -156,6 +163,7 @@ void main() {
                 id: 'provider-1',
                 name: 'Joao da Silva',
                 vehicleType: 'carro',
+                avatarUrl: 'https://social.example/joao.png',
                 vehicleColor: 'Prata',
                 vehiclePlate: 'ABC1D23',
               ),
@@ -169,6 +177,18 @@ void main() {
     expect(find.text('MOTORISTA NOTIFICADO'), findsOneWidget);
     expect(find.text('Joao da Silva'), findsOneWidget);
     expect(find.text('Carro • Prata • ABC1D23'), findsOneWidget);
+    final avatarFinder = find.byKey(
+      const ValueKey('notified-driver-avatar-provider-1'),
+    );
+    expect(tester.getSize(avatarFinder), const Size(48, 48));
+    expect(
+      find.descendant(
+        of: avatarFinder,
+        matching: find.byIcon(Icons.person_rounded),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byType(Image), findsNothing);
     expect(find.text('Notificando o prestador…'), findsOneWidget);
     expect(find.text('Aguardando resposta'), findsOneWidget);
 
@@ -182,6 +202,48 @@ void main() {
         matching: find.byType(AnimatedBuilder),
       ),
       findsNWidgets(2),
+    );
+  });
+
+  testWidgets('mantém o avatar genérico mesmo com foto disponível', (
+    tester,
+  ) async {
+    const avatarUrl = 'data:image/png;base64,YQ==';
+
+    Widget buildCard() => MaterialApp(
+      home: Scaffold(
+        body: NotifyingDriverCard(
+          drivers: const [
+            NotifiedDriver(
+              id: 'provider-1',
+              name: 'Joao da Silva',
+              vehicleType: 'carro',
+              avatarUrl: avatarUrl,
+            ),
+          ],
+          statusLabel: 'Aguardando resposta',
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(buildCard());
+    expect(find.byType(Image), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('notified-driver-avatar-provider-1')),
+        matching: find.byIcon(Icons.person_rounded),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(buildCard());
+    expect(find.byType(Image), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('notified-driver-avatar-provider-1')),
+        matching: find.byIcon(Icons.person_rounded),
+      ),
+      findsOneWidget,
     );
   });
 

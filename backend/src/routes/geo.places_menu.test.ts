@@ -83,7 +83,10 @@ vi.mock('../lib/smart_search', () => ({
   SearchUpstreamError: class extends Error {},
 }));
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllEnvs();
+});
 
 async function withApi(run: (url: string) => Promise<void>) {
   const app = express();
@@ -98,7 +101,11 @@ async function withApi(run: (url: string) => Promise<void>) {
   }
 }
 
-it('resolve o cardápio pela placeKey exata e monta imageUrl relativa', async () => {
+it('resolve o cardápio pela placeKey exata e monta imageUrl do R2', async () => {
+  vi.stubEnv(
+    'PUBLIC_API_BASE_URL',
+    'https://uber-backend.carrobomebarato.workers.dev/api/v1',
+  );
   await withApi(async (url) => {
     const params = new URLSearchParams({ placeId: MENU.placeKey });
     const response = await fetch(`${url}/places/menu?${params}`);
@@ -116,7 +123,8 @@ it('resolve o cardápio pela placeKey exata e monta imageUrl relativa', async ()
       priceCents: 2690,
       priceOriginal: 'R$ 59,90',
       productKey: '0:0',
-      imageUrl: '/geo/places/menu/photo/smille_foods_202509212122_5786_i.jpg',
+      imageUrl:
+        'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/smille_foods_202509212122_5786_i_medium.webp',
       optionGroups: [
         {
           id: '0:0:0',
@@ -238,15 +246,11 @@ it('permite registrar página pública genérica sem categoria textual', async (
   });
 });
 
-it('serve fotos do cardápio e bloqueia arquivo inválido ou inexistente', async () => {
+it('não serve fotos do cardápio a partir de arquivos locais', async () => {
   await withApi(async (url) => {
-    const ok = await fetch(`${url}/places/menu/photo/smille_foods_202509212122_5786_i.jpg`);
-    expect(ok.status).toBe(200);
-    expect(ok.headers.get('content-type')).toContain('image/');
-    const profilePhoto = await fetch(`${url}/places/menu/photo/smille_foods_profile.png`);
-    expect(profilePhoto.status).toBe(200);
-    expect(profilePhoto.headers.get('content-type')).toContain('image/png');
-    expect((await fetch(`${url}/places/menu/photo/..%2F..%2Fpackage.json`)).status).toBe(400);
-    expect((await fetch(`${url}/places/menu/photo/nao_existe.jpg`)).status).toBe(404);
+    const response = await fetch(
+      `${url}/places/menu/photo/smille_foods_202509212122_5786_i.jpg`,
+    );
+    expect(response.status).toBe(404);
   });
 });

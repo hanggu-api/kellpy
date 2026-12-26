@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { handleAdminRequest } from './adminWorker';
 import { DEFAULT_RIDE_CANCELLATION_POLICY } from './lib/rideCancellationPolicy';
 
@@ -20,6 +20,9 @@ function createAdminEnvironment(
     regionalPrices?: Array<Record<string, unknown>>;
     rideCancellationPolicy?: Record<string, unknown> | null;
     rideCancellationPolicyVersions?: Array<Record<string, unknown>>;
+    rideCancellationPolicyScopes?: Array<Record<string, unknown>>;
+    rideCancellationPolicyScope?: Record<string, unknown> | null;
+    cancellationActivities?: Array<Record<string, unknown>>;
   } = {},
 ) {
   const statements: Array<{ sql: string; values: unknown[] }> = [];
@@ -41,6 +44,9 @@ function createAdminEnvironment(
             return options.rideCancellationPolicy === undefined
               ? { id: 1, ...DEFAULT_RIDE_CANCELLATION_POLICY }
               : options.rideCancellationPolicy;
+          }
+          if (sql.includes('FROM "RideCancellationPolicyScope"')) {
+            return options.rideCancellationPolicyScope ?? null;
           }
           if (sql.includes('FROM "ServiceRequest"')) {
             return options.serviceRequest ?? null;
@@ -69,6 +75,9 @@ function createAdminEnvironment(
           return null;
         },
         async all() {
+          if (sql.includes('LEFT JOIN "RideCancellationProposal" cp')) {
+            return { results: options.cancellationActivities ?? [] };
+          }
           if (sql.includes('FROM "ServiceOffering"')) {
             return { results: options.serviceOfferings ?? [] };
           }
@@ -80,6 +89,9 @@ function createAdminEnvironment(
           }
           if (sql.includes('FROM "RideCancellationPolicyVersion"')) {
             return { results: options.rideCancellationPolicyVersions ?? [] };
+          }
+          if (sql.includes('FROM "RideCancellationPolicyScope"')) {
+            return { results: options.rideCancellationPolicyScopes ?? [] };
           }
           return { results: options.rows ?? [] };
         },
@@ -116,10 +128,17 @@ function createAdminEnvironment(
 
 describe('admin store-link requests', () => {
   it('serves versioned ride cancellation policy to platform admins', async () => {
+    const policy = {
+      ...DEFAULT_RIDE_CANCELLATION_POLICY,
+      movementThresholdM: 1_000,
+      movementFeeCents: 700,
+      movementFeePercent: 0,
+    };
     const environment = createAdminEnvironment({
+      rideCancellationPolicy: policy,
       rideCancellationPolicyVersions: [{
         version: 1,
-        snapshot: JSON.stringify(DEFAULT_RIDE_CANCELLATION_POLICY),
+        snapshot: JSON.stringify(policy),
         updatedById: null,
         createdAt: '2026-11-29T00:00:00.000Z',
       }],
@@ -376,7 +395,12 @@ describe('admin store-link requests', () => {
       new Request('https://api.example/api/v1/admin/ride-cancellation-policy', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...values, expectedVersion: 1, movementFeeCents: 900 }),
+        body: JSON.stringify({
+          ...values,
+          expectedVersion: 1,
+          movementFeeCents: 0,
+          movementFeePercent: 40,
+        }),
       }),
       environment.env,
       { id: 'admin-1', role: 'ADMIN', sessionVersion: 0 },
@@ -385,9 +409,10 @@ describe('admin store-link requests', () => {
 
     expect(response?.status).toBe(200);
     expect(await response!.json()).toMatchObject({
-      policy: { version: 2, movementFeeCents: 900 },
+      policy: { version: 2, movementFeeCents: 0, movementFeePercent: 40 },
     });
     expect(environment.batches[0]?.[0]?.sql).toContain('WHERE "id"=1 AND "version"=?');
+    expect(environment.batches[0]?.[0]?.sql).toContain('"movementFeePercent"=?');
     expect(environment.batches[0]?.[1]?.sql).toContain('INSERT INTO "RideCancellationPolicyVersion"');
     expect(environment.statements.some(({ sql, values: auditValues }) =>
       sql.includes('INSERT INTO "AuditLog"') &&
@@ -411,6 +436,173 @@ describe('admin store-link requests', () => {
     expect(response?.status).toBe(400);
     expect(environment.batches).toHaveLength(0);
     expect(environment.statements).toHaveLength(0);
+  });
+
+  it('creates an audited city or geofence policy scope from the admin API', async () => {
+    const environment = createAdminEnvironment();
+    const policy = Object.fromEntries(
+      Object.entries(DEFAULT_RIDE_CANCELLATION_POLICY).filter(([key]) => key !== 'version'),
+    );
+    const geofence = {
+      type: 'Polygon',
+      coordinates: [[
+        [-47.6, -5.6],
+        [-47.4, -5.6],
+        [-47.4, -5.4],
+        [-47.6, -5.4],
+        [-47.6, -5.6],
+      ]],
+    };
+    const response = await handleAdminRequest(
+      new Request('https://api.example/api/v1/admin/ride-cancellation-policy/scopes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Imperatriz - Centro',
+          priority: 10,
+          geofence,
+          policy,
+        }),
+      }),
+      environment.env,
+      { id: 'admin-1', role: 'ADMIN', sessionVersion: 0 },
+      '/admin/ride-cancellation-policy/scopes',
+    );
+
+    expect(response?.status).toBe(201);
+    await expect(response?.json()).resolves.toMatchObject({
+      scope: {
+        name: 'Imperatriz - Centro',
+        priority: 10,
+        policy: { movementThresholdM: 500, movementFeePercent: 50 },
+      },
+    });
+    expect(environment.batches[0]?.[0]?.sql).toContain('INSERT INTO "RideCancellationPolicyScope"');
+    expect(environment.batches[0]?.[1]?.sql).toContain('INSERT INTO "RideCancellationPolicyScopeVersion"');
+    expect(environment.statements.some(({ sql, values }) =>
+      sql.includes('INSERT INTO "AuditLog"') &&
+      values.includes('RIDE_CANCELLATION_SCOPE_CREATED'),
+    )).toBe(true);
+  });
+
+  it('rejects malformed geofences without creating a policy scope', async () => {
+    const environment = createAdminEnvironment();
+    const policy = Object.fromEntries(
+      Object.entries(DEFAULT_RIDE_CANCELLATION_POLICY).filter(([key]) => key !== 'version'),
+    );
+    const response = await handleAdminRequest(
+      new Request('https://api.example/api/v1/admin/ride-cancellation-policy/scopes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Área inválida',
+          priority: 1,
+          geofence: { type: 'Polygon', coordinates: [] },
+          policy,
+        }),
+      }),
+      environment.env,
+      { id: 'admin-1', role: 'ADMIN', sessionVersion: 0 },
+      '/admin/ride-cancellation-policy/scopes',
+    );
+
+    expect(response?.status).toBe(400);
+    expect(environment.batches).toHaveLength(0);
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it('updates a scope only at its expected version and writes a new immutable version', async () => {
+    const policy = Object.fromEntries(
+      Object.entries(DEFAULT_RIDE_CANCELLATION_POLICY).filter(([key]) => key !== 'version'),
+    );
+    const geofence = {
+      type: 'Polygon',
+      coordinates: [[
+        [-47.6, -5.6],
+        [-47.4, -5.6],
+        [-47.4, -5.4],
+        [-47.6, -5.4],
+        [-47.6, -5.6],
+      ]],
+    };
+    const environment = createAdminEnvironment({
+      rideCancellationPolicyScope: {
+        id: 'area-1',
+        name: 'Centro',
+        priority: 1,
+        geofenceJson: JSON.stringify(geofence),
+        version: 1,
+        policySnapshot: JSON.stringify(DEFAULT_RIDE_CANCELLATION_POLICY),
+        active: 1,
+        updatedById: null,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    });
+    const response = await handleAdminRequest(
+      new Request('https://api.example/api/v1/admin/ride-cancellation-policy/scopes/area-1', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Centro atualizado',
+          priority: 5,
+          geofence,
+          policy,
+          expectedVersion: 1,
+        }),
+      }),
+      environment.env,
+      { id: 'admin-1', role: 'ADMIN', sessionVersion: 0 },
+      '/admin/ride-cancellation-policy/scopes/area-1',
+    );
+
+    expect(response?.status).toBe(200);
+    await expect(response?.json()).resolves.toMatchObject({
+      scope: { id: 'area-1', name: 'Centro atualizado', version: 2, active: true },
+    });
+    expect(environment.batches[0]?.[0]?.sql).toContain('WHERE "id"=? AND "version"=? AND "active"=1');
+    expect(environment.batches[0]?.[1]?.sql).toContain('INSERT INTO "RideCancellationPolicyScopeVersion"');
+  });
+
+  it('deactivates a scope rather than deleting its version history', async () => {
+    const environment = createAdminEnvironment({
+      rideCancellationPolicyScope: {
+        id: 'area-1',
+        name: 'Centro',
+        priority: 1,
+        geofenceJson: JSON.stringify({
+          type: 'Polygon',
+          coordinates: [[
+            [-47.6, -5.6],
+            [-47.4, -5.6],
+            [-47.4, -5.4],
+            [-47.6, -5.4],
+            [-47.6, -5.6],
+          ]],
+        }),
+        version: 1,
+        policySnapshot: JSON.stringify(DEFAULT_RIDE_CANCELLATION_POLICY),
+        active: 1,
+        updatedById: null,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    });
+    const response = await handleAdminRequest(
+      new Request('https://api.example/api/v1/admin/ride-cancellation-policy/scopes/area-1?expectedVersion=1', {
+        method: 'DELETE',
+      }),
+      environment.env,
+      { id: 'admin-1', role: 'ADMIN', sessionVersion: 0 },
+      '/admin/ride-cancellation-policy/scopes/area-1',
+    );
+
+    expect(response?.status).toBe(200);
+    await expect(response?.json()).resolves.toMatchObject({
+      scope: { id: 'area-1', version: 2, active: false },
+    });
+    expect(environment.batches[0]?.[0]?.sql).toContain('"active"=0');
+    expect(environment.batches[0]?.[1]?.sql).toContain('INSERT INTO "RideCancellationPolicyScopeVersion"');
   });
 
   it('does not expose the review queue to store administrators', async () => {
@@ -522,6 +714,87 @@ describe('admin store-link requests', () => {
     );
 
     expect(response?.status).toBe(403);
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it('settles a pending Point charge as paid cash when support completes the ride', async () => {
+    const environment = createAdminEnvironment({
+      serviceRequest: {
+        id: 'ride-point-admin-1',
+        status: 'IN_PROGRESS',
+        finalAmount: 20,
+        title: 'Viagem de teste',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        paymentStatus: 'PENDING',
+      },
+    });
+    const settlement = {
+      kind: 'CASH' as const,
+      paidAt: '2026-12-19T12:00:00.000Z',
+      amount: 20,
+      pointTransactionId: 'point-transaction-admin-1',
+      pointTransactionStatus: 'FAILED' as const,
+      pointExternalId: 'point-order-admin-1',
+      pointProviderPayload: '{"completionSettlement":{"cancellationConfirmed":true}}',
+    };
+    const settlePointRideCompletion = vi.fn(async () => settlement);
+    const afterRideCompleted = vi.fn(async () => undefined);
+    const response = await handleAdminRequest(
+      new Request('https://api.example/api/v1/admin/services/ride-point-admin-1', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      }),
+      environment.env,
+      { id: 'admin-1', role: 'ADMIN', sessionVersion: 0 },
+      '/admin/services/ride-point-admin-1',
+      { settlePointRideCompletion, afterRideCompleted },
+    );
+
+    expect(response?.status).toBe(200);
+    expect(settlePointRideCompletion).toHaveBeenCalledWith('ride-point-admin-1', 20);
+    expect(environment.batches[0]?.map(({ sql }) => sql)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('UPDATE "PaymentTransaction"'),
+        expect.stringContaining('UPDATE "PointPayment"'),
+        expect.stringContaining('"paymentMethod"=?'),
+        expect.stringContaining('INSERT INTO "PaymentTransaction"'),
+      ]),
+    );
+    expect(afterRideCompleted).toHaveBeenCalledWith('ride-point-admin-1', {
+      ...settlement,
+    });
+    expect(environment.statements.some(({ sql, values }) =>
+      sql.includes('INSERT INTO "AuditLog"') &&
+      values.includes('SERVICE_UPDATED_STATUS') &&
+      String(values[5]).includes('paymentSettlement'),
+    )).toBe(true);
+  });
+
+  it('does not complete a Point ride through support without confirmed cancellation handling', async () => {
+    const environment = createAdminEnvironment({
+      serviceRequest: {
+        id: 'ride-point-admin-2',
+        status: 'IN_PROGRESS',
+        finalAmount: 20,
+        title: 'Viagem de teste',
+        paymentMethod: 'MERCADOPAGO_POINT',
+        paymentStatus: 'PENDING',
+      },
+    });
+    const response = await handleAdminRequest(
+      new Request('https://api.example/api/v1/admin/services/ride-point-admin-2', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      }),
+      environment.env,
+      { id: 'admin-1', role: 'ADMIN', sessionVersion: 0 },
+      '/admin/services/ride-point-admin-2',
+    );
+
+    expect(response?.status).toBe(503);
+    expect(environment.batches).toHaveLength(0);
     expect(environment.statements).toHaveLength(0);
   });
 
@@ -777,5 +1050,83 @@ describe('admin store-link requests', () => {
       error: 'As capacidades da loja estão inválidas',
     });
     expect(environment.batches).toHaveLength(0);
+  });
+
+  it('includes cancellation outcomes and proposals with their stage in ride operations', async () => {
+    const environment = createAdminEnvironment({
+      cancellationActivities: [{
+        id: 'ride-1',
+        title: 'Viagem de teste',
+        serviceStatus: 'IN_PROGRESS',
+        clientId: 'client-1',
+        cancelledBy: null,
+        cancellationReason: null,
+        createdAt: '2026-12-16T12:00:00.000Z',
+        updatedAt: '2026-12-16T12:10:00.000Z',
+        driverAcceptedAt: '2026-12-16T12:01:00.000Z',
+        driverMovedAt: '2026-12-16T12:02:00.000Z',
+        arrivedAt: '2026-12-16T12:05:00.000Z',
+        pinVerifiedAt: null,
+        clientName: 'Passageiro',
+        driverUserId: 'driver-1',
+        providerName: 'Motorista',
+        proposalId: 'proposal-1',
+        proposalStatus: 'PROVIDER_APPROVAL_PENDING',
+        proposalReason: 'Passageiro pediu desembarque antecipado',
+        proposalType: 'EARLY_DROPOFF',
+        proposalUpdatedAt: '2026-12-16T12:10:00.000Z',
+      }, {
+        id: 'ride-2',
+        title: 'Viagem cancelada',
+        serviceStatus: 'CANCELLED',
+        clientId: 'client-2',
+        cancelledBy: 'driver-2',
+        cancellationReason: 'Motorista indisponível',
+        createdAt: '2026-12-16T11:00:00.000Z',
+        updatedAt: '2026-12-16T11:05:00.000Z',
+        driverAcceptedAt: '2026-12-16T11:01:00.000Z',
+        driverMovedAt: '2026-12-16T11:02:00.000Z',
+        arrivedAt: '2026-12-16T11:04:00.000Z',
+        pinVerifiedAt: null,
+        clientName: 'Outro passageiro',
+        driverUserId: 'driver-2',
+        providerName: 'Outro motorista',
+        proposalId: null,
+        proposalStatus: null,
+        proposalReason: null,
+        proposalType: null,
+        proposalUpdatedAt: null,
+      }],
+    });
+
+    const response = await handleAdminRequest(
+      new Request('https://api.example/api/v1/admin/ride-operations?days=7'),
+      environment.env,
+      { id: 'admin-1', role: 'ADMIN', sessionVersion: 0 },
+      '/admin/ride-operations',
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toMatchObject({
+      cancellations: [{
+        id: 'proposal-1',
+        serviceId: 'ride-1',
+        type: 'PROPOSAL',
+        status: 'PROVIDER_APPROVAL_PENDING',
+        initiator: 'PASSENGER',
+        reason: 'Passageiro pediu desembarque antecipado',
+        stage: 'IN_PROGRESS',
+        clientName: 'Passageiro',
+        providerName: 'Motorista',
+      }, {
+        id: 'ride-2',
+        serviceId: 'ride-2',
+        type: 'CANCELLATION',
+        status: 'CANCELLED',
+        initiator: 'DRIVER',
+        reason: 'Motorista indisponível',
+        stage: 'ARRIVED',
+      }],
+    });
   });
 });

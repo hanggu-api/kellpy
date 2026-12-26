@@ -170,6 +170,32 @@ void main() {
   );
 
   test(
+    'inicia a busca manual por outro motorista e atualiza a corrida',
+    () async {
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((request) async {
+          expect(request.headers['Authorization'], 'Bearer token');
+          if (request.method == 'POST') {
+            expect(request.url.path, endsWith('/services/ride-1/redispatch'));
+            expect(jsonDecode(request.body), isEmpty);
+            return http.Response(jsonEncode({'dispatchQueued': true}), 202);
+          }
+          expect(request.method, 'GET');
+          expect(request.url.path, endsWith('/services/ride-1'));
+          return http.Response(jsonEncode(ride('PENDING')), 200);
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      final queued = await provider.retryRideDispatch('ride-1');
+
+      expect(queued, isTrue);
+      expect(provider.currentRequest?.status, 'PENDING');
+    },
+  );
+
+  test(
     'solicita uma nova tentativa de despacho e atualiza a corrida',
     () async {
       final provider = ServiceProvider(
@@ -310,6 +336,7 @@ void main() {
         'id': 'provider-1',
         'name': 'Motorista',
         'vehicleType': 'carro',
+        'avatarUrl': 'https://social.example/joao.png',
         'lat': -7.1,
         'lng': -48.2,
         'heading': 90,
@@ -339,7 +366,51 @@ void main() {
     expect(provider.currentRequest?.assignedDriver?.lat, -7.11);
     expect(provider.currentRequest?.assignedDriver?.lng, -48.21);
     expect(provider.currentRequest?.assignedDriver?.heading, 180);
+    expect(
+      provider.currentRequest?.assignedDriver?.avatarUrl,
+      'https://social.example/joao.png',
+    );
   });
+
+  test(
+    'preserva a foto notificada quando o motorista aceita a corrida',
+    () async {
+      final pendingRide = ride('OFFERED')
+        ..['notifiedDrivers'] = [
+          {
+            'id': 'provider-1',
+            'name': 'Motorista',
+            'vehicleType': 'carro',
+            'avatarUrl': 'https://social.example/joao.png',
+          },
+        ];
+      final acceptedRide = ride('ACCEPTED')
+        ..['assignedDriver'] = {
+          'id': 'provider-1',
+          'name': 'Motorista',
+          'vehicleType': 'carro',
+        };
+      var responseCount = 0;
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((_) async {
+          final responseRide = responseCount++ == 0
+              ? pendingRide
+              : acceptedRide;
+          return http.Response(jsonEncode(responseRide), 200);
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      await provider.refreshService('ride-1');
+      await provider.refreshService('ride-1');
+
+      expect(
+        provider.currentRequest?.assignedDriver?.avatarUrl,
+        'https://social.example/joao.png',
+      );
+    },
+  );
 
   test('aplica aceite recebido pelo WebSocket antes do refresh HTTP', () async {
     final provider = ServiceProvider(
@@ -356,6 +427,39 @@ void main() {
     expect(provider.currentRequest?.status, 'ACCEPTED');
     expect(provider.requests.single.status, 'ACCEPTED');
   });
+
+  test(
+    'aplica a troca de pagamento recebida pelo WebSocket imediatamente',
+    () async {
+      var responseCount = 0;
+      final provider = ServiceProvider(
+        () => 'token',
+        client: MockClient((_) async {
+          responseCount++;
+          final stalePointRide = ride('IN_PROGRESS')
+            ..['paymentMethod'] = 'MERCADOPAGO_POINT'
+            ..['pointTender'] = 'PIX'
+            ..['updatedAt'] = '2026-09-12T12:00:04Z';
+          return http.Response(jsonEncode(stalePointRide), 200);
+        }),
+      );
+      addTearDown(provider.dispose);
+
+      await provider.refreshService('ride-1');
+      provider.updateRidePaymentLocally(
+        serviceId: 'ride-1',
+        paymentMethod: 'CASH',
+        paymentStatus: 'PENDING',
+        updatedAt: DateTime.parse('2026-09-12T12:00:05Z'),
+      );
+      await provider.refreshService('ride-1');
+
+      expect(provider.currentRequest?.paymentMethod, 'CASH');
+      expect(provider.currentRequest?.paymentStatus, 'PENDING');
+      expect(provider.requests.single.paymentMethod, 'CASH');
+      expect(responseCount, 2);
+    },
+  );
 
   test(
     'refresh atrasado não substitui posição recebida em tempo real',

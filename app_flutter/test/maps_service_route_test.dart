@@ -12,6 +12,37 @@ void main() {
   const destinationLat = -5.5296;
   const destinationLng = -47.4757;
 
+  test('parses D1 menu image variants and keeps the medium fallback', () {
+    const variants = {
+      'thumb': 'https://images.example/item_thumb.webp',
+      'small': 'https://images.example/item_small.webp',
+      'medium': 'https://images.example/item_medium.webp',
+      'large': 'https://images.example/item_large.webp',
+      'thumb_2x': 'https://images.example/item_thumb_2x.webp',
+      'small_2x': 'https://images.example/item_small_2x.webp',
+      'medium_2x': 'https://images.example/item_medium_2x.webp',
+      'large_2x': 'https://images.example/item_large_2x.webp',
+    };
+    final item = PlaceMenuItemData.fromJson({
+      'name': 'Creme',
+      'price': r'R$ 15,00',
+      'imageUrl': variants['medium'],
+      'imageVariants': variants,
+    });
+
+    expect(item.imageUrl, variants['medium']);
+    expect(item.imageUrlForVariant('thumb'), variants['thumb']);
+    expect(item.imageUrlForVariant('large_2x'), variants['large_2x']);
+    expect(item.imageUrlForVariant('missing'), variants['medium']);
+
+    final legacyItem = PlaceMenuItemData.fromJson({
+      'name': 'Creme antigo',
+      'price': r'R$ 15,00',
+      'imageUrl': '/legacy-image.jpg',
+    });
+    expect(legacyItem.imageUrlForVariant('thumb'), '/legacy-image.jpg');
+  });
+
   test('drops route geometry that wanders thousands of kilometers', () async {
     final service = MapsService(
       tokenProvider: () => 'test-token',
@@ -290,7 +321,8 @@ void main() {
                     'price': 'R\$ 25,00',
                     'priceCents': 2500,
                     'priceOriginal': 'R\$ 30,00',
-                    'imageUrl': '/geo/places/menu/photo/x-tudo.jpg',
+                    'imageUrl':
+                        'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/x-tudo_medium.webp',
                     'optionGroups': [
                       {
                         'id': '0:0:0',
@@ -344,7 +376,7 @@ void main() {
     );
     expect(
       menu.categories.single.items.single.imageUrl,
-      '/geo/places/menu/photo/x-tudo.jpg',
+      'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/x-tudo_medium.webp',
     );
   });
 
@@ -362,7 +394,7 @@ void main() {
             'social': {},
             'source': 'local',
             'profileImageUrl':
-                '/geo/places/menu/photo/smille_foods_profile.png',
+                'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/smille_foods_profile_medium.webp',
           }),
           200,
         );
@@ -377,7 +409,7 @@ void main() {
 
     expect(
       profile?.coverUrl,
-      '${ApiConfig.baseUrl}/geo/places/menu/photo/smille_foods_profile.png',
+      'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/smille_foods_profile_medium.webp',
     );
   });
 

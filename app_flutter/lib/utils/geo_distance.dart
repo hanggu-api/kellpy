@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 const _maximumHeadingAccuracyMeters = 35.0;
 const _minimumHeadingSpeedMetersPerSecond = 0.8;
 const _headingSmoothingFactor = 0.25;
+const rideRouteProgressSnapToleranceMeters = 30.0;
 
 double distanceBetweenMeters(LatLng first, LatLng second) {
   const earthRadiusMeters = 6371000.0;
@@ -52,6 +53,16 @@ double? smoothReliableHeading({
   return (normalizedCurrent + difference * _headingSmoothingFactor + 360) % 360;
 }
 
+typedef RouteLocationMatch = ({
+  LatLng point,
+  double heading,
+  double distanceMeters,
+  double progressMeters,
+  int segmentIndex,
+});
+
+typedef RouteProgressSplit = ({List<LatLng> completed, List<LatLng> remaining});
+
 double? distanceAlongRouteMeters(List<LatLng> points) {
   if (points.length < 2) return null;
   var total = 0.0;
@@ -61,7 +72,7 @@ double? distanceAlongRouteMeters(List<LatLng> points) {
   return total.isFinite && total > 0 ? total : null;
 }
 
-({LatLng point, double heading})? matchLocationToRoute(
+RouteLocationMatch? matchLocationToRoute(
   LatLng position,
   List<LatLng> route, {
   double maxDistanceMeters = 40,
@@ -82,6 +93,9 @@ double? distanceAlongRouteMeters(List<LatLng> points) {
   var nearestDistance = double.infinity;
   LatLng? nearestPoint;
   double? nearestHeading;
+  var nearestProgressMeters = 0.0;
+  var nearestSegmentIndex = 0;
+  var routeProgressMeters = 0.0;
 
   for (var index = 1; index < route.length; index++) {
     final start = route[index - 1];
@@ -106,6 +120,7 @@ double? distanceAlongRouteMeters(List<LatLng> points) {
     final segmentLengthSquared = segmentX * segmentX + segmentY * segmentY;
     if (segmentLengthSquared < 0.01) continue;
 
+    final segmentLength = math.sqrt(segmentLengthSquared);
     final progress =
         (-(startX * segmentX + startY * segmentY) / segmentLengthSquared).clamp(
           0.0,
@@ -117,23 +132,26 @@ double? distanceAlongRouteMeters(List<LatLng> points) {
           (startX + progress * segmentX) / (metersPerDegree * longitudeScale),
     );
     final distance = distanceBetweenMeters(position, point);
-    if (!distance.isFinite || distance >= nearestDistance) continue;
-
-    final startLatitude = start.latitude * math.pi / 180;
-    final endLatitude = end.latitude * math.pi / 180;
-    final longitudeDelta = (end.longitude - start.longitude) * math.pi / 180;
-    final y = math.sin(longitudeDelta) * math.cos(endLatitude);
-    final x =
-        math.cos(startLatitude) * math.sin(endLatitude) -
-        math.sin(startLatitude) *
-            math.cos(endLatitude) *
-            math.cos(longitudeDelta);
-    final heading = (math.atan2(y, x) * 180 / math.pi + 360) % 360;
-    if (!heading.isFinite) continue;
-
-    nearestDistance = distance;
-    nearestPoint = point;
-    nearestHeading = heading;
+    if (distance.isFinite && distance < nearestDistance) {
+      final startLatitude = start.latitude * math.pi / 180;
+      final endLatitude = end.latitude * math.pi / 180;
+      final longitudeDelta = (end.longitude - start.longitude) * math.pi / 180;
+      final y = math.sin(longitudeDelta) * math.cos(endLatitude);
+      final x =
+          math.cos(startLatitude) * math.sin(endLatitude) -
+          math.sin(startLatitude) *
+              math.cos(endLatitude) *
+              math.cos(longitudeDelta);
+      final heading = (math.atan2(y, x) * 180 / math.pi + 360) % 360;
+      if (heading.isFinite) {
+        nearestDistance = distance;
+        nearestPoint = point;
+        nearestHeading = heading;
+        nearestProgressMeters = routeProgressMeters + progress * segmentLength;
+        nearestSegmentIndex = index - 1;
+      }
+    }
+    routeProgressMeters += segmentLength;
   }
 
   if (nearestPoint == null ||
@@ -141,7 +159,95 @@ double? distanceAlongRouteMeters(List<LatLng> points) {
       nearestDistance > maxDistanceMeters) {
     return null;
   }
-  return (point: nearestPoint, heading: nearestHeading);
+  return (
+    point: nearestPoint,
+    heading: nearestHeading,
+    distanceMeters: nearestDistance,
+    progressMeters: nearestProgressMeters,
+    segmentIndex: nearestSegmentIndex,
+  );
+}
+
+RouteProgressSplit? splitRouteAtPosition(
+  List<LatLng> route,
+  LatLng position, {
+  double maxDistanceMeters = rideRouteProgressSnapToleranceMeters,
+}) {
+  if (route.length < 2 ||
+      route.any(
+        (point) => !point.latitude.isFinite || !point.longitude.isFinite,
+      )) {
+    return null;
+  }
+
+  final match = matchLocationToRoute(
+    position,
+    route,
+    maxDistanceMeters: maxDistanceMeters,
+  );
+  if (match == null) return null;
+
+  final completed = route.take(match.segmentIndex + 1).toList();
+  if (distanceBetweenMeters(completed.last, match.point) > 0.5) {
+    completed.add(match.point);
+  }
+
+  final remaining = <LatLng>[match.point];
+  for (final point in route.skip(match.segmentIndex + 1)) {
+    if (distanceBetweenMeters(remaining.last, point) > 0.5) {
+      remaining.add(point);
+    }
+  }
+
+  return (completed: completed, remaining: remaining);
+}
+
+double? remainingDistanceAlongRouteMeters(
+  List<LatLng> route,
+  LatLng position, {
+  double maxDistanceMeters = rideRouteProgressSnapToleranceMeters,
+}) {
+  final split = splitRouteAtPosition(
+    route,
+    position,
+    maxDistanceMeters: maxDistanceMeters,
+  );
+  if (split == null || split.remaining.isEmpty) return null;
+
+  var remainingMeters = distanceBetweenMeters(position, split.remaining.first);
+  for (var index = 1; index < split.remaining.length; index++) {
+    remainingMeters += distanceBetweenMeters(
+      split.remaining[index - 1],
+      split.remaining[index],
+    );
+  }
+  return remainingMeters.isFinite ? remainingMeters : null;
+}
+
+List<List<LatLng>> appendRouteProgressSegment(
+  List<List<LatLng>> completedSegments,
+  List<LatLng> nextSegment, {
+  double joinToleranceMeters = 30,
+}) {
+  if (nextSegment.length < 2) return completedSegments;
+  final segments = completedSegments
+      .map((segment) => List<LatLng>.of(segment))
+      .toList();
+  if (segments.isEmpty ||
+      segments.last.isEmpty ||
+      distanceBetweenMeters(segments.last.last, nextSegment.first) >
+          joinToleranceMeters) {
+    segments.add(List<LatLng>.of(nextSegment));
+    return segments;
+  }
+
+  final lastSegment = segments.last;
+  for (final point in nextSegment) {
+    if (distanceBetweenMeters(lastSegment.last, point) > 0.5) {
+      lastSegment.add(point);
+    }
+  }
+  return segments;
 }
 
 List<LatLng> trimRouteFromPosition(

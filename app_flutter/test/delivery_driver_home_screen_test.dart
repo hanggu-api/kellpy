@@ -439,7 +439,7 @@ void main() {
       expect(find.byType(OsmMap), findsOneWidget);
       expect(find.text('Convite recebido'), findsNothing);
 
-      await tester.pump(const Duration(seconds: 15));
+      await tester.pump(const Duration(seconds: 30));
       await tester.pumpAndSettle();
 
       expect(find.byType(DraggableScrollableSheet), findsOneWidget);

@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:provider/provider.dart';
 
+import 'package:flowai/providers/location_provider.dart';
 import 'package:flowai/services/store_service.dart';
 import 'package:flowai/widgets/store_service_request_page.dart';
 
@@ -33,18 +35,27 @@ void main() {
       tokenProvider: () => 'client-token',
     );
     addTearDown(storeService.dispose);
+    final location = LocationProvider(
+      currentPositionFetcher: () async =>
+          throw Exception('GPS indisponível no teste'),
+    );
+    addTearDown(location.dispose);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: StoreServiceRequestPage(
-          storeService: storeService,
-          businessCategoryId: 'service_professional',
-          businessCategoryName: 'Profissionais',
-          requestType: 'QUOTE',
-          searchProfession: true,
+      ChangeNotifierProvider<LocationProvider>.value(
+        value: location,
+        child: MaterialApp(
+          home: StoreServiceRequestPage(
+            storeService: storeService,
+            businessCategoryId: 'service_professional',
+            businessCategoryName: 'Profissionais',
+            requestType: 'QUOTE',
+            searchProfession: true,
+          ),
         ),
       ),
     );
+    await tester.pumpAndSettle();
 
     await tester.enterText(
       find.widgetWithText(TextField, 'Qual serviço você precisa?'),

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -29,6 +30,7 @@ import 'optimized_network_image.dart';
 import 'storefront_pages.dart';
 import 'remote_asset_image.dart';
 import 'hours_section.dart';
+import 'pharmacy_prescription_page.dart';
 import 'skeleton.dart';
 import 'store_service_request_page.dart';
 
@@ -86,18 +88,22 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
   bool _initialProductOpened = false;
   bool _initialStoreConsumed = false;
   int _selectedProfileTab = 1;
+  int _selectedPharmacyDestination = 0;
   int _currentPromoBanner = 0;
   Timer? _promoBannerTimer;
   final PageController _promoBannerController = PageController();
   final Map<String, List<String>> _categoryImageUrls = {};
   final GlobalKey _catalogSectionKey = GlobalKey();
+  final GlobalKey _pharmacyCategoriesKey = GlobalKey();
   final GlobalKey _availabilitySectionKey = GlobalKey();
   final Set<String> _favoriteProductIds = {};
   final Set<String> _savingProductFavoriteIds = {};
   final Set<String> _promotionViewsRecorded = {};
 
-  Color get _brandColor =>
-      FreshBuyerStorefrontTheme.colorFromHex(_store?.brandColor);
+  Color get _brandColor => FreshBuyerStorefrontTheme.storeBrandColor(
+    storeType: _store?.type,
+    brandColor: _store?.brandColor,
+  );
 
   @override
   void initState() {
@@ -372,6 +378,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         bottomNavigationBar: store == null ? null : _storeActionsBar(store),
       ),
       brandColor: store?.brandColor,
+      storeType: store?.type,
     );
   }
 
@@ -398,7 +405,15 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     ),
   );
 
-  List<Widget> _storefrontSlivers(BuildContext context, StoreData store) => [
+  List<Widget> _storefrontSlivers(BuildContext context, StoreData store) =>
+      FreshBuyerStorefrontTheme.isPharmacyType(store.type)
+      ? _pharmacyStorefrontSlivers(context, store)
+      : _standardStorefrontSlivers(context, store);
+
+  List<Widget> _standardStorefrontSlivers(
+    BuildContext context,
+    StoreData store,
+  ) => [
     SliverAppBar(
       expandedHeight: 220,
       pinned: false,
@@ -500,6 +515,552 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
       child: SizedBox(height: AppAppearance.layoutSize28),
     ),
   ];
+
+  List<Widget> _pharmacyStorefrontSlivers(
+    BuildContext context,
+    StoreData store,
+  ) {
+    final slivers = <Widget>[
+      SliverToBoxAdapter(child: _pharmacyHeader(context, store)),
+    ];
+
+    if (_selectedProfileTab == 1) {
+      slivers.add(
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
+              AppAppearance.spacing4,
+              AppAppearance.pageGutter(context),
+              AppAppearance.spacing0,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _searchField(store),
+                const SizedBox(height: AppAppearance.spacing16),
+                _pharmacyPromoBanner(),
+                const SizedBox(height: AppAppearance.spacing20),
+              ],
+            ),
+          ),
+        ),
+      );
+      slivers.addAll(_pharmacyProductSlivers(context, store));
+    } else if (_selectedProfileTab == 0) {
+      slivers.add(
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: AppAppearance.pageGutter(context),
+            ),
+            child: _aboutStoreDetails(store),
+          ),
+        ),
+      );
+    } else if (_selectedProfileTab == 2) {
+      slivers.add(
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
+              AppAppearance.spacing12,
+              AppAppearance.pageGutter(context),
+              AppAppearance.spacing28,
+            ),
+            child: _reviewsTab(store),
+          ),
+        ),
+      );
+    } else {
+      slivers.addAll(_photosSlivers(context, store));
+    }
+
+    slivers.add(
+      const SliverToBoxAdapter(
+        child: SizedBox(height: AppAppearance.layoutSize28),
+      ),
+    );
+    return slivers;
+  }
+
+  Widget _pharmacyHeader(BuildContext context, StoreData store) => SafeArea(
+    bottom: false,
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(
+        AppAppearance.pageGutter(context),
+        AppAppearance.spacing4,
+        AppAppearance.pageGutter(context),
+        AppAppearance.spacing8,
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: 'Voltar',
+            onPressed: () => Navigator.of(context).maybePop(),
+            icon: const Icon(Icons.arrow_back_rounded),
+          ),
+          Container(
+            width: AppAppearance.layoutSize40,
+            height: AppAppearance.layoutSize40,
+            decoration: BoxDecoration(
+              color: FreshBuyerStorefrontTheme.pharmacySurface,
+              borderRadius: BorderRadius.circular(
+                AppAppearance.radiusCardSmall,
+              ),
+            ),
+            child: Icon(
+              Icons.local_pharmacy_outlined,
+              color: _brandColor,
+              size: AppAppearance.layoutSize24,
+            ),
+          ),
+          const SizedBox(width: AppAppearance.spacing8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  store.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: FreshBuyerStorefrontTheme.ink,
+                    fontSize: AppAppearance.fontSizeBody,
+                    fontWeight: AppAppearance.fontWeightExtraBold,
+                  ),
+                ),
+                Text(
+                  store.openNow == null
+                      ? 'Farmácia'
+                      : store.openNow!
+                      ? 'Aberta agora'
+                      : 'Fechada agora',
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: store.openNow == false
+                        ? FreshBuyerStorefrontTheme.muted
+                        : FreshBuyerStorefrontTheme.positive,
+                    fontSize: AppAppearance.fontSizeCaption,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: _isFavoriteStore
+                ? 'Remover farmácia dos favoritos'
+                : 'Favoritar farmácia',
+            onPressed: !_isStoreActive(store) || _savingStoreFavorite
+                ? null
+                : _toggleStoreFavorite,
+            icon: Icon(
+              _isFavoriteStore
+                  ? Icons.favorite_rounded
+                  : Icons.favorite_border_rounded,
+              color: _isFavoriteStore
+                  ? AppAppearance.palettePink
+                  : FreshBuyerStorefrontTheme.ink,
+            ),
+          ),
+          Consumer<StoreCart?>(
+            builder: (context, cart, _) {
+              final itemCount = cart != null && cart.storeKey == store.id
+                  ? cart.itemCount
+                  : 0;
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  IconButton(
+                    tooltip: 'Abrir sacola',
+                    onPressed: () => context.push('/cart'),
+                    icon: const Icon(Icons.shopping_cart_outlined),
+                  ),
+                  if (itemCount > 0)
+                    Positioned(
+                      top: AppAppearance.spacing4,
+                      right: AppAppearance.spacing3,
+                      child: Container(
+                        constraints: const BoxConstraints(
+                          minWidth: AppAppearance.layoutSize18,
+                          minHeight: AppAppearance.layoutSize18,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppAppearance.spacing4,
+                        ),
+                        decoration: const BoxDecoration(
+                          color: AppAppearance.freshBuyerPharmacyAction,
+                          shape: BoxShape.circle,
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          '$itemCount',
+                          style: const TextStyle(
+                            color: AppAppearance.paletteWhite,
+                            fontSize: AppAppearance.fontSizeCaptionSmall,
+                            fontWeight: AppAppearance.fontWeightBold,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+          PopupMenuButton<int>(
+            tooltip: 'Mais opções da farmácia',
+            onSelected: (tab) => setState(() => _selectedProfileTab = tab),
+            itemBuilder: (context) => const [
+              PopupMenuItem(value: 1, child: Text('Produtos')),
+              PopupMenuItem(value: 0, child: Text('Sobre a farmácia')),
+              PopupMenuItem(value: 2, child: Text('Avaliações')),
+              PopupMenuItem(value: 3, child: Text('Fotos')),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _pharmacyPromoBanner() => Container(
+    key: const ValueKey('pharmacy-promo-banner'),
+    constraints: const BoxConstraints(minHeight: 176),
+    padding: const EdgeInsets.all(AppAppearance.spacing18),
+    decoration: BoxDecoration(
+      color: FreshBuyerStorefrontTheme.pharmacySurface,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
+      border: Border.all(color: FreshBuyerStorefrontTheme.pharmacyBorder),
+    ),
+    child: Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Text(
+                'Cuidado e bem-estar para sua rotina',
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: FreshBuyerStorefrontTheme.ink,
+                  fontSize: AppAppearance.fontSizeHeading,
+                  fontWeight: AppAppearance.fontWeightExtraBold,
+                  height: AppAppearance.layoutSize1_1,
+                ),
+              ),
+              const SizedBox(height: AppAppearance.spacing8),
+              const Text(
+                'Encontre medicamentos e itens de cuidado em um só lugar.',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: FreshBuyerStorefrontTheme.muted,
+                  fontSize: AppAppearance.fontSizeCaption,
+                  height: AppAppearance.layoutSize1_3,
+                ),
+              ),
+              const SizedBox(height: AppAppearance.spacing12),
+              FilledButton(
+                onPressed: () => _scrollTo(_catalogSectionKey),
+                style: AppAppearance.filledButtonStyle(
+                  backgroundColor: _brandColor,
+                  foregroundColor: AppAppearance.paletteWhite,
+                  minimumSize: const Size(48, AppAppearance.layoutSize40),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppAppearance.spacing12,
+                  ),
+                ),
+                child: const Text('Ver produtos'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: AppAppearance.spacing8),
+        Container(
+          width: AppAppearance.layoutSize88,
+          height: AppAppearance.layoutSize88,
+          decoration: const BoxDecoration(
+            color: AppAppearance.paletteWhite,
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            Icons.health_and_safety_outlined,
+            size: AppAppearance.layoutSize48,
+            color: AppAppearance.freshBuyerPharmacyAction,
+          ),
+        ),
+      ],
+    ),
+  );
+
+  List<Widget> _pharmacyProductSlivers(BuildContext context, StoreData store) {
+    final query = _searchQuery.trim();
+    final products = _matchingProducts(store, query);
+    final featured = query.isEmpty
+        ? products.where((product) => product.featured).toList()
+        : const <StoreProduct>[];
+    final spotlight = featured.isNotEmpty ? featured : products;
+    final spotlightIds = spotlight.map((product) => product.id).toSet();
+    final remaining = featured.isEmpty
+        ? const <StoreProduct>[]
+        : products
+              .where((product) => !spotlightIds.contains(product.id))
+              .toList(growable: false);
+
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
+            AppAppearance.spacing0,
+            AppAppearance.pageGutter(context),
+            AppAppearance.spacing16,
+          ),
+          child: KeyedSubtree(
+            key: _pharmacyCategoriesKey,
+            child: _pharmacyCategoryStrip(store),
+          ),
+        ),
+      ),
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            AppAppearance.pageGutter(context),
+            AppAppearance.spacing0,
+            AppAppearance.pageGutter(context),
+            AppAppearance.spacing12,
+          ),
+          child: Column(
+            key: _catalogSectionKey,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FreshBuyerSectionTitle(
+                query.isNotEmpty
+                    ? 'Resultados'
+                    : featured.isNotEmpty
+                    ? 'Produtos em destaque'
+                    : 'Produtos',
+                trailing: '${products.length} itens',
+              ),
+              if (products.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: AppAppearance.spacing12),
+                  child: _emptySection(
+                    title: query.isEmpty
+                        ? 'Catálogo ainda não disponível'
+                        : 'Nenhum produto encontrado',
+                    message: query.isEmpty
+                        ? 'Esta farmácia ainda não publicou produtos.'
+                        : 'Tente outra busca ou categoria.',
+                    icon: Icons.search_off_rounded,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      if (spotlight.isNotEmpty)
+        _pharmacyProductGrid(
+          context,
+          store,
+          spotlight,
+          keyPrefix: featured.isNotEmpty ? 'pharmacy-featured' : 'pharmacy',
+        ),
+      if (remaining.isNotEmpty) ...[
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
+              AppAppearance.spacing20,
+              AppAppearance.pageGutter(context),
+              AppAppearance.spacing12,
+            ),
+            child: FreshBuyerSectionTitle(
+              'Todos os produtos',
+              trailing: '${remaining.length} itens',
+            ),
+          ),
+        ),
+        _pharmacyProductGrid(
+          context,
+          store,
+          remaining,
+          keyPrefix: 'pharmacy-catalog',
+        ),
+      ],
+    ];
+  }
+
+  Widget _pharmacyCategoryStrip(StoreData store) {
+    final catalogCategories = _catalog?.categories ?? const <StoreCategory>[];
+    final categories = catalogCategories.isNotEmpty
+        ? catalogCategories
+        : store.categories;
+    final options = categories
+        .where(
+          (category) =>
+              category.active &&
+              category.name.trim().isNotEmpty &&
+              category.slug.trim().isNotEmpty,
+        )
+        .toList(growable: false);
+    if (options.isEmpty) return const SizedBox.shrink();
+
+    return SizedBox(
+      key: const ValueKey('pharmacy-category-carousel'),
+      height: 116,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: options.length + 1,
+        separatorBuilder: (_, _) =>
+            const SizedBox(width: AppAppearance.spacing8),
+        itemBuilder: (context, index) {
+          final isAll = index == 0;
+          final category = isAll ? null : options[index - 1];
+          final value = category?.slug;
+          final label = category?.name ?? 'Todas';
+          final selected = _selectedCategory == value;
+
+          return Semantics(
+            button: true,
+            selected: selected,
+            label: 'Categoria $label',
+            child: SizedBox(
+              width: 92,
+              child: InkWell(
+                key: ValueKey('pharmacy-category-${value ?? 'all'}'),
+                borderRadius: BorderRadius.circular(
+                  AppAppearance.radiusCardSmall,
+                ),
+                onTap: () => _selectCategory(value),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppAppearance.spacing8,
+                    vertical: AppAppearance.spacing10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppAppearance.paletteWhite,
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusCardSmall,
+                    ),
+                    border: Border.all(
+                      color: selected
+                          ? _brandColor
+                          : FreshBuyerStorefrontTheme.border,
+                      width: selected ? 1.5 : 1,
+                    ),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x0A20243A),
+                        blurRadius: AppAppearance.layoutSize10,
+                        offset: Offset(0, AppAppearance.layoutSize3),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      FaIcon(
+                        key: ValueKey(
+                          'pharmacy-category-icon-${value ?? 'all'}',
+                        ),
+                        isAll
+                            ? FontAwesomeIcons.tableCellsLarge
+                            : _pharmacyCategoryIcon(label),
+                        color: _brandColor,
+                        size: AppAppearance.layoutSize24,
+                      ),
+                      const SizedBox(height: AppAppearance.spacing6),
+                      Text(
+                        label,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: FreshBuyerStorefrontTheme.ink,
+                          fontSize: AppAppearance.fontSizeCaptionSmall,
+                          height: AppAppearance.layoutSize1_1,
+                          fontWeight: selected
+                              ? AppAppearance.fontWeightBold
+                              : AppAppearance.fontWeightMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  FaIconData _pharmacyCategoryIcon(String label) {
+    final normalized = label.toLowerCase();
+    if (normalized.contains('beb') ||
+        normalized.contains('mam') ||
+        normalized.contains('infantil')) {
+      return FontAwesomeIcons.baby;
+    }
+    if (normalized.contains('pele') ||
+        normalized.contains('beleza') ||
+        normalized.contains('higiene') ||
+        normalized.contains('cuidado')) {
+      return FontAwesomeIcons.handSparkles;
+    }
+    if (normalized.contains('vitamina') || normalized.contains('suplement')) {
+      return FontAwesomeIcons.pills;
+    }
+    if (normalized.contains('medic') ||
+        normalized.contains('remed') ||
+        normalized.contains('farm')) {
+      return FontAwesomeIcons.pills;
+    }
+    return FontAwesomeIcons.prescriptionBottleMedical;
+  }
+
+  Widget _pharmacyProductGrid(
+    BuildContext context,
+    StoreData store,
+    List<StoreProduct> products, {
+    required String keyPrefix,
+  }) => SliverPadding(
+    padding: EdgeInsets.fromLTRB(
+      AppAppearance.pageGutter(context),
+      AppAppearance.spacing0,
+      AppAppearance.pageGutter(context),
+      AppAppearance.spacing24,
+    ),
+    sliver: SliverLayoutBuilder(
+      builder: (context, constraints) {
+        const columns = 2;
+        const crossAxisSpacing = 12.0;
+        final cardWidth =
+            (constraints.crossAxisExtent - crossAxisSpacing * (columns - 1)) /
+            columns;
+        return SliverGrid(
+          delegate: SliverChildBuilderDelegate(
+            (context, index) => _productCard(
+              store,
+              products[index],
+              exposureKey: '$keyPrefix-${products[index].id}',
+            ),
+            childCount: _productWindow.countFor(products.length),
+          ),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            crossAxisSpacing: crossAxisSpacing,
+            mainAxisSpacing: 16,
+            mainAxisExtent: (cardWidth / 1.4 + 226).clamp(340, 620).toDouble(),
+          ),
+        );
+      },
+    ),
+  );
 
   static final ButtonStyle _coverActionStyle = AppAppearance.iconButtonStyle(
     foregroundColor: AppAppearance.paletteWhite,
@@ -661,24 +1222,33 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
           errorBuilder: (_, _, _) => _storeCoverFallback(store),
         );
 
-  Widget _storeCoverFallback(StoreData store) => DecoratedBox(
-    decoration: const BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [AppAppearance.freshBuyerBrand, AppAppearance.colorFF321071],
+  Widget _storeCoverFallback(StoreData store) {
+    final isPharmacy = FreshBuyerStorefrontTheme.isPharmacyType(store.type);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: isPharmacy
+              ? [
+                  AppAppearance.freshBuyerPharmacyAction,
+                  AppAppearance.freshBuyerBrand,
+                ]
+              : [AppAppearance.freshBuyerBrand, AppAppearance.colorFF321071],
+        ),
       ),
-    ),
-    child: Center(
-      child: Icon(
-        storefrontCategoryIcon(store.type),
-        size: AppAppearance.layoutSize72,
-        color: AppAppearance.paletteWhite.withValues(alpha: 0.9),
+      child: Center(
+        child: Icon(
+          storefrontCategoryIcon(store.type),
+          size: AppAppearance.layoutSize72,
+          color: AppAppearance.paletteWhite.withValues(alpha: 0.9),
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _hero(StoreData store) {
+    final isPharmacy = FreshBuyerStorefrontTheme.isPharmacyType(store.type);
     final subtitle = store.location.address.trim().isNotEmpty
         ? store.location.address
         : store.type.replaceAll('_', ' ');
@@ -701,6 +1271,43 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (isPharmacy) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppAppearance.spacing10,
+                    vertical: AppAppearance.spacing6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: FreshBuyerStorefrontTheme.pharmacySurface,
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusPill,
+                    ),
+                    border: Border.all(
+                      color: FreshBuyerStorefrontTheme.pharmacyBorder,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.medication_outlined,
+                        size: AppAppearance.layoutSize18,
+                        color: _brandColor,
+                      ),
+                      const SizedBox(width: AppAppearance.layoutSize4),
+                      Text(
+                        'Farmácia',
+                        style: TextStyle(
+                          color: _brandColor,
+                          fontSize: AppAppearance.fontSizeCaption,
+                          fontWeight: AppAppearance.fontWeightBold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AppAppearance.layoutSize10),
+              ],
               Text(
                 store.name,
                 maxLines: 2,
@@ -1051,6 +1658,9 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
   }
 
   Widget _profileTabs(StoreData store) {
+    final selectedColor = FreshBuyerStorefrontTheme.isPharmacyType(store.type)
+        ? _brandColor
+        : FreshBuyerStorefrontTheme.profileTabSelected;
     final tabs = [
       'Visão geral',
       _catalogTabLabel(store),
@@ -1078,12 +1688,12 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
               ),
               decoration: BoxDecoration(
                 color: _selectedProfileTab == index
-                    ? FreshBuyerStorefrontTheme.profileTabSelected
+                    ? selectedColor
                     : AppAppearance.paletteWhite,
                 borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
                 border: Border.all(
                   color: _selectedProfileTab == index
-                      ? FreshBuyerStorefrontTheme.profileTabSelected
+                      ? selectedColor
                       : FreshBuyerStorefrontTheme.border,
                 ),
               ),
@@ -1377,27 +1987,166 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
               ],
             ),
           ),
-        Consumer<StoreCart?>(
-          builder: (context, cart, _) {
-            final hasCurrentStoreCart =
-                cart != null && !cart.isEmpty && cart.storeKey == store.id;
-            return ClientSectionNavigationBar(
-              currentLocation: '/loja',
-              checkoutAction: hasCurrentStoreCart
-                  ? StoreCartBar(
-                      key: const ValueKey('store-cart-footer-action'),
-                      storeKey: store.id,
-                      storeSlug: store.slug,
-                      deliveryEnabled: store.deliveryEnabled,
-                      pickupEnabled: store.pickupEnabled,
-                      tokenProvider: widget.tokenProvider,
-                      compactFooter: true,
-                    )
-                  : null,
-            );
-          },
-        ),
+        if (FreshBuyerStorefrontTheme.isPharmacyType(store.type))
+          _pharmacyNavigationBar(store)
+        else
+          Consumer<StoreCart?>(
+            builder: (context, cart, _) {
+              final hasCurrentStoreCart =
+                  cart != null && !cart.isEmpty && cart.storeKey == store.id;
+              return ClientSectionNavigationBar(
+                currentLocation: '/loja',
+                checkoutAction: hasCurrentStoreCart
+                    ? StoreCartBar(
+                        key: const ValueKey('store-cart-footer-action'),
+                        storeKey: store.id,
+                        storeSlug: store.slug,
+                        deliveryEnabled: store.deliveryEnabled,
+                        pickupEnabled: store.pickupEnabled,
+                        tokenProvider: widget.tokenProvider,
+                        compactFooter: true,
+                        storeType: store.type,
+                        brandColor: store.brandColor,
+                      )
+                    : null,
+              );
+            },
+          ),
       ],
+    );
+  }
+
+  Widget _pharmacyNavigationBar(StoreData store) => Consumer<StoreCart?>(
+    builder: (context, cart, _) {
+      final hasCurrentStoreCart =
+          cart != null && !cart.isEmpty && cart.storeKey == store.id;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (hasCurrentStoreCart)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppAppearance.spacing16,
+                AppAppearance.spacing8,
+                AppAppearance.spacing16,
+                AppAppearance.spacing4,
+              ),
+              child: StoreCartBar(
+                key: const ValueKey('pharmacy-store-cart-footer-action'),
+                storeKey: store.id,
+                storeSlug: store.slug,
+                deliveryEnabled: store.deliveryEnabled,
+                pickupEnabled: store.pickupEnabled,
+                tokenProvider: widget.tokenProvider,
+                compactFooter: true,
+                storeType: store.type,
+                brandColor: store.brandColor,
+              ),
+            ),
+          Container(
+            decoration: const BoxDecoration(
+              color: AppAppearance.paletteWhite,
+              border: Border(
+                top: BorderSide(color: AppAppearance.colorFFE7E3EB),
+              ),
+            ),
+            child: SafeArea(
+              top: false,
+              child: NavigationBarTheme(
+                data: NavigationBarThemeData(
+                  height: AppAppearance.layoutSize72,
+                  backgroundColor: AppAppearance.paletteWhite,
+                  indicatorColor: Colors.transparent,
+                  labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+                  iconTheme: WidgetStateProperty.resolveWith((states) {
+                    final selected = states.contains(WidgetState.selected);
+                    return IconThemeData(
+                      color: selected
+                          ? _brandColor
+                          : FreshBuyerStorefrontTheme.muted,
+                      size: AppAppearance.layoutSize22,
+                    );
+                  }),
+                  labelTextStyle: WidgetStateProperty.resolveWith((states) {
+                    final selected = states.contains(WidgetState.selected);
+                    return TextStyle(
+                      color: selected
+                          ? _brandColor
+                          : FreshBuyerStorefrontTheme.muted,
+                      fontSize: AppAppearance.fontSizeCaptionSmall,
+                      fontWeight: selected
+                          ? AppAppearance.fontWeightBold
+                          : AppAppearance.fontWeightMedium,
+                    );
+                  }),
+                ),
+                child: NavigationBar(
+                  key: const ValueKey('pharmacy-bottom-navigation'),
+                  selectedIndex: _selectedPharmacyDestination,
+                  onDestinationSelected: (index) =>
+                      _onPharmacyDestinationSelected(index, store),
+                  destinations: const [
+                    NavigationDestination(
+                      key: ValueKey('pharmacy-navigation-home'),
+                      icon: FaIcon(FontAwesomeIcons.house),
+                      label: 'Início',
+                    ),
+                    NavigationDestination(
+                      key: ValueKey('pharmacy-navigation-categories'),
+                      icon: FaIcon(FontAwesomeIcons.tableCellsLarge),
+                      label: 'Categorias',
+                    ),
+                    NavigationDestination(
+                      key: ValueKey('pharmacy-navigation-prescription'),
+                      icon: FaIcon(FontAwesomeIcons.prescriptionBottleMedical),
+                      tooltip: 'Enviar receita',
+                      label: 'Receita',
+                    ),
+                    NavigationDestination(
+                      key: ValueKey('pharmacy-navigation-cart'),
+                      icon: FaIcon(FontAwesomeIcons.basketShopping),
+                      label: 'Cesta',
+                    ),
+                    NavigationDestination(
+                      key: ValueKey('pharmacy-navigation-profile'),
+                      icon: FaIcon(FontAwesomeIcons.user),
+                      label: 'Perfil',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
+  void _onPharmacyDestinationSelected(int index, StoreData store) {
+    switch (index) {
+      case 0:
+        context.go('/client/home');
+      case 1:
+        setState(() => _selectedPharmacyDestination = index);
+        _scrollTo(_pharmacyCategoriesKey);
+      case 2:
+        unawaited(_openPrescriptionRequest(store));
+      case 3:
+        context.push('/cart');
+      case 4:
+        context.go('/client/profile');
+    }
+  }
+
+  Future<void> _openPrescriptionRequest(StoreData store) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => PharmacyPrescriptionPage(
+          storeService: _stores,
+          storeId: store.id,
+          storeName: store.name,
+        ),
+      ),
     );
   }
 
@@ -1938,6 +2687,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     required String exposureKey,
   }) {
     final catalogItem = _catalogItem(product);
+    final isPharmacy = FreshBuyerStorefrontTheme.isPharmacyType(store.type);
     final isFavorite = _favoriteProductIds.contains(product.id);
     final saving = _savingProductFavoriteIds.contains(product.id);
     final card = Stack(
@@ -1946,6 +2696,9 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
           child: FreshBuyerProductCard(
             product: catalogItem,
             onTap: () => _openProduct(store, catalogItem),
+            actionIcon: isPharmacy ? Icons.shopping_bag_outlined : null,
+            actionColor: isPharmacy ? _brandColor : null,
+            actionLabel: isPharmacy ? 'Ver produto' : null,
           ),
         ),
         Positioned(
@@ -2122,6 +2875,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         storeName: store.name,
         storePhone: _storePhone(store),
         storeType: store.type,
+        storeBrandColor: store.brandColor,
         foodMenuStore: _isFoodStore(store),
         storeOpenNow: store.openNow,
         storeOpeningHours: store.openingHours,
@@ -2357,7 +3111,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
     final note = await showAppFullscreenModal<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Solicitar agendamento'),
+        title: const Text('Agendar horário'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2377,7 +3131,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
               ),
             ),
             const Text(
-              'O horário só será confirmado depois da aprovação da loja.',
+              'O horário será confirmado automaticamente se ainda estiver disponível.',
               style: TextStyle(color: FreshBuyerStorefrontTheme.muted),
             ),
           ],
@@ -2389,7 +3143,7 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, noteController.text),
-            child: const Text('Enviar solicitação'),
+            child: const Text('Confirmar agendamento'),
           ),
         ],
       ),
@@ -2410,8 +3164,12 @@ class _BackendStorefrontPageState extends State<BackendStorefrontPage> {
         ];
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Solicitação enviada. Aguarde a confirmação da loja.'),
+        SnackBar(
+          content: Text(
+            appointment.status == 'CONFIRMED'
+                ? 'Agendamento confirmado.'
+                : 'Solicitação enviada. Aguarde a confirmação da loja.',
+          ),
         ),
       );
       await _loadAvailability(_availabilityDate);

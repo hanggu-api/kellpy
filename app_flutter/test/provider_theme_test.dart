@@ -135,6 +135,50 @@ void main() {
     expect(AppAppearance.mapMarkerSize, 28);
   });
 
+  test('widget appearance tokens preserve exact screen primitives', () {
+    expect(
+      AppAppearance.rideRadarCameraFallbackBackground,
+      const Color(0xFF17191F),
+    );
+    expect(AppAppearance.rideRadarCameraGuidanceScrim, const Color(0x99000000));
+    expect(AppAppearance.rideRadarDirectionArcColor, const Color(0x6B000000));
+    expect(AppAppearance.destinationBadgeAccent, const Color(0xFFEB1D36));
+    expect(AppAppearance.destinationFareSurface, const Color(0x1AEB1D36));
+    expect(AppAppearance.storeOpenIndicatorColor, const Color(0xFF1DB56A));
+    expect(AppAppearance.storeClosedIndicatorColor, const Color(0xFFE53935));
+    expect(
+      AppAppearance.destinationFilterSelectedBackground,
+      const Color(0xFFEAF0FF),
+    );
+    expect(AppAppearance.destinationFilterBorder, const Color(0xFFD5D9E2));
+    expect(AppAppearance.destinationSearchInputBorder, const Color(0xFFB6C5E5));
+    expect(
+      AppAppearance.nativeDriverGpsSyncWaitingColor,
+      const Color(0xFF8A6500),
+    );
+    expect(
+      AppAppearance.nativeDriverGpsSyncConfirmedColor,
+      const Color(0xFF18794E),
+    );
+    expect(
+      AppAppearance.nativeDriverGpsSyncFailureColor,
+      const Color(0xFFB3261E),
+    );
+    expect(
+      AppAppearance.nativeDriverGpsSyncPanelBackground,
+      const Color(0xF5FFFFFF),
+    );
+    expect(AppAppearance.nativeDriverGpsSyncPanelText, const Color(0xFF202124));
+    expect(
+      AppAppearance.nativeDriverGpsSyncPanelShadow,
+      const BoxShadow(
+        color: Color(0x33000000),
+        blurRadius: 8,
+        offset: Offset(0, 3),
+      ),
+    );
+  });
+
   test('reusable visual tokens preserve shared component values', () {
     expect(AppAppearance.spacing8, 8);
     expect(AppAppearance.spacing16, 16);

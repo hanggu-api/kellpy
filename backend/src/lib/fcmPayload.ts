@@ -86,6 +86,26 @@ export function buildFcmMessage(payload: FcmPayload) {
     };
   }
 
+  if (data.type === 'PASSENGER_RIDE_CANCELLED') {
+    return {
+      notification: { title: payload.title, body: payload.body },
+      data,
+      android: {
+        priority: 'high',
+        notification: { sound: 'default', channel_id: 'ride_alerts_v4' },
+      },
+      apns: {
+        headers: { 'apns-priority': '10' },
+        payload: {
+          aps: {
+            alert: { title: payload.title, body: payload.body },
+            sound: 'default',
+          },
+        },
+      },
+    };
+  }
+
   return {
     notification: { title: payload.title, body: payload.body },
     data,

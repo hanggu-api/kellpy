@@ -36,6 +36,7 @@ class StoreProductSearchCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isPharmacy = FreshBuyerStorefrontTheme.isPharmacyType(store.type);
     if (horizontal) return _horizontalCard(context);
     return FreshBuyerProductCard(
       product: _catalogItem,
@@ -43,6 +44,8 @@ class StoreProductSearchCard extends StatelessWidget {
       onAction: onAction,
       actionTooltip: actionLabel,
       isActionLoading: isLoading,
+      actionIcon: isPharmacy ? Icons.add_rounded : null,
+      actionColor: isPharmacy ? FreshBuyerStorefrontTheme.pharmacyAction : null,
       imageCategory: imageCategory,
       illustrationService: illustrationService,
       supportingText: '${store.name} · ${distanceKm.toStringAsFixed(1)} km',
@@ -190,7 +193,7 @@ class StoreProductSearchCard extends StatelessWidget {
                                 fontSize: AppAppearance.fontSizeCaption,
                               ),
                             ),
-                            style: TextButton.styleFrom(
+                            style: AppAppearance.textButtonStyle(
                               minimumSize: const Size(0, 48),
                               padding: EdgeInsets.zero,
                               alignment: Alignment.centerLeft,
@@ -200,8 +203,13 @@ class StoreProductSearchCard extends StatelessWidget {
                         TextButton.icon(
                           key: ValueKey('add-search-product-${product.id}'),
                           onPressed: isLoading ? null : onAction ?? onTap,
-                          style: TextButton.styleFrom(
-                            foregroundColor: AppAppearance.paletteBlack,
+                          style: AppAppearance.textButtonStyle(
+                            foregroundColor:
+                                FreshBuyerStorefrontTheme.isPharmacyType(
+                                  store.type,
+                                )
+                                ? FreshBuyerStorefrontTheme.pharmacyAction
+                                : AppAppearance.paletteBlack,
                             minimumSize: const Size(0, 48),
                             padding: const EdgeInsets.symmetric(
                               horizontal: AppAppearance.spacing4,
@@ -216,6 +224,10 @@ class StoreProductSearchCard extends StatelessWidget {
                                     color: AppAppearance.colorFF1DB56A,
                                   ),
                                 )
+                              : FreshBuyerStorefrontTheme.isPharmacyType(
+                                  store.type,
+                                )
+                              ? const Icon(Icons.add_rounded)
                               : Image.asset(
                                   'assets/icon/icone2/sacolas-de-compras.webp',
                                   width: AppAppearance.layoutSize34,

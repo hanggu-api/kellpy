@@ -22,16 +22,25 @@ router.get('/track/:token', asyncHandler(async (req, res) => {
       expiresAt: { gt: new Date() },
       revokedAt: null,
     },
-    include: {
+    select: {
       serviceRequest: {
-        include: {
+        select: {
+          status: true,
+          originLat: true,
+          originLng: true,
+          destLat: true,
+          destLng: true,
           provider: {
-            include: {
-              user: { select: { name: true, avatarUrl: true } },
-              locations: true,
+            select: {
+              locations: {
+                select: { lat: true, lng: true, heading: true },
+              },
             },
           },
-          stops: { orderBy: { sequence: 'asc' } },
+          stops: {
+            select: { lat: true, lng: true, completedAt: true },
+            orderBy: { sequence: 'asc' },
+          },
         },
       },
     },
@@ -48,28 +57,23 @@ router.get('/track/:token', asyncHandler(async (req, res) => {
   }
 
   res.json({
-    id: service.id,
-    originAddress: service.originAddress,
     originLat: service.originLat,
     originLng: service.originLng,
-    destAddress: service.destAddress,
     destLat: service.destLat,
     destLng: service.destLng,
     status: service.status,
     stops: service.stops.map((stop) => ({
-      address: stop.address,
       lat: stop.lat,
       lng: stop.lng,
       completed: stop.completedAt != null,
     })),
-    driver: service.provider ? {
-      name: service.provider.user.name,
-      avatarUrl: service.provider.user.avatarUrl,
-      vehicleType: service.provider.vehicleType,
-      currentLat: service.provider.locations?.lat,
-      currentLng: service.provider.locations?.lng,
-      heading: service.provider.locations?.heading,
-    } : null,
+    currentLocation: service.provider?.locations
+      ? {
+          lat: service.provider.locations.lat,
+          lng: service.provider.locations.lng,
+          heading: service.provider.locations.heading,
+        }
+      : null,
   });
 }));
 

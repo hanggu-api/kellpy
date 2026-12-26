@@ -455,60 +455,17 @@ describe('service cancellation', () => {
     expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
   });
 
-  it('immediately dispatches to another driver when the assigned driver cancels before pickup', async () => {
+  it('routes provider cancellations to the Worker before pickup', async () => {
     const acceptedRide = {
       ...service,
       status: 'ACCEPTED',
       providerId: 'provider-1',
       expiresAt: new Date(Date.now() + 60_000),
     };
-    const requeuedRide = {
-      ...acceptedRide,
-      status: 'PENDING',
-      providerId: null,
-      offers: [],
-    };
     prismaMock.auth.userId = 'driver-user-1';
     prismaMock.auth.role = 'PROVIDER';
-    prismaMock.prisma.serviceRequest.findUnique
-      .mockResolvedValueOnce(acceptedRide as never)
-      .mockResolvedValueOnce(requeuedRide as never)
-      .mockResolvedValueOnce(requeuedRide as never);
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(acceptedRide as never);
     prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({ userId: 'driver-user-1' } as never);
-    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
-    prismaMock.prisma.serviceOutboxEvent.findMany
-      .mockResolvedValueOnce([{
-        id: 'requeue-event',
-        eventKey: 'RIDE_DISPATCH:service-1:REQUEUED:test',
-        serviceRequestId: 'service-1',
-        type: 'RIDE_DISPATCH',
-        payload: {
-          reason: 'PROVIDER_CANCELLED',
-          excludeProviderUserId: 'driver-user-1',
-        },
-      }] as never)
-      .mockResolvedValueOnce([]);
-    prismaMock.prisma.serviceOutboxEvent.updateMany.mockResolvedValueOnce({ count: 1 } as never);
-    prismaMock.prisma.serviceOffer.findMany.mockResolvedValueOnce([] as never);
-    prismaMock.tx.serviceOffer.create.mockResolvedValueOnce({ id: 'offer-for-next-driver' } as never);
-    vi.mocked(findNearbyProviders).mockResolvedValueOnce([
-      {
-        providerId: 'provider-1',
-        userId: 'driver-user-1',
-        name: 'Motorista que cancelou',
-        distanceKm: 1,
-        ratingAvg: 5,
-        serviceAreaRadiusKm: 50,
-      },
-      {
-        providerId: 'provider-2',
-        userId: 'driver-user-2',
-        name: 'Outro motorista',
-        distanceKm: 2,
-        ratingAvg: 5,
-        serviceAreaRadiusKm: 50,
-      },
-    ]);
 
     await withApi(async (url) => {
       const response = await fetch(`${url}/service-1/status`, {
@@ -517,33 +474,12 @@ describe('service cancellation', () => {
         body: JSON.stringify({ status: 'CANCELLED', reason: 'Motorista cancelou' }),
       });
 
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ status: 'PENDING' });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'CANCELLATION_HANDLED_BY_WORKER' });
     });
 
-    expect(prismaMock.tx.serviceOutboxEvent.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        serviceRequestId: 'service-1',
-        type: 'RIDE_DISPATCH',
-        eventKey: expect.stringMatching(/^RIDE_DISPATCH:service-1:REQUEUED:/),
-        payload: expect.objectContaining({
-          reason: 'PROVIDER_CANCELLED',
-          excludeProviderUserId: 'driver-user-1',
-        }),
-      }),
-    });
-    expect(prismaMock.prisma.serviceOutboxEvent.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ serviceRequestId: 'service-1' }),
-      }),
-    );
-    expect(prismaMock.tx.serviceOffer.create).toHaveBeenCalledTimes(1);
-    expect(prismaMock.tx.serviceOffer.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ providerId: 'driver-user-2' }),
-      }),
-    );
-    expect(wsMock.sendToService).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceOutboxEvent.create).not.toHaveBeenCalled();
   });
 
   it('queues a new dispatch attempt only for the owning client with an open ride', async () => {
@@ -630,7 +566,7 @@ describe('service cancellation', () => {
     expect(prismaMock.tx.serviceOutboxEvent.create).not.toHaveBeenCalled();
   });
 
-  it('does not re-dispatch a ride when the driver cancels after it started', async () => {
+  it('routes provider cancellations to the Worker after the ride starts', async () => {
     const startedRide = {
       ...service,
       status: 'IN_PROGRESS',
@@ -640,11 +576,8 @@ describe('service cancellation', () => {
     };
     prismaMock.auth.userId = 'driver-user-1';
     prismaMock.auth.role = 'PROVIDER';
-    prismaMock.prisma.serviceRequest.findUnique
-      .mockResolvedValueOnce(startedRide as never)
-      .mockResolvedValueOnce({ ...startedRide, status: 'CANCELLED' } as never);
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(startedRide as never);
     prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({ userId: 'driver-user-1' } as never);
-    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
 
     await withApi(async (url) => {
       const response = await fetch(`${url}/service-1/status`, {
@@ -653,14 +586,11 @@ describe('service cancellation', () => {
         body: JSON.stringify({ status: 'CANCELLED', reason: 'Motorista encerrou' }),
       });
 
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ status: 'CANCELLED' });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'CANCELLATION_HANDLED_BY_WORKER' });
     });
 
-    expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'service-1', status: 'IN_PROGRESS' },
-      data: expect.objectContaining({ status: 'CANCELLED' }),
-    }));
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
     expect(findNearbyProviders).not.toHaveBeenCalled();
   });
 
@@ -1171,6 +1101,48 @@ describe('service cancellation', () => {
       expect(body[0]).not.toHaveProperty('startPin');
     });
   });
+  it('includes the assigned driver profile photo in the client service list', async () => {
+    const avatarUrl = 'https://social.example/joao.png';
+    prismaMock.prisma.serviceRequest.findMany.mockResolvedValueOnce([
+      {
+        ...service,
+        status: 'ACCEPTED',
+        providerId: 'provider-1',
+        provider: {
+          id: 'provider-1',
+          user: { name: 'Joao', avatarUrl },
+          services: [],
+          requests: [],
+        },
+        offers: [],
+      },
+    ] as never);
+
+    await withApi(async (url) => {
+      const response = await fetch(url);
+      expect(response.status).toBe(200);
+      const body = await response.json() as Array<{
+        assignedDriver?: { name?: string; avatarUrl?: string | null };
+      }>;
+      expect(body[0].assignedDriver).toMatchObject({
+        name: 'Joao',
+        avatarUrl,
+      });
+    });
+
+    expect(prismaMock.prisma.serviceRequest.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          provider: {
+            select: {
+              id: true,
+              user: { select: { name: true, avatarUrl: true } },
+            },
+          },
+        }),
+      }),
+    );
+  });
   it('exposes only active notified providers and their fresh locations to the owning client', async () => {
     prismaMock.prisma.serviceRequest.findMany.mockResolvedValueOnce([
       {
@@ -1202,7 +1174,10 @@ describe('service cancellation', () => {
         vehiclePlate: 'ABC1D23',
         services: [],
         locations: { lat: -7.11, lng: -48.21, updatedAt: new Date() },
-        user: { name: 'Joao', avatarUrl: null },
+        user: {
+          name: 'Joao',
+          avatarUrl: 'https://social.example/joao.png',
+        },
       },
     ] as never);
 
@@ -1214,7 +1189,7 @@ describe('service cancellation', () => {
         {
           id: 'provider-1',
           name: 'Joao',
-          avatarUrl: null,
+          avatarUrl: 'https://social.example/joao.png',
           vehicleType: 'carro',
           vehicleModel: 'Onix',
           vehicleColor: 'Prata',
@@ -1233,12 +1208,8 @@ describe('service cancellation', () => {
     );
   });
 
-  it('declines pending offers in the same transaction as cancellation', async () => {
-    prismaMock.prisma.serviceRequest.findUnique
-      .mockResolvedValueOnce(service)
-      .mockResolvedValueOnce({ ...service, status: 'CANCELLED' });
-    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
-    prismaMock.tx.serviceOffer.updateMany.mockResolvedValueOnce({ count: 1 });
+  it('does not decline offers when a status cancellation is delegated to the Worker', async () => {
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(service);
 
     await withApi(async (url) => {
       const response = await fetch(`${url}/service-1/status`, {
@@ -1247,30 +1218,18 @@ describe('service cancellation', () => {
         body: JSON.stringify({ status: 'CANCELLED', reason: 'Teste' }),
       });
 
-      expect(response.status).toBe(200);
-      const body = await response.json() as { status: string };
-      expect(body.status).toBe('CANCELLED');
-      expect(prismaMock.tx.serviceOffer.updateMany).toHaveBeenCalledWith({
-        where: { serviceRequestId: 'service-1', status: 'PENDING' },
-        data: expect.objectContaining({ status: 'DECLINED' }),
-      });
-      expect(prismaMock.tx.auditLog.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          action: 'RIDE_STATUS_CANCELLED',
-          entityId: 'service-1',
-          metadata: expect.objectContaining({ from: 'OFFERED', to: 'CANCELLED' }),
-        }),
-      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'CANCELLATION_HANDLED_BY_WORKER' });
     });
+
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceOffer.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.tx.auditLog.create).not.toHaveBeenCalled();
   });
 
-  it('upserts the card-release outbox event when cancelling a card ride', async () => {
+  it('does not release card authorization from a delegated status cancellation', async () => {
     const cardRide = { ...service, paymentMethod: 'CARD' };
-    prismaMock.prisma.serviceRequest.findUnique
-      .mockResolvedValueOnce(cardRide as never)
-      .mockResolvedValueOnce({ ...cardRide, status: 'CANCELLED' } as never);
-    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
-    prismaMock.tx.serviceOffer.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(cardRide as never);
 
     await withApi(async (url) => {
       const response = await fetch(`${url}/service-1/status`, {
@@ -1279,20 +1238,12 @@ describe('service cancellation', () => {
         body: JSON.stringify({ status: 'CANCELLED', reason: 'Teste' }),
       });
 
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ status: 'CANCELLED' });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'CANCELLATION_HANDLED_BY_WORKER' });
     });
 
-    expect(prismaMock.tx.serviceOutboxEvent.upsert).toHaveBeenCalledWith({
-      where: { eventKey: 'RIDE_CARD_RELEASE:service-1' },
-      create: {
-        serviceRequestId: 'service-1',
-        type: 'RIDE_CARD_RELEASE',
-        eventKey: 'RIDE_CARD_RELEASE:service-1',
-        availableAt: expect.any(Date),
-      },
-      update: {},
-    });
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceOutboxEvent.upsert).not.toHaveBeenCalled();
   });
 
   it('dispatches a Mercado Pago card ride only to connected drivers', async () => {
@@ -1561,11 +1512,8 @@ describe('service cancellation', () => {
     expect(stripeMock.createRideTransfer).not.toHaveBeenCalled();
   });
 
-  it('does not report a status change as successful when its audit write fails', async () => {
+  it('delegates cancellation before attempting an audit write', async () => {
     prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(service);
-    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
-    prismaMock.tx.serviceOffer.updateMany.mockResolvedValueOnce({ count: 1 });
-    prismaMock.tx.auditLog.create.mockRejectedValueOnce(new Error('audit unavailable'));
 
     await withApi(async (url) => {
       const response = await fetch(`${url}/service-1/status`, {
@@ -1574,38 +1522,20 @@ describe('service cancellation', () => {
         body: JSON.stringify({ status: 'CANCELLED', reason: 'Teste' }),
       });
 
-      expect(response.status).toBe(500);
-      expect(prismaMock.tx.auditLog.create).toHaveBeenCalledTimes(1);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'CANCELLATION_HANDLED_BY_WORKER' });
+      expect(prismaMock.tx.auditLog.create).not.toHaveBeenCalled();
       expect(prismaMock.prisma.serviceRequest.findUnique).toHaveBeenCalledTimes(1);
     });
   });
 
-  it('commits passenger cancellation debt and driver compensation with the cancellation', async () => {
-    const waitingStartedAt = new Date(Date.now() - 6 * 60_000);
+  it('routes status cancellations to the Worker without mutating the ride', async () => {
     const arrivedRide = {
       ...service,
       status: 'ARRIVED',
       providerId: 'provider-1',
-      driverMovedAt: new Date(),
-      driverAcceptedAt: new Date(),
-      driverStartLat: -7.1,
-      driverStartLng: -48.2,
-      waitingStartedAt,
-      suggestedPrice: 20,
-      baseFare: 20,
-      finalAmount: 20,
-      paymentStatus: 'PENDING',
     };
-    prismaMock.prisma.serviceRequest.findUnique
-      .mockResolvedValueOnce(arrivedRide as never)
-      .mockResolvedValueOnce({ ...arrivedRide, status: 'CANCELLED', paymentStatus: 'PAID' } as never);
-    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({
-      userId: 'provider-user-1',
-      vehicleType: 'carro',
-    } as never);
-    prismaMock.prisma.providerLocation.findFirst.mockResolvedValueOnce(null as never);
-    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
-    prismaMock.tx.serviceOffer.updateMany.mockResolvedValueOnce({ count: 1 });
+    prismaMock.prisma.serviceRequest.findUnique.mockResolvedValueOnce(arrivedRide as never);
 
     await withApi(async (url) => {
       const response = await fetch(`${url}/service-1/status`, {
@@ -1614,22 +1544,12 @@ describe('service cancellation', () => {
         body: JSON.stringify({ status: 'CANCELLED', reason: 'Passageiro cancelou' }),
       });
 
-      expect(response.status).toBe(200);
-      expect(prismaMock.tx.user.update).toHaveBeenCalledWith({
-        where: { id: 'client-1' },
-        data: { pendingCancellationFee: { increment: 1.5 } },
-      });
-      expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-        data: expect.objectContaining({
-          paymentStatus: 'PAID',
-          paymentMethod: 'CANCELLATION',
-          cancellationFee: 20,
-        }),
-      }));
-      expect(prismaMock.tx.auditLog.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ action: 'CANCELLATION_COMPENSATION_PAID' }),
-      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'CANCELLATION_HANDLED_BY_WORKER' });
     });
+
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.tx.user.update).not.toHaveBeenCalled();
   });
 });
 
@@ -1987,56 +1907,20 @@ describe('ride telemetry collection', () => {
   });
 });
 
-describe('direct cancellation atomicity', () => {
-  it('commits cancellation fee, driver compensation, payment, and audit together', async () => {
-    const waitingStartedAt = new Date(Date.now() - 6 * 60_000);
-    const arrivedRide = {
-      ...service,
-      status: 'ARRIVED',
-      providerId: 'provider-1',
-      suggestedPrice: 20,
-      baseFare: 20,
-      finalAmount: 20,
-      paymentStatus: 'PENDING',
-      driverAcceptedAt: waitingStartedAt,
-      waitingStartedAt,
-    };
-    prismaMock.prisma.serviceRequest.findUnique
-      .mockResolvedValueOnce(arrivedRide as never)
-      .mockResolvedValueOnce({ ...arrivedRide, status: 'CANCELLED', paymentStatus: 'PAID' } as never);
-    prismaMock.prisma.provider.findUnique.mockResolvedValueOnce({ userId: 'provider-user-1' } as never);
-    prismaMock.prisma.providerLocation.findUnique.mockResolvedValueOnce(null as never);
-    prismaMock.tx.serviceRequest.updateMany.mockResolvedValueOnce({ count: 1 });
-    prismaMock.tx.serviceOffer.updateMany.mockResolvedValueOnce({ count: 1 });
-
+describe('direct cancellation delegation', () => {
+  it('rejects direct Express cancellation and leaves cancellation processing to the Worker', async () => {
     await withApi(async (url) => {
       const response = await fetch(`${url}/service-1/cancel`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ reason: 'Passageiro cancelou' }),
       });
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'CANCELLATION_HANDLED_BY_WORKER' });
     });
 
-    expect(prismaMock.tx.serviceRequest.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({
-        status: 'CANCELLED',
-        paymentStatus: 'PAID',
-        paymentMethod: 'CANCELLATION',
-        cancellationFee: 20,
-      }),
-    }));
-    expect(prismaMock.tx.user.update).toHaveBeenCalledWith({
-      where: { id: 'client-1' },
-      data: { pendingCancellationFee: { increment: 2.1 } },
-    });
-    expect(prismaMock.prisma.user.update).not.toHaveBeenCalled();
-    expect(prismaMock.tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ action: 'CANCELLATION_COMPENSATION_PAID' }),
-    }));
-    expect(prismaMock.tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ action: 'RIDE_STATUS_CANCELLED' }),
-    }));
+    expect(prismaMock.prisma.serviceRequest.findUnique).not.toHaveBeenCalled();
+    expect(prismaMock.tx.serviceRequest.updateMany).not.toHaveBeenCalled();
   });
 });
 

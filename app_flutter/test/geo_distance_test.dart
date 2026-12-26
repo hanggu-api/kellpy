@@ -55,6 +55,32 @@ void main() {
     expect(distance, closeTo(2223.9, 1));
   });
 
+  test('calculates remaining route distance from each live position', () {
+    const route = [LatLng(0, 0), LatLng(0, 0.01), LatLng(0, 0.02)];
+
+    final earlierDistance = remainingDistanceAlongRouteMeters(
+      route,
+      const LatLng(0, 0.01),
+    );
+    final laterDistance = remainingDistanceAlongRouteMeters(
+      route,
+      const LatLng(0, 0.015),
+    );
+
+    expect(earlierDistance, closeTo(1111.95, 1));
+    expect(laterDistance, closeTo(555.97, 1));
+    expect(earlierDistance!, greaterThan(laterDistance!));
+  });
+
+  test('does not use straight-line distance when the fix misses the route', () {
+    const route = [LatLng(0, 0), LatLng(0, 0.01)];
+
+    expect(
+      remainingDistanceAlongRouteMeters(route, const LatLng(0.0004, 0.005)),
+      isNull,
+    );
+  });
+
   test('returns no route distance when there is no usable segment', () {
     expect(distanceAlongRouteMeters(const [LatLng(0, 0)]), isNull);
     expect(
@@ -93,6 +119,35 @@ void main() {
       route[1],
       route[2],
     ]);
+  });
+
+  test('splits a route into completed and remaining legs at the GPS fix', () {
+    const route = [LatLng(0, 0), LatLng(0, 0.01), LatLng(0, 0.02)];
+    const position = LatLng(0, 0.015);
+
+    final split = splitRouteAtPosition(route, position);
+
+    expect(split, isNotNull);
+    expect(split!.completed, [route[0], route[1], position]);
+    expect(split.remaining, [position, route[2]]);
+  });
+
+  test(
+    'joins consecutive completed route segments without duplicating points',
+    () {
+      const first = [LatLng(0, 0), LatLng(0, 0.01)];
+      const next = [LatLng(0, 0.01), LatLng(0, 0.02)];
+
+      expect(appendRouteProgressSegment([first], next), [
+        [first[0], first[1], next[1]],
+      ]);
+    },
+  );
+
+  test('does not split a route when GPS is more than 30 m away', () {
+    const route = [LatLng(0, 0), LatLng(0, 0.01), LatLng(0, 0.02)];
+
+    expect(splitRouteAtPosition(route, const LatLng(0.0004, 0.01)), isNull);
   });
 
   test(

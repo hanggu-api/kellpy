@@ -261,7 +261,7 @@ class _RideRadarMapState extends State<RideRadarMap> {
     final passenger = await _renderMarkerAsset(widget.passengerMarkerAsset);
     final target = widget.isDelivery || widget.isMotorcycle
         ? await _renderMarkerImage(
-            background: Colors.white,
+            background: AppAppearance.paletteWhite,
             foreground: BrandColors.primary,
             borderColor: widget.targetMarkerColor,
             icon: widget.isDelivery
@@ -272,14 +272,11 @@ class _RideRadarMapState extends State<RideRadarMap> {
                 : 'assets/icon/icone2/motorcycle.webp',
           )
         : (await _loadCarMarkerImages())[widget.targetMarkerAsset];
-    if (target == null) {
-      throw FlutterError(
-        'Não foi possível carregar a variante do marcador selecionada.',
-      );
-    }
+    final resolvedTarget =
+        target ?? await _renderMarkerAsset(widget.targetMarkerAsset);
     if (!mounted) return;
     _passengerMarkerImage = passenger;
-    _targetMarkerImage = target;
+    _targetMarkerImage = resolvedTarget;
   }
 
   Future<Map<String, Uint8List>> _loadCarMarkerImages() {
@@ -310,7 +307,7 @@ class _RideRadarMapState extends State<RideRadarMap> {
     final codec = await ui.instantiateImageCodec(
       assetData.buffer.asUint8List(),
       targetWidth: 224,
-      targetHeight: 359,
+      targetHeight: 448,
     );
     try {
       final image = (await codec.getNextFrame()).image;
@@ -361,7 +358,7 @@ class _RideRadarMapState extends State<RideRadarMap> {
     final canvas = ui.Canvas(recorder);
     final center = const Offset(_markerCanvasSize / 2, _markerCanvasSize / 2);
     final radius = _markerCanvasSize / 2 - 7;
-    final outline = borderColor ?? Colors.white;
+    final outline = borderColor ?? AppAppearance.paletteWhite;
 
     if (glowColor != null) {
       canvas.drawCircle(
@@ -423,7 +420,7 @@ class _RideRadarMapState extends State<RideRadarMap> {
           text: String.fromCharCode(icon.codePoint),
           style: TextStyle(
             color: foreground,
-            fontSize: 44,
+            fontSize: AppAppearance.rideRadarMapVehicleIconFontSize,
             fontFamily: icon.fontFamily,
             package: icon.fontPackage,
           ),
@@ -722,7 +719,7 @@ class _RideRadarMapState extends State<RideRadarMap> {
             _routeOutlineAnnotation = await lineManager.create(
               PolylineAnnotationOptions(
                 geometry: geometry,
-                lineColor: Colors.white.toARGB32(),
+                lineColor: AppAppearance.paletteWhite.toARGB32(),
                 lineWidth: 10,
                 lineJoin: LineJoin.ROUND,
               ),
@@ -833,8 +830,8 @@ class _RideRadarMapState extends State<RideRadarMap> {
           margin: const EdgeInsets.all(24),
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: .96),
-            borderRadius: BorderRadius.circular(20),
+            color: AppAppearance.paletteWhite.withValues(alpha: .96),
+            borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
             boxShadow: const [AppAppearance.componentShadow18],
           ),
           child: Column(
@@ -862,7 +859,7 @@ class _RideRadarMapState extends State<RideRadarMap> {
   @override
   Widget build(BuildContext context) {
     if (!widget.showMap) {
-      return const ColoredBox(color: Color(0xffe8edf2));
+      return const ColoredBox(color: AppAppearance.rideRadarMapFallbackSurface);
     }
     if (!ApiConfig.hasMapboxToken) {
       return _statusCard(
@@ -886,7 +883,7 @@ class _RideRadarMapState extends State<RideRadarMap> {
         if (_loading && _errorMessage == null)
           IgnorePointer(
             child: Container(
-              color: Colors.white.withValues(alpha: .34),
+              color: AppAppearance.paletteWhite.withValues(alpha: .34),
               alignment: Alignment.center,
               child: const CircularProgressIndicator(),
             ),

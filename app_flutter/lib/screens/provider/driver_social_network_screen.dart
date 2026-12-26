@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../theme/app_appearance.dart';
 import '../../services/driver_social_api.dart';
 import '../../utils/avatar_image.dart';
 
@@ -416,9 +417,8 @@ class _DriverSocialNetworkTabState extends State<DriverSocialNetworkTab> {
               tooltip: 'Enviar mensagem',
               onPressed: () => _openChat(driver),
               icon: const Icon(Icons.chat_bubble_outline),
-              style: IconButton.styleFrom(
-                backgroundColor: Theme.of(context).colorScheme.primary,
-                foregroundColor: Theme.of(context).colorScheme.onPrimary,
+              style: AppAppearance.providerSocialNetworkPrimaryIconButtonStyle(
+                context,
               ),
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             ),
@@ -429,8 +429,8 @@ class _DriverSocialNetworkTabState extends State<DriverSocialNetworkTab> {
               padding: const EdgeInsets.only(right: 8, bottom: 4),
               child: TextButton.icon(
                 onPressed: () => _disconnectDriver(connection['id'].toString()),
-                style: TextButton.styleFrom(
-                  foregroundColor: Theme.of(context).colorScheme.error,
+                style: AppAppearance.providerSocialNetworkErrorTextButtonStyle(
+                  context,
                 ),
                 icon: const Icon(Icons.person_remove_alt_1_outlined),
                 label: const Text('Desconectar motorista'),
@@ -454,16 +454,16 @@ Widget _sectionHeading(BuildContext context, String title, Widget icon) =>
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: Theme.of(context).colorScheme.primaryContainer,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
             ),
             child: icon,
           ),
           const SizedBox(width: 10),
           Text(
             title,
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              fontWeight: AppAppearance.fontWeightBold,
+            ),
           ),
         ],
       ),
@@ -485,7 +485,9 @@ Widget _emptyNotice(
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: Theme.of(context).colorScheme.primaryContainer,
-            borderRadius: BorderRadius.circular(15),
+            borderRadius: BorderRadius.circular(
+              AppAppearance.driverSocialNetworkStatusIconRadius,
+            ),
           ),
           child: icon,
         ),
@@ -496,9 +498,9 @@ Widget _emptyNotice(
             children: [
               Text(
                 title,
-                style: Theme.of(
-                  context,
-                ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  fontWeight: AppAppearance.fontWeightBold,
+                ),
               ),
               const SizedBox(height: 3),
               Text(
@@ -895,9 +897,9 @@ class _DriverSocialGroupsTabState extends State<DriverSocialGroupsTab> {
                       child: Text(
                         unreadCount > 99 ? '99+' : '$unreadCount',
                         style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
+                          color: AppAppearance.paletteWhite,
+                          fontSize: AppAppearance.fontSizeMicro,
+                          fontWeight: AppAppearance.fontWeightBold,
                         ),
                       ),
                     ),
@@ -1161,7 +1163,7 @@ Widget _socialEmptyState(
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: Theme.of(context).colorScheme.primaryContainer,
-            borderRadius: BorderRadius.circular(26),
+            borderRadius: BorderRadius.circular(AppAppearance.radiusLargePlus),
           ),
           child: icon,
         ),
@@ -1169,9 +1171,9 @@ Widget _socialEmptyState(
         Text(
           title,
           textAlign: TextAlign.center,
-          style: Theme.of(
-            context,
-          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+            fontWeight: AppAppearance.fontWeightBold,
+          ),
         ),
         const SizedBox(height: 6),
         Text(

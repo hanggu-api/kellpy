@@ -158,12 +158,16 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.error_outline, size: 48, color: Colors.grey),
+                  const Icon(
+                    Icons.error_outline,
+                    size: 48,
+                    color: AppAppearance.paletteGrey,
+                  ),
                   const SizedBox(height: 12),
                   Text(
                     _error!,
                     textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.grey),
+                    style: const TextStyle(color: AppAppearance.paletteGrey),
                   ),
                   const SizedBox(height: 16),
                   ElevatedButton(
@@ -205,8 +209,12 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) => Container(
                 height: 200,
-                color: Colors.grey.shade200,
-                child: const Icon(Icons.store, size: 64, color: Colors.grey),
+                color: AppAppearance.paletteGrey.shade200,
+                child: const Icon(
+                  Icons.store,
+                  size: 64,
+                  color: AppAppearance.paletteGrey,
+                ),
               ),
             ),
           ),
@@ -221,23 +229,31 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
                     child: Text(
                       store.name,
                       style: const TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
+                        fontSize: AppAppearance.fontSizeDisplay,
+                        fontWeight: AppAppearance.fontWeightBold,
                       ),
                     ),
                   ),
                   if (store.ratingAvg != null)
                     Row(
                       children: [
-                        const Icon(Icons.star, color: Colors.amber, size: 20),
+                        const Icon(
+                          Icons.star,
+                          color: AppAppearance.paletteAmber,
+                          size: 20,
+                        ),
                         const SizedBox(width: 4),
                         Text(
                           '${store.ratingAvg!.toStringAsFixed(1)}',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                          style: const TextStyle(
+                            fontWeight: AppAppearance.fontWeightBold,
+                          ),
                         ),
                         Text(
                           ' (${store.ratingCount})',
-                          style: const TextStyle(color: Colors.grey),
+                          style: const TextStyle(
+                            color: AppAppearance.paletteGrey,
+                          ),
                         ),
                       ],
                     ),
@@ -246,7 +262,11 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  const Icon(Icons.location_on, size: 16, color: Colors.grey),
+                  const Icon(
+                    Icons.location_on,
+                    size: 16,
+                    color: AppAppearance.paletteGrey,
+                  ),
                   const SizedBox(width: 4),
                   Expanded(
                     child: Text(
@@ -259,7 +279,7 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
                           .whereType<String>()
                           .where((p) => p.trim().isNotEmpty)
                           .join(', '),
-                      style: const TextStyle(color: Colors.grey),
+                      style: const TextStyle(color: AppAppearance.paletteGrey),
                     ),
                   ),
                 ],
@@ -271,14 +291,14 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
                     const Icon(
                       Icons.access_time,
                       size: 16,
-                      color: Colors.green,
+                      color: AppAppearance.paletteGreen,
                     ),
                     const SizedBox(width: 4),
                     const Text(
                       'Agendamento disponível',
                       style: TextStyle(
-                        color: Colors.green,
-                        fontWeight: FontWeight.w500,
+                        color: AppAppearance.paletteGreen,
+                        fontWeight: AppAppearance.fontWeightMedium,
                       ),
                     ),
                   ],
@@ -289,7 +309,7 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
                 const SizedBox(height: 12),
                 Text(
                   store.description!,
-                  style: const TextStyle(color: Colors.grey),
+                  style: const TextStyle(color: AppAppearance.paletteGrey),
                 ),
               ],
             ],
@@ -305,11 +325,18 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
-          const Icon(Icons.calendar_today, size: 20, color: Colors.grey),
+          const Icon(
+            Icons.calendar_today,
+            size: 20,
+            color: AppAppearance.paletteGrey,
+          ),
           const SizedBox(width: 8),
           Text(
             DateFormat('EEEE, dd/MM/yyyy', 'pt_BR').format(_selectedDate),
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            style: const TextStyle(
+              fontSize: AppAppearance.fontSizeBodyLarge,
+              fontWeight: AppAppearance.fontWeightSemiBold,
+            ),
           ),
           const Spacer(),
           TextButton(
@@ -331,11 +358,18 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
           child: Row(
             children: [
-              const Icon(Icons.workspace_premium, size: 20, color: Colors.grey),
+              const Icon(
+                Icons.workspace_premium,
+                size: 20,
+                color: AppAppearance.paletteGrey,
+              ),
               const SizedBox(width: 8),
               const Text(
                 'Serviços',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  fontSize: AppAppearance.fontSizeTitle,
+                  fontWeight: AppAppearance.fontWeightBold,
+                ),
               ),
             ],
           ),
@@ -353,7 +387,7 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
                     ),
                     selected: false,
                     onSelected: (_) {},
-                    backgroundColor: Colors.grey.shade100,
+                    backgroundColor: AppAppearance.paletteGrey.shade100,
                     selectedColor: AppAppearance.primary.withValues(
                       alpha: 0.15,
                     ),
@@ -367,11 +401,18 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
             child: Row(
               children: [
-                const Icon(Icons.person, size: 20, color: Colors.grey),
+                const Icon(
+                  Icons.person,
+                  size: 20,
+                  color: AppAppearance.paletteGrey,
+                ),
                 const SizedBox(width: 8),
                 const Text(
                   'Profissionais',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                    fontSize: AppAppearance.fontSizeTitle,
+                    fontWeight: AppAppearance.fontWeightBold,
+                  ),
                 ),
               ],
             ),
@@ -390,7 +431,7 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
                   child: Column(
                     children: [
                       CircleAvatar(
-                        radius: 32,
+                        radius: AppAppearance.radiusExtraLarge,
                         backgroundImage: avatarImageProvider(prof.photoUrl),
                         child: prof.photoUrl == null
                             ? const Icon(Icons.person, size: 32)
@@ -399,7 +440,9 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
                       const SizedBox(height: 6),
                       Text(
                         prof.name,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                        style: const TextStyle(
+                          fontWeight: AppAppearance.fontWeightSemiBold,
+                        ),
                         textAlign: TextAlign.center,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -407,8 +450,8 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
                       Text(
                         prof.role,
                         style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey,
+                          fontSize: AppAppearance.fontSizeCaption,
+                          color: AppAppearance.paletteGrey,
                         ),
                         textAlign: TextAlign.center,
                         maxLines: 1,
@@ -438,13 +481,17 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
           child: Row(
             children: [
-              const Icon(Icons.access_time, size: 20, color: Colors.grey),
+              const Icon(
+                Icons.access_time,
+                size: 20,
+                color: AppAppearance.paletteGrey,
+              ),
               const SizedBox(width: 8),
               Text(
                 'Horários disponíveis para ${DateFormat('dd/MM', 'pt_BR').format(_selectedDate)}',
                 style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
+                  fontSize: AppAppearance.fontSizeTitle,
+                  fontWeight: AppAppearance.fontWeightBold,
                 ),
               ),
             ],
@@ -456,7 +503,11 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
             child: Center(
               child: Column(
                 children: [
-                  const Icon(Icons.event_busy, size: 48, color: Colors.grey),
+                  const Icon(
+                    Icons.event_busy,
+                    size: 48,
+                    color: AppAppearance.paletteGrey,
+                  ),
                   const SizedBox(height: 8),
                   const Text('Não há horários disponíveis nesta data.'),
                 ],
@@ -480,22 +531,24 @@ class _BeautyServiceDetailScreenState extends State<BeautyServiceDetailScreen> {
                         children: [
                           Text(
                             '${slot.startTime} - ${slot.endTime}',
-                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            style: const TextStyle(
+                              fontWeight: AppAppearance.fontWeightSemiBold,
+                            ),
                           ),
                           if (serviceName.isNotEmpty)
                             Text(
                               serviceName,
                               style: const TextStyle(
-                                fontSize: 12,
-                                color: Colors.grey,
+                                fontSize: AppAppearance.fontSizeCaption,
+                                color: AppAppearance.paletteGrey,
                               ),
                             ),
                           if (profName.isNotEmpty)
                             Text(
                               'com $profName',
                               style: const TextStyle(
-                                fontSize: 12,
-                                color: Colors.grey,
+                                fontSize: AppAppearance.fontSizeCaption,
+                                color: AppAppearance.paletteGrey,
                               ),
                             ),
                         ],

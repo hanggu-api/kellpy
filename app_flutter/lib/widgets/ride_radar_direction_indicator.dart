@@ -193,7 +193,7 @@ class RideRadarDirectionMessage extends StatelessWidget {
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: AppAppearance.ink,
-                        fontSize: 20,
+                        fontSize: AppAppearance.fontSizeHeading,
                         fontWeight: AppAppearance.fontWeightExtraBold,
                       ),
                     ),
@@ -203,7 +203,7 @@ class RideRadarDirectionMessage extends StatelessWidget {
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: AppAppearance.ink,
-                        fontSize: 14,
+                        fontSize: AppAppearance.fontSizeBody,
                         fontWeight: AppAppearance.fontWeightSemiBold,
                       ),
                     ),
@@ -239,7 +239,7 @@ class _RideRadarDirectionIndicatorPainter extends CustomPainter {
       math.pi,
       false,
       Paint()
-        ..color = Colors.black.withValues(alpha: .42)
+        ..color = AppAppearance.rideRadarDirectionArcColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = 9
         ..strokeCap = StrokeCap.round,

@@ -117,6 +117,7 @@ async function notifyUser(
   title: string,
   body: string,
   appointmentId: string,
+  storeSlug?: string,
 ): Promise<void> {
   if (!notify) return;
   try {
@@ -126,8 +127,8 @@ async function notifyUser(
       body,
       serviceId: appointmentId,
       dedupeKey: `${type}:${appointmentId}`,
-      metadata: { appointmentId },
-      extraData: { type, appointmentId },
+      metadata: { appointmentId, ...(storeSlug ? { storeSlug } : {}) },
+      extraData: { type, appointmentId, ...(storeSlug ? { storeSlug } : {}) },
     });
   } catch (error) {
     console.error('Não foi possível enviar a notificação de agendamento', {
@@ -186,7 +187,9 @@ async function createAppointment(
   }
   const input = await readJson(request);
   const slotId = typeof input?.slotId === 'string' ? input.slotId.trim() : '';
-  const customerNote = optionalText(input?.customerNote, 500);
+  const customerNote = input?.customerNote === undefined
+    ? null
+    : optionalText(input.customerNote, 500);
   if (!slotId || slotId.length > 200 || customerNote === undefined) {
     return response(json, { error: 'Confira o horário e a observação.' }, 400);
   }
@@ -224,14 +227,14 @@ async function createAppointment(
   const appointmentId = crypto.randomUUID();
   const now = new Date().toISOString();
   const hold = await env.DB.prepare(
-    `UPDATE "StoreAvailabilitySlot" SET "status"='BOOKING_PENDING',"updatedAt"=?
+    `UPDATE "StoreAvailabilitySlot" SET "status"='BOOKED',"updatedAt"=?
      WHERE "id"=? AND "storeId"=? AND "status"='AVAILABLE'
        AND substr("date",1,10)>=?`,
   )
     .bind(now, slot.id, store.id, today)
     .run();
   if (!hold.meta.changes) {
-    return response(json, { error: 'Esse horário acabou de ser solicitado.' }, 409);
+    return response(json, { error: 'Esse horário acabou de ser confirmado.' }, 409);
   }
 
   const durationMinutes = slot.durationMinutes ??
@@ -242,7 +245,7 @@ async function createAppointment(
          ("id","storeId","userId","slotId","serviceId","professionalId",
           "status","date","startTime","endTime","serviceName","professionalName",
           "priceCents","durationMinutes","customerNote","createdAt","updatedAt")
-       VALUES (?,?,?,?,? ,?,'PENDING',?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,? ,?,'CONFIRMED',?,?,?,?,?,?,?,?,?,?)`,
     )
       .bind(
         appointmentId,
@@ -267,7 +270,7 @@ async function createAppointment(
     try {
       await env.DB.prepare(
         `UPDATE "StoreAvailabilitySlot" SET "status"='AVAILABLE',"updatedAt"=?
-         WHERE "id"=? AND "status"='BOOKING_PENDING'
+         WHERE "id"=? AND "status"='BOOKED'
            AND NOT EXISTS (
              SELECT 1 FROM "StoreAppointment" WHERE "slotId"=?
            )`,
@@ -294,9 +297,18 @@ async function createAppointment(
     store,
     notify,
     'STORE_APPOINTMENT_REQUEST',
-    'Novo pedido de agendamento',
-    `${customer?.name ?? 'Um cliente'} solicitou ${slot.serviceName ?? 'um atendimento'} para ${appointmentDate} às ${slot.startTime}.`,
+    'Novo agendamento confirmado',
+    `${customer?.name ?? 'Um cliente'} agendou ${slot.serviceName ?? 'um atendimento'} para ${appointmentDate} às ${slot.startTime}.`,
     appointmentId,
+  );
+  await notifyUser(
+    notify,
+    user.id,
+    'STORE_APPOINTMENT_STATUS',
+    'Agendamento confirmado',
+    `A loja ${store.name} confirmou seu horário para ${appointmentDate} às ${slot.startTime}.`,
+    appointmentId,
+    store.slug,
   );
   return response(json, {
     id: appointmentId,
@@ -309,7 +321,7 @@ async function createAppointment(
     endTime: slot.endTime,
     priceCents: slot.priceCents ?? 0,
     durationMinutes,
-    status: 'PENDING',
+    status: 'CONFIRMED',
     customerNote,
     createdAt: now,
   }, 201);
@@ -513,6 +525,7 @@ async function updateManagedAppointment(
       ? `A loja ${store.name} confirmou seu horário.`
       : `A loja ${store.name} não pôde confirmar esse horário.`,
     appointment.id,
+    store.slug,
   );
   return response(json, {
     id: appointment.id,

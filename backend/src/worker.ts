@@ -30,6 +30,11 @@ import {
   pointPaymentOrderStatement,
   pointPaymentStatusStatement,
 } from './lib/pointPaymentLedger';
+import {
+  resolveRidePointCompletion,
+  type RideCompletionPointTransaction,
+  type RidePointCompletionSettlement,
+} from './lib/ridePointCompletion';
 import { mercadoPagoSignatureManifest } from './lib/mercadoPagoSignature';
 import {
   defaultScreenLayout,
@@ -77,6 +82,11 @@ import {
   handleStoreOrderPaymentWebhook,
 } from './storeMercadoPagoWorker';
 import {
+  handleOnlinePixCallback,
+  handleOnlinePixManagementRequest,
+} from './onlinePixWorker';
+import { handleOnlinePixPaymentWebhookRequest } from './lib/onlinePix';
+import {
   handleStoreMercadoPagoPointCallback,
   handleStoreMercadoPagoPointManagementRequest,
   handleStoreOrderPointPaymentRequest,
@@ -94,9 +104,12 @@ import { handleServiceMarketplaceRequest } from './serviceMarketplaceWorker';
 import { handlePaymentWalletRequest } from './paymentWalletWorker';
 import {
   noShowFeeCents,
+  parseRideCancellationGeofence,
   pathDistanceMeters,
   parseRideCancellationPolicy,
   passengerCancellationFeeCents,
+  resolveRideCancellationPolicyForLocation,
+  type RideCancellationPolicyScope,
   type RideCancellationPolicy,
 } from './lib/rideCancellationPolicy';
 import {
@@ -112,6 +125,7 @@ import {
   parseLiveLocationPoint,
   verifyLiveLocationEffectsCallback,
 } from './lib/liveLocation';
+import { expireUniversalCatalogReservations, handleUniversalCatalogPublicRequest, handleUniversalCatalogRequest } from './universalCatalogWorker';
 
 export interface Env {
   DB: D1Database;
@@ -121,6 +135,7 @@ export interface Env {
   SELF: Fetcher;
   IMAGES?: ImagesBinding;
   JWT_SECRET: string;
+  MAIN_DOMAIN?: string;
   GOOGLE_MAPS_API_KEY?: string;
   GOOGLE_PLACES_API_KEY?: string;
   MAPBOX_ACCESS_TOKEN?: string;
@@ -157,7 +172,9 @@ export interface Env {
   COGNITO_IDENTITY_POOL_ID?: string;
   COGNITO_DEVELOPER_PROVIDER_NAME?: string;
   CORS_ORIGIN?: string;
+  DEPLOYMENT_ENV?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  RIDE_TEST_FARE_CENTS?: string;
 }
 
 const APP_ASSET_MAX_BYTES = 10 * 1024 * 1024;
@@ -454,7 +471,8 @@ const jsonHeaders = (request: Request, env: Env) => ({
   ...(allowedOrigin(request, env)
     ? { 'Access-Control-Allow-Origin': allowedOrigin(request, env) }
     : {}),
-  'Access-Control-Allow-Headers': 'authorization, content-type, idempotency-key',
+  'Access-Control-Allow-Headers':
+    'authorization, content-type, idempotency-key, x-dining-guest-token',
   'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS',
   Vary: 'Origin',
 });
@@ -949,6 +967,61 @@ async function reconcileRidePointOrder(
   };
 }
 
+async function prepareRidePointCompletionSettlement(
+  request: Request,
+  env: Env,
+  service: {
+    id: string;
+    providerId: string | null;
+    paymentStatus: string;
+    finalAmount: number | null;
+  },
+): Promise<RidePointCompletionSettlement | Response> {
+  const transaction = await env.DB.prepare(
+    'SELECT "id","status","amount","externalId","providerPayload" FROM "PaymentTransaction" WHERE "serviceRequestId"=? AND "method"=? ORDER BY "createdAt" DESC LIMIT 1',
+  )
+    .bind(service.id, 'MERCADOPAGO_POINT')
+    .first<RideCompletionPointTransaction>();
+  let accessToken: string | undefined;
+  if (transaction?.externalId && transaction.status !== 'PAID') {
+    const provider = service.providerId
+      ? await env.DB.prepare(
+          'SELECT "id","userId","mercadoPagoPointAccountId","mercadoPagoPointCredentialsEncrypted","mercadoPagoPointDeviceId" FROM "Provider" WHERE "id"=?',
+        )
+          .bind(service.providerId)
+          .first<PointProviderRecord>()
+      : null;
+    if (!provider) {
+      return json(
+        request,
+        env,
+        {
+          code: 'POINT_ORDER_STATUS_UNAVAILABLE',
+          error: 'Não foi possível confirmar a cobrança Point desta corrida.',
+        },
+        409,
+      );
+    }
+    try {
+      accessToken = await pointProviderAccessToken(env, provider);
+    } catch (error) {
+      const accessError = pointProviderAccessError(request, env, error);
+      if (accessError) return accessError;
+      throw error;
+    }
+  }
+  const result = await resolveRidePointCompletion({
+    serviceId: service.id,
+    finalAmount: service.finalAmount,
+    transaction: transaction ?? null,
+    accessToken,
+  });
+  if ('code' in result) {
+    return json(request, env, result, result.status);
+  }
+  return result.settlement;
+}
+
 type AppAppearanceConfig = {
   primary: string;
   background: string;
@@ -1113,6 +1186,45 @@ async function createRideShareAccess(env: Env, serviceRequestId: string): Promis
     .bind(crypto.randomUUID(), serviceRequestId, tokenHash, '9999-12-31T23:59:59.999Z', now.toISOString())
     .run();
   return `${baseUrl}/ride-share/${encodeURIComponent(token)}`;
+}
+
+type RideSafetyService = {
+  id: string;
+  clientId: string;
+  providerId: string | null;
+  providerUserId: string | null;
+  status: string;
+  clientName: string;
+  providerName: string | null;
+};
+
+async function findRideSafetyService(
+  env: Env,
+  serviceRequestId: string,
+): Promise<RideSafetyService | null> {
+  return env.DB.prepare(
+    `
+    SELECT sr."id",sr."clientId",sr."providerId",sr."status",
+           client."name" AS "clientName",p."userId" AS "providerUserId",
+           providerUser."name" AS "providerName"
+    FROM "ServiceRequest" sr
+    JOIN "User" client ON client."id"=sr."clientId"
+    LEFT JOIN "Provider" p ON p."id"=sr."providerId"
+    LEFT JOIN "User" providerUser ON providerUser."id"=p."userId"
+    WHERE sr."id"=?
+  `,
+  )
+    .bind(serviceRequestId)
+    .first<RideSafetyService>();
+}
+
+function isRideSafetyParticipant(
+  service: RideSafetyService,
+  user: { id: string; role: string },
+): boolean {
+  return user.role === 'CLIENT'
+    ? service.clientId === user.id
+    : user.role === 'PROVIDER' && service.providerUserId === user.id;
 }
 
 async function sendRideSafetySms(accountSid: string, authToken: string, fromNumber: string, phone: string, message: string): Promise<void> {
@@ -1411,6 +1523,13 @@ function estimateFareKm(distanceKm: number, category?: string): number {
   return Math.round(Math.max(8, raw) * 100) / 100;
 }
 
+function estimateRideFare(env: Env, distanceKm: number, category?: string): number {
+  if (env.DEPLOYMENT_ENV === 'staging' && env.RIDE_TEST_FARE_CENTS === '198') {
+    return 1.98;
+  }
+  return estimateFareKm(distanceKm, category);
+}
+
 async function customerHasActiveStoreOrder(
   env: Env,
   userId: string,
@@ -1539,6 +1658,7 @@ async function providerReadiness(env: Env, userId: string) {
   const provider = await env.DB.prepare(
     `
     SELECT p."id",p."active",p."vehicleType",p."vehicleVerificationStatus",
+           p."mercadoPagoPointAccountId",p."mercadoPagoPointCredentialsEncrypted",
            u."active" AS "userActive",v."status" AS "identityStatus",
            l."updatedAt" AS "locationUpdatedAt"
     FROM "Provider" p
@@ -1555,6 +1675,8 @@ async function providerReadiness(env: Env, userId: string) {
       active: number;
       vehicleType: string | null;
       vehicleVerificationStatus: string;
+      mercadoPagoPointAccountId: string | null;
+      mercadoPagoPointCredentialsEncrypted: string | null;
       userActive: number;
       identityStatus: string | null;
       locationUpdatedAt: string | null;
@@ -1582,6 +1704,16 @@ async function providerReadiness(env: Env, userId: string) {
       ready: Boolean(provider.vehicleType) && provider.vehicleVerificationStatus === 'APPROVED',
       required: true,
       message: provider.vehicleType ? 'Aguarde a aprovação dos documentos do veículo.' : 'Cadastre seu veículo em Ajustes.',
+    },
+    {
+      key: 'paymentAccount',
+      label: 'Conta Mercado Pago conectada',
+      ready: Boolean(
+        provider.mercadoPagoPointAccountId &&
+        provider.mercadoPagoPointCredentialsEncrypted,
+      ),
+      required: true,
+      message: 'Conecte sua conta Mercado Pago em Maquininha Point para receber pagamentos Pix.',
     },
     {
       key: 'location',
@@ -1613,6 +1745,7 @@ async function createFareQuoteToken(env: Env, claims: Record<string, unknown>): 
 type RideFareQuoteClaims = {
   version: 1;
   cancellationPolicy: RideCancellationPolicy;
+  cancellationPolicyScopeId: string | null;
   clientId: string;
   category: 'carro' | 'moto';
   originAddress: string;
@@ -1656,6 +1789,10 @@ function isRideFareQuoteClaims(value: unknown, now: number): value is RideFareQu
   ];
   return claims.version === 1 &&
     cancellationPolicy !== null &&
+    (claims.cancellationPolicyScopeId === null ||
+      (typeof claims.cancellationPolicyScopeId === 'string' &&
+        claims.cancellationPolicyScopeId.length > 0 &&
+        claims.cancellationPolicyScopeId.length <= 100)) &&
     typeof claims.clientId === 'string' &&
     claims.clientId.length > 0 &&
     (claims.category === 'carro' || claims.category === 'moto') &&
@@ -1845,6 +1982,7 @@ async function postDeferredCardFareBalance(env: Env, serviceId: string, clientId
 }
 
 async function postRidePlatformFee(env: Env, serviceId: string): Promise<void> {
+  await finalizeGatewayConfirmedRideCancellation(env, serviceId);
   const service = await env.DB.prepare(
     'SELECT s."providerId",s."status",s."paymentStatus",s."cancellationPolicySnapshot",p."userId" AS "providerUserId" FROM "ServiceRequest" s JOIN "Provider" p ON p."id"=s."providerId" WHERE s."id"=?',
   )
@@ -1856,7 +1994,18 @@ async function postRidePlatformFee(env: Env, serviceId: string): Promise<void> {
       paymentStatus: string;
       cancellationPolicySnapshot: string | null;
     }>();
-  if (!service || service.status !== 'COMPLETED' || service.paymentStatus !== 'PAID') return;
+  if (!service || service.paymentStatus !== 'PAID') return;
+  const completedFareCancellation = service.status === 'CANCELLED'
+    ? await env.DB.prepare(
+        `SELECT 1 FROM "RideCancellationProposal"
+         WHERE "serviceRequestId"=? AND "status"='CANCELLED'
+           AND "requestType" IN ('DRIVER_FARE_CANCELLATION','EARLY_DROPOFF')
+         LIMIT 1`,
+      )
+        .bind(serviceId)
+        .first()
+    : null;
+  if (service.status !== 'COMPLETED' && !completedFareCancellation) return;
   const policy = policySnapshotFromService(service);
   if (!policy || policy.platformFeeCents <= 0) return;
   const now = new Date().toISOString();
@@ -2401,6 +2550,7 @@ type RideCancellationServiceRecord = {
   paymentGateway: string | null;
   paymentStatus: string;
   finalAmount: number | null;
+  suggestedPrice: number | null;
 };
 
 type RideRefundCredentials = {
@@ -2625,7 +2775,7 @@ async function loadRideCancellationService(
   serviceId: string,
 ): Promise<RideCancellationServiceRecord | null> {
   return env.DB.prepare(
-    `SELECT "id","clientId","providerId","status","paymentMethod","paymentGateway","paymentStatus","finalAmount"
+    `SELECT "id","clientId","providerId","status","paymentMethod","paymentGateway","paymentStatus","finalAmount","suggestedPrice"
      FROM "ServiceRequest" WHERE "id"=?`,
   )
     .bind(serviceId)
@@ -3971,11 +4121,6 @@ function verificationAssetSignatureMatches(
   }
   return ['heif', 'heis', 'mif1', 'msf1'].some((brand) => brands.has(brand));
 }
-// Mesmas constantes de `routes/services.ts` (linhas 37-38): 2 min grátis e
-// R$ 0,10 por minuto excedente.
-const WAITING_FREE_MINUTES = 2;
-const WAITING_RATE_PER_MINUTE = 0.1;
-
 function canChangeServiceStatus(input: {
   role: string;
   isClient: boolean;
@@ -4000,13 +4145,56 @@ function canChangeServiceStatus(input: {
   return false;
 }
 
-async function loadRideCancellationPolicy(env: Env): Promise<RideCancellationPolicy | null> {
+async function loadRideCancellationPolicy(
+  env: Env,
+  point: { lat: number; lng: number },
+): Promise<{ policy: RideCancellationPolicy; scopeId: string | null } | null> {
   const row = await env.DB.prepare('SELECT * FROM "RideCancellationPolicy" WHERE "id"=1')
     .first<Record<string, unknown>>();
   if (!row) return null;
-  const policy = parseRideCancellationPolicy(row);
-  if (!policy) console.error('Configuração da política de cancelamento inválida');
-  return policy;
+  const globalPolicy = parseRideCancellationPolicy(row);
+  if (!globalPolicy) {
+    console.error('Configuração da política de cancelamento inválida');
+    return null;
+  }
+  const result = await env.DB.prepare(
+    `SELECT "id","priority","geofenceJson","policySnapshot"
+     FROM "RideCancellationPolicyScope"
+     WHERE "active"=1 ORDER BY "priority" DESC,"id" ASC`,
+  ).all<{
+    id: string;
+    priority: number;
+    geofenceJson: string;
+    policySnapshot: string;
+  }>();
+  const scopes: RideCancellationPolicyScope[] = [];
+  for (const scope of result.results ?? []) {
+    let geofenceValue: unknown;
+    let policyValue: unknown;
+    try {
+      geofenceValue = JSON.parse(scope.geofenceJson) as unknown;
+      policyValue = JSON.parse(scope.policySnapshot) as unknown;
+    } catch (error) {
+      console.error('Escopo geográfico da política de cancelamento contém JSON inválido', {
+        scopeId: scope.id,
+        error,
+      });
+      return null;
+    }
+    const geofence = parseRideCancellationGeofence(geofenceValue);
+    const policy = policyValue && typeof policyValue === 'object' && !Array.isArray(policyValue)
+      ? parseRideCancellationPolicy(policyValue as Record<string, unknown>)
+      : null;
+    const priority = Number(scope.priority);
+    if (!geofence || !policy || !Number.isSafeInteger(priority)) {
+      console.error('Escopo geográfico da política de cancelamento inválido', {
+        scopeId: scope.id,
+      });
+      return null;
+    }
+    scopes.push({ id: scope.id, priority, geofence, policy });
+  }
+  return resolveRideCancellationPolicyForLocation(globalPolicy, scopes, point);
 }
 
 function policySnapshotFromService(row: {
@@ -4021,6 +4209,126 @@ function policySnapshotFromService(row: {
     console.error('Snapshot da política de cancelamento inválido', error);
     return null;
   }
+}
+
+type RideNoShowSignalSource =
+  | 'PASSENGER_MESSAGE'
+  | 'PASSENGER_MOVEMENT'
+  | null;
+
+interface RideNoShowStatus {
+  activitySignalDetected: boolean;
+  signalSource: RideNoShowSignalSource;
+  requiredWaitSeconds: number;
+  elapsedWaitSeconds: number;
+  remainingWaitSeconds: number;
+  waitingPeriodComplete: boolean;
+}
+
+interface RideNoShowEvaluation {
+  status: RideNoShowStatus;
+  passengerSamples: Array<{ lat: number; lng: number; capturedAt: string }>;
+}
+
+async function evaluateRideNoShow(
+  env: Env,
+  service: {
+    id: string;
+    clientId: string;
+    providerId: string;
+    arrivedAt: string;
+    originLat: number;
+    originLng: number;
+    cancellationPolicySnapshot?: string | null;
+    passengerArrivalLat?: number | null;
+    passengerArrivalLng?: number | null;
+    passengerArrivalCapturedAt?: string | null;
+  },
+  now: number,
+): Promise<RideNoShowEvaluation | null> {
+  const policy = policySnapshotFromService(service);
+  const arrivedAt = Date.parse(service.arrivedAt);
+  if (!policy || !Number.isFinite(arrivedAt) || arrivedAt > now) return null;
+
+  const [sampleResult, passengerMessage] = await Promise.all([
+    env.DB.prepare(
+      'SELECT "lat","lng","capturedAt" FROM "RideLocation" WHERE "serviceRequestId"=? AND "userId"=? AND "role"=? AND "capturedAt">=? AND "capturedAt"<=? ORDER BY "capturedAt" ASC LIMIT 1000',
+    )
+      .bind(service.id, service.clientId, 'CLIENT', service.arrivedAt, new Date(now).toISOString())
+      .all<{ lat: number; lng: number; capturedAt: string }>(),
+    env.DB.prepare(
+      `SELECT 1 AS "signal" FROM "RideChatMessage"
+       WHERE "serviceId"=? AND "senderUserId"=? AND "createdAt">? LIMIT 1`,
+    )
+      .bind(service.id, service.clientId, service.arrivedAt)
+      .first<{ signal: number }>(),
+  ]);
+  const passengerSamples = (sampleResult.results ?? []).filter(
+    (sample) =>
+      Number.isFinite(sample.lat) &&
+      sample.lat >= -90 &&
+      sample.lat <= 90 &&
+      Number.isFinite(sample.lng) &&
+      sample.lng >= -180 &&
+      sample.lng <= 180 &&
+      Number.isFinite(Date.parse(sample.capturedAt)),
+  );
+  if (
+    service.passengerArrivalLat != null &&
+    service.passengerArrivalLng != null &&
+    service.passengerArrivalCapturedAt &&
+    Date.parse(service.passengerArrivalCapturedAt) <= arrivedAt &&
+    arrivedAt - Date.parse(service.passengerArrivalCapturedAt) <=
+      policy.gpsFreshnessSeconds * 1000
+  ) {
+    passengerSamples.unshift({
+      lat: service.passengerArrivalLat,
+      lng: service.passengerArrivalLng,
+      capturedAt: service.passengerArrivalCapturedAt,
+    });
+  }
+
+  const baseline = passengerSamples[0];
+  const closestDistanceToPickupM = passengerSamples.length
+    ? Math.min(
+        ...passengerSamples.map((sample) =>
+          distanceMeters(sample.lat, sample.lng, service.originLat, service.originLng),
+        ),
+      )
+    : Number.POSITIVE_INFINITY;
+  const approachedPickup =
+    baseline != null &&
+    passengerSamples.length > 1 &&
+    distanceMeters(baseline.lat, baseline.lng, service.originLat, service.originLng) -
+      closestDistanceToPickupM >=
+      policy.passengerMovementThresholdM;
+  const signalSource: RideNoShowSignalSource = passengerMessage
+    ? 'PASSENGER_MESSAGE'
+    : approachedPickup
+      ? 'PASSENGER_MOVEMENT'
+      : null;
+  const activitySignalDetected = signalSource !== null;
+  const configuredWaitSeconds = activitySignalDetected
+    ? policy.movingWaitSeconds
+    : policy.stationaryWaitSeconds;
+  const requiredWaitSeconds = Math.max(300, configuredWaitSeconds);
+  const elapsedWaitSeconds = Math.max(0, Math.floor((now - arrivedAt) / 1000));
+  const remainingWaitSeconds = Math.max(
+    0,
+    requiredWaitSeconds - elapsedWaitSeconds,
+  );
+
+  return {
+    status: {
+      activitySignalDetected,
+      signalSource,
+      requiredWaitSeconds,
+      elapsedWaitSeconds,
+      remainingWaitSeconds,
+      waitingPeriodComplete: remainingWaitSeconds === 0,
+    },
+    passengerSamples,
+  };
 }
 
 /** PIN de embarque de 4 dígitos, exibido ao passageiro e exigido do motorista. */
@@ -4043,12 +4351,73 @@ function redactStartPin<T extends Record<string, unknown>>(row: T, user: { id: s
   return row;
 }
 
+async function driverPathDistanceSnapshot(
+  env: Env,
+  input: {
+    serviceId: string;
+    providerId: string;
+    driverAcceptedAt: string | null;
+    driverStartLat: number | null;
+    driverStartLng: number | null;
+    currentLocation: { lat: number; lng: number; updatedAt: string } | null;
+    gpsFreshnessSeconds: number;
+  },
+): Promise<{ distanceM: number | null; hasFreshLocation: boolean }> {
+  const { driverStartLat, driverStartLng } = input;
+  if (
+    driverStartLat == null ||
+    driverStartLng == null ||
+    !Number.isFinite(driverStartLat) ||
+    Math.abs(driverStartLat) > 90 ||
+    !Number.isFinite(driverStartLng) ||
+    Math.abs(driverStartLng) > 180
+  ) {
+    return { distanceM: null, hasFreshLocation: false };
+  }
+
+  const now = Date.now();
+  const checkedAt = new Date(now).toISOString();
+  const acceptedAt = input.driverAcceptedAt;
+  const driverPath =
+    acceptedAt && Number.isFinite(Date.parse(acceptedAt))
+      ? await env.DB.prepare(
+          'SELECT "lat","lng","capturedAt" FROM "RideLocation" WHERE "serviceRequestId"=? AND "userId"=(SELECT "userId" FROM "Provider" WHERE "id"=?) AND "role"=\'PROVIDER\' AND "capturedAt">=? AND "capturedAt"<=? ORDER BY "capturedAt" ASC LIMIT 1000',
+        )
+          .bind(input.serviceId, input.providerId, acceptedAt, checkedAt)
+          .all<{ lat: number; lng: number; capturedAt: string }>()
+      : null;
+  const location = input.currentLocation;
+  const locationTimestamp = location ? Date.parse(location.updatedAt) : Number.NaN;
+  const locationAgeMs = now - locationTimestamp;
+  const hasFreshLocation = Boolean(
+    location &&
+      Number.isFinite(locationTimestamp) &&
+      locationAgeMs >= 0 &&
+      locationAgeMs <= input.gpsFreshnessSeconds * 1000 &&
+      Number.isFinite(location.lat) &&
+      Math.abs(location.lat) <= 90 &&
+      Number.isFinite(location.lng) &&
+      Math.abs(location.lng) <= 180,
+  );
+  const points = [
+    { lat: driverStartLat, lng: driverStartLng },
+    ...((driverPath?.results ?? []).map(({ lat, lng }) => ({ lat, lng }))),
+    ...(hasFreshLocation && location
+      ? [{ lat: location.lat, lng: location.lng }]
+      : []),
+  ];
+  return {
+    distanceM: pathDistanceMeters(points),
+    hasFreshLocation,
+  };
+}
+
 /**
  * Prestadores notificados no despacho, ainda sem aceite.
  *
  * Enquanto a corrida está em PENDING/OFFERED o passageiro ainda não tem
  * `assignedDriver`; este resumo deixa o app mostrar o veículo de quem recebeu
- * a notificação. Não expõe telefone, senha nem avaliações.
+ * a notificação. A foto só é exposta depois que um motorista aceita a corrida.
  */
 async function notifiedDriversFor(env: Env, serviceId: string): Promise<Array<Record<string, unknown>>> {
   const offers = await env.DB.prepare('SELECT "providerId" FROM "ServiceOffer" WHERE "serviceRequestId"=? AND "status"=? LIMIT 20')
@@ -4061,7 +4430,7 @@ async function notifiedDriversFor(env: Env, serviceId: string): Promise<Array<Re
   const placeholders = providerIds.map(() => '?').join(',');
   const providers = await env.DB.prepare(
      `SELECT p."id", p."vehicleType", p."vehicleModel", p."vehicleColor",
-          COALESCE(NULLIF(p."displayName",''),u."name") AS "name", u."avatarUrl"
+          COALESCE(NULLIF(p."displayName",''),u."name") AS "name"
        FROM "Provider" p
        JOIN "User" u ON u."id" = p."userId"
       WHERE p."id" IN (${placeholders})`,
@@ -4071,7 +4440,6 @@ async function notifiedDriversFor(env: Env, serviceId: string): Promise<Array<Re
   return (providers.results ?? []).map((p) => ({
     id: p.id,
     name: p.name ?? 'Motorista',
-    avatarUrl: p.avatarUrl ?? null,
     vehicleType: p.vehicleType ?? 'carro',
     vehicleModel: p.vehicleModel ?? null,
     vehicleColor: p.vehicleColor ?? null,
@@ -4083,9 +4451,10 @@ async function activeRideCancellationProposal(
   serviceId: string,
 ): Promise<Record<string, unknown> | null> {
   const proposal = await env.DB.prepare(
-    `SELECT "id","status","reason","amountCents","createdAt","updatedAt","acceptedAt","cashReturnedAt","cashConfirmedAt"
+    `SELECT "id","status","reason","amountCents","requestType","createdAt","updatedAt","acceptedAt","cashReturnedAt","cashConfirmedAt"
      FROM "RideCancellationProposal" WHERE "serviceRequestId"=?
-       AND "status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED')
+       AND "status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED',
+         'PROVIDER_APPROVAL_PENDING','FARE_CONFIRMATION_PENDING','DRIVER_RECEIPT_PENDING','GATEWAY_PAYMENT_PENDING')
      ORDER BY "createdAt" DESC LIMIT 1`,
   )
     .bind(serviceId)
@@ -4096,6 +4465,7 @@ async function activeRideCancellationProposal(
         status: proposal.status,
         reason: proposal.reason,
         amountCents: Number(proposal.amountCents ?? 0),
+        requestType: proposal.requestType ?? 'DRIVER_CANCELLATION',
         createdAt: proposal.createdAt,
         updatedAt: proposal.updatedAt,
         acceptedAt: proposal.acceptedAt,
@@ -4105,10 +4475,203 @@ async function activeRideCancellationProposal(
     : null;
 }
 
+async function completedEarlyDropoffProposal(
+  env: Env,
+  serviceId: string,
+): Promise<Record<string, unknown> | null> {
+  const proposal = await env.DB.prepare(
+    `SELECT "id","status","reason","amountCents","requestType","createdAt","updatedAt","acceptedAt","cashReturnedAt","cashConfirmedAt"
+     FROM "RideCancellationProposal" WHERE "serviceRequestId"=?
+       AND "status"='COMPLETED' AND "requestType"='EARLY_DROPOFF'
+     ORDER BY "createdAt" DESC LIMIT 1`,
+  )
+    .bind(serviceId)
+    .first<Record<string, unknown>>();
+  return proposal
+    ? {
+        id: proposal.id,
+        status: proposal.status,
+        reason: proposal.reason,
+        amountCents: Number(proposal.amountCents ?? 0),
+        requestType: proposal.requestType,
+        createdAt: proposal.createdAt,
+        updatedAt: proposal.updatedAt,
+        acceptedAt: proposal.acceptedAt,
+        cashReturnedAt: proposal.cashReturnedAt,
+        cashConfirmedAt: proposal.cashConfirmedAt,
+      }
+    : null;
+}
+
+async function finalizeFareConfirmedRideCancellation(input: {
+  env: Env;
+  service: RideCancellationServiceRecord;
+  proposalId: string;
+  cancelledBy: string;
+  cancellationReason: string;
+  expectedProposalStatus: string;
+  finalStatus: 'CANCELLED' | 'COMPLETED';
+}): Promise<boolean> {
+  const now = new Date().toISOString();
+  const proposalStatus = input.finalStatus;
+  const results = await input.env.DB.batch([
+    input.env.DB.prepare(
+      `UPDATE "ServiceRequest" SET "status"=?,
+       "cancelledBy"=CASE WHEN ?='CANCELLED' THEN ? ELSE NULL END,
+       "cancellationReason"=CASE WHEN ?='CANCELLED' THEN ? ELSE NULL END,
+       "cancellationFee"=0,"updatedAt"=?
+       WHERE "id"=? AND "status"='IN_PROGRESS' AND "paymentStatus"='PAID'
+         AND EXISTS (SELECT 1 FROM "RideCancellationProposal" WHERE "id"=? AND "status"=?)`,
+    ).bind(
+      input.finalStatus,
+      input.finalStatus,
+      input.cancelledBy,
+      input.finalStatus,
+      input.cancellationReason,
+      now,
+      input.service.id,
+      input.proposalId,
+      input.expectedProposalStatus,
+    ),
+    input.env.DB.prepare(
+      `UPDATE "RideCancellationProposal" SET "status"=?,"updatedAt"=?
+       WHERE "id"=? AND "status"=? AND EXISTS
+         (SELECT 1 FROM "ServiceRequest" WHERE "id"=? AND "status"=?)`,
+    ).bind(
+      proposalStatus,
+      now,
+      input.proposalId,
+      input.expectedProposalStatus,
+      input.service.id,
+      input.finalStatus,
+    ),
+  ]);
+  if (results[0]?.meta.changes !== 1 || results[1]?.meta.changes !== 1) {
+    return false;
+  }
+  await Promise.all([
+    publishRideEvent(input.env.RIDE_ROOMS, input.service.id, 'service:status', {
+      serviceId: input.service.id,
+      status: input.finalStatus,
+    }),
+    publishRideEvent(input.env.RIDE_ROOMS, input.service.id, 'service:cancellation-proposal', {
+      serviceId: input.service.id,
+      proposalId: input.proposalId,
+      status: proposalStatus,
+    }),
+    saveNotification(input.env, input.service.clientId, {
+      type: input.finalStatus === 'COMPLETED' ? 'RIDE_COMPLETED' : 'RIDE_CANCELLED',
+      title: input.finalStatus === 'COMPLETED' ? 'Viagem concluída' : 'Viagem encerrada',
+      body: input.finalStatus === 'COMPLETED'
+        ? 'O motorista confirmou o encerramento antecipado e a tarifa integral da corrida.'
+        : 'O valor integral da corrida foi confirmado. A viagem foi encerrada.',
+      serviceId: input.service.id,
+      amount: Number(input.service.finalAmount ?? input.service.suggestedPrice ?? 0),
+      dedupeKey: `RIDE_FARE_CONFIRMED:${input.service.id}`,
+    }),
+  ]);
+  return true;
+}
+
+async function completeEarlyDropoffForCashReceipt(input: {
+  env: Env;
+  service: RideCancellationServiceRecord;
+  proposalId: string;
+  providerUserId: string;
+}): Promise<boolean> {
+  const now = new Date().toISOString();
+  const results = await input.env.DB.batch([
+    input.env.DB.prepare(
+      `UPDATE "ServiceRequest" SET "status"=?,"cancellationFee"=0,"updatedAt"=?
+       WHERE "id"=? AND "status"='IN_PROGRESS' AND "paymentStatus"='PENDING'
+         AND "paymentMethod" IN ('CASH','DIRECT')
+         AND EXISTS (SELECT 1 FROM "RideCancellationProposal" WHERE "id"=? AND "status"='PROVIDER_APPROVAL_PENDING')`,
+    ).bind('COMPLETED', now, input.service.id, input.proposalId),
+    input.env.DB.prepare(
+      `UPDATE "RideCancellationProposal" SET "status"='DRIVER_RECEIPT_PENDING',
+       "acceptedAt"=COALESCE("acceptedAt",?),"updatedAt"=?
+       WHERE "id"=? AND "status"='PROVIDER_APPROVAL_PENDING'
+         AND EXISTS (SELECT 1 FROM "ServiceRequest" WHERE "id"=? AND "status"='COMPLETED')`,
+    ).bind(now, now, input.proposalId, input.service.id),
+  ]);
+  if (results[0]?.meta.changes !== 1 || results[1]?.meta.changes !== 1) {
+    return false;
+  }
+  const amount = Number(input.service.finalAmount ?? input.service.suggestedPrice ?? 0);
+  await Promise.all([
+    publishRideEvent(input.env.RIDE_ROOMS, input.service.id, 'service:status', {
+      serviceId: input.service.id,
+      status: 'COMPLETED',
+    }),
+    publishRideEvent(input.env.RIDE_ROOMS, input.service.id, 'service:cancellation-proposal', {
+      serviceId: input.service.id,
+      proposalId: input.proposalId,
+      status: 'DRIVER_RECEIPT_PENDING',
+    }),
+    saveNotification(input.env, input.service.clientId, {
+      type: 'RIDE_EARLY_DROPOFF_APPROVED',
+      title: 'Viagem concluída',
+      body: `O motorista aceitou o desembarque antecipado. Pague a tarifa integral de R$ ${amount.toFixed(2)} diretamente a ele.`,
+      serviceId: input.service.id,
+      amount,
+      dedupeKey: `RIDE_EARLY_DROPOFF_COMPLETED:${input.proposalId}`,
+    }),
+    saveDriverNotification(input.env, input.providerUserId, {
+      type: 'RIDE_FARE_RECEIPT_REQUIRED',
+      title: 'Confirme o recebimento da tarifa',
+      body: `A viagem foi encerrada. Registre o recebimento de R$ ${amount.toFixed(2)} para concluir o pagamento.`,
+      serviceId: input.service.id,
+      amount,
+      dedupeKey: `RIDE_EARLY_DROPOFF_RECEIPT:${input.proposalId}`,
+    }),
+  ]);
+  return true;
+}
+
+async function finalizeGatewayConfirmedRideCancellation(
+  env: Env,
+  serviceId: string,
+): Promise<void> {
+  const service = await loadRideCancellationService(env, serviceId);
+  if (!service || service.status !== 'IN_PROGRESS' || service.paymentStatus !== 'PAID') {
+    return;
+  }
+  const proposal = await env.DB.prepare(
+    `SELECT "id","reason","requestType" FROM "RideCancellationProposal"
+     WHERE "serviceRequestId"=? AND "status"='GATEWAY_PAYMENT_PENDING'
+     ORDER BY "createdAt" DESC LIMIT 1`,
+  )
+    .bind(serviceId)
+    .first<{ id: string; reason: string; requestType: string }>();
+  if (!proposal) return;
+  const cancelledBy = proposal.requestType === 'EARLY_DROPOFF'
+    ? service.clientId
+    : service.providerId
+      ? (await env.DB.prepare('SELECT "userId" FROM "Provider" WHERE "id"=?')
+          .bind(service.providerId)
+          .first<{ userId: string }>())?.userId
+      : null;
+  if (!cancelledBy) return;
+  await finalizeFareConfirmedRideCancellation({
+    env,
+    service,
+    proposalId: proposal.id,
+    cancelledBy,
+    cancellationReason: proposal.reason,
+    expectedProposalStatus: 'GATEWAY_PAYMENT_PENDING',
+    finalStatus: proposal.requestType === 'EARLY_DROPOFF' ? 'COMPLETED' : 'CANCELLED',
+  });
+}
+
 async function serializeService(env: Env, serviceId: string, user: { id: string; role: string }): Promise<Record<string, unknown> | null> {
   const row = await env.DB.prepare('SELECT * FROM "ServiceRequest" WHERE "id" = ?').bind(serviceId).first<Record<string, unknown>>();
   if (!row) return null;
-  const cancellationProposal = await activeRideCancellationProposal(env, serviceId);
+  const activeProposal = await activeRideCancellationProposal(env, serviceId);
+  const cancellationProposal =
+    activeProposal ??
+    (user.role === 'CLIENT' && row.status === 'COMPLETED'
+      ? await completedEarlyDropoffProposal(env, serviceId)
+      : null);
   const providerId = typeof row.providerId === 'string' ? row.providerId : null;
   if (!providerId) {
     return {
@@ -4118,7 +4681,7 @@ async function serializeService(env: Env, serviceId: string, user: { id: string;
   }
 
   const provider = await env.DB.prepare(
-    'SELECT p."id", p."userId", p."vehicleType", p."vehicleModel", p."vehicleColor", p."vehiclePlate", COALESCE(NULLIF(p."displayName",\'\'),u."name") AS "name" FROM "Provider" p JOIN "User" u ON u."id"=p."userId" WHERE p."id"=?',
+    'SELECT p."id", p."userId", p."vehicleType", p."vehicleModel", p."vehicleColor", p."vehiclePlate", u."avatarUrl", COALESCE(NULLIF(p."displayName",\'\'),u."name") AS "name" FROM "Provider" p JOIN "User" u ON u."id"=p."userId" WHERE p."id"=?',
   )
     .bind(providerId)
     .first<Record<string, unknown>>();
@@ -4144,14 +4707,61 @@ async function serializeService(env: Env, serviceId: string, user: { id: string;
       ? driverLocation
       : location;
 
+  const cancellationPolicy = policySnapshotFromService(row);
+  let driverDistanceM: number | null = null;
+  if (
+    user.role === 'CLIENT' &&
+    row.clientId === user.id &&
+    cancellationPolicy &&
+    ['ACCEPTED', 'MISSED_PICKUP'].includes(String(row.status)) &&
+    (cancellationPolicy.movementFeePercent > 0 ||
+      cancellationPolicy.movementFeeCents > 0) &&
+    typeof provider?.id === 'string'
+  ) {
+    const startLat = row.driverStartLat == null ? null : Number(row.driverStartLat);
+    const startLng = row.driverStartLng == null ? null : Number(row.driverStartLng);
+    const currentLat = location?.lat == null ? Number.NaN : Number(location.lat);
+    const currentLng = location?.lng == null ? Number.NaN : Number(location.lng);
+    const currentLocation =
+      Number.isFinite(currentLat) &&
+      Number.isFinite(currentLng) &&
+      typeof location?.updatedAt === 'string'
+        ? { lat: currentLat, lng: currentLng, updatedAt: location.updatedAt }
+        : null;
+    const movement = await driverPathDistanceSnapshot(env, {
+      serviceId,
+      providerId,
+      driverAcceptedAt:
+        typeof row.driverAcceptedAt === 'string' ? row.driverAcceptedAt : null,
+      driverStartLat: startLat,
+      driverStartLng: startLng,
+      currentLocation,
+      gpsFreshnessSeconds: cancellationPolicy.gpsFreshnessSeconds,
+    });
+    if (
+      movement.distanceM != null &&
+      (movement.hasFreshLocation ||
+        movement.distanceM >= cancellationPolicy.movementThresholdM)
+    ) {
+      driverDistanceM = movement.distanceM;
+    }
+  }
+
   const serialized = redactStartPin(row, user);
   return {
     ...serialized,
     cancellationProposal,
+    ...(user.role === 'CLIENT' && row.clientId === user.id
+      ? { driverDistanceM }
+      : {}),
     assignedDriver: provider
       ? {
       id: provider.id,
       name: provider.name ?? 'Motorista',
+      avatarUrl:
+        user.role === 'CLIENT' && row.clientId === user.id
+          ? provider.avatarUrl ?? null
+          : null,
       vehicleType: provider.vehicleType ?? 'carro',
       vehicleModel: provider.vehicleModel ?? null,
       vehicleColor: provider.vehicleColor ?? null,
@@ -5110,6 +5720,55 @@ async function route(
         'Cache-Control': 'no-store, private',
       },
     });
+  if (path === '/menu-images' || path.startsWith('/menu-images/')) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response(null, {
+        status: 405,
+        headers: { Allow: 'GET, HEAD' },
+      });
+    }
+
+    let fileName: string;
+    try {
+      fileName = decodeURIComponent(path.slice('/menu-images/'.length));
+    } catch {
+      return json(request, env, { error: 'Nome de imagem inválido.' }, 400);
+    }
+    if (!/^[A-Za-z0-9._-]+_(?:thumb|small|medium|large)(?:_2x)?\.webp$/.test(fileName)) {
+      return json(request, env, { error: 'Nome de imagem inválido.' }, 400);
+    }
+
+    const key = `menu_images/${fileName}`;
+    const imageHeaders = (object: {
+      size: number;
+      httpEtag: string;
+      uploaded: Date;
+    }) => {
+      const headers = new Headers({
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Content-Length': String(object.size),
+        'Content-Type': 'image/webp',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      headers.set('ETag', object.httpEtag);
+      headers.set('Last-Modified', object.uploaded.toUTCString());
+      return headers;
+    };
+    if (request.method === 'HEAD') {
+      const object = await env.ASSETS_BUCKET.head(key);
+      if (!object) {
+        return json(request, env, { error: 'Imagem não encontrada.' }, 404);
+      }
+      return new Response(null, { headers: imageHeaders(object) });
+    }
+
+    const object = await env.ASSETS_BUCKET.get(key);
+    if (!object) {
+      return json(request, env, { error: 'Imagem não encontrada.' }, 404);
+    }
+    return new Response(object.body, { headers: imageHeaders(object) });
+  }
   if (path === '/verification/assets/download' && request.method === 'GET') {
     return downloadOwnerVerificationAsset(
       request,
@@ -5382,6 +6041,8 @@ async function route(
   },
     });
   }
+  const onlinePixCallback = await handleOnlinePixCallback(request, env, path);
+  if (onlinePixCallback) return onlinePixCallback;
   const storeOAuthCallback = await handleStoreMercadoPagoCallback(
     request,
     env,
@@ -5410,6 +6071,14 @@ async function route(
     },
   );
   if (storePaymentWebhook) return storePaymentWebhook;
+  const onlinePixWebhook = await handleOnlinePixPaymentWebhookRequest(
+    request,
+    env,
+    path,
+    (responseBody, status = 200) =>
+      json(request, env, responseBody, status),
+  );
+  if (onlinePixWebhook) return onlinePixWebhook;
 
   if (path === '/payments/mercadopago-point/provider/callback' && request.method === 'GET') {
     const state = url.searchParams.get('state') ?? '';
@@ -6134,16 +6803,12 @@ async function route(
     const tokenHash = Array.from(tokenHashBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
     const ride = await env.DB.prepare(
       `
-      SELECT sr."id",sr."originAddress",sr."originLat",sr."originLng",
-             sr."destAddress",sr."destLat",sr."destLng",sr."status",
-             p."id" AS "driverId",p."vehicleType",
-             COALESCE(NULLIF(p."displayName",''),u."name") AS "driverName",
-             u."avatarUrl" AS "driverAvatarUrl",
+      SELECT sr."id",sr."originLat",sr."originLng",sr."destLat",sr."destLng",sr."status",
+             p."id" AS "driverId",
              pl."lat" AS "currentLat",pl."lng" AS "currentLng",pl."heading"
       FROM "RideShareAccess" rsa
       JOIN "ServiceRequest" sr ON sr."id"=rsa."serviceRequestId"
       LEFT JOIN "Provider" p ON p."id"=sr."providerId"
-      LEFT JOIN "User" u ON u."id"=p."userId"
       LEFT JOIN "ProviderLocation" pl ON pl."providerId"=p."id"
       WHERE rsa."tokenHash"=? AND rsa."expiresAt">? AND rsa."revokedAt" IS NULL
       LIMIT 1
@@ -6152,17 +6817,12 @@ async function route(
       .bind(tokenHash, new Date().toISOString())
       .first<{
         id: string;
-        originAddress: string;
         originLat: number;
         originLng: number;
-        destAddress: string | null;
         destLat: number | null;
         destLng: number | null;
         status: string;
         driverId: string | null;
-        driverName: string | null;
-        driverAvatarUrl: string | null;
-        vehicleType: string | null;
         currentLat: number | null;
         currentLng: number | null;
         heading: number | null;
@@ -6180,42 +6840,34 @@ async function route(
     }
     const stops = await env.DB.prepare(
       `
-      SELECT "address","lat","lng","completedAt"
+      SELECT "lat","lng","completedAt"
       FROM "RideStop" WHERE "serviceRequestId"=?
       ORDER BY "sequence" ASC
     `,
     )
       .bind(ride.id)
       .all<{
-        address: string;
         lat: number;
         lng: number;
         completedAt: string | null;
       }>();
     return publicTrackingJson({
-      id: ride.id,
-      originAddress: ride.originAddress,
       originLat: ride.originLat,
       originLng: ride.originLng,
-      destAddress: ride.destAddress,
       destLat: ride.destLat,
       destLng: ride.destLng,
       status: ride.status,
       stops: (stops.results ?? []).map((stop) => ({
-        address: stop.address,
         lat: stop.lat,
         lng: stop.lng,
         completed: stop.completedAt != null,
       })),
-      driver:
+      currentLocation:
         ride.driverId == null
           ? null
           : {
-              name: ride.driverName,
-              avatarUrl: ride.driverAvatarUrl,
-              vehicleType: ride.vehicleType,
-              currentLat: ride.currentLat,
-              currentLng: ride.currentLng,
+              lat: ride.currentLat,
+              lng: ride.currentLng,
               heading: ride.heading,
             },
     });
@@ -6461,14 +7113,25 @@ async function route(
     );
   }
   if (
-    request.method === 'GET' &&
-    (/^\/stores\/[^/]+(?:\/catalog)?$/.test(path) ||
+    (request.method === 'GET' &&
+      (/^\/stores\/[^/]+(?:\/catalog)?$/.test(path) ||
       /^\/client\/food-products\/[^/]+\/comments$/.test(path) ||
       path === '/dish-illustrations' ||
       path === '/places/explore' ||
       path === '/stores/pharmacy-products/search' ||
       path === '/stores/food-products/search' ||
-      /^\/stores\/food-products\/[^/]+\/combo-recommendations$/.test(path))
+      /^\/stores\/food-products\/[^/]+\/combo-recommendations$/.test(path) ||
+      /^\/client\/dining-tables\/[^/]+$/.test(path) ||
+      /^\/stores\/[^/]+\/payment-options$/.test(path))) ||
+    (!request.headers.has('Authorization') &&
+      request.method === 'POST' &&
+      /^\/stores\/[^/]+\/orders$/.test(path)) ||
+    (!request.headers.has('Authorization') &&
+      request.headers.has('X-Dining-Guest-Token') &&
+      ((request.method === 'GET' &&
+        /^\/stores\/[^/]+\/orders\/[^/]+\/payment$/.test(path)) ||
+        (request.method === 'POST' &&
+          /^\/stores\/[^/]+\/orders\/[^/]+\/payments\/pix$/.test(path))))
   ) {
     let storefrontUser = { id: '', role: 'PUBLIC' };
     if (
@@ -6839,7 +7502,95 @@ async function route(
   );
   if (integrationPointChargeResponse) return integrationPointChargeResponse;
 
+  const publicCatalogResponse = await handleUniversalCatalogPublicRequest(request, env);
+  if (publicCatalogResponse) return publicCatalogResponse;
+
+  const translationMatch = path.match(/^\/translations\/([a-z]{2}(?:_[A-Z]{2})?)$/);
+  if (translationMatch && request.method === 'GET') {
+    const locale = translationMatch[1]!;
+    const since = url.searchParams.get('since');
+    const context = url.searchParams.get('context');
+    const keysParam = url.searchParams.get('keys');
+    const clauses = ['"locale"=?'];
+    const binds: string[] = [locale];
+    if (since) {
+      clauses.push('"updatedAt">?');
+      binds.push(since);
+    }
+    if (context) {
+      clauses.push('"context"=?');
+      binds.push(context);
+    }
+    if (keysParam) {
+      const keys = keysParam.split(',').map((key) => key.trim()).filter(Boolean).slice(0, 500);
+      if (keys.length > 0) {
+        clauses.push(`"key" IN (${keys.map(() => '?').join(',')})`);
+        binds.push(...keys);
+      }
+    }
+    let statement = env.DB.prepare(
+      `SELECT "key","value" FROM "Translation" WHERE ${clauses.join(' AND ')} ORDER BY "key" ASC`,
+    );
+    if (binds.length > 0) statement = statement.bind(...binds);
+    const { results } = await statement.all<{ key: string; value: string }>();
+    const translations = Object.fromEntries(results.map((row) => [row.key, row.value]));
+    return publicJson(request, env, {
+      locale,
+      translations,
+      count: results.length,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  if (path === '/app-assets/sync' && request.method === 'POST') {
+    const parsedBody = await body(request).catch(
+      () => ({} as Record<string, unknown>),
+    );
+    const since =
+      typeof parsedBody?.lastSync === 'string' ? parsedBody.lastSync : null;
+    const clauses = ['"key" LIKE ?'];
+    const binds: string[] = ['icons/%'];
+    if (since) {
+      clauses.push('"updatedAt">?');
+      binds.push(since);
+    }
+    let statement = env.DB.prepare(
+      `SELECT "key","objectKey","contentType","sizeBytes","updatedAt" FROM "AppAsset" WHERE ${clauses.join(' AND ')} ORDER BY "key" ASC`,
+    );
+    statement = statement.bind(...binds);
+    const { results } = await statement.all<{
+      key: string;
+      objectKey: string;
+      contentType: string;
+      sizeBytes: number;
+      updatedAt: string;
+    }>();
+    const origin = new URL(request.url).origin;
+    const assets = Object.fromEntries(results.map((row) => [
+      row.key,
+      `${origin}/api/v1/app-assets/v1/${encodeURIComponent(row.key)}`,
+    ]));
+    return publicJson(request, env, {
+      assets,
+      count: results.length,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
   const user = await currentUser(request, env);
+
+  const onlinePixManagementResponse = await handleOnlinePixManagementRequest(
+    request,
+    env,
+    path,
+    user,
+    (responseBody, status = 200) =>
+      json(request, env, responseBody, status),
+  );
+  if (onlinePixManagementResponse) return onlinePixManagementResponse;
+
+  const universalCatalogResponse = await handleUniversalCatalogRequest(request, env, user);
+  if (universalCatalogResponse) return universalCatalogResponse;
 
   const serviceMarketplaceResponse = await handleServiceMarketplaceRequest(
     request,
@@ -7331,7 +8082,43 @@ async function route(
     },
   );
   if (storefrontResponse) return storefrontResponse;
-  const adminResponse = await handleAdminRequest(request, env, user, path);
+  const adminResponse = await handleAdminRequest(request, env, user, path, {
+    settlePointRideCompletion: async (serviceId, finalAmount) => {
+      const service = await env.DB.prepare(
+        'SELECT "id","providerId","paymentStatus","finalAmount" FROM "ServiceRequest" WHERE "id"=?',
+      )
+        .bind(serviceId)
+        .first<{
+          id: string;
+          providerId: string | null;
+          paymentStatus: string;
+          finalAmount: number | null;
+        }>();
+      if (!service) return json(request, env, { error: 'Viagem não encontrada' }, 404);
+      return prepareRidePointCompletionSettlement(request, env, {
+        ...service,
+        finalAmount: finalAmount ?? service.finalAmount,
+      });
+    },
+    afterRideCompleted: async (serviceId, settlement) => {
+      await postRidePlatformFee(env, serviceId);
+      await publishRideEvent(env.RIDE_ROOMS, serviceId, 'service:status', {
+        serviceId,
+        status: 'COMPLETED',
+        ...(settlement ? {
+          paymentMethod: settlement.kind,
+          paymentStatus: 'PAID',
+        } : {}),
+      });
+      if (settlement) {
+        await publishRideEvent(env.RIDE_ROOMS, serviceId, 'service:payment', {
+          serviceId,
+          paymentMethod: settlement.kind,
+          paymentStatus: 'PAID',
+        });
+      }
+    },
+  });
   if (adminResponse) return adminResponse;
   if (path === '/admin/push-notifications/status' && request.method === 'GET') {
     if (user.role !== 'ADMIN') return json(request, env, { error: 'Acesso negado' }, 403);
@@ -7512,27 +8299,14 @@ async function route(
         409,
       );
     }
-    const cancellationDebtCents = await rideDebtOutstandingTotal(
-      env,
-      user.id,
-      'PASSENGER_CANCELLATION_DEBT',
-    );
-    if (cancellationDebtCents > 0) {
-      return json(
-        request,
-        env,
-        {
-          code: 'PENDING_RIDE_DEBT',
-          error: 'Pague as taxas de cancelamento pendentes por Pix antes de solicitar outra viagem.',
-          amountCents: cancellationDebtCents,
-        },
-        409,
-      );
-    }
-    const cancellationPolicy = await loadRideCancellationPolicy(env);
-    if (!cancellationPolicy) {
+    const cancellationPolicySelection = await loadRideCancellationPolicy(env, {
+      lat: originLat,
+      lng: originLng,
+    });
+    if (!cancellationPolicySelection) {
       return json(request, env, { code: 'RIDE_CANCELLATION_POLICY_UNAVAILABLE', error: 'A política de viagens está indisponível.' }, 503);
     }
+    const cancellationPolicy = cancellationPolicySelection.policy;
     if (paymentMethod === 'MERCADOPAGO_POINT' && !mercadoPagoPointPaymentsEnabled(env)) {
       return json(
         request,
@@ -7568,12 +8342,13 @@ async function route(
         : 0;
     const route = await quoteRoute(env, originLat, originLng, destLat, destLng);
     const distanceM = route.distanceM;
-    const baseFare = estimateFareKm(distanceM / 1000, category);
+    const baseFare = estimateRideFare(env, distanceM / 1000, category);
     const amount = baseFare + pendingCancellationFee + pendingCardFareBalance;
     const issuedAt = Date.now();
     const fareQuoteToken = await createFareQuoteToken(env, {
       version: 1,
       cancellationPolicy,
+      cancellationPolicyScopeId: cancellationPolicySelection.scopeId,
       clientId: user.id,
       category,
       originAddress,
@@ -7598,6 +8373,7 @@ async function route(
       pendingCancellationFee,
       pendingCardFareBalance,
       cancellationPolicy,
+      cancellationPolicyScopeId: cancellationPolicySelection.scopeId,
       amount,
       distanceM,
       durationS: route.durationS,
@@ -7807,6 +8583,25 @@ async function route(
     ) {
       return json(request, env, { error: 'Esta corrida não está disponível para nova busca' }, 409);
     }
+    const activeOffer = await env.DB.prepare(`
+      SELECT "id" FROM "ServiceOffer"
+      WHERE "serviceRequestId"=? AND "status"='PENDING'
+        AND ("expiresAt" IS NULL OR "expiresAt">?)
+      LIMIT 1
+    `).bind(service.id, new Date().toISOString()).first<{ id: string }>();
+    if (activeOffer) {
+      return json(
+        request,
+        env,
+        {
+          serviceId: service.id,
+          status: service.status,
+          dispatchQueued: false,
+          alreadyQueued: true,
+        },
+        202,
+      );
+    }
     const now = new Date().toISOString();
     await env.DB.prepare('UPDATE "ServiceOffer" SET "status"=?,"respondedAt"=? WHERE "serviceRequestId"=? AND "status"=?')
       .bind('DECLINED', now, service.id, 'PENDING')
@@ -7823,7 +8618,7 @@ async function route(
       env,
       service.id,
       (userId, notification) => saveDriverNotification(env, userId, notification),
-      { fallbackOnly: true, scheduleBroadcast: scheduleDispatchBroadcast },
+      { broadcastNearby: true },
     );
     return json(
       request,
@@ -9859,6 +10654,14 @@ async function route(
           'FAILED',
         ),
       );
+      acceptedStatements.push(
+        pointPaymentStatusStatement(env.DB, {
+          id: pointTransaction.id,
+          status: 'FAILED',
+          paidAt: null,
+          updatedAt: acceptedAt,
+        }),
+      );
     }
     const serviceUpdateValues: unknown[] = [
       nextPaymentMethod,
@@ -9937,6 +10740,7 @@ async function route(
       paymentMethod: nextPaymentMethod,
       paymentStatus: 'PENDING',
       pointTender: nextPointTender,
+      updatedAt: acceptedAt,
     });
     return json(request, env, {
       serviceId: service.id,
@@ -13541,7 +14345,10 @@ async function route(
   ) {
     const allowedRole = path === '/providers/me/avatar'
       ? user.role === 'PROVIDER'
-      : user.role === 'PROVIDER' || user.role === 'DELIVERY_DRIVER';
+      : user.role === 'CLIENT' ||
+        user.role === 'PROVIDER' ||
+        user.role === 'DELIVERY_DRIVER' ||
+        user.role === 'STORE_OWNER';
     if (!allowedRole) return json(request, env, { error: 'Acesso negado' }, 403);
     const input = await body(request);
     const raw = typeof input.avatarUrl === 'string' ? input.avatarUrl.trim() : null;
@@ -13623,6 +14430,53 @@ async function route(
     }
     return json(request, env, { available: input.available });
   }
+  if (path === '/users/me/location' && request.method === 'POST') {
+    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
+    const input = await body(request);
+    const lat = typeof input.lat === 'number' ? input.lat : Number.NaN;
+    const lng = typeof input.lng === 'number' ? input.lng : Number.NaN;
+    const accuracyM =
+      input.accuracyM == null
+        ? null
+        : typeof input.accuracyM === 'number'
+          ? input.accuracyM
+          : Number.NaN;
+    const capturedAtMs =
+      typeof input.capturedAt === 'string' ? Date.parse(input.capturedAt) : Number.NaN;
+    const now = Date.now();
+    if (
+      !Number.isFinite(lat) ||
+      lat < -90 ||
+      lat > 90 ||
+      !Number.isFinite(lng) ||
+      lng < -180 ||
+      lng > 180 ||
+      (accuracyM !== null &&
+        (!Number.isFinite(accuracyM) || accuracyM < 0 || accuracyM > 10_000)) ||
+      !Number.isFinite(capturedAtMs) ||
+      capturedAtMs < now - 10 * 60 * 1000 ||
+      capturedAtMs > now + 60 * 1000
+    ) {
+      return json(request, env, { error: 'Coordenadas de localização inválidas' }, 400);
+    }
+
+    const capturedAt = new Date(capturedAtMs).toISOString();
+    const result = await env.DB.prepare(`
+      INSERT INTO "ClientLocation"
+        ("userId", "lat", "lng", "accuracyM", "capturedAt", "updatedAt")
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT("userId") DO UPDATE SET
+        "lat"=excluded."lat",
+        "lng"=excluded."lng",
+        "accuracyM"=excluded."accuracyM",
+        "capturedAt"=excluded."capturedAt",
+        "updatedAt"=excluded."updatedAt"
+      WHERE excluded."capturedAt" >= "ClientLocation"."capturedAt"
+    `)
+      .bind(user.id, lat, lng, accuracyM, capturedAt, new Date().toISOString())
+      .run();
+    return json(request, env, { accepted: true, updated: result.meta.changes > 0 });
+  }
   if (path === '/providers/location' && request.method === 'POST') {
     const provider = await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId" = ?').bind(user.id).first<{ id: string }>();
     if (!provider) return json(request, env, { error: 'Perfil de prestador não encontrado' }, 404);
@@ -13657,6 +14511,7 @@ async function route(
       return json(request, env, { error: 'Coordenadas inválidas' }, 400);
     }
     let recommendedIntervalSeconds = 15;
+    let nativeSyncIntervalSeconds = 10;
     const activeRide = await env.DB.prepare(
       `
       SELECT s."id",s."clientId",s."originLat",s."originLng",s."originAddress",
@@ -13698,9 +14553,14 @@ async function route(
         ...(savedLocation ?? {}),
         locationFrozen: true,
         recommendedIntervalSeconds: 30,
+        locationSyncAccepted: false,
+        locationStatePersisted: false,
+        nativeSyncIntervalSeconds: 30,
       });
     }
+    if (activeRide) nativeSyncIntervalSeconds = 1;
     let shouldPersistRideLocation = false;
+    let liveLocationSyncAccepted = false;
     if (activeRide) {
       const livePoint = parseLiveLocationPoint({
         ...locationPoint,
@@ -13743,6 +14603,9 @@ async function route(
           ...(savedLocation ?? {}),
           locationFrozen: true,
           recommendedIntervalSeconds: 30,
+          locationSyncAccepted: false,
+          locationStatePersisted: false,
+          nativeSyncIntervalSeconds: 30,
         });
       }
       recommendedIntervalSeconds =
@@ -13753,6 +14616,7 @@ async function route(
       if (!liveResult.accepted && !liveResult.duplicate) {
         return json(request, env, { error: 'Localização fora de ordem' }, 409);
       }
+      liveLocationSyncAccepted = true;
       shouldPersistRideLocation = liveResult.shouldPersist === true;
     }
     const locationUpdate = activeRide
@@ -13798,6 +14662,9 @@ async function route(
         ...(savedLocation ?? {}),
         locationFrozen: true,
         recommendedIntervalSeconds: 30,
+        locationSyncAccepted: false,
+        locationStatePersisted: false,
+        nativeSyncIntervalSeconds: 30,
       });
     }
     if (activeRide && shouldPersistRideLocation) {
@@ -13898,7 +14765,18 @@ async function route(
       .first();
     return json(request, env, {
       ...(savedLocation ?? {}),
+      receivedLocation: {
+        lat: locationPoint.lat,
+        lng: locationPoint.lng,
+        capturedAt: locationPoint.capturedAt,
+        receivedAt: now,
+      },
       recommendedIntervalSeconds,
+      locationSyncAccepted:
+        locationUpdate.meta.changes === 1 &&
+        (!activeRide || liveLocationSyncAccepted),
+      locationStatePersisted: locationUpdate.meta.changes === 1,
+      nativeSyncIntervalSeconds,
     });
   }
   if (path === '/providers/active-requests' && request.method === 'GET') {
@@ -13938,6 +14816,12 @@ async function route(
                 SELECT 1 FROM "Review" r
                 WHERE r."serviceRequestId"=sr."id" AND r."reviewerId"=?
               ))
+            OR (sr."status"='COMPLETED' AND sr."paymentStatus"='PENDING')
+            OR (sr."status"='COMPLETED' AND EXISTS (
+              SELECT 1 FROM "RideCancellationProposal" p
+              WHERE p."serviceRequestId"=sr."id" AND p."requestType"='EARLY_DROPOFF'
+                AND p."status"='DRIVER_RECEIPT_PENDING'
+            ))
           )))
       ORDER BY so."createdAt" DESC LIMIT 50`,
     )
@@ -13946,43 +14830,70 @@ async function route(
     return json(
       request,
       env,
-      result.results.map((row: any) => {
-        const {
-          offerId,
-          price,
-          message,
-          offerExpiresAt,
-          offerStatus,
-          clientName,
-          clientAvatarUrl,
-          clientCreatedAt,
-          clientCompletedTrips,
-          clientRatingAvg,
-          clientRatingCount,
-          hasProviderReview,
-          ...service
-        } = row;
-        return {
-          offerId,
-          price,
-          message,
-          offerExpiresAt,
-          status: offerStatus,
-          service: {
-            ...service,
-            client: {
-              id: service.clientId,
-              name: clientName ?? 'Passageiro',
-              avatarUrl: clientAvatarUrl ?? null,
-              createdAt: clientCreatedAt ?? null,
-              completedTrips: Number(clientCompletedTrips ?? 0),
-              ratingAvg: Number(clientRatingAvg ?? 0),
-              ratingCount: Number(clientRatingCount ?? 0),
+      await Promise.all(
+        result.results.map(async (row: any) => {
+          const {
+            offerId,
+            price,
+            message,
+            offerExpiresAt,
+            offerStatus,
+            clientName,
+            clientAvatarUrl,
+            clientCreatedAt,
+            clientCompletedTrips,
+            clientRatingAvg,
+            clientRatingCount,
+            hasProviderReview,
+            ...service
+          } = row;
+          const noShowEvaluation =
+            service.status === 'ARRIVED' &&
+            service.providerId === provider.id &&
+            typeof service.arrivedAt === 'string'
+              ? await evaluateRideNoShow(
+                  env,
+                  service,
+                  Date.now(),
+                )
+              : null;
+          return {
+            offerId,
+            price,
+            message,
+            offerExpiresAt,
+            status: offerStatus,
+            service: {
+              ...service,
+              ...(noShowEvaluation
+                ? { noShowStatus: noShowEvaluation.status }
+                : {}),
+              ...(service.status === 'IN_PROGRESS' || service.status === 'COMPLETED'
+                ? {
+                    cancellationProposal: await activeRideCancellationProposal(
+                      env,
+                      String(service.id),
+                    ),
+                  }
+                : {}),
+              client: {
+                id: service.clientId,
+                name: clientName ?? 'Passageiro',
+                avatarUrl:
+                  offerStatus === 'ACCEPTED' &&
+                  String(service.providerId ?? '') === provider.id
+                    ? clientAvatarUrl ?? null
+                    : null,
+                createdAt: clientCreatedAt ?? null,
+                completedTrips: Number(clientCompletedTrips ?? 0),
+                ratingAvg: Number(clientRatingAvg ?? 0),
+                ratingCount: Number(clientRatingCount ?? 0),
+              },
+              hasProviderReview: Number(hasProviderReview ?? 0) > 0,
             },
-            hasProviderReview: Number(hasProviderReview ?? 0) > 0,
-          },
-        };
-      }),
+          };
+        }),
+      ),
     );
   }
   const uploadMatch = path.match(/^\/uploads\/([A-Za-z0-9._/-]+)$/);
@@ -14874,11 +15785,17 @@ async function route(
         409,
       );
     }
-    const currentCancellationPolicy = await loadRideCancellationPolicy(env);
+    const currentCancellationPolicy = await loadRideCancellationPolicy(env, {
+      lat: fareQuote.originLat,
+      lng: fareQuote.originLng,
+    });
     if (!currentCancellationPolicy) {
       return json(request, env, { code: 'RIDE_CANCELLATION_POLICY_UNAVAILABLE', error: 'A política de viagens está indisponível.' }, 503);
     }
-    if (currentCancellationPolicy.version !== fareQuote.cancellationPolicy.version) {
+    if (
+      currentCancellationPolicy.policy.version !== fareQuote.cancellationPolicy.version ||
+      currentCancellationPolicy.scopeId !== fareQuote.cancellationPolicyScopeId
+    ) {
       return json(
         request,
         env,
@@ -14995,7 +15912,10 @@ async function route(
         requestExpiresAt,
         pointTender,
         fareQuote.cancellationPolicy.version,
-        JSON.stringify(fareQuote.cancellationPolicy),
+        JSON.stringify({
+          ...fareQuote.cancellationPolicy,
+          scopeId: fareQuote.cancellationPolicyScopeId,
+        }),
         user.id,
         now,
       )
@@ -15246,19 +16166,11 @@ async function route(
   }
   const shareLinkMatch = path.match(/^\/services\/([^/]+)\/share-link$/);
   if (shareLinkMatch && request.method === 'POST') {
-    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
-    const service = await env.DB.prepare(
-      `
-      SELECT "id","clientId","status" FROM "ServiceRequest" WHERE "id"=?
-    `,
-    )
-      .bind(shareLinkMatch[1])
-      .first<{
-        id: string;
-        clientId: string;
-        status: string;
-      }>();
-    if (!service || service.clientId !== user.id) {
+    if (user.role !== 'CLIENT' && user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Acesso negado' }, 403);
+    }
+    const service = await findRideSafetyService(env, shareLinkMatch[1]);
+    if (!service || !isRideSafetyParticipant(service, user)) {
       return json(request, env, { error: 'Corrida não encontrada.' }, 404);
     }
     if (!shareableRideStatuses.has(service.status)) {
@@ -15286,15 +16198,11 @@ async function route(
     return response;
   }
   if (shareLinkMatch && request.method === 'DELETE') {
-    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
-    const service = await env.DB.prepare(
-      `
-      SELECT "id","clientId" FROM "ServiceRequest" WHERE "id"=?
-    `,
-    )
-      .bind(shareLinkMatch[1])
-      .first<{ id: string; clientId: string }>();
-    if (!service || service.clientId !== user.id) {
+    if (user.role !== 'CLIENT' && user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Acesso negado' }, 403);
+    }
+    const service = await findRideSafetyService(env, shareLinkMatch[1]);
+    if (!service || !isRideSafetyParticipant(service, user)) {
       return json(request, env, { error: 'Corrida não encontrada.' }, 404);
     }
     await env.DB.prepare(
@@ -15315,40 +16223,16 @@ async function route(
       }
   const sosMatch = path.match(/^\/services\/([^/]+)\/sos$/);
   if (sosMatch && request.method === 'POST') {
-    const { TWILIO_ACCOUNT_SID: accountSid, TWILIO_AUTH_TOKEN: authToken, TWILIO_FROM_NUMBER: fromNumber } = env;
-    if (!accountSid || !authToken || !fromNumber) {
-      return json(
-        request,
-            env,
-        {
-          code: 'SMS_NOT_CONFIGURED',
-          error: 'O envio de SMS de emergência ainda não está configurado. Ligue para os serviços de emergência locais.',
-        },
-        503,
-          );
-          }
-    if (user.role !== 'CLIENT') return json(request, env, { error: 'Acesso negado' }, 403);
-    const service = await env.DB.prepare(
-      `
-      SELECT sr."id",sr."clientId",sr."status",u."name" AS "clientName"
-      FROM "ServiceRequest" sr
-      JOIN "User" u ON u."id"=sr."clientId"
-      WHERE sr."id"=?
-    `,
-    )
-      .bind(sosMatch[1])
-      .first<{
-        id: string;
-        clientId: string;
-        status: string;
-        clientName: string;
-      }>();
-    if (!service || service.clientId !== user.id) {
+    if (user.role !== 'CLIENT' && user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Acesso negado' }, 403);
+    }
+    const service = await findRideSafetyService(env, sosMatch[1]);
+    if (!service || !isRideSafetyParticipant(service, user)) {
       return json(request, env, { error: 'Corrida não encontrada.' }, 404);
-        }
+    }
     if (!shareableRideStatuses.has(service.status)) {
       return json(request, env, { error: 'O SOS só pode ser usado enquanto a corrida estiver ativa.' }, 409);
-      }
+    }
     const contacts = await env.DB.prepare(
       `
       SELECT "phone" FROM "TrustedContact" WHERE "userId"=?
@@ -15366,7 +16250,19 @@ async function route(
         },
         409,
       );
-        }
+    }
+    const { TWILIO_ACCOUNT_SID: accountSid, TWILIO_AUTH_TOKEN: authToken, TWILIO_FROM_NUMBER: fromNumber } = env;
+    if (!accountSid || !authToken || !fromNumber) {
+      return json(
+        request,
+        env,
+        {
+          code: 'SMS_NOT_CONFIGURED',
+          error: 'O envio de SMS de emergência ainda não está configurado. Ligue para os serviços de emergência locais.',
+        },
+        503,
+      );
+    }
     const trackingUrl = await createRideShareAccess(env, service.id);
     if (!trackingUrl) {
       return json(
@@ -15378,8 +16274,9 @@ async function route(
         },
         503,
       );
-      }
-    const message = `Kelpy: ${service.clientName} ativou o SOS da corrida. Acompanhe a localização: ${trackingUrl}`;
+    }
+    const actorName = user.role === 'CLIENT' ? service.clientName : service.providerName;
+    const message = `Kelpy: ${actorName || 'Um participante'} ativou o SOS da corrida. Acompanhe a localização: ${trackingUrl}`;
     const results = await Promise.allSettled(
       contacts.results.map(({ phone }) => sendRideSafetySms(accountSid, authToken, fromNumber, phone, message)),
     );
@@ -15474,15 +16371,27 @@ async function route(
     }
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    const amountCents = Math.max(0, Math.round(Number(service.finalAmount ?? 0) * 100));
+    const amountCents = Math.max(
+      0,
+      Math.round(Number(service.finalAmount ?? service.suggestedPrice ?? 0) * 100),
+    );
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+      return json(
+        request,
+        env,
+        { code: 'RIDE_FARE_UNAVAILABLE', error: 'O valor integral da corrida ainda não está disponível.' },
+        409,
+      );
+    }
     const inserted = await env.DB.prepare(
       `INSERT INTO "RideCancellationProposal"
-       ("id","serviceRequestId","providerId","clientId","status","reason","amountCents","createdAt","updatedAt")
-       SELECT ?,s."id",s."providerId",s."clientId",'PENDING',?,?,?,?
+       ("id","serviceRequestId","providerId","clientId","status","reason","amountCents","requestType","createdAt","updatedAt")
+       SELECT ?,s."id",s."providerId",s."clientId",'PENDING',?,?,'DRIVER_FARE_CANCELLATION',?,?
        FROM "ServiceRequest" s
        WHERE s."id"=? AND s."providerId"=? AND s."status"='IN_PROGRESS'
          AND NOT EXISTS (SELECT 1 FROM "RideCancellationProposal" p WHERE p."serviceRequestId"=s."id"
-           AND p."status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED'))`,
+           AND p."status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED',
+                'PROVIDER_APPROVAL_PENDING','FARE_CONFIRMATION_PENDING','DRIVER_RECEIPT_PENDING','GATEWAY_PAYMENT_PENDING'))`,
     )
       .bind(id, reason, amountCents, now, now, service.id, provider.id)
       .run();
@@ -15498,10 +16407,82 @@ async function route(
       saveNotification(env, service.clientId, {
         type: 'RIDE_CANCELLATION_PROPOSAL',
         title: 'O motorista pediu para encerrar a viagem',
-        body: reason,
+        body: `${reason} Valor integral da corrida: R$ ${(amountCents / 100).toFixed(2)}.`,
         serviceId: service.id,
         dedupeKey: `RIDE_CANCELLATION_PROPOSAL:${id}`,
       }),
+    ]);
+    return json(request, env, await serializeService(env, service.id, user), 201);
+  }
+
+  const earlyDropoffCreateMatch = path.match(
+    /^\/services\/([^/]+)\/early-dropoff-proposals$/,
+  );
+  if (earlyDropoffCreateMatch && request.method === 'POST') {
+    if (user.role !== 'CLIENT') {
+      return json(request, env, { error: 'Apenas o passageiro pode solicitar desembarque antecipado.' }, 403);
+    }
+    const serviceId = decodeURIComponent(earlyDropoffCreateMatch[1]!);
+    const service = await loadRideCancellationService(env, serviceId);
+    if (!service || service.clientId !== user.id) {
+      return json(request, env, { error: 'Corrida não encontrada.' }, 404);
+    }
+    if (service.status !== 'IN_PROGRESS' || !service.providerId) {
+      return json(
+        request,
+        env,
+        { code: 'EARLY_DROPOFF_UNAVAILABLE', error: 'O desembarque antecipado só pode ser solicitado durante a viagem.' },
+        409,
+      );
+    }
+    const amountCents = Math.max(
+      0,
+      Math.round(Number(service.finalAmount ?? service.suggestedPrice ?? 0) * 100),
+    );
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+      return json(
+        request,
+        env,
+        { code: 'RIDE_FARE_UNAVAILABLE', error: 'O valor integral da corrida ainda não está disponível.' },
+        409,
+      );
+    }
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const reason = 'Passageiro solicitou desembarque antecipado';
+    const inserted = await env.DB.prepare(
+      `INSERT INTO "RideCancellationProposal"
+       ("id","serviceRequestId","providerId","clientId","status","reason","amountCents","requestType","createdAt","updatedAt")
+       SELECT ?,s."id",s."providerId",s."clientId",'PROVIDER_APPROVAL_PENDING',?,?,'EARLY_DROPOFF',?,?
+       FROM "ServiceRequest" s
+       WHERE s."id"=? AND s."clientId"=? AND s."status"='IN_PROGRESS'
+         AND NOT EXISTS (SELECT 1 FROM "RideCancellationProposal" p WHERE p."serviceRequestId"=s."id"
+           AND p."status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED',
+             'PROVIDER_APPROVAL_PENDING','FARE_CONFIRMATION_PENDING','DRIVER_RECEIPT_PENDING','GATEWAY_PAYMENT_PENDING'))`,
+    )
+      .bind(id, reason, amountCents, now, now, service.id, user.id)
+      .run();
+    if (inserted.meta.changes !== 1) {
+      return json(request, env, { error: 'Já existe uma solicitação ou a corrida mudou de estado.' }, 409);
+    }
+    const providerUser = await env.DB.prepare('SELECT "userId" FROM "Provider" WHERE "id"=?')
+      .bind(service.providerId)
+      .first<{ userId: string }>();
+    await Promise.all([
+      publishRideEvent(env.RIDE_ROOMS, service.id, 'service:cancellation-proposal', {
+        serviceId: service.id,
+        proposalId: id,
+        status: 'PROVIDER_APPROVAL_PENDING',
+      }),
+      ...(providerUser
+        ? [saveNotification(env, providerUser.userId, {
+            type: 'RIDE_EARLY_DROPOFF_REQUEST',
+            title: 'Pedido de desembarque antecipado',
+            body: `O passageiro pediu para encerrar a viagem. Tarifa integral: R$ ${(amountCents / 100).toFixed(2)}.`,
+            serviceId: service.id,
+            dedupeKey: `RIDE_EARLY_DROPOFF_REQUEST:${id}`,
+          })]
+        : []),
     ]);
     return json(request, env, await serializeService(env, service.id, user), 201);
   }
@@ -15517,22 +16498,25 @@ async function route(
       return json(request, env, { error: 'Corrida não encontrada.' }, 404);
     }
     const proposal = await env.DB.prepare(
-      `SELECT "id","status","reason","amountCents" FROM "RideCancellationProposal"
+      `SELECT "id","status","reason","amountCents","requestType" FROM "RideCancellationProposal"
        WHERE "id"=? AND "serviceRequestId"=?`,
     )
       .bind(proposalId, service.id)
-      .first<{ id: string; status: string; reason: string; amountCents: number }>();
+      .first<{ id: string; status: string; reason: string; amountCents: number; requestType: string }>();
     if (!proposal) return json(request, env, { error: 'Proposta não encontrada.' }, 404);
     const input = await body(request);
     if (input.decision === 'DECLINE') {
-      if (proposal.status !== 'PENDING') {
+      const canDecline =
+        proposal.status === 'PENDING' ||
+        proposal.status === 'FARE_CONFIRMATION_PENDING';
+      if (!canDecline) {
         return json(request, env, { error: 'Esta proposta não pode mais ser recusada.' }, 409);
       }
       const now = new Date().toISOString();
       const result = await env.DB.prepare(
         'UPDATE "RideCancellationProposal" SET "status"=?, "updatedAt"=? WHERE "id"=? AND "status"=?',
       )
-        .bind('DECLINED', now, proposal.id, 'PENDING')
+        .bind('DECLINED', now, proposal.id, proposal.status)
         .run();
       if (result.meta.changes !== 1) {
         return json(request, env, { error: 'A proposta mudou de estado; atualize e tente novamente.' }, 409);
@@ -15550,7 +16534,10 @@ async function route(
     if (
       proposal.status === 'REFUND_PENDING' ||
       proposal.status === 'CASH_RETURN_PENDING' ||
-      proposal.status === 'CASH_RETURNED'
+      proposal.status === 'CASH_RETURNED' ||
+      proposal.status === 'FARE_CONFIRMATION_PENDING' ||
+      proposal.status === 'DRIVER_RECEIPT_PENDING' ||
+      proposal.status === 'GATEWAY_PAYMENT_PENDING'
     ) {
       return json(request, env, await serializeService(env, service.id, user), 202);
     }
@@ -15569,6 +16556,34 @@ async function route(
       return json(request, env, { error: 'Não foi possível identificar o motorista.' }, 409);
     }
     const now = new Date().toISOString();
+    if (
+      proposal.status === 'PENDING' &&
+      proposal.requestType === 'DRIVER_FARE_CANCELLATION'
+    ) {
+      if (!Number.isSafeInteger(proposal.amountCents) || proposal.amountCents <= 0) {
+        return json(
+          request,
+          env,
+          { code: 'RIDE_FARE_UNAVAILABLE', error: 'O valor integral da corrida ainda não está disponível.' },
+          409,
+        );
+      }
+      const reserved = await env.DB.prepare(
+        `UPDATE "RideCancellationProposal" SET "status"='FARE_CONFIRMATION_PENDING',
+         "acceptedAt"=?,"updatedAt"=? WHERE "id"=? AND "status"='PENDING'`,
+      )
+        .bind(now, now, proposal.id)
+        .run();
+      if (reserved.meta.changes !== 1) {
+        return json(request, env, { error: 'A proposta mudou de estado; atualize e tente novamente.' }, 409);
+      }
+      await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:cancellation-proposal', {
+        serviceId: service.id,
+        proposalId,
+        status: 'FARE_CONFIRMATION_PENDING',
+      });
+      return json(request, env, await serializeService(env, service.id, user), 202);
+    }
     if (service.paymentStatus === 'PAID' && ['CASH', 'DIRECT'].includes(service.paymentMethod)) {
       const amountCents = Math.max(0, Math.round(Number(service.finalAmount ?? 0) * 100));
       const result = await env.DB.prepare(
@@ -15686,6 +16701,270 @@ async function route(
     if (!finalized) {
       return json(request, env, { error: 'A corrida mudou de estado; atualize e tente novamente.' }, 409);
     }
+    return json(request, env, await serializeService(env, service.id, user));
+  }
+
+  const providerEarlyDropoffDecisionMatch = path.match(
+    /^\/services\/([^/]+)\/cancellation-proposals\/([^/]+)\/provider-decision$/,
+  );
+  if (providerEarlyDropoffDecisionMatch && request.method === 'POST') {
+    if (user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Apenas o motorista pode responder ao pedido.' }, 403);
+    }
+    const serviceId = decodeURIComponent(providerEarlyDropoffDecisionMatch[1]!);
+    const proposalId = decodeURIComponent(providerEarlyDropoffDecisionMatch[2]!);
+    const provider = await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId"=?')
+      .bind(user.id)
+      .first<{ id: string }>();
+    const service = await loadRideCancellationService(env, serviceId);
+    if (!provider || !service || service.providerId !== provider.id) {
+      return json(request, env, { error: 'Corrida não encontrada.' }, 404);
+    }
+    const proposal = await env.DB.prepare(
+      `SELECT "id","status","reason","amountCents","requestType" FROM "RideCancellationProposal"
+       WHERE "id"=? AND "serviceRequestId"=?`,
+    )
+      .bind(proposalId, service.id)
+      .first<{ id: string; status: string; reason: string; amountCents: number; requestType: string }>();
+    if (!proposal || proposal.requestType !== 'EARLY_DROPOFF') {
+      return json(request, env, { error: 'Pedido de desembarque não encontrado.' }, 404);
+    }
+    if (proposal.status !== 'PROVIDER_APPROVAL_PENDING' || service.status !== 'IN_PROGRESS') {
+      return json(request, env, { error: 'Este pedido não está mais disponível.' }, 409);
+    }
+    const input = await body(request);
+    if (!['ACCEPT', 'DECLINE'].includes(String(input.decision))) {
+      return json(request, env, { error: 'Decisão inválida.' }, 400);
+    }
+    const now = new Date().toISOString();
+    if (input.decision === 'ACCEPT' && service.paymentStatus === 'PAID') {
+      const completed = await finalizeFareConfirmedRideCancellation({
+        env,
+        service,
+        proposalId: proposal.id,
+        cancelledBy: user.id,
+        cancellationReason: proposal.reason,
+        expectedProposalStatus: 'PROVIDER_APPROVAL_PENDING',
+        finalStatus: 'COMPLETED',
+      });
+      if (!completed) {
+        return json(request, env, { error: 'O pedido mudou de estado; atualize e tente novamente.' }, 409);
+      }
+      await postRidePlatformFee(env, service.id);
+      return json(request, env, await serializeService(env, service.id, user));
+    }
+    if (
+      input.decision === 'ACCEPT' &&
+      ['CASH', 'DIRECT'].includes(service.paymentMethod)
+    ) {
+      if (!Number.isSafeInteger(proposal.amountCents) || proposal.amountCents <= 0) {
+        return json(
+          request,
+          env,
+          { code: 'RIDE_FARE_UNAVAILABLE', error: 'O valor integral da corrida ainda não está disponível.' },
+          409,
+        );
+      }
+      const completed = await completeEarlyDropoffForCashReceipt({
+        env,
+        service,
+        proposalId: proposal.id,
+        providerUserId: user.id,
+      });
+      if (!completed) {
+        return json(request, env, { error: 'O pedido mudou de estado; atualize e tente novamente.' }, 409);
+      }
+      return json(request, env, await serializeService(env, service.id, user), 202);
+    }
+    const nextStatus = input.decision === 'ACCEPT'
+      ? 'FARE_CONFIRMATION_PENDING'
+      : 'DECLINED';
+    const updated = await env.DB.prepare(
+      `UPDATE "RideCancellationProposal" SET "status"=?,
+       "acceptedAt"=CASE WHEN ?='ACCEPT' THEN ? ELSE "acceptedAt" END,"updatedAt"=?
+       WHERE "id"=? AND "status"='PROVIDER_APPROVAL_PENDING'`,
+    )
+      .bind(nextStatus, input.decision, now, now, proposal.id)
+      .run();
+    if (updated.meta.changes !== 1) {
+      return json(request, env, { error: 'O pedido mudou de estado; atualize e tente novamente.' }, 409);
+    }
+    await Promise.all([
+      publishRideEvent(env.RIDE_ROOMS, service.id, 'service:cancellation-proposal', {
+        serviceId: service.id,
+        proposalId,
+        status: nextStatus,
+      }),
+      saveNotification(env, service.clientId, {
+        type: input.decision === 'ACCEPT'
+          ? 'RIDE_EARLY_DROPOFF_APPROVED'
+          : 'RIDE_EARLY_DROPOFF_DECLINED',
+        title: input.decision === 'ACCEPT'
+          ? 'Desembarque antecipado autorizado'
+          : 'Desembarque antecipado recusado',
+        body: input.decision === 'ACCEPT'
+          ? `Confirme a tarifa integral de R$ ${(proposal.amountCents / 100).toFixed(2)} para encerrar a viagem.`
+          : 'O motorista recusou o pedido. A viagem continua normalmente.',
+        serviceId: service.id,
+        dedupeKey: `RIDE_EARLY_DROPOFF_DECISION:${proposal.id}`,
+      }),
+    ]);
+    return json(
+      request,
+      env,
+      await serializeService(env, service.id, user),
+      input.decision === 'ACCEPT' ? 202 : 200,
+    );
+  }
+
+  const fareConfirmationMatch = path.match(
+    /^\/services\/([^/]+)\/cancellation-proposals\/([^/]+)\/confirm-fare-payment$/,
+  );
+  if (fareConfirmationMatch && request.method === 'POST') {
+    const serviceId = decodeURIComponent(fareConfirmationMatch[1]!);
+    const proposalId = decodeURIComponent(fareConfirmationMatch[2]!);
+    const service = await loadRideCancellationService(env, serviceId);
+    if (user.role !== 'CLIENT' || !service || service.clientId !== user.id) {
+      return json(request, env, { error: 'Corrida não encontrada.' }, 404);
+    }
+    const proposal = await env.DB.prepare(
+      `SELECT "id","status","reason","amountCents","requestType" FROM "RideCancellationProposal"
+       WHERE "id"=? AND "serviceRequestId"=?`,
+    )
+      .bind(proposalId, service.id)
+      .first<{ id: string; status: string; reason: string; amountCents: number; requestType: string }>();
+    if (!proposal || proposal.status !== 'FARE_CONFIRMATION_PENDING') {
+      return json(request, env, { error: 'A confirmação do valor não está disponível.' }, 409);
+    }
+    if (service.status !== 'IN_PROGRESS' || proposal.amountCents <= 0) {
+      return json(request, env, { error: 'A corrida ou o valor integral não está disponível.' }, 409);
+    }
+    const providerUser = service.providerId
+      ? await env.DB.prepare('SELECT "userId" FROM "Provider" WHERE "id"=?')
+          .bind(service.providerId)
+          .first<{ userId: string }>()
+      : null;
+    if (!providerUser) {
+      return json(request, env, { error: 'Não foi possível identificar o motorista.' }, 409);
+    }
+    if (service.paymentStatus === 'PAID') {
+      const finalized = await finalizeFareConfirmedRideCancellation({
+        env,
+        service,
+        proposalId: proposal.id,
+        cancelledBy: proposal.requestType === 'EARLY_DROPOFF' ? user.id : providerUser.userId,
+        cancellationReason: proposal.reason,
+        expectedProposalStatus: 'FARE_CONFIRMATION_PENDING',
+        finalStatus: proposal.requestType === 'EARLY_DROPOFF' ? 'COMPLETED' : 'CANCELLED',
+      });
+      if (!finalized) {
+        return json(request, env, { error: 'A corrida mudou de estado; atualize e tente novamente.' }, 409);
+      }
+      await postRidePlatformFee(env, service.id);
+      return json(request, env, await serializeService(env, service.id, user));
+    }
+    const nextStatus = ['CASH', 'DIRECT'].includes(service.paymentMethod)
+      ? 'DRIVER_RECEIPT_PENDING'
+      : 'GATEWAY_PAYMENT_PENDING';
+    const now = new Date().toISOString();
+    const updated = await env.DB.prepare(
+      'UPDATE "RideCancellationProposal" SET "status"=?,"updatedAt"=? WHERE "id"=? AND "status"=?',
+    )
+      .bind(nextStatus, now, proposal.id, 'FARE_CONFIRMATION_PENDING')
+      .run();
+    if (updated.meta.changes !== 1) {
+      return json(request, env, { error: 'A confirmação mudou de estado; atualize e tente novamente.' }, 409);
+    }
+    await Promise.all([
+      publishRideEvent(env.RIDE_ROOMS, service.id, 'service:cancellation-proposal', {
+        serviceId: service.id,
+        proposalId,
+        status: nextStatus,
+      }),
+      saveNotification(env, providerUser.userId, {
+        type: nextStatus === 'DRIVER_RECEIPT_PENDING'
+          ? 'RIDE_FARE_RECEIPT_REQUIRED'
+          : 'RIDE_FARE_GATEWAY_PAYMENT_PENDING',
+        title: nextStatus === 'DRIVER_RECEIPT_PENDING'
+          ? 'Receba o valor integral da corrida'
+          : 'Pagamento integral da corrida em andamento',
+        body: nextStatus === 'DRIVER_RECEIPT_PENDING'
+          ? `O passageiro confirmou R$ ${(proposal.amountCents / 100).toFixed(2)}. Confirme no aplicativo depois de receber.`
+          : `O passageiro confirmou R$ ${(proposal.amountCents / 100).toFixed(2)}. Aguarde a confirmação do meio de pagamento.`,
+        serviceId: service.id,
+        dedupeKey: `RIDE_FARE_CONFIRMATION:${proposal.id}`,
+      }),
+    ]);
+    return json(request, env, await serializeService(env, service.id, user), 202);
+  }
+
+  const fareReceiptMatch = path.match(
+    /^\/services\/([^/]+)\/cancellation-proposals\/([^/]+)\/confirm-fare-receipt$/,
+  );
+  if (fareReceiptMatch && request.method === 'POST') {
+    if (user.role !== 'PROVIDER') {
+      return json(request, env, { error: 'Apenas o motorista pode confirmar o recebimento.' }, 403);
+    }
+    const serviceId = decodeURIComponent(fareReceiptMatch[1]!);
+    const proposalId = decodeURIComponent(fareReceiptMatch[2]!);
+    const provider = await env.DB.prepare('SELECT "id" FROM "Provider" WHERE "userId"=?')
+      .bind(user.id)
+      .first<{ id: string }>();
+    const service = await loadRideCancellationService(env, serviceId);
+    if (!provider || !service || service.providerId !== provider.id) {
+      return json(request, env, { error: 'Corrida não encontrada.' }, 404);
+    }
+    const proposal = await env.DB.prepare(
+      `SELECT "id","status","reason","requestType" FROM "RideCancellationProposal"
+       WHERE "id"=? AND "serviceRequestId"=?`,
+    )
+      .bind(proposalId, service.id)
+      .first<{ id: string; status: string; reason: string; requestType: string }>();
+    if (!proposal || proposal.status !== 'DRIVER_RECEIPT_PENDING') {
+      return json(request, env, { error: 'O recebimento ainda não está aguardando confirmação.' }, 409);
+    }
+    if (service.paymentStatus !== 'PAID') {
+      return json(
+        request,
+        env,
+        { code: 'RIDE_FARE_RECEIPT_UNCONFIRMED', error: 'Confirme o pagamento recebido antes de encerrar a viagem.' },
+        409,
+      );
+    }
+    if (proposal.requestType === 'EARLY_DROPOFF') {
+      const completed = await env.DB.prepare(
+        `UPDATE "RideCancellationProposal" SET "status"='COMPLETED',"updatedAt"=?
+         WHERE "id"=? AND "serviceRequestId"=? AND "status"='DRIVER_RECEIPT_PENDING'
+           AND EXISTS (
+             SELECT 1 FROM "ServiceRequest"
+             WHERE "id"=? AND "status"='COMPLETED' AND "paymentStatus"='PAID'
+           )`,
+      )
+        .bind(new Date().toISOString(), proposal.id, service.id, service.id)
+        .run();
+      if (completed.meta.changes !== 1) {
+        return json(request, env, { error: 'A confirmação mudou de estado; atualize e tente novamente.' }, 409);
+      }
+      await publishRideEvent(env.RIDE_ROOMS, service.id, 'service:cancellation-proposal', {
+        serviceId: service.id,
+        proposalId,
+        status: 'COMPLETED',
+      });
+      return json(request, env, await serializeService(env, service.id, user));
+    }
+    const finalized = await finalizeFareConfirmedRideCancellation({
+      env,
+      service,
+      proposalId: proposal.id,
+      cancelledBy: proposal.requestType === 'EARLY_DROPOFF' ? service.clientId : user.id,
+      cancellationReason: proposal.reason,
+      expectedProposalStatus: 'DRIVER_RECEIPT_PENDING',
+      finalStatus: 'CANCELLED',
+    });
+    if (!finalized) {
+      return json(request, env, { error: 'A corrida mudou de estado; atualize e tente novamente.' }, 409);
+    }
+    await postRidePlatformFee(env, service.id);
     return json(request, env, await serializeService(env, service.id, user));
   }
 
@@ -15984,10 +17263,16 @@ async function route(
   const locationsMatch = path.match(/^\/services\/([^/]+)\/locations$/);
   if (locationsMatch && request.method === 'POST') {
     const service = await env.DB.prepare(
-      'SELECT sr."id",sr."clientId",p."userId" AS "providerUserId" FROM "ServiceRequest" sr LEFT JOIN "Provider" p ON p."id"=sr."providerId" WHERE sr."id"=?',
+      'SELECT sr."id",sr."clientId",sr."providerId",sr."status",p."userId" AS "providerUserId" FROM "ServiceRequest" sr LEFT JOIN "Provider" p ON p."id"=sr."providerId" WHERE sr."id"=?',
     )
       .bind(locationsMatch[1])
-      .first<{ id: string; clientId: string; providerUserId: string | null }>();
+      .first<{
+        id: string;
+        clientId: string;
+        providerId: string | null;
+        status: string;
+        providerUserId: string | null;
+      }>();
     if (!service) return json(request, env, { error: 'Corrida não encontrada' }, 404);
 
     const provider =
@@ -16001,6 +17286,18 @@ async function route(
         ? 'PROVIDER'
         : null;
     if (!role) return json(request, env, { error: 'Acesso negado' }, 403);
+    if (
+      role === 'CLIENT' &&
+      (service.providerId == null ||
+        !['ACCEPTED', 'MISSED_PICKUP', 'ARRIVED', 'IN_PROGRESS'].includes(service.status))
+    ) {
+      return json(
+        request,
+        env,
+        { error: 'A corrida não está ativa para compartilhar localização' },
+        409,
+      );
+    }
 
     const input = await body(request);
     if (!Array.isArray(input.points) || input.points.length === 0 || input.points.length > 100) {
@@ -16474,7 +17771,7 @@ async function route(
     if (user.role !== 'PROVIDER') return json(request, env, { error: 'Apenas o motorista pode confirmar ausência.' }, 403);
     const serviceId = decodeURIComponent(noShowMatch[1]!);
     const service = await env.DB.prepare(
-      'SELECT s."id",s."clientId",s."providerId",s."status",s."arrivedAt",s."originLat",s."originLng",s."finalAmount",s."suggestedPrice",s."paymentMethod",s."paymentStatus",s."cancellationPolicySnapshot",s."passengerArrivalLat",s."passengerArrivalLng",s."passengerArrivalCapturedAt",s."cancellationVerificationStatus",s."updatedAt",p."userId" AS "providerUserId" FROM "ServiceRequest" s JOIN "Provider" p ON p."id"=s."providerId" WHERE s."id"=?',
+      'SELECT s."id",s."clientId",s."providerId",s."status",s."arrivedAt",s."originLat",s."originLng",s."finalAmount",s."suggestedPrice",s."carriedCardFareBalance",s."paymentMethod",s."paymentStatus",s."cancellationPolicySnapshot",s."passengerArrivalLat",s."passengerArrivalLng",s."passengerArrivalCapturedAt",s."cancellationVerificationStatus",s."updatedAt",p."userId" AS "providerUserId" FROM "ServiceRequest" s JOIN "Provider" p ON p."id"=s."providerId" WHERE s."id"=?',
     )
       .bind(serviceId)
       .first<{
@@ -16488,6 +17785,7 @@ async function route(
         originLng: number;
         finalAmount: number | null;
         suggestedPrice: number | null;
+        carriedCardFareBalance: number | null;
         paymentMethod: string;
         paymentStatus: string;
         cancellationPolicySnapshot: string | null;
@@ -16498,7 +17796,8 @@ async function route(
         updatedAt: string;
       }>();
     if (!service || service.providerUserId !== user.id) return json(request, env, { error: 'Corrida não encontrada.' }, 404);
-    if (service.status !== 'ARRIVED' || !service.arrivedAt) {
+    const arrivalTime = service.arrivedAt;
+    if (service.status !== 'ARRIVED' || !arrivalTime) {
       return json(request, env, { code: 'NO_SHOW_UNAVAILABLE', error: 'A corrida não está aguardando embarque.' }, 409);
     }
     const policy = policySnapshotFromService(service);
@@ -16507,7 +17806,7 @@ async function route(
     }
 
     const now = Date.now();
-    const arrivedAt = Date.parse(service.arrivedAt);
+    const arrivedAt = Date.parse(arrivalTime);
     const markForReview = async (reason: string) => {
       const reviewAt = new Date().toISOString();
       const results = await env.DB.batch([
@@ -16557,39 +17856,45 @@ async function route(
     };
     if (!Number.isFinite(arrivedAt) || arrivedAt > now) return markForReview('INVALID_ARRIVAL_TIME');
 
+    const evaluation = await evaluateRideNoShow(
+      env,
+      { ...service, arrivedAt: arrivalTime },
+      now,
+    );
+    if (!evaluation) return markForReview('NO_SHOW_ACTIVITY_UNAVAILABLE');
+    if (!evaluation.status.waitingPeriodComplete) {
+      return json(
+        request,
+        env,
+        {
+          code: 'NO_SHOW_WAITING_PERIOD_NOT_MET',
+          error: 'O prazo para confirmar a ausência ainda não terminou.',
+          ...evaluation.status,
+        },
+        409,
+      );
+    }
+
     const driverLocation = await env.DB.prepare(
       'SELECT "lat","lng","updatedAt" FROM "ProviderLocation" WHERE "providerId"=?',
     )
       .bind(service.providerId)
       .first<{ lat: number; lng: number; updatedAt: string }>();
+    const driverLocationTimestamp = driverLocation
+      ? Date.parse(driverLocation.updatedAt)
+      : Number.NaN;
+    const driverLocationAgeMs = now - driverLocationTimestamp;
     if (
       !driverLocation ||
-      !Number.isFinite(Date.parse(driverLocation.updatedAt)) ||
-      now - Date.parse(driverLocation.updatedAt) > policy.gpsFreshnessSeconds * 1000 ||
+      !Number.isFinite(driverLocationTimestamp) ||
+      driverLocationAgeMs < 0 ||
+      driverLocationAgeMs > policy.gpsFreshnessSeconds * 1000 ||
       distanceMeters(driverLocation.lat, driverLocation.lng, service.originLat, service.originLng) > policy.driverArrivalRadiusM
     ) {
       return markForReview('DRIVER_LOCATION_UNVERIFIED');
     }
 
-    const samples = await env.DB.prepare(
-      'SELECT "lat","lng","capturedAt" FROM "RideLocation" WHERE "serviceRequestId"=? AND "userId"=? AND "role"=? AND "capturedAt">=? AND "capturedAt"<=? ORDER BY "capturedAt" ASC LIMIT 1000',
-    )
-      .bind(service.id, service.clientId, 'CLIENT', service.arrivedAt, new Date(now).toISOString())
-      .all<{ lat: number; lng: number; capturedAt: string }>();
-    const passengerSamples = [...(samples.results ?? [])];
-    if (
-      service.passengerArrivalLat != null &&
-      service.passengerArrivalLng != null &&
-      service.passengerArrivalCapturedAt &&
-      Date.parse(service.passengerArrivalCapturedAt) <= arrivedAt &&
-      arrivedAt - Date.parse(service.passengerArrivalCapturedAt) <= policy.gpsFreshnessSeconds * 1000
-    ) {
-      passengerSamples.unshift({
-        lat: service.passengerArrivalLat,
-        lng: service.passengerArrivalLng,
-        capturedAt: service.passengerArrivalCapturedAt,
-      });
-    }
+    const passengerSamples = evaluation.passengerSamples;
     const latestPassengerSample = passengerSamples.at(-1);
     if (
       !service.passengerArrivalCapturedAt ||
@@ -16608,29 +17913,10 @@ async function route(
       return markForReview('PASSENGER_NOT_OUTSIDE_PICKUP_RADIUS');
     }
 
-    const baseline = passengerSamples[0]!;
-    const passengerMovementM = Math.max(
-      ...passengerSamples.map((sample) =>
-        distanceMeters(baseline.lat, baseline.lng, sample.lat, sample.lng),
-      ),
-    );
-    const moving = passengerMovementM >= policy.passengerMovementThresholdM;
-    const requiredWaitSeconds = moving ? policy.movingWaitSeconds : policy.stationaryWaitSeconds;
-    if (now - arrivedAt < requiredWaitSeconds * 1000) {
-      return json(
-        request,
-        env,
-        {
-          code: 'NO_SHOW_WAITING_PERIOD_NOT_MET',
-          error: 'O tempo de espera configurado para confirmar ausência ainda não terminou.',
-          requiredWaitSeconds,
-          elapsedWaitSeconds: Math.floor((now - arrivedAt) / 1000),
-        },
-        409,
-      );
-    }
-
-    const fareCents = Math.max(0, Math.round(Number(service.finalAmount ?? service.suggestedPrice ?? 0) * 100));
+    const rideFare = service.finalAmount == null
+      ? Number(service.suggestedPrice ?? 0)
+      : Number(service.finalAmount) - Number(service.carriedCardFareBalance ?? 0);
+    const fareCents = Math.max(0, Math.round(rideFare * 100));
     const feeCents = service.paymentStatus === 'PAID' ? 0 : noShowFeeCents(policy, fareCents);
     const timestamp = new Date(now).toISOString();
     const cardAuthorizationNeedsRelease =
@@ -16677,10 +17963,17 @@ async function route(
     }
     const statements = [
       env.DB.prepare(
-        `UPDATE "ServiceRequest" SET "status"=?,"cancelledBy"=?,"cancellationReason"=?,"cancellationFee"=?,"cancellationVerificationStatus"=?,"updatedAt"=?
+        `UPDATE "ServiceRequest" SET "status"=?,"providerId" = NULL,
+         "acceptedOfferId"=NULL,"driverAcceptedAt"=NULL,"driverStartLat"=NULL,
+         "driverStartLng"=NULL,"driverMovedAt"=NULL,"arrivedAt"=NULL,
+         "missedPickupAt"=NULL,"missedPickupLat"=NULL,"missedPickupLng"=NULL,
+         "waitingStartedAt"=NULL,"waitingFreeUntil"=NULL,"waitingChargedAt"=NULL,
+         "waitingSeconds"=NULL,"waitingFee"=NULL,"cancelledBy"=?,
+         "cancellationReason"=?,"cancellationFee"=?,
+         "cancellationVerificationStatus"=?,"updatedAt"=?
          WHERE "id"=? AND "providerId"=? AND "status"=?${cardAuthorizationNeedsRelease ? ` AND "cancellationVerificationStatus"='PROCESSING'` : ''}`,
       ).bind(
-        'CANCELLED',
+        'PENDING',
         user.id,
         'Passageiro ausente confirmado por GPS',
         feeCents / 100,
@@ -16690,6 +17983,12 @@ async function route(
         service.providerId,
         'ARRIVED',
       ),
+      env.DB.prepare(`
+        UPDATE "ServiceOffer"
+        SET "status"=CASE WHEN "providerId"=? THEN 'DRIVER_CANCELLED' ELSE 'DECLINED' END,
+            "respondedAt"=?
+        WHERE "serviceRequestId"=? AND "status" IN ('PENDING','ACCEPTED')
+      `).bind(service.providerId, timestamp, service.id),
     ];
     if (feeCents > 0) {
       statements.push(
@@ -16705,7 +18004,7 @@ async function route(
           timestamp,
           timestamp,
           service.id,
-          'CANCELLED',
+          'PENDING',
           'VERIFIED',
         ),
       );
@@ -16714,19 +18013,59 @@ async function route(
     if (results[0]?.meta.changes !== 1) {
       return json(request, env, { error: 'A corrida mudou de estado; atualize e tente novamente.' }, 409);
     }
+    const retryAt = new Date(now + 5_000).toISOString();
     await Promise.all([
-      publishRideEvent(env.RIDE_ROOMS, service.id, 'service:status', { serviceId: service.id, status: 'CANCELLED' }),
+      publishRideEvent(env.RIDE_ROOMS, service.id, 'service:requeued', {
+        serviceId: service.id,
+        status: 'PENDING',
+        reason: 'PASSENGER_NO_SHOW',
+        cancellationFeeCents: feeCents,
+        retryAt,
+      }),
+      publishRideEvent(env.RIDE_ROOMS, service.id, 'service:status', {
+        serviceId: service.id,
+        status: 'PENDING',
+      }),
+      publishRideEvent(env.RIDE_ROOMS, `dispatch:${user.id}`, 'service:status', {
+        serviceId: service.id,
+        status: 'CANCELLED',
+      }),
       saveNotification(env, service.clientId, {
-        type: 'RIDE_CANCELLED',
-        title: 'Corrida cancelada por ausência',
+        type: 'RIDE_REQUEUED',
+        title: 'Buscando outro motorista',
         body: feeCents > 0
-          ? `A ausência foi confirmada. Há uma taxa pendente de R$ ${(feeCents / 100).toFixed(2)}.`
-          : 'A ausência foi confirmada. Não foi aplicada taxa.',
+          ? `A ausência foi confirmada. A taxa de R$ ${(feeCents / 100).toFixed(2)} continua pendente. A busca automática recomeça em 5 segundos.`
+          : 'A ausência foi confirmada. Não foi aplicada taxa; a busca automática recomeça em 5 segundos.',
         serviceId: service.id,
         amount: feeCents / 100,
-        dedupeKey: `RIDE_NO_SHOW:${service.id}`,
+        extraData: {
+          type: 'RIDE_REQUEUED',
+          serviceId: service.id,
+          reason: 'PASSENGER_NO_SHOW',
+          cancellationFeeCents: String(feeCents),
+          retryAt,
+        },
+        dedupeKey: `RIDE_NO_SHOW:${service.id}:${service.arrivedAt}`,
       }),
     ]);
+    if (executionContext) {
+      const dispatchTask = new Promise<void>((resolve) => {
+        setTimeout(resolve, Math.max(0, Date.parse(retryAt) - Date.now()));
+      })
+        .then(() =>
+          dispatchRideToDrivers(
+            env,
+            service.id,
+            (userId, notification) =>
+              saveDriverNotification(env, userId, notification),
+            { broadcastNearby: true },
+          ),
+        )
+        .catch((error) => {
+          console.error('Falha ao iniciar a busca após ausência do passageiro.', error);
+        });
+      scheduleDispatchBroadcast(dispatchTask);
+    }
     return json(request, env, await serializeService(env, service.id, user));
   }
 
@@ -16734,7 +18073,7 @@ async function route(
   if (statusMatch && request.method === 'POST') {
     const input = await body(request);
     const current = await env.DB.prepare(
-      'SELECT "status","clientId","providerId","startPin","category","originLat","originLng","driverStartLat","driverStartLng","driverMovedAt","driverAcceptedAt","suggestedPrice","baseFare","finalAmount","paymentMethod","paymentStatus","paymentExternalId","expiresAt","cancellationPolicySnapshot","cancellationVerificationStatus" FROM "ServiceRequest" WHERE "id" = ?',
+      'SELECT "status","clientId","providerId","startPin","category","originLat","originLng","driverStartLat","driverStartLng","driverMovedAt","driverAcceptedAt","suggestedPrice","baseFare","finalAmount","paymentMethod","paymentStatus","paymentExternalId","expiresAt","cancellationPolicySnapshot","cancellationVerificationStatus","cancellationReason","cancellationFee" FROM "ServiceRequest" WHERE "id" = ?',
     )
       .bind(statusMatch[1])
       .first<{
@@ -16758,6 +18097,8 @@ async function route(
         expiresAt: string | null;
         cancellationPolicySnapshot: string | null;
         cancellationVerificationStatus: string | null;
+        cancellationReason: string | null;
+        cancellationFee: number | null;
       }>();
     if (!current) return json(request, env, { error: 'Corrida nao encontrada' }, 404);
     if (current.cancellationVerificationStatus === 'PROCESSING') {
@@ -16786,26 +18127,15 @@ async function route(
       user.role === 'CLIENT' &&
       isClient &&
       current.status === 'IN_PROGRESS';
-    if (passengerMidrideCancellation && current.paymentStatus !== 'PAID') {
+    if (passengerMidrideCancellation) {
       return json(
         request,
         env,
         {
-          code: 'PASSENGER_MIDRIDE_PAYMENT_REQUIRED',
-          error: 'Pague o valor integral da viagem antes de solicitar o cancelamento e a mediação do suporte.',
+          code: 'EARLY_DROPOFF_PROPOSAL_REQUIRED',
+          error: 'Solicite o desembarque antecipado para confirmar a tarifa integral com o motorista.',
           amount: Number(current.finalAmount ?? current.suggestedPrice ?? 0),
         },
-        409,
-      );
-    }
-    if (
-      passengerMidrideCancellation &&
-      (!Number.isFinite(Number(current.finalAmount)) || Number(current.finalAmount) <= 0)
-    ) {
-      return json(
-        request,
-        env,
-        { code: 'PASSENGER_MIDRIDE_FARE_UNAVAILABLE', error: 'O valor final da viagem ainda não está disponível.' },
         409,
       );
     }
@@ -16951,8 +18281,6 @@ async function route(
       }
     }
 
-    // Taxa de espera: só o tempo entre ARRIVED e IN_PROGRESS conta, e apenas o
-    // excedente da franquia de 2 min. Mesma conta de `routes/services.ts`.
     const startedAt = await env.DB.prepare('SELECT "waitingStartedAt" FROM "ServiceRequest" WHERE "id" = ?')
       .bind(statusMatch[1])
       .first<{ waitingStartedAt: string | null }>();
@@ -16960,10 +18288,112 @@ async function route(
       input.status === 'IN_PROGRESS' && startedAt?.waitingStartedAt
       ? Math.max(0, Math.floor((Date.now() - Date.parse(startedAt.waitingStartedAt)) / 1000))
       : null;
-    const waitingFee =
-      waitingSeconds == null
-      ? null
-      : Math.round((Math.max(0, waitingSeconds - WAITING_FREE_MINUTES * 60) / 60) * WAITING_RATE_PER_MINUTE * 100) / 100;
+    let pointCompletionSettlement: RidePointCompletionSettlement | null = null;
+    if (
+      input.status === 'COMPLETED' &&
+      current.paymentMethod === 'MERCADOPAGO_POINT' &&
+      current.paymentStatus !== 'PAID'
+    ) {
+      const settlement = await prepareRidePointCompletionSettlement(request, env, {
+        id: statusMatch[1],
+        providerId: current.providerId,
+        paymentStatus: current.paymentStatus,
+        finalAmount: current.finalAmount,
+      });
+      if (settlement instanceof Response) return settlement;
+      pointCompletionSettlement = settlement;
+    }
+    let cancellationFeeCents = 0;
+    let cancellationVerificationStatus = 'NOT_REQUIRED';
+    if (
+      input.status === 'CANCELLED' &&
+      !passengerMidrideCancellation &&
+      !providerRequeue
+    ) {
+      const policy = policySnapshotFromService(current);
+      let driverDistanceM: number | null = null;
+      const needsPolicyBasedPassengerCancellation =
+        user.role === 'CLIENT' &&
+        ['ACCEPTED', 'MISSED_PICKUP', 'ARRIVED'].includes(current.status) &&
+        current.providerId != null &&
+        current.paymentStatus !== 'PAID';
+      const needsPreArrivalGpsVerification =
+        needsPolicyBasedPassengerCancellation &&
+        ['ACCEPTED', 'MISSED_PICKUP'].includes(current.status);
+      if (needsPolicyBasedPassengerCancellation && !policy) {
+        return json(
+          request,
+          env,
+          {
+            code: 'RIDE_CANCELLATION_POLICY_UNAVAILABLE',
+            error: 'Não foi possível verificar a política de cancelamento desta corrida.',
+          },
+          503,
+        );
+      }
+      if (
+        needsPreArrivalGpsVerification &&
+        policy &&
+        (policy.movementFeePercent > 0 || policy.movementFeeCents > 0)
+      ) {
+        if (
+          !current.providerId ||
+          current.driverStartLat == null ||
+          current.driverStartLng == null
+        ) {
+          return json(
+            request,
+            env,
+            {
+              code: 'RIDE_CANCELLATION_GPS_REQUIRED',
+              error: 'Cancelamento não concluído: não foi possível confirmar a distância percorrida pelo motorista. A corrida continua ativa e nenhuma taxa foi lançada. Aguarde a atualização do GPS e tente cancelar novamente.',
+            },
+            409,
+          );
+        }
+        const driverLocation = await env.DB.prepare(
+          'SELECT "lat","lng","updatedAt" FROM "ProviderLocation" WHERE "providerId"=?',
+        )
+          .bind(current.providerId)
+          .first<{ lat: number; lng: number; updatedAt: string }>();
+        const movement = await driverPathDistanceSnapshot(env, {
+          serviceId: statusMatch[1],
+          providerId: current.providerId,
+          driverAcceptedAt: current.driverAcceptedAt,
+          driverStartLat: current.driverStartLat,
+          driverStartLng: current.driverStartLng,
+          currentLocation: driverLocation,
+          gpsFreshnessSeconds: policy.gpsFreshnessSeconds,
+        });
+        driverDistanceM = movement.distanceM;
+        if (
+          driverDistanceM == null ||
+          (!movement.hasFreshLocation &&
+            driverDistanceM < policy.movementThresholdM)
+        ) {
+          return json(
+            request,
+            env,
+            {
+              code: 'RIDE_CANCELLATION_GPS_REQUIRED',
+              error: 'Cancelamento não concluído: não foi possível confirmar a distância percorrida pelo motorista. A corrida continua ativa e nenhuma taxa foi lançada. Aguarde a atualização do GPS e tente cancelar novamente.',
+            },
+            409,
+          );
+        }
+        cancellationVerificationStatus = 'VERIFIED';
+      }
+      const fareCents = Math.max(0, Math.round(Number(current.finalAmount ?? current.suggestedPrice ?? 0) * 100));
+      cancellationFeeCents =
+        needsPolicyBasedPassengerCancellation && policy
+          ? passengerCancellationFeeCents({
+              policy,
+              rideStatus: current.status,
+              driverDistanceM,
+              fareCents,
+            })
+          : 0;
+    }
 
     let arrivalMessageId: string | null = null;
     let arrivalEventKey: string | null = null;
@@ -16988,7 +18418,6 @@ async function route(
       const arrivalMessage = driverName ? `O motorista ${driverName} já está lhe aguardando.` : 'O motorista já está lhe aguardando.';
       arrivalMessageId = crypto.randomUUID();
       arrivalEventKey = `DRIVER_ARRIVED:${arrivalMessageId}`;
-      const freeUntil = new Date(Date.parse(now) + WAITING_FREE_MINUTES * 60_000).toISOString();
       const [statusUpdate, arrivalMessageInsert] = await env.DB.batch([
         env.DB.prepare(
           'UPDATE "ServiceRequest" SET "status" = ?, "arrivedAt" = ?, "waitingStartedAt" = ?, "waitingFreeUntil" = ?, "passengerArrivalLat" = ?, "passengerArrivalLng" = ?, "passengerArrivalCapturedAt" = ?, "updatedAt" = ? WHERE "id" = ? AND "status" = ? AND "providerId" = ? AND COALESCE("cancellationVerificationStatus",\'\')<>\'PROCESSING\'',
@@ -16996,7 +18425,7 @@ async function route(
           input.status,
           now,
           now,
-          freeUntil,
+          null,
           freshPassengerLocation?.lat ?? null,
           freshPassengerLocation?.lng ?? null,
           freshPassengerLocation?.capturedAt ?? null,
@@ -17053,69 +18482,204 @@ async function route(
       if (arrivalMessageInsert?.meta.changes === 0) {
         arrivalMessageId = null;
       }
-    } else if (passengerMidrideCancellation) {
-      const cancellationReason =
-        typeof input.reason === 'string' && input.reason.trim()
-          ? input.reason.trim()
-          : 'Cancelamento solicitado pelo passageiro durante a viagem';
-      if (cancellationReason.length > 300) {
-        return json(request, env, { error: 'O motivo deve ter no máximo 300 caracteres.' }, 400);
-      }
-      const fare = Number(current.finalAmount);
-      const ticketMessage =
-        `O passageiro solicitou o cancelamento durante a viagem após pagar a tarifa integral de R$ ${fare.toFixed(2)}. ` +
-        `Solicita análise de devolução pelo suporte. Motivo informado: ${cancellationReason}.`;
-      const results = await env.DB.batch([
-        env.DB.prepare(
-          `UPDATE "ServiceRequest" SET "status"='CANCELLED',"cancelledBy"=?,"cancellationReason"=?,
-           "cancellationFee"=0,"cancellationVerificationStatus"='SUPPORT_REVIEW',"updatedAt"=?
-           WHERE "id"=? AND "clientId"=? AND "status"='IN_PROGRESS' AND "paymentStatus"='PAID'
-           AND NOT EXISTS (
-             SELECT 1 FROM "RideCancellationProposal" p WHERE p."serviceRequestId"="ServiceRequest"."id"
-               AND p."status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED')
-           )`,
-        ).bind(user.id, cancellationReason, now, statusMatch[1], user.id),
-        env.DB.prepare(
-          `INSERT OR IGNORE INTO "SupportTicket"
-           ("id","userId","serviceRequestId","eventKey","subject","message","status","createdAt","updatedAt")
-           SELECT ?,?,?,?,'Mediação de cancelamento solicitado pelo passageiro',?,'OPEN',?,?
-           WHERE EXISTS (
-             SELECT 1 FROM "ServiceRequest" WHERE "id"=? AND "status"='CANCELLED' AND "cancelledBy"=?
-           )`,
-        ).bind(
-          crypto.randomUUID(),
-          user.id,
-          statusMatch[1],
-          `RIDE_CLIENT_IN_PROGRESS_CANCEL:${statusMatch[1]}`,
-          ticketMessage,
-          now,
-          now,
-          statusMatch[1],
-          user.id,
-        ),
-      ]);
-      if (results[0]?.meta.changes !== 1) {
-        return json(request, env, { error: 'A corrida mudou de estado; atualize e tente novamente.' }, 409);
-      }
-      updated = results[0];
     } else {
       const cancellationCompletionGuard =
         input.status === 'COMPLETED'
           ? ` AND NOT EXISTS (
               SELECT 1 FROM "RideCancellationProposal" p
               WHERE p."serviceRequestId"="ServiceRequest"."id"
-                AND p."status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED')
+                AND p."status" IN ('PENDING','ACCEPTING','REFUND_REQUESTING','REFUND_PENDING','CASH_RETURN_PENDING','CASH_RETURNED',
+                  'PROVIDER_APPROVAL_PENDING','FARE_CONFIRMATION_PENDING','DRIVER_RECEIPT_PENDING','GATEWAY_PAYMENT_PENDING')
             )`
           : '';
-      updated = providerRequeue
-        ? await env.DB.prepare(
+      if (pointCompletionSettlement) {
+        const settlement = pointCompletionSettlement;
+        const completedAt = settlement.paidAt;
+        const paymentMethod = settlement.kind === 'CASH' ? 'CASH' : 'MERCADOPAGO_POINT';
+        const paymentGateway = settlement.kind === 'CASH' ? null : 'MERCADOPAGO';
+        const paymentExternalId = settlement.kind === 'CASH' ? null : settlement.pointExternalId;
+        const statements = [];
+        if (settlement.pointTransactionId) {
+          const pointStatusGuard = settlement.kind === 'CASH'
+            ? "('PENDING','AUTHORIZED','FAILED','REFUNDED')"
+            : "('PENDING','AUTHORIZED','FAILED','REFUNDED','PAID')";
+          const pointLedgerGuard = settlement.kind === 'CASH'
+            ? "('PENDING','AUTHORIZED','FAILED')"
+            : "('PENDING','AUTHORIZED','FAILED','REFUNDED','PAID')";
+          statements.push(
+            env.DB.prepare(
+              `UPDATE "PaymentTransaction" SET "status"=?,"providerPayload"=COALESCE(?,"providerPayload"),"updatedAt"=?
+               WHERE "id"=? AND "status" IN ${pointStatusGuard}`,
+            ).bind(
+              settlement.pointTransactionStatus,
+              settlement.pointProviderPayload,
+              completedAt,
+              settlement.pointTransactionId,
+            ),
+            env.DB.prepare(
+              `UPDATE "PointPayment" SET "status"=?,"paidAt"=COALESCE(?,"paidAt"),"updatedAt"=?
+               WHERE "id"=? AND "status" IN ${pointLedgerGuard}`,
+            ).bind(
+              settlement.pointTransactionStatus,
+              settlement.kind === 'MERCADOPAGO_POINT' ? completedAt : null,
+              completedAt,
+              settlement.pointTransactionId,
+            ),
+          );
+        }
+        statements.push(
+          env.DB.prepare(
+            `UPDATE "ServiceRequest" SET "status"=?,"paymentMethod"=?,"paymentStatus"='PAID',
+               "paymentGateway"=?,"paymentExternalId"=?,"paidAt"=?,"updatedAt"=?
+             WHERE "id"=? AND "status"=? AND "paymentMethod"='MERCADOPAGO_POINT'
+               AND "paymentStatus" IN ('PENDING','AUTHORIZED','FAILED','REFUNDED')
+               AND COALESCE("cancellationVerificationStatus",'')<>'PROCESSING'
+               AND (?='MERCADOPAGO_POINT' OR NOT EXISTS (
+                 SELECT 1 FROM "PaymentTransaction" pt
+                 WHERE pt."serviceRequestId"="ServiceRequest"."id"
+                   AND pt."method"='MERCADOPAGO_POINT' AND pt."status"='PAID'
+               ))
+               AND (?='MERCADOPAGO_POINT' OR NOT EXISTS (
+                 SELECT 1 FROM "PointPayment" pp
+                 WHERE pp."id"=? AND pp."status"='PAID'
+               ))${cancellationCompletionGuard}`,
+          ).bind(
+            'COMPLETED',
+            paymentMethod,
+            paymentGateway,
+            paymentExternalId,
+            completedAt,
+            completedAt,
+            statusMatch[1],
+            current.status,
+            settlement.kind,
+            settlement.kind,
+            settlement.pointTransactionId ?? '',
+          ),
+        );
+        const serviceUpdateIndex = statements.length - 1;
+        if (settlement.kind === 'CASH') {
+          statements.push(
+            env.DB.prepare(
+              `INSERT INTO "PaymentTransaction"
+                ("id","serviceRequestId","method","status","amount","idempotencyKey","providerPayload","createdAt","updatedAt")
+               SELECT ?,?,'CASH','PAID',?,?,?,?,?
+               WHERE EXISTS (
+                 SELECT 1 FROM "ServiceRequest"
+                 WHERE "id"=? AND "status"='COMPLETED' AND "paymentMethod"='CASH'
+                   AND "paymentStatus"='PAID' AND "paidAt"=?
+               )
+               ON CONFLICT("idempotencyKey") DO UPDATE SET
+                 "status"='PAID',"amount"=excluded."amount",
+                 "providerPayload"=excluded."providerPayload","updatedAt"=excluded."updatedAt`,
+            ).bind(
+              crypto.randomUUID(),
+              statusMatch[1],
+              settlement.amount,
+              `cash:${statusMatch[1]}`,
+              JSON.stringify({
+                source: 'RIDE_COMPLETION_POINT_FALLBACK',
+                settledDirectlyToProvider: true,
+              }),
+              completedAt,
+              completedAt,
+              statusMatch[1],
+              completedAt,
+            ),
+          );
+        }
+        statements.push(
+          env.DB.prepare(
+            `INSERT INTO "AuditLog" ("id","actorId","action","entityType","entityId","metadata","createdAt")
+             SELECT ?,?,'POINT_RIDE_SETTLED_ON_COMPLETION','ServiceRequest',?,?,?
+             WHERE EXISTS (
+               SELECT 1 FROM "ServiceRequest"
+               WHERE "id"=? AND "status"='COMPLETED' AND "paymentStatus"='PAID' AND "paidAt"=?
+             )`,
+          ).bind(
+            crypto.randomUUID(),
+            user.id,
+            statusMatch[1],
+            JSON.stringify({
+              source: user.role === 'ADMIN' ? 'SUPPORT' : 'PROVIDER',
+              paymentMethod,
+              paymentStatus: 'PAID',
+              amount: settlement.amount,
+              pointOrderId: settlement.pointExternalId,
+            }),
+            completedAt,
+            statusMatch[1],
+            completedAt,
+          ),
+        );
+        const results = await env.DB.batch(statements);
+        updated = results[serviceUpdateIndex]!;
+      } else if (providerRequeue) {
+        updated = await env.DB.prepare(
             'UPDATE "ServiceRequest" SET "status" = ?, "providerId" = NULL, "acceptedOfferId" = NULL, "driverAcceptedAt" = NULL, "driverStartLat" = NULL, "driverStartLng" = NULL, "driverMovedAt" = NULL, "arrivedAt" = NULL, "missedPickupAt" = NULL, "missedPickupLat" = NULL, "missedPickupLng" = NULL, "waitingStartedAt" = NULL, "waitingFreeUntil" = NULL, "waitingChargedAt" = NULL, "waitingSeconds" = NULL, "waitingFee" = NULL, "updatedAt" = ? WHERE "id" = ? AND "status" = ? AND "providerId" = ? AND COALESCE("cancellationVerificationStatus",\'\')<>\'PROCESSING\'',
           )
             .bind('PENDING', now, statusMatch[1], current.status, current.providerId)
-            .run()
-        : await env.DB.prepare(`UPDATE "ServiceRequest" SET "status" = ?, "updatedAt" = ? WHERE "id" = ? AND "status" = ? AND COALESCE("cancellationVerificationStatus",\'\')<>\'PROCESSING\'${cancellationCompletionGuard}`)
+            .run();
+      } else if (input.status === 'CANCELLED' && !passengerMidrideCancellation) {
+        const closingNoShowRide =
+          user.role === 'CLIENT' &&
+          isClient &&
+          current.status === 'PENDING' &&
+          current.cancellationReason === 'Passageiro ausente confirmado por GPS';
+        const cancellationStatements = [
+            env.DB.prepare(
+              `UPDATE "ServiceRequest" SET "status"=?,"cancelledBy"=?,"cancellationReason"=?,
+               "cancellationFee"=?,"cancellationVerificationStatus"=?,"updatedAt"=?
+               WHERE "id"=? AND "status"=? AND COALESCE("cancellationVerificationStatus",'')<>'PROCESSING'`,
+            ).bind(
+              input.status,
+              user.id,
+              closingNoShowRide
+                ? current.cancellationReason
+                : String(input.reason ?? 'Cancelamento solicitado'),
+              closingNoShowRide
+                ? Number(current.cancellationFee ?? 0)
+                : cancellationFeeCents / 100,
+              closingNoShowRide
+                ? current.cancellationVerificationStatus ?? 'VERIFIED'
+                : cancellationVerificationStatus,
+              now,
+              statusMatch[1],
+              current.status,
+            ),
+        ];
+        if (cancellationFeeCents > 0) {
+            cancellationStatements.push(
+              env.DB.prepare(
+                `INSERT OR IGNORE INTO "RideFinancialLedger"
+                   ("id","serviceRequestId","entryType","debtorUserId","creditorProviderId","amountCents","status","createdAt","updatedAt")
+                 SELECT ?,?,?,?,?,?,'PENDING',?,?
+                 WHERE EXISTS (
+                   SELECT 1 FROM "ServiceRequest"
+                   WHERE "id"=? AND "status"='CANCELLED' AND "cancelledBy"=? AND "updatedAt"=?
+                 )`,
+              ).bind(
+                crypto.randomUUID(),
+                statusMatch[1],
+                'PASSENGER_CANCELLATION_DEBT',
+                current.clientId,
+                current.providerId,
+                cancellationFeeCents,
+                now,
+                now,
+                statusMatch[1],
+                user.id,
+                now,
+              ),
+            );
+        }
+        const results = await env.DB.batch(cancellationStatements);
+        updated = results[0]!;
+      } else {
+        updated = await env.DB.prepare(`UPDATE "ServiceRequest" SET "status" = ?, "updatedAt" = ? WHERE "id" = ? AND "status" = ? AND COALESCE("cancellationVerificationStatus",\'\')<>\'PROCESSING\'${cancellationCompletionGuard}`)
             .bind(input.status, now, statusMatch[1], current.status)
             .run();
+      }
     }
     if (updated.meta.changes !== 1) {
       if (input.status === 'ARRIVED' && user.role === 'PROVIDER' && isAssignedProvider) {
@@ -17137,28 +18701,12 @@ async function route(
         .bind(now, providerLocation?.lat ?? null, providerLocation?.lng ?? null, now, statusMatch[1])
         .run();
     }
-    if (input.status === 'IN_PROGRESS' && waitingFee != null) {
+    if (input.status === 'IN_PROGRESS' && waitingSeconds != null) {
       await env.DB.prepare(
-        'UPDATE "ServiceRequest" SET "pinVerifiedAt" = ?, "waitingSeconds" = ?, "waitingFee" = ?, "waitingChargedAt" = ?, "finalAmount" = "finalAmount" + ?, "updatedAt" = ? WHERE "id" = ?',
+        'UPDATE "ServiceRequest" SET "pinVerifiedAt" = ?, "waitingSeconds" = ?, "waitingFee" = 0, "waitingChargedAt" = NULL, "updatedAt" = ? WHERE "id" = ?',
       )
-        .bind(now, waitingSeconds, waitingFee, waitingFee > 0 ? now : null, waitingFee, now, statusMatch[1])
+        .bind(now, waitingSeconds, now, statusMatch[1])
         .run();
-      if (waitingFee > 0) {
-        await env.DB.prepare(
-          'INSERT INTO "FareAdjustment" ("id","serviceRequestId","type","amount","reason","startedAt","endedAt","createdAt") VALUES (?,?,?,?,?,?,?,?)',
-        )
-          .bind(
-            crypto.randomUUID(),
-            statusMatch[1],
-            'WAITING',
-            waitingFee,
-            'Tempo de espera apos a franquia',
-            startedAt?.waitingStartedAt ?? now,
-            now,
-            now,
-          )
-          .run();
-      }
     }
     if (input.status === 'COMPLETED' && current.paymentMethod === 'DIRECT' && current.paymentStatus !== 'PAID') {
       await env.DB.prepare('UPDATE "ServiceRequest" SET "paymentStatus" = ?, "paidAt" = ?, "updatedAt" = ? WHERE "id" = ?')
@@ -17167,21 +18715,32 @@ async function route(
     }
     if (
       input.status === 'COMPLETED' &&
-      (current.paymentStatus === 'PAID' || current.paymentMethod === 'DIRECT')
+      (
+        current.paymentStatus === 'PAID' ||
+        current.paymentMethod === 'DIRECT' ||
+        pointCompletionSettlement !== null
+      )
     ) {
       await postRidePlatformFee(env, statusMatch[1]);
     }
     if (providerRequeue) {
-      await env.DB.prepare('UPDATE "ServiceOffer" SET "status" = ?, "respondedAt" = ? WHERE "serviceRequestId" = ? AND "status" IN (?,?)')
-        .bind('DECLINED', now, statusMatch[1], 'PENDING', 'ACCEPTED')
+      await env.DB.prepare(`
+        UPDATE "ServiceOffer"
+        SET "status"=CASE WHEN "providerId"=? THEN 'DRIVER_CANCELLED' ELSE 'DECLINED' END,
+            "respondedAt"=?
+        WHERE "serviceRequestId"=? AND "status" IN (?,?)
+      `)
+        .bind(current.providerId, now, statusMatch[1], 'PENDING', 'ACCEPTED')
         .run();
 
       const price = Number(current.suggestedPrice ?? current.baseFare ?? current.finalAmount ?? 5.5);
+      const retryAt = new Date(Date.parse(now) + 5_000).toISOString();
       await Promise.all([
         publishRideEvent(env.RIDE_ROOMS, statusMatch[1], 'service:requeued', {
           serviceId: statusMatch[1],
           status: 'PENDING',
           reason: String(input.reason ?? 'O motorista cancelou a viagem'),
+          retryAt,
         }),
         publishRideEvent(env.RIDE_ROOMS, `dispatch:${user.id}`, 'service:status', {
           serviceId: statusMatch[1],
@@ -17190,16 +18749,34 @@ async function route(
       ]);
       await saveNotification(env, current.clientId, {
         type: 'RIDE_REQUEUED',
-        title: 'Procurando outro motorista',
-        body: 'O motorista cancelou. Seu pedido continua ativo enquanto buscamos outro motorista.',
+        title: 'O motorista cancelou a viagem',
+        body: 'Você pode cancelar sem cobrança ou buscar outro motorista agora. A busca automática começa em 5 segundos.',
         serviceId: statusMatch[1],
         amount: price,
+        extraData: {
+          type: 'RIDE_REQUEUED',
+          serviceId: statusMatch[1],
+          retryAt,
+        },
         dedupeKey: `RIDE_REQUEUED:${statusMatch[1]}:${now}`,
       });
-      await dispatchRideToDrivers(env, statusMatch[1], (userId, notification) => saveDriverNotification(env, userId, notification), {
-        fallbackOnly: true,
-        scheduleBroadcast: scheduleDispatchBroadcast,
-      });
+      if (executionContext) {
+        const dispatchTask = new Promise<void>((resolve) => {
+          setTimeout(resolve, Math.max(0, Date.parse(retryAt) - Date.now()));
+        })
+          .then(() =>
+            dispatchRideToDrivers(
+              env,
+              statusMatch[1],
+              (userId, notification) => saveDriverNotification(env, userId, notification),
+              { broadcastNearby: true },
+            ),
+          )
+          .catch((error) => {
+            console.error('Falha ao iniciar a busca após cancelamento do motorista.', error);
+          });
+        scheduleDispatchBroadcast(dispatchTask);
+      }
       const serialized = await serializeService(env, statusMatch[1], user);
       return json(request, env, {
         ...(serialized ?? {}),
@@ -17208,79 +18785,6 @@ async function route(
     }
     let pendingDispatchOffers: Array<{ userId: string; offerId: string }> = [];
     if (input.status === 'CANCELLED' && !passengerMidrideCancellation) {
-      const policy = policySnapshotFromService(current);
-      let driverDistanceM: number | null = null;
-      let verificationStatus = 'NOT_REQUIRED';
-      if (user.role === 'CLIENT' && policy && ['ACCEPTED', 'MISSED_PICKUP'].includes(current.status)) {
-        const driverLocation = current.providerId
-          ? await env.DB.prepare('SELECT "lat","lng","updatedAt" FROM "ProviderLocation" WHERE "providerId"=?')
-              .bind(current.providerId)
-              .first<{ lat: number; lng: number; updatedAt: string }>()
-          : null;
-        if (
-          driverLocation &&
-          Number.isFinite(Date.parse(driverLocation.updatedAt)) &&
-          Date.now() - Date.parse(driverLocation.updatedAt) <= policy.gpsFreshnessSeconds * 1000 &&
-          current.driverStartLat != null &&
-          current.driverStartLng != null
-        ) {
-          const driverPath = current.driverAcceptedAt && Number.isFinite(Date.parse(current.driverAcceptedAt))
-            ? await env.DB.prepare(
-                'SELECT "lat","lng","capturedAt" FROM "RideLocation" WHERE "serviceRequestId"=? AND "userId"=(SELECT "userId" FROM "Provider" WHERE "id"=?) AND "role"=\'PROVIDER\' AND "capturedAt">=? AND "capturedAt"<=? ORDER BY "capturedAt" ASC LIMIT 1000',
-              )
-                .bind(statusMatch[1], current.providerId, current.driverAcceptedAt, new Date().toISOString())
-                .all<{ lat: number; lng: number; capturedAt: string }>()
-            : null;
-          const points = [
-            { lat: current.driverStartLat, lng: current.driverStartLng },
-            ...((driverPath?.results ?? []).map(({ lat, lng }) => ({ lat, lng }))),
-            { lat: driverLocation.lat, lng: driverLocation.lng },
-          ];
-          driverDistanceM = pathDistanceMeters(points);
-          verificationStatus = driverDistanceM == null ? 'GPS_UNAVAILABLE' : 'VERIFIED';
-        } else {
-          verificationStatus = 'GPS_UNAVAILABLE';
-        }
-      }
-      const fareCents = Math.max(0, Math.round(Number(current.finalAmount ?? current.suggestedPrice ?? 0) * 100));
-      const feeCents =
-        user.role === 'CLIENT' && policy && current.paymentStatus !== 'PAID'
-          ? passengerCancellationFeeCents({
-              policy,
-              rideStatus: current.status,
-              driverDistanceM,
-              fareCents,
-            })
-          : 0;
-      if (feeCents > 0) {
-        const createdAt = new Date().toISOString();
-        await env.DB.prepare(
-          'INSERT OR IGNORE INTO "RideFinancialLedger" ("id","serviceRequestId","entryType","debtorUserId","creditorProviderId","amountCents","status","createdAt","updatedAt") VALUES (?,?,?,?,?,?,\'PENDING\',?,?)',
-        )
-          .bind(
-            crypto.randomUUID(),
-            statusMatch[1],
-            'PASSENGER_CANCELLATION_DEBT',
-            current.clientId,
-            current.providerId,
-            feeCents,
-            createdAt,
-            createdAt,
-          )
-          .run();
-      }
-      await env.DB.prepare(
-        'UPDATE "ServiceRequest" SET "cancelledBy" = ?, "cancellationReason" = ?, "cancellationFee" = ?, "cancellationVerificationStatus" = ?, "updatedAt" = ? WHERE "id" = ?',
-      )
-        .bind(
-          user.id,
-          String(input.reason ?? 'Cancelamento solicitado'),
-          feeCents / 100,
-          verificationStatus,
-          now,
-          statusMatch[1],
-        )
-        .run();
       const pendingProviders = await env.DB.prepare(
         'SELECT so."id" AS "offerId",p."userId" FROM "ServiceOffer" so JOIN "Provider" p ON p."id"=so."providerId" WHERE so."serviceRequestId"=? AND so."status"=?',
       )
@@ -17291,10 +18795,25 @@ async function route(
         .bind('DECLINED', now, statusMatch[1], 'PENDING')
         .run();
     }
+    const assignedProviderUser =
+      input.status === 'CANCELLED' &&
+      user.role === 'CLIENT' &&
+      isClient &&
+      current.providerId
+        ? await env.DB.prepare('SELECT "userId" FROM "Provider" WHERE "id"=?')
+            .bind(current.providerId)
+            .first<{ userId: string }>()
+        : null;
     await Promise.all([
       publishRideEvent(env.RIDE_ROOMS, statusMatch[1], 'service:status', {
         serviceId: statusMatch[1],
         status: input.status,
+        ...(pointCompletionSettlement
+          ? {
+              paymentMethod: pointCompletionSettlement.kind,
+              paymentStatus: 'PAID',
+            }
+          : {}),
         ...(arrivalMessageId
           ? {
               arrivalMessageId,
@@ -17302,6 +18821,15 @@ async function route(
             }
           : {}),
       }),
+      ...(pointCompletionSettlement
+        ? [
+            publishRideEvent(env.RIDE_ROOMS, statusMatch[1], 'service:payment', {
+              serviceId: statusMatch[1],
+              paymentMethod: pointCompletionSettlement.kind,
+              paymentStatus: 'PAID',
+            }),
+          ]
+        : []),
       ...(arrivalMessageId
         ? [
             publishRideEvent(env.RIDE_ROOMS, statusMatch[1], 'ride-chat:message', {
@@ -17329,6 +18857,25 @@ async function route(
           },
       }),
       ),
+      ...(assignedProviderUser?.userId
+        ? [
+            saveDriverNotification(env, assignedProviderUser.userId, {
+              type: 'PASSENGER_RIDE_CANCELLED',
+              title: 'Passageiro cancelou a viagem',
+              body:
+                cancellationFeeCents > 0
+                  ? `Você receberá R$ ${(cancellationFeeCents / 100).toFixed(2).replace('.', ',')} de taxa de cancelamento.`
+                  : 'Nenhuma taxa de cancelamento foi aplicada.',
+              serviceId: statusMatch[1],
+              amount: cancellationFeeCents / 100,
+              dedupeKey: `PASSENGER_RIDE_CANCELLED:${statusMatch[1]}`,
+              extraData: {
+                type: 'PASSENGER_RIDE_CANCELLED',
+                serviceId: statusMatch[1],
+              },
+            }),
+          ]
+        : []),
     ]);
     const statusPush: Record<string, { title: string; body: string }> = {
       ARRIVED: {
@@ -17365,7 +18912,7 @@ async function route(
     if (input.status === 'ARRIVED') {
       await publishRideEvent(env.RIDE_ROOMS, statusMatch[1], 'service:waiting', {
         serviceId: statusMatch[1],
-        waitingFreeUntil: new Date(Date.now() + WAITING_FREE_MINUTES * 60_000).toISOString(),
+        waitingFreeUntil: null,
       });
     }
     if (input.status === 'CANCELLED' && !providerRequeue && current.paymentMethod === 'CARD') {
@@ -17409,7 +18956,9 @@ async function route(
     if (!provider || service.providerId !== provider.id) {
       return json(request, env, { error: 'Apenas o motorista vinculado pode confirmar o pagamento' }, 403);
     }
-    if (service.paymentMethod !== 'CASH') return json(request, env, { error: 'Corrida não é em dinheiro' }, 409);
+    if (!['CASH', 'DIRECT'].includes(service.paymentMethod)) {
+      return json(request, env, { error: 'Corrida não é paga diretamente ao motorista' }, 409);
+    }
     if (!['IN_PROGRESS', 'COMPLETED'].includes(service.status)) {
       return json(
         request,
@@ -17421,7 +18970,7 @@ async function route(
       );
     }
     const input = await body(request);
-    if (input.method !== 'CASH') {
+    if (input.method !== service.paymentMethod) {
       return json(
         request,
         env,
@@ -17454,16 +19003,17 @@ async function route(
     }
     const changeDue = Math.round((cashTendered - fare) * 100) / 100;
     const now = new Date().toISOString();
-    const idempotencyKey = `cash:${paymentMatch[1]}`;
+    const idempotencyKey = `${service.paymentMethod.toLowerCase()}:${paymentMatch[1]}`;
     const [updated] = await env.DB.batch([
       env.DB.prepare(
         'UPDATE "ServiceRequest" SET "paymentStatus" = ?, "paidAt" = ?, "updatedAt" = ? WHERE "id" = ? AND "status" IN (?,?) AND "paymentStatus" = ?',
       ).bind('PAID', now, now, paymentMatch[1], 'IN_PROGRESS', 'COMPLETED', 'PENDING'),
       env.DB.prepare(
-        'INSERT INTO "PaymentTransaction" ("id","serviceRequestId","method","status","amount","idempotencyKey","providerPayload","createdAt","updatedAt") SELECT ?,?,\'CASH\',\'PAID\',?,?,?,?,? WHERE EXISTS (SELECT 1 FROM "ServiceRequest" WHERE "id" = ? AND "paymentStatus" = \'PAID\' AND "paidAt" = ?) ON CONFLICT("idempotencyKey") DO UPDATE SET "status" = \'PAID\',"amount" = excluded."amount","providerPayload" = excluded."providerPayload","updatedAt" = excluded."updatedAt"',
+        'INSERT INTO "PaymentTransaction" ("id","serviceRequestId","method","status","amount","idempotencyKey","providerPayload","createdAt","updatedAt") SELECT ?,?, ?,\'PAID\',?,?,?,?,? WHERE EXISTS (SELECT 1 FROM "ServiceRequest" WHERE "id" = ? AND "paymentStatus" = \'PAID\' AND "paidAt" = ?) ON CONFLICT("idempotencyKey") DO UPDATE SET "status" = \'PAID\',"amount" = excluded."amount","providerPayload" = excluded."providerPayload","updatedAt" = excluded."updatedAt"',
       ).bind(
         crypto.randomUUID(),
         paymentMatch[1],
+        service.paymentMethod,
         fare,
         idempotencyKey,
         JSON.stringify({ cashTendered, changeDue }),
@@ -17478,7 +19028,7 @@ async function route(
         crypto.randomUUID(),
         user.id,
         paymentMatch[1],
-        JSON.stringify({ method: 'CASH', cashTendered, changeDue }),
+        JSON.stringify({ method: service.paymentMethod, cashTendered, changeDue }),
         now,
         paymentMatch[1],
         now,
@@ -17585,6 +19135,7 @@ export function isD1QuotaError(message: string): boolean {
 export { RideRoom };
 
 function withRequestTelemetry(response: Response, requestId: string, durationMs: number): Response {
+  if (response.status === 101) return response;
   const headers = new Headers(response.headers);
   headers.set('X-Request-ID', requestId);
   headers.set('Server-Timing', `app;dur=${durationMs}`);
@@ -17655,6 +19206,9 @@ export default {
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     const startedAt = Date.now();
+    ctx.waitUntil(expireUniversalCatalogReservations(env).then((count) => {
+      if (count > 0) console.info('Reservas de catálogo expiradas', { count });
+    }).catch((error) => console.error('Falha ao expirar reservas do catálogo', error)));
     ctx.waitUntil(
       processDriverDispatchMaintenance(
         env,

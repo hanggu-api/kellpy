@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../theme/app_appearance.dart';
+
 enum DriverSocialGlyph {
   add,
   bell,
@@ -140,7 +142,7 @@ class _DriverSocialIconPainter extends CustomPainter {
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             const Rect.fromLTWH(3, 3, 15, 15),
-            const Radius.circular(3),
+            const Radius.circular(AppAppearance.radiusExtraTight),
           ),
           stroke,
         );
@@ -178,7 +180,7 @@ class _DriverSocialIconPainter extends CustomPainter {
             ..lineTo(10.5, 15.5)
             ..lineTo(17, 8.5),
           Paint()
-            ..color = Colors.white
+            ..color = AppAppearance.paletteWhite
             ..style = PaintingStyle.stroke
             ..strokeWidth = 2
             ..strokeCap = StrokeCap.round
@@ -224,16 +226,27 @@ class _DriverSocialPhotoPainter extends CustomPainter {
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: warmScene
-            ? const [Color(0xFF889CCB), Color(0xFFF0AD88), Color(0xFFFAE0B4)]
-            : const [Color(0xFF6D96BE), Color(0xFFB7C7D7), Color(0xFFE7D8C8)],
+            ? const [
+                AppAppearance.driverSocialFeedWarmSky,
+                AppAppearance.driverSocialFeedWarmHorizon,
+                AppAppearance.driverSocialFeedWarmGround,
+              ]
+            : const [
+                AppAppearance.driverSocialFeedCoolSky,
+                AppAppearance.driverSocialFeedCoolHorizon,
+                AppAppearance.driverSocialFeedCoolGround,
+              ],
       ).createShader(const Rect.fromLTWH(0, 0, 320, 150));
     canvas.drawRect(const Rect.fromLTWH(0, 0, 320, 150), sky);
 
     final sunPaint = Paint()
-      ..color = warmScene ? const Color(0xFFFFD18B) : const Color(0xFFF4E8C9);
+      ..color = warmScene
+          ? AppAppearance.driverSocialFeedWarmSun
+          : AppAppearance.driverSocialFeedCoolSun;
     canvas.drawCircle(Offset(warmScene ? 240 : 78, 42), 16, sunPaint);
 
-    final distant = Paint()..color = const Color(0xFF697E9D);
+    final distant = Paint()
+      ..color = AppAppearance.driverSocialFeedDistantBuildings;
     final buildings = [
       const Rect.fromLTWH(15, 68, 20, 36),
       const Rect.fromLTWH(41, 58, 25, 46),
@@ -249,11 +262,16 @@ class _DriverSocialPhotoPainter extends CustomPainter {
     for (var index = 0; index < buildings.length; index++) {
       final rect = buildings[index];
       canvas.drawRRect(
-        RRect.fromRectAndRadius(rect, const Radius.circular(2)),
+        RRect.fromRectAndRadius(
+          rect,
+          const Radius.circular(AppAppearance.radiusMicro),
+        ),
         distant,
       );
       final windowPaint = Paint()
-        ..color = const Color(0xFFE9D9B6).withValues(alpha: 0.7);
+        ..color = AppAppearance.driverSocialFeedBuildingWindows.withValues(
+          alpha: 0.7,
+        );
       for (var row = 0; row < 3; row++) {
         canvas.drawRect(
           Rect.fromLTWH(rect.left + 5, rect.top + 6 + row * 9, 3, 4),
@@ -274,7 +292,10 @@ class _DriverSocialPhotoPainter extends CustomPainter {
       ..lineTo(320, 150)
       ..lineTo(0, 150)
       ..close();
-    canvas.drawPath(ground, Paint()..color = const Color(0xFF47566D));
+    canvas.drawPath(
+      ground,
+      Paint()..color = AppAppearance.driverSocialFeedGround,
+    );
 
     final road = Path()
       ..moveTo(112, 99)
@@ -282,9 +303,9 @@ class _DriverSocialPhotoPainter extends CustomPainter {
       ..lineTo(302, 150)
       ..lineTo(18, 150)
       ..close();
-    canvas.drawPath(road, Paint()..color = const Color(0xFF303C52));
+    canvas.drawPath(road, Paint()..color = AppAppearance.driverSocialFeedRoad);
     final lane = Paint()
-      ..color = const Color(0xFFF1D7A5)
+      ..color = AppAppearance.driverSocialFeedLaneMarking
       ..strokeWidth = 2;
     canvas.drawLine(const Offset(160, 107), const Offset(160, 115), lane);
     canvas.drawLine(const Offset(160, 123), const Offset(160, 133), lane);
@@ -298,7 +319,10 @@ class _DriverSocialPhotoPainter extends CustomPainter {
       ..lineTo(320, 150)
       ..lineTo(0, 150)
       ..close();
-    canvas.drawPath(dashboard, Paint()..color = const Color(0xFF202B3E));
+    canvas.drawPath(
+      dashboard,
+      Paint()..color = AppAppearance.driverSocialFeedDashboard,
+    );
     canvas.restore();
   }
 

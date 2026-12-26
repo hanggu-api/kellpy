@@ -1,29 +1,32 @@
 // ── Cliente HTTP com logs verbosos (causa de erros sempre visível) ──
 
-const API_BASE = '/api/v1';
-const TOKEN_KEY = 'vd_token';
+const API_BASE = "/api/v1";
+const TOKEN_KEY = "vd_token";
 
-function log(level: 'debug' | 'info' | 'error', tag: string, msg: string) {
-  if (import.meta.env.PROD && level === 'debug') return;
+function log(level: "debug" | "info" | "error", tag: string, msg: string) {
+  if (import.meta.env.PROD && level === "debug") return;
   const ts = new Date().toISOString();
-  const prefix = level === 'error' ? '❌' : level === 'info' ? 'ℹ️' : '🔍';
+  const prefix = level === "error" ? "❌" : level === "info" ? "ℹ️" : "🔍";
   // eslint-disable-next-line no-console
   console.log(`[${ts}] ${prefix} [${tag}] ${msg}`);
 }
 
 function safeBody(body: unknown): string {
-  if (body === undefined) return '';
+  if (body === undefined) return "";
   try {
     const value = JSON.parse(
       JSON.stringify(body, (key, current) => {
-      if (/password|token|secret|authorization/i.test(key)) return '[REDACTED]';
-      return current;
+        if (/password|token|secret|authorization/i.test(key))
+          return "[REDACTED]";
+        return current;
       }),
     );
     const serialized = JSON.stringify(value);
-    return serialized.length > 1000 ? `${serialized.slice(0, 1000)}...` : serialized;
+    return serialized.length > 1000
+      ? `${serialized.slice(0, 1000)}...`
+      : serialized;
   } catch {
-    return '[unserializable body]';
+    return "[unserializable body]";
   }
 }
 
@@ -35,9 +38,11 @@ export function getTokenRole(): string | null {
   const token = getToken();
   if (!token) return null;
   try {
-    const payload = token.split('.')[1];
-    const decoded = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
-    return typeof decoded.role === 'string' ? decoded.role : null;
+    const payload = token.split(".")[1];
+    const decoded = JSON.parse(
+      atob(payload.replace(/-/g, "+").replace(/_/g, "/")),
+    );
+    return typeof decoded.role === "string" ? decoded.role : null;
   } catch {
     return null;
   }
@@ -51,7 +56,11 @@ export function setToken(token: string | null) {
 export class ApiError extends Error {
   status: number;
   details?: Record<string, unknown>;
-  constructor(status: number, message: string, details?: Record<string, unknown>) {
+  constructor(
+    status: number,
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.status = status;
     this.details = details;
@@ -72,20 +81,20 @@ async function request<T>(
 ): Promise<T> {
   const url = `${API_BASE}${path}`;
   const sw = performance.now();
-  log('debug', 'API', `→ ${method} ${url} ${safeBody(body)}`);
+  log("debug", "API", `→ ${method} ${url} ${safeBody(body)}`);
 
   const token = getToken();
   const controller = new AbortController();
   const timeout = window.setTimeout(
     () => controller.abort(),
-    options.timeoutMs ?? (method === 'GET' ? 15_000 : 30_000),
+    options.timeoutMs ?? (method === "GET" ? 15_000 : 30_000),
   );
   let resp: Response;
   try {
     resp = await fetch(url, {
       method,
       headers: {
-        'Content-Type': 'application/json',
+        "Content-Type": "application/json",
         ...extraHeaders,
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
@@ -93,11 +102,21 @@ async function request<T>(
       signal: controller.signal,
     });
   } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') {
-      throw new ApiError(408, 'A solicitação excedeu o tempo limite. Tente novamente.');
+    if (e instanceof DOMException && e.name === "AbortError") {
+      throw new ApiError(
+        408,
+        "A solicitação excedeu o tempo limite. Tente novamente.",
+      );
     }
-    log('error', 'API', `← ${method} ${url} → FALHA DE REDE após ${(performance.now() - sw).toFixed(0)}ms: ${e}`);
-    throw new ApiError(0, 'Falha de conexão com o backend. Ele está rodando em :3001?');
+    log(
+      "error",
+      "API",
+      `← ${method} ${url} → FALHA DE REDE após ${(performance.now() - sw).toFixed(0)}ms: ${e}`,
+    );
+    throw new ApiError(
+      0,
+      "Falha de conexão com o backend. Ele está rodando em :3001?",
+    );
   } finally {
     window.clearTimeout(timeout);
   }
@@ -109,25 +128,34 @@ async function request<T>(
     let errorBody: Record<string, unknown> | undefined;
     try {
       const parsed: unknown = JSON.parse(text);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         errorBody = parsed as Record<string, unknown>;
       }
     } catch {
       /* mantém o texto da resposta */
     }
-    const msg = typeof errorBody?.error === 'string' ? errorBody.error : text;
-    log('error', 'API', `← ${method} ${url} → ${resp.status} (${ms}ms) | body: ${text.slice(0, 500)}`);
-    if (resp.status === 401 && options.clearTokenOnUnauthorized !== false) setToken(null);
+    const msg = typeof errorBody?.error === "string" ? errorBody.error : text;
+    log(
+      "error",
+      "API",
+      `← ${method} ${url} → ${resp.status} (${ms}ms) | body: ${text.slice(0, 500)}`,
+    );
+    if (resp.status === 401 && options.clearTokenOnUnauthorized !== false)
+      setToken(null);
     throw new ApiError(resp.status, msg, errorBody);
   }
 
-  log('debug', 'API', `← ${method} ${url} → ${resp.status} (${ms}ms) | ${text.length} bytes`);
+  log(
+    "debug",
+    "API",
+    `← ${method} ${url} → ${resp.status} (${ms}ms) | ${text.length} bytes`,
+  );
   return text ? JSON.parse(text) : (undefined as T);
 }
 
 export async function logout(): Promise<void> {
   try {
-    await request<void>('POST', '/auth/logout');
+    await request<void>("POST", "/auth/logout");
   } catch {
     // A local logout must still finish when the API is unavailable.
   } finally {
@@ -136,31 +164,38 @@ export async function logout(): Promise<void> {
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>('GET', path),
-  post: <T>(path: string, body?: unknown, headers?: Record<string, string>, options?: RequestOptions) =>
-    request<T>('POST', path, body, headers, options),
-  patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
-  put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
-  delete: <T>(path: string) => request<T>('DELETE', path),
+  get: <T>(path: string) => request<T>("GET", path),
+  post: <T>(
+    path: string,
+    body?: unknown,
+    headers?: Record<string, string>,
+    options?: RequestOptions,
+  ) => request<T>("POST", path, body, headers, options),
+  patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),
+  put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
+  delete: <T>(path: string) => request<T>("DELETE", path),
 };
 
-export async function uploadAdminAppAsset<T = AdminAppAsset>(key: string, file: File): Promise<T> {
+export async function uploadAdminAppAsset<T = AdminAppAsset>(
+  key: string,
+  file: File,
+): Promise<T> {
   const url = `${API_BASE}/admin/app-assets/${encodeURIComponent(key)}`;
   const token = getToken();
-  log('debug', 'API', `→ PUT ${url} [image ${file.type}, ${file.size} bytes]`);
+  log("debug", "API", `→ PUT ${url} [image ${file.type}, ${file.size} bytes]`);
   let response: Response;
   try {
     response = await fetch(url, {
-      method: 'PUT',
+      method: "PUT",
       headers: {
-        'Content-Type': file.type,
+        "Content-Type": file.type,
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: file,
     });
   } catch (cause) {
-    log('error', 'API', `← PUT ${url} → falha de rede: ${cause}`);
-    throw new ApiError(0, 'Falha de conexão com o backend.');
+    log("error", "API", `← PUT ${url} → falha de rede: ${cause}`);
+    throw new ApiError(0, "Falha de conexão com o backend.");
   }
 
   const text = await response.text();
@@ -168,7 +203,12 @@ export async function uploadAdminAppAsset<T = AdminAppAsset>(key: string, file: 
     let message = text;
     try {
       const body: unknown = JSON.parse(text);
-      if (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string') {
+      if (
+        body &&
+        typeof body === "object" &&
+        "error" in body &&
+        typeof body.error === "string"
+      ) {
         message = body.error;
       }
     } catch {
@@ -177,7 +217,7 @@ export async function uploadAdminAppAsset<T = AdminAppAsset>(key: string, file: 
     if (response.status === 401) setToken(null);
     throw new ApiError(response.status, message);
   }
-  return text ? JSON.parse(text) as T : undefined as T;
+  return text ? (JSON.parse(text) as T) : (undefined as T);
 }
 
 // ── Tipos ──
@@ -233,7 +273,7 @@ export interface AdminStoreLinkRequest {
   storeName: string;
   storeAddress: string;
   storePhone: string;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: "PENDING" | "APPROVED" | "REJECTED";
   reviewReason: string | null;
   approvedStoreId: string | null;
   createdAt: string;
@@ -309,7 +349,7 @@ export interface AdminLiveDelivery {
   storeName: string;
   courierId: string;
   courierName: string;
-  assignmentStatus: 'ASSIGNED' | 'PICKED_UP';
+  assignmentStatus: "ASSIGNED" | "PICKED_UP";
   orderStatus: string;
   assignmentUpdatedAt: string;
   lat: number | null;
@@ -531,6 +571,20 @@ export interface AdminRideOperations {
   incidentsToReview: number;
   failedPayments: number;
   completedUnpaid: number;
+  cancellations: Array<{
+    id: string;
+    serviceId: string;
+    title: string;
+    type: 'PROPOSAL' | 'CANCELLATION';
+    status: string;
+    serviceStatus: string;
+    initiator: 'PASSENGER' | 'DRIVER' | 'OPERATOR' | 'UNKNOWN';
+    reason: string | null;
+    stage: string;
+    activityAt: string;
+    clientName: string;
+    providerName: string | null;
+  }>;
   averages: {
     requestToAcceptance: { seconds: number | null; sampleSize: number };
     driverDepartureToPickup: { seconds: number | null; sampleSize: number };
@@ -642,7 +696,7 @@ export interface HomeLayout {
   minAppVersion?: string;
   // `db` = banco; `default` = padrão embutido; `none` = tela sem layout, o app
   // usa a versão fixa em Dart.
-  source: 'db' | 'default' | 'none';
+  source: "db" | "default" | "none";
   updatedAt: string | null;
   blocks: LayoutBlock[];
 }
@@ -650,7 +704,7 @@ export interface HomeLayout {
 export interface ScreenDefinition {
   key: string;
   title: string;
-  audience: 'PUBLIC' | 'CLIENT' | 'PROVIDER';
+  audience: "PUBLIC" | "CLIENT" | "PROVIDER";
   publicRead: boolean;
   actions: string[];
   bindings?: string[];

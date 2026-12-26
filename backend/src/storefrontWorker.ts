@@ -6,6 +6,7 @@ import {
 import { handleStoreAppointmentsRequest } from "./storeAppointmentsWorker";
 import { handleStoreMerchantInsightsRequest } from "./storeMerchantInsightsWorker";
 import { handleStoreServiceRequest } from "./storeServiceRequestWorker";
+import { handleStoreDiningClientRequest } from "./storeDiningWorker";
 import {
   calculateStoreDeliveryFee,
   type StoreDeliveryFeeMode,
@@ -28,6 +29,11 @@ import {
 } from "./lib/wikimediaCommons";
 import { containsProhibitedChatContent } from "./lib/chatModeration";
 import { parseOptionPriceCents } from "./lib/place_menu_options";
+import {
+  createDiningGuestIdempotencyKey,
+  createDiningGuestOrderToken,
+  DINING_GUEST_USER_ID,
+} from "./lib/diningGuestOrderToken";
 import type {
   Ai,
   D1Database,
@@ -1069,29 +1075,33 @@ async function getProductMediaByIds(
   productIds: string[],
 ): Promise<Map<string, ProductMediaRow[]>> {
   if (productIds.length === 0) return new Map();
-  const placeholders = productIds.map(() => "?").join(",");
-  const mediaResult = await env.DB.prepare(
-    `SELECT "id","productId","mediaType","url","contentType",
-            "sizeBytes","durationMs","position"
-     FROM "StoreProductMedia"
-     WHERE "productId" IN (${placeholders})
-     ORDER BY "productId","position" ASC,"createdAt" ASC`,
-  )
-    .bind(...productIds)
-    .all<ProductMediaRow & { productId: string }>();
   const mediaByProduct = new Map<string, ProductMediaRow[]>();
-  for (const media of mediaResult.results ?? []) {
-    const items = mediaByProduct.get(media.productId) ?? [];
-    items.push({
-      id: media.id,
-      mediaType: media.mediaType,
-      url: media.url,
-      contentType: media.contentType,
-      sizeBytes: media.sizeBytes,
-      durationMs: media.durationMs,
-      position: media.position,
-    });
-    mediaByProduct.set(media.productId, items);
+  const batchSize = 100;
+  for (let offset = 0; offset < productIds.length; offset += batchSize) {
+    const batchIds = productIds.slice(offset, offset + batchSize);
+    const placeholders = batchIds.map(() => "?").join(",");
+    const mediaResult = await env.DB.prepare(
+      `SELECT "id","productId","mediaType","url","contentType",
+              "sizeBytes","durationMs","position"
+       FROM "StoreProductMedia"
+       WHERE "productId" IN (${placeholders})
+       ORDER BY "productId","position" ASC,"createdAt" ASC`,
+    )
+      .bind(...batchIds)
+      .all<ProductMediaRow & { productId: string }>();
+    for (const media of mediaResult.results ?? []) {
+      const items = mediaByProduct.get(media.productId) ?? [];
+      items.push({
+        id: media.id,
+        mediaType: media.mediaType,
+        url: media.url,
+        contentType: media.contentType,
+        sizeBytes: media.sizeBytes,
+        durationMs: media.durationMs,
+        position: media.position,
+      });
+      mediaByProduct.set(media.productId, items);
+    }
   }
   return mediaByProduct;
 }
@@ -3974,10 +3984,11 @@ async function createOrder(
   slug: string,
   notifyUser?: StorefrontNotificationHandler,
 ): Promise<Response> {
-  if (user.role !== "CLIENT") {
+  const isGuest = user.role === "PUBLIC";
+  if (user.role !== "CLIENT" && !isGuest) {
     return jsonResponse(
       json,
-      { error: "Somente clientes podem fazer pedidos." },
+      { error: "Somente clientes e garçons autorizados podem fazer pedidos." },
       403,
     );
   }
@@ -3998,6 +4009,10 @@ async function createOrder(
   }
 
   const body = input as Record<string, unknown>;
+  const orderChannel =
+    typeof body.orderChannel === "string" ? body.orderChannel : "STORE";
+  const tablePublicId =
+    typeof body.tablePublicId === "string" ? body.tablePublicId.trim() : "";
   const deliveryMethod = body.deliveryMethod;
   const paymentMethod =
     typeof body.paymentMethod === "string"
@@ -4010,6 +4025,12 @@ async function createOrder(
   const orderNote = typeof body.notes === "string" ? body.notes.trim() : "";
   const rawItems = body.items;
   if (
+    !["STORE", "QR", "WAITER"].includes(orderChannel) ||
+    (body.orderChannel !== undefined &&
+      typeof body.orderChannel !== "string") ||
+    (orderChannel === "STORE" && body.tablePublicId !== undefined) ||
+    (orderChannel !== "STORE" &&
+      (tablePublicId.length < 1 || tablePublicId.length > 200)) ||
     (deliveryMethod !== "DELIVERY" && deliveryMethod !== "PICKUP") ||
     (body.paymentMethod !== undefined &&
       typeof body.paymentMethod !== "string") ||
@@ -4046,6 +4067,24 @@ async function createOrder(
       json,
       { error: "Confira os dados e os itens do pedido." },
       400,
+    );
+  }
+  if (
+    isGuest &&
+    (orderChannel !== "QR" ||
+      !["PIX", "CASH_AT_PICKUP", "CARD_AT_PICKUP"].includes(paymentMethod))
+  ) {
+    return jsonResponse(
+      json,
+      { error: "Visitantes só podem pedir pelo QR de uma mesa ativa." },
+      403,
+    );
+  }
+  if (isGuest && !env.JWT_SECRET?.trim()) {
+    return jsonResponse(
+      json,
+      { error: "Pedidos de mesa sem login estão temporariamente indisponíveis." },
+      503,
     );
   }
 
@@ -4088,6 +4127,66 @@ async function createOrder(
   if (!store) {
     return jsonResponse(json, { error: "Loja não encontrada." }, 404);
   }
+  const now = new Date().toISOString();
+  let diningTable: { tableId: string; sessionId: string; label: string } | null =
+    null;
+  if (orderChannel !== "STORE") {
+    if (
+      deliveryMethod !== "PICKUP" ||
+      deliveryAddress.length > 0 ||
+      deliveryQuoteId.length > 0
+    ) {
+      return jsonResponse(
+        json,
+        { error: "Pedidos de mesa não podem usar endereço ou cotação de entrega." },
+        400,
+      );
+    }
+    diningTable = await env.DB.prepare(
+      `SELECT t."id" AS "tableId",t."label",session."id" AS "sessionId"
+       FROM "StoreDiningTable" t
+       JOIN "StoreDiningSession" session
+         ON session."tableId"=t."id" AND session."closedAt" IS NULL
+         AND session."expiresAt">?
+       WHERE t."storeId"=? AND t."publicId"=? AND t."active"=1
+       LIMIT 1`,
+    )
+      .bind(now, store.id, tablePublicId)
+      .first<{ tableId: string; label: string; sessionId: string }>();
+    if (!diningTable) {
+      return jsonResponse(
+        json,
+        { error: "A sessão desta mesa expirou ou foi encerrada." },
+        409,
+      );
+    }
+    if (orderChannel === "WAITER") {
+      const membership = await env.DB.prepare(
+        `SELECT 1 AS "allowed" FROM "StoreStaff"
+         WHERE "storeId"=? AND "userId"=? AND "role"='WAITER'
+           AND "status"='ACTIVE'
+         LIMIT 1`,
+      )
+        .bind(store.id, user.id)
+        .first<{ allowed: number }>();
+      if (!membership) {
+        return jsonResponse(
+          json,
+          { error: "Você não tem acesso de garçom ativo nesta loja." },
+          403,
+        );
+      }
+    }
+  }
+  const orderUserId = isGuest ? DINING_GUEST_USER_ID : user.id;
+  const storedIdempotencyKey =
+    isGuest && diningTable
+      ? await createDiningGuestIdempotencyKey(
+          tablePublicId,
+          diningTable.sessionId,
+          idempotencyKey,
+        )
+      : idempotencyKey;
   if (isFoodOrderStore(store)) {
     const availability = storeOrderAvailability(store, new Date());
     if (availability.isOpen !== true) {
@@ -4105,7 +4204,11 @@ async function createOrder(
   if (deliveryMethod === "DELIVERY" && !bool(store.deliveryEnabled)) {
     return jsonResponse(json, { error: "Esta loja não oferece entrega." }, 422);
   }
-  if (deliveryMethod === "PICKUP" && !bool(store.pickupEnabled)) {
+  if (
+    deliveryMethod === "PICKUP" &&
+    orderChannel === "STORE" &&
+    !bool(store.pickupEnabled)
+  ) {
     return jsonResponse(json, { error: "Esta loja não oferece retirada." }, 422);
   }
   if (paymentMethod === "PIX") {
@@ -4138,8 +4241,22 @@ async function createOrder(
       );
     }
   }
+  if (orderChannel !== "STORE" && paymentMethod === "CARD_AT_PICKUP") {
+    const pointConnection = await env.DB.prepare(
+      `SELECT 1 AS "connected" FROM "StoreMercadoPagoPointConnection"
+       WHERE "storeId"=? AND "deviceId" IS NOT NULL LIMIT 1`,
+    )
+      .bind(store.id)
+      .first<{ connected: number }>();
+    if (!pointConnection) {
+      return jsonResponse(
+        json,
+        { error: "A loja ainda não configurou a conta e a maquininha Point." },
+        409,
+      );
+    }
+  }
 
-  const now = new Date().toISOString();
   const deliveryQuote =
     deliveryMethod === "DELIVERY"
       ? await env.DB.prepare(
@@ -4323,6 +4440,9 @@ async function createOrder(
   }
   totalCents += deliveryFeeCents;
   const orderId = crypto.randomUUID();
+  const guestOrderExpiresAt = isGuest
+    ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+    : null;
   const statements = [
     env.DB.prepare(
       `INSERT INTO "StoreOrder"
@@ -4331,20 +4451,21 @@ async function createOrder(
           "deliveryFeeCents","deliveryDistanceMeters","deliveryDurationSeconds",
           "deliveryFeeMode","deliveryPricePerKmCents","deliveryQuoteId",
           "paymentMethod","paymentStatus","deliveryDestinationLat",
-          "deliveryDestinationLng")
-       VALUES (?,?,?,'PENDING',?,?,?,?,?,?,?,?,?,?,?,?,?,?,'UNPAID',?,?)
+          "deliveryDestinationLng","orderChannel","diningTableId",
+          "diningSessionId","createdByUserId")
+       VALUES (?,?,?,'PENDING',?,?,?,?,?,?,?,?,?,?,?,?,?,?,'UNPAID',?,?,?,?,?,?)
        ON CONFLICT("userId","idempotencyKey") DO NOTHING`,
     ).bind(
       orderId,
       store.id,
-      user.id,
+      orderUserId,
       totalCents,
       orderNote || null,
       now,
       now,
       deliveryMethod,
       deliveryMethod === "DELIVERY" ? deliveryAddress : null,
-      idempotencyKey,
+      storedIdempotencyKey,
       deliveryFeeCents,
       deliveryQuote?.deliveryDistanceMeters ?? null,
       deliveryQuote?.deliveryDurationSeconds ?? null,
@@ -4354,6 +4475,10 @@ async function createOrder(
       paymentMethod,
       deliveryQuote?.destinationLat ?? null,
       deliveryQuote?.destinationLng ?? null,
+      orderChannel,
+      diningTable?.tableId ?? null,
+      diningTable?.sessionId ?? null,
+      isGuest ? null : user.id,
     ),
     ...pricedItems.map((item) =>
       env.DB.prepare(
@@ -4376,6 +4501,28 @@ async function createOrder(
         orderId,
       ),
     ),
+    ...(isGuest && diningTable && guestOrderExpiresAt
+      ? [
+          env.DB.prepare(
+            `INSERT INTO "StoreDiningGuestOrder"
+               ("orderId","sessionId","expiresAt","createdAt")
+             SELECT ?,?,?,?
+             WHERE EXISTS (
+               SELECT 1 FROM "StoreOrder"
+               WHERE "id"=? AND "userId"=? AND "idempotencyKey"=?
+             )
+             ON CONFLICT("orderId") DO NOTHING`,
+          ).bind(
+            orderId,
+            diningTable.sessionId,
+            guestOrderExpiresAt,
+            now,
+            orderId,
+            orderUserId,
+            storedIdempotencyKey,
+          ),
+        ]
+      : []),
     ...(deliveryQuote
       ? [
           env.DB.prepare(
@@ -4387,11 +4534,15 @@ async function createOrder(
   ];
   const batchResult = await env.DB.batch(statements);
   const order = await env.DB.prepare(
-    `SELECT "id","status","totalCents","deliveryMethod","deliveryFeeCents",
-            "paymentMethod","paymentStatus","createdAt"
-     FROM "StoreOrder" WHERE "userId"=? AND "idempotencyKey"=? LIMIT 1`,
+    `SELECT o."id",o."status",o."totalCents",o."deliveryMethod",
+            o."deliveryFeeCents",o."paymentMethod",o."paymentStatus",
+            o."createdAt",o."orderChannel",o."diningTableId",
+            o."diningSessionId",t."label" AS "tableLabel"
+     FROM "StoreOrder" o
+     LEFT JOIN "StoreDiningTable" t ON t."id"=o."diningTableId"
+     WHERE o."userId"=? AND o."idempotencyKey"=? LIMIT 1`,
   )
-    .bind(user.id, idempotencyKey)
+    .bind(orderUserId, storedIdempotencyKey)
     .first<{
       id: string;
       status: string;
@@ -4401,6 +4552,10 @@ async function createOrder(
       paymentMethod: string;
       paymentStatus: string;
       createdAt: string;
+      orderChannel: string;
+      diningTableId: string | null;
+      diningSessionId: string | null;
+      tableLabel: string | null;
     }>();
   if (!order) {
     return jsonResponse(
@@ -4412,9 +4567,35 @@ async function createOrder(
       409,
     );
   }
+  let guestAccessToken: string | undefined;
+  if (isGuest) {
+    const access = await env.DB.prepare(
+      `SELECT "sessionId","expiresAt" FROM "StoreDiningGuestOrder"
+       WHERE "orderId"=? AND "sessionId"=? AND "expiresAt">? LIMIT 1`,
+    )
+      .bind(order.id, order.diningSessionId, new Date().toISOString())
+      .first<{ sessionId: string; expiresAt: string }>();
+    if (!access || !order.diningSessionId || !env.JWT_SECRET) {
+      return jsonResponse(
+        json,
+        { error: "Não foi possível criar o acesso seguro ao pedido." },
+        409,
+      );
+    }
+    guestAccessToken = await createDiningGuestOrderToken(env.JWT_SECRET, {
+      orderId: order.id,
+      sessionId: access.sessionId,
+      expiresAt: access.expiresAt,
+    });
+  }
 
   const created = Number(batchResult[0]?.meta.changes ?? 0) === 1;
-  if (order.paymentMethod !== paymentMethod) {
+  if (
+    order.paymentMethod !== paymentMethod ||
+    order.orderChannel !== orderChannel ||
+    order.diningTableId !== (diningTable?.tableId ?? null) ||
+    order.diningSessionId !== (diningTable?.sessionId ?? null)
+  ) {
     return jsonResponse(
       json,
       {
@@ -4486,6 +4667,9 @@ async function createOrder(
       paymentMethod: order.paymentMethod,
       paymentStatus: order.paymentStatus,
       createdAt: order.createdAt,
+      orderChannel: order.orderChannel,
+      tableLabel: order.tableLabel,
+      ...(guestAccessToken ? { guestAccessToken } : {}),
     },
     created ? 201 : 200,
   );
@@ -4565,10 +4749,12 @@ async function getCustomerStoreOrders(
   const orders = await env.DB.prepare(
     `SELECT o."id",o."status",o."totalCents",o."deliveryMethod",
             o."deliveryFeeCents",o."paymentMethod",o."paymentStatus",
+            o."orderChannel",t."label" AS "tableLabel",
             o."createdAt",s."name" AS "storeName",
             r."rating" AS "reviewRating",r."comment" AS "reviewComment"
      FROM "StoreOrder" o
      JOIN "Store" s ON s."id"=o."storeId"
+     LEFT JOIN "StoreDiningTable" t ON t."id"=o."diningTableId"
      LEFT JOIN "StoreReview" r ON r."orderId"=o."id"
      WHERE o."userId"=?
      ORDER BY o."createdAt" DESC
@@ -4583,6 +4769,8 @@ async function getCustomerStoreOrders(
       deliveryFeeCents: number;
       paymentMethod: string;
       paymentStatus: string;
+      orderChannel: string;
+      tableLabel: string | null;
       createdAt: string;
       storeName: string;
       reviewRating: number | null;
@@ -4811,6 +4999,7 @@ async function getCustomerStoreOrderTracking(
 
   const order = await env.DB.prepare(
     `SELECT o."id",o."status",o."deliveryMethod",o."deliveryAddress",
+            o."orderChannel",t."label" AS "tableLabel",
             o."deliveryDestinationLat",o."deliveryDestinationLng",
             o."totalCents",o."deliveryFeeCents",o."paymentMethod",
             o."paymentStatus",o."notes" AS "orderNotes",
@@ -4829,6 +5018,7 @@ async function getCustomerStoreOrderTracking(
      FROM "StoreOrder" o
      JOIN "Store" s ON s."id"=o."storeId"
      JOIN "ImportedPlace" p ON p."id"=s."placeId"
+     LEFT JOIN "StoreDiningTable" t ON t."id"=o."diningTableId"
      LEFT JOIN "StoreDeliveryAssignment" a
        ON a."orderId"=o."id" AND a."status"='PICKED_UP'
      LEFT JOIN "User" u ON u."id"=a."courierId"
@@ -4843,6 +5033,8 @@ async function getCustomerStoreOrderTracking(
       status: string;
       deliveryMethod: string;
       deliveryAddress: string | null;
+      orderChannel: string;
+      tableLabel: string | null;
       deliveryDestinationLat: number | null;
       deliveryDestinationLng: number | null;
       totalCents: number;
@@ -4938,6 +5130,8 @@ async function getCustomerStoreOrderTracking(
     status: order.status,
     deliveryMethod: order.deliveryMethod,
     deliveryAddress: order.deliveryAddress,
+    orderChannel: order.orderChannel,
+    tableLabel: order.tableLabel,
     destination: {
       lat: order.deliveryDestinationLat,
       lng: order.deliveryDestinationLng,
@@ -5577,6 +5771,15 @@ export async function handleStorefrontRequest(
   json: StorefrontJson,
   notifyUser?: StorefrontNotificationHandler,
 ): Promise<Response | null> {
+  const diningClientResponse = await handleStoreDiningClientRequest(
+    request,
+    env,
+    path,
+    user,
+    json,
+  );
+  if (diningClientResponse) return diningClientResponse;
+
   const serviceRequestResponse = await handleStoreServiceRequest(
     request,
     env,
@@ -5948,7 +6151,7 @@ export async function handleStorefrontRequest(
     /^\/stores\/([^/]+)\/payment-options$/,
   );
   if (paymentOptionsMatch && request.method === "GET") {
-    if (user.role !== "CLIENT") {
+    if (user.role !== "CLIENT" && user.role !== "PUBLIC") {
       return jsonResponse(
         json,
         { error: "Somente clientes podem consultar pagamentos." },

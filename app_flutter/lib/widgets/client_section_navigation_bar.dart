@@ -21,6 +21,7 @@ class ClientSectionNavigationBar extends StatefulWidget {
     this.activeStoreOrderStatus,
     this.compact = false,
     this.hideBagDestination = false,
+    this.showGlobalCartAction = false,
     this.storeServiceFactory,
   });
 
@@ -30,6 +31,7 @@ class ClientSectionNavigationBar extends StatefulWidget {
   final String? activeStoreOrderStatus;
   final bool compact;
   final bool hideBagDestination;
+  final bool showGlobalCartAction;
   final StoreService Function(String? Function())? storeServiceFactory;
 
   @override
@@ -37,8 +39,7 @@ class ClientSectionNavigationBar extends StatefulWidget {
       _ClientSectionNavigationBarState();
 }
 
-class _ClientSectionNavigationBarState
-    extends State<ClientSectionNavigationBar>
+class _ClientSectionNavigationBarState extends State<ClientSectionNavigationBar>
     with WidgetsBindingObserver {
   static const _orderRefreshInterval = Duration(seconds: 10);
 
@@ -99,7 +100,7 @@ class _ClientSectionNavigationBarState
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _configureOrderPolling();
+      _configureOrderPolling(listenToAuth: false);
       unawaited(_refreshActiveOrder());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
@@ -114,7 +115,7 @@ class _ClientSectionNavigationBarState
     if (oldWidget.hasActiveStoreOrder != widget.hasActiveStoreOrder ||
         oldWidget.activeStoreOrderStatus != widget.activeStoreOrderStatus ||
         oldWidget.checkoutAction != widget.checkoutAction) {
-      _configureOrderPolling();
+      _configureOrderPolling(listenToAuth: false);
     }
     if (oldWidget.currentLocation != widget.currentLocation &&
         widget.hasActiveStoreOrder == null &&
@@ -132,7 +133,7 @@ class _ClientSectionNavigationBarState
     super.dispose();
   }
 
-  void _configureOrderPolling() {
+  void _configureOrderPolling({bool listenToAuth = true}) {
     if (widget.hasActiveStoreOrder != null ||
         widget.activeStoreOrderStatus != null ||
         widget.checkoutAction != null) {
@@ -140,7 +141,7 @@ class _ClientSectionNavigationBarState
       return;
     }
 
-    final auth = Provider.of<AuthProvider?>(context);
+    final auth = Provider.of<AuthProvider?>(context, listen: listenToAuth);
     final user = auth?.user;
     final token = auth?.token;
     if (user?.role != 'CLIENT' ||
@@ -316,23 +317,16 @@ class _ClientSectionNavigationBarState
         child: FilledButton(
           key: const ValueKey('client-global-cart-action'),
           style: AppAppearance.filledButtonStyle(
-            backgroundColor: const Color(0xFFE53935),
+            backgroundColor: AppAppearance.storeClosedIndicatorColor,
             foregroundColor: AppAppearance.paletteWhite,
             padding: const EdgeInsets.symmetric(
               horizontal: AppAppearance.spacing12,
             ),
           ),
-          onPressed: () => context.go('/cart'),
+          onPressed: () => _goToBag(false),
           child: Row(
             children: [
-              RemoteAssetImage(
-                assetPath: 'assets/icon/icone2/sacolas-de-compras.webp',
-                width: AppAppearance.layoutSize30,
-                height: AppAppearance.layoutSize30,
-                fit: BoxFit.contain,
-                excludeFromSemantics: true,
-                fallbackToLocal: true,
-              ),
+              _bagIcon(size: AppAppearance.layoutSize30),
               const SizedBox(width: AppAppearance.layoutSize8),
               Expanded(
                 child: Text(
@@ -414,7 +408,9 @@ class _ClientSectionNavigationBarState
             ),
           )
         : widget.checkoutAction ??
-              (cartIsEmpty ? null : _globalCartAction(cart));
+              (widget.showGlobalCartAction && !cartIsEmpty
+                  ? _globalCartAction(cart)
+                  : null);
     final isUnselectedRoute =
         _currentUri.path.startsWith('/client/profile') ||
         (_currentUri.path.startsWith('/client/pharmacies') &&

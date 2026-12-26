@@ -171,7 +171,7 @@ class _RideRadarCameraViewState extends State<RideRadarCameraView>
     final bearing = widget.relativeBearing;
     final message = _errorMessage;
     return ColoredBox(
-      color: const Color(0xff17191f),
+      color: AppAppearance.rideRadarCameraFallbackBackground,
       child: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -202,8 +202,8 @@ class _RideRadarCameraViewState extends State<RideRadarCameraView>
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: AppAppearance.paletteWhite,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
+                  fontSize: AppAppearance.fontSizeBodyLarge,
+                  fontWeight: AppAppearance.fontWeightSemiBold,
                 ),
               ),
               const SizedBox(height: 16),
@@ -240,8 +240,10 @@ class _RideRadarCameraViewState extends State<RideRadarCameraView>
         child: Center(
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: Color(0x99000000),
-              borderRadius: BorderRadius.all(Radius.circular(16)),
+              color: AppAppearance.rideRadarCameraGuidanceScrim,
+              borderRadius: BorderRadius.all(
+                Radius.circular(AppAppearance.radiusCardSmall),
+              ),
             ),
             child: Padding(
               padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),

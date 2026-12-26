@@ -7,7 +7,7 @@ import 'client_store_discovery_state.dart';
 
 class ClientStoreDiscoveryBloc
     extends Bloc<ClientStoreDiscoveryEvent, ClientStoreDiscoveryState> {
-  ClientStoreDiscoveryBloc({required this._storeService})
+  ClientStoreDiscoveryBloc({required this._storeService, this.pageSize = 12})
     : super(const ClientStoreDiscoveryInitial()) {
     on<LoadClientStores>(_load);
     on<LoadMoreClientStores>(_loadMore);
@@ -16,7 +16,7 @@ class ClientStoreDiscoveryBloc
     on<SetClientStoreDiscoveryData>(_setData);
   }
 
-  static const _pageSize = 12;
+  final int pageSize;
   final StoreService _storeService;
   double? _latitude;
   double? _longitude;
@@ -41,7 +41,7 @@ class ClientStoreDiscoveryBloc
         lat: _latitude,
         lng: _longitude,
         type: _type,
-        limit: _pageSize,
+        limit: pageSize,
         offset: 0,
       );
       if (generation != _requestGeneration) return;
@@ -88,7 +88,7 @@ class ClientStoreDiscoveryBloc
         lat: _latitude,
         lng: _longitude,
         type: _type,
-        limit: _pageSize,
+        limit: pageSize,
         offset: state.nextOffset,
       );
       if (generation != _requestGeneration) return;

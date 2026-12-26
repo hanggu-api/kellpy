@@ -18,6 +18,10 @@ import '../../services/last_visited_route_service.dart';
 import '../../services/push_service.dart';
 import '../../services/store_service.dart';
 import '../../services/live_location_session.dart';
+import '../../services/driver_offer_voice_assistant.dart';
+import '../../services/driver_offer_notification.dart';
+import '../../services/ride_offer_voice_scripts.dart';
+import '../../services/tts_service.dart';
 import '../../services/gps_tracking_service.dart';
 import '../../services/ws_service.dart';
 import '../../theme/app_appearance.dart';
@@ -34,9 +38,14 @@ import '../../widgets/swipe_to_confirm_button.dart';
 import '../../widgets/store_order_chat_screen.dart';
 
 class DeliveryDriverHomeScreen extends StatefulWidget {
-  const DeliveryDriverHomeScreen({super.key, this.showMapTiles = true});
+  const DeliveryDriverHomeScreen({
+    super.key,
+    this.showMapTiles = true,
+    this.initialVoiceOrderId,
+  });
 
   final bool showMapTiles;
+  final String? initialVoiceOrderId;
 
   @override
   State<DeliveryDriverHomeScreen> createState() =>
@@ -52,6 +61,10 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   final MapController _mapController = MapController();
   final MapController _offerMapController = MapController();
   final AudioPlayer _offerAudioPlayer = AudioPlayer();
+  final AudioPlayer _voicePromptPlayer = AudioPlayer();
+  final DriverOfferVoiceAssistant _offerVoiceAssistant =
+      DriverOfferVoiceAssistant();
+  final Set<String> _voiceAnnouncementStartedIds = {};
   Timer? _offerExpiryTimer;
   Timer? _locationTimer;
   Duration _locationPollingInterval = const Duration(seconds: 20);
@@ -84,6 +97,10 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   bool _offerAudioReady = false;
   String? _pointPaymentLoadingAssignmentId;
   String? _offerSoundAssignmentId;
+  String? _voiceTargetOrderId;
+  String? _activeVoiceAssignmentId;
+  String? _offerVoiceStatusAssignmentId;
+  String? _offerVoiceStatus;
   String? _focusedDeliveryStageKey;
   int _selectedTab = 0;
   String? _error;
@@ -93,6 +110,8 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   @override
   void initState() {
     super.initState();
+    _voiceTargetOrderId = widget.initialVoiceOrderId?.trim();
+    if (_voiceTargetOrderId?.isEmpty == true) _voiceTargetOrderId = null;
     WidgetsBinding.instance.addObserver(this);
     _service = StoreService(
       tokenProvider: () => context.read<AuthProvider>().token,
@@ -127,9 +146,26 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     _mapController.dispose();
     _offerMapController.dispose();
     unawaited(_offerAudioPlayer.dispose());
+    unawaited(_voicePromptPlayer.dispose());
+    unawaited(_offerVoiceAssistant.dispose());
+    unawaited(TtsService.instance.stop());
     _maps.dispose();
     _service.dispose();
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant DeliveryDriverHomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialVoiceOrderId != oldWidget.initialVoiceOrderId) {
+      _voiceTargetOrderId = widget.initialVoiceOrderId?.trim();
+      if (_voiceTargetOrderId?.isEmpty == true) _voiceTargetOrderId = null;
+      _pendingDeliveryOffer = null;
+      unawaited(_stopDeliveryOfferSound());
+      if (_voiceTargetOrderId?.isNotEmpty == true) {
+        unawaited(_refreshInvitationsAndDeliveries());
+      }
+    }
   }
 
   @override
@@ -150,6 +186,16 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
       _refreshTimer = null;
       _locationTimer?.cancel();
       _locationTimer = null;
+      if ((state == AppLifecycleState.paused ||
+              state == AppLifecycleState.detached) &&
+          _activeVoiceAssignmentId != null) {
+        final assignmentId = _activeVoiceAssignmentId!;
+        _activeVoiceAssignmentId = null;
+        _offerVoiceStatusAssignmentId = assignmentId;
+        _offerVoiceStatus = 'Voz pausada. Use os botões da oferta.';
+        unawaited(_offerVoiceAssistant.stop());
+        unawaited(TtsService.instance.stop());
+      }
       unawaited(_offerAudioPlayer.pause());
     }
   }
@@ -227,6 +273,14 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
       setState(() {
         _invitations = invitations;
         _deliveries = deliveries;
+        final offeredAssignmentIds = deliveries
+            .where((delivery) => delivery['status'] == 'OFFERED')
+            .map((delivery) => delivery['assignmentId']?.toString())
+            .whereType<String>()
+            .toSet();
+        _voiceAnnouncementStartedIds.removeWhere(
+          (assignmentId) => !offeredAssignmentIds.contains(assignmentId),
+        );
         if (deliveryStageChanged) {
           _deliveryRoute = const [];
           _deliveryRouteOrigin = null;
@@ -828,6 +882,20 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
 
   void _showNextDeliveryOffer() {
     if (!mounted) return;
+    final targetOrderId = _voiceTargetOrderId;
+    if (targetOrderId != null) {
+      for (final delivery in _deliveries) {
+        if (delivery['status'] == 'OFFERED' &&
+            delivery['orderId']?.toString() == targetOrderId) {
+          _voiceTargetOrderId = null;
+          _openDeliveryOffer(delivery);
+          return;
+        }
+      }
+      // Mantém o pedido da notificação até ele aparecer ou expirar.
+      // Não seleciona automaticamente outra entrega com o ID errado.
+      return;
+    }
     final currentAssignmentId = _pendingDeliveryOffer?['assignmentId']
         ?.toString();
     if (currentAssignmentId != null) {
@@ -879,7 +947,13 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
       if (_deliveryOfferResponding || expiry.isAfter(DateTime.now())) return;
       timer.cancel();
       setState(() => _pendingDeliveryOffer = null);
+      _activeVoiceAssignmentId = null;
+      _offerVoiceStatusAssignmentId = null;
+      _offerVoiceStatus = null;
       unawaited(_stopDeliveryOfferSound());
+      unawaited(_offerVoiceAssistant.stop());
+      unawaited(TtsService.instance.stop());
+      _activeVoiceAssignmentId = null;
       unawaited(_refreshInvitationsAndDeliveries());
     });
   }
@@ -897,16 +971,29 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
     if (expiry != null && !expiry.isAfter(DateTime.now())) {
       _offerExpiryTimer?.cancel();
       await _stopDeliveryOfferSound();
+      await _offerVoiceAssistant.stop();
+      await TtsService.instance.stop();
+      _activeVoiceAssignmentId = null;
       if (mounted) {
         setState(() => _pendingDeliveryOffer = null);
         unawaited(_refreshInvitationsAndDeliveries());
       }
       return;
     }
+    if (_activeVoiceAssignmentId == assignmentId) {
+      _offerSoundAssignmentId = assignmentId;
+      await _stopDeliveryOfferSound();
+      return;
+    }
     if (_offerSoundAssignmentId == assignmentId && _offerAudioPlayer.playing) {
       return;
     }
     _offerSoundAssignmentId = assignmentId;
+    if (_voiceAnnouncementStartedIds.add(assignmentId)) {
+      _activeVoiceAssignmentId = assignmentId;
+      await _announceDeliveryOfferAndListen(offer!);
+      return;
+    }
     try {
       if (!_offerAudioReady) {
         await _offerAudioPlayer.setAsset('assets/notificacao.mp3');
@@ -931,6 +1018,124 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   Future<void> _stopDeliveryOfferSound() async {
     _offerSoundAssignmentId = null;
     await _offerAudioPlayer.pause();
+  }
+
+  Future<void> _playDeliveryVoicePromptBeep() async {
+    try {
+      await _voicePromptPlayer.setAsset('assets/notificacao1.mp3');
+      await _voicePromptPlayer.setLoopMode(LoopMode.off);
+      await _voicePromptPlayer.seek(Duration.zero);
+      final completer = Completer<void>();
+      late final StreamSubscription<PlayerState> subscription;
+      subscription = _voicePromptPlayer.playerStateStream.listen((state) {
+        if (state.processingState == ProcessingState.completed &&
+            !completer.isCompleted) {
+          completer.complete();
+        }
+      });
+      await _voicePromptPlayer.play();
+      await completer.future.timeout(const Duration(seconds: 5));
+      await subscription.cancel();
+    } catch (error) {
+      AppLogger.warn(
+        'DeliveryDriverHome',
+        'Não foi possível tocar o bip de comando de voz.',
+        error: error,
+      );
+    }
+  }
+
+  Future<void> _announceDeliveryOfferAndListen(
+    Map<String, dynamic> offer,
+  ) async {
+    final assignmentId = offer['assignmentId']?.toString() ?? '';
+    if (assignmentId.isEmpty) return;
+    _offerVoiceStatusAssignmentId = assignmentId;
+    _offerVoiceStatus = 'Lendo os dados da oferta...';
+    if (mounted) setState(() {});
+    await _offerVoiceAssistant.stop();
+    await _stopDeliveryOfferSound();
+
+    final feeValue = offer['courierFeeCents'];
+    final distanceValue = offer['deliveryDistanceMeters'];
+    final announcement = RideOfferVoiceScripts.deliveryAnnouncement(
+      fee: feeValue is num ? feeValue.toDouble() / 100 : null,
+      distanceKm: distanceValue is num ? distanceValue.toDouble() / 1000 : null,
+      pickupAddress: offer['storeAddress']?.toString() ?? '',
+    );
+    try {
+      await TtsService.instance.speakAndWait(announcement);
+    } catch (error) {
+      AppLogger.warn(
+        'DeliveryDriverHome',
+        'Não foi possível ler a oferta de entrega em voz alta.',
+        error: error,
+      );
+      if (mounted &&
+          _pendingDeliveryOffer?['assignmentId']?.toString() == assignmentId) {
+        setState(() {
+          _offerVoiceStatus = 'Não foi possível ler. Use os botões da oferta.';
+        });
+      }
+    }
+    if (!mounted ||
+        _activeVoiceAssignmentId != assignmentId ||
+        _pendingDeliveryOffer?['assignmentId']?.toString() != assignmentId) {
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _offerVoiceStatus = 'Sinal: diga “aceitar” ou “recusar”.';
+      });
+    }
+    await _playDeliveryVoicePromptBeep();
+    if (!mounted ||
+        _activeVoiceAssignmentId != assignmentId ||
+        _pendingDeliveryOffer?['assignmentId']?.toString() != assignmentId) {
+      return;
+    }
+    final listening = await _offerVoiceAssistant.listenForCommand(
+      onStatus: (status) {
+        if (!mounted ||
+            _pendingDeliveryOffer?['assignmentId']?.toString() !=
+                assignmentId) {
+          return;
+        }
+        setState(() => _offerVoiceStatus = status);
+        if (status.startsWith('Tempo de escuta encerrado') ||
+            status.startsWith('Não foi possível ouvir') ||
+            status.startsWith('Microfone indisponível') ||
+            status.startsWith('Reconhecimento em português') ||
+            status.startsWith('Comando de voz indisponível')) {
+          _activeVoiceAssignmentId = null;
+          unawaited(_syncDeliveryOfferSound());
+        }
+      },
+      onCommand: (action) async {
+        final accept = action == DriverOfferAction.accept;
+        if (accept && !_deliveryItemsAreVerifiable(offer)) {
+          if (mounted &&
+              _pendingDeliveryOffer?['assignmentId']?.toString() ==
+                  assignmentId) {
+            _activeVoiceAssignmentId = null;
+            setState(() {
+              _offerVoiceStatus =
+                  'Confira os itens do pedido antes de aceitar.';
+            });
+            unawaited(_syncDeliveryOfferSound());
+          }
+          return;
+        }
+        await _respondToDeliveryOffer(assignmentId, accept: accept);
+      },
+    );
+    if (!listening &&
+        mounted &&
+        _activeVoiceAssignmentId == assignmentId &&
+        _pendingDeliveryOffer?['assignmentId']?.toString() == assignmentId) {
+      _activeVoiceAssignmentId = null;
+      unawaited(_syncDeliveryOfferSound());
+    }
   }
 
   void _openDeliveryOffer(Map<String, dynamic> offer) {
@@ -1144,8 +1349,15 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
   }) async {
     if (_deliveryOfferResponding) return;
     if (assignmentId.isEmpty) return;
+    final pickupAddress =
+        _pendingDeliveryOffer?['storeAddress']?.toString().trim() ?? '';
     setState(() => _deliveryOfferResponding = true);
+    _activeVoiceAssignmentId = null;
+    _offerVoiceStatusAssignmentId = null;
+    _offerVoiceStatus = null;
     _offerExpiryTimer?.cancel();
+    await _offerVoiceAssistant.stop();
+    await TtsService.instance.stop();
     await _stopDeliveryOfferSound();
     try {
       await _service.updateDeliveryAssignment(
@@ -1154,6 +1366,13 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
       );
       if (!mounted) return;
       setState(() => _pendingDeliveryOffer = null);
+      if (accept) {
+        await TtsService.instance.speakAndWait(
+          pickupAddress.isEmpty
+              ? 'Entrega aceita. Dirija até o endereço de retirada.'
+              : 'Entrega aceita. Dirija até o endereço de retirada: $pickupAddress.',
+        );
+      }
       await _refreshInvitationsAndDeliveries();
     } catch (error) {
       if (mounted) {
@@ -1169,6 +1388,74 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
         unawaited(_syncDeliveryOfferSound());
       }
     }
+  }
+
+  Widget _deliveryOfferVoiceStatusIndicator(
+    String status, {
+    required bool listening,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppAppearance.spacing14,
+        vertical: AppAppearance.spacing12,
+      ),
+      decoration: BoxDecoration(
+        color: listening
+            ? DriverColors.primary.withValues(alpha: 0.10)
+            : DriverColors.inputBackground,
+        borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
+        border: Border.all(
+          color: listening
+              ? DriverColors.primary.withValues(alpha: 0.55)
+              : DriverColors.inputBorder,
+          width: listening ? 2 : 1,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 350),
+            curve: Curves.easeOut,
+            width: listening ? 72 : 56,
+            height: listening ? 72 : 56,
+            decoration: BoxDecoration(
+              color: listening
+                  ? DriverColors.primary
+                  : DriverColors.surfaceHigh,
+              shape: BoxShape.circle,
+              border: listening
+                  ? Border.all(
+                      color: DriverColors.primary.withValues(alpha: 0.25),
+                      width: 8,
+                    )
+                  : null,
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              listening ? Icons.mic_rounded : Icons.record_voice_over_rounded,
+              color: listening
+                  ? AppAppearance.paletteWhite
+                  : DriverColors.primary,
+              size: listening ? 38 : 30,
+            ),
+          ),
+          const SizedBox(height: AppAppearance.spacing8),
+          Text(
+            status,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: listening ? DriverColors.primary : DriverColors.ink,
+              fontSize: AppAppearance.fontSizeSmall,
+              fontWeight: listening
+                  ? AppAppearance.fontWeightExtraBold
+                  : AppAppearance.fontWeightMedium,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _deliveryOfferOverlay(Map<String, dynamic> offer) {
@@ -1241,6 +1528,15 @@ class _DeliveryDriverHomeScreenState extends State<DeliveryDriverHomeScreen>
                           ],
                         ),
                         const SizedBox(height: AppAppearance.spacing16),
+                        if (_offerVoiceStatusAssignmentId == assignmentId &&
+                            _offerVoiceStatus != null)
+                          _deliveryOfferVoiceStatusIndicator(
+                            _offerVoiceStatus!,
+                            listening: _offerVoiceStatus!.startsWith('Ouvindo'),
+                          ),
+                        if (_offerVoiceStatusAssignmentId == assignmentId &&
+                            _offerVoiceStatus != null)
+                          const SizedBox(height: AppAppearance.spacing10),
                         if (courierFeeCents is num)
                           Container(
                             padding: const EdgeInsets.symmetric(

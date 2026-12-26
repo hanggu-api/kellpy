@@ -56,6 +56,10 @@ function createEnvironment(
     } | null;
     storePixConnected?: boolean;
     storePointConnected?: boolean;
+    diningTable?: { tableId: string; label: string; sessionId: string } | null;
+    guestOrder?: { sessionId: string; expiresAt: string } | null;
+    jwtSecret?: string;
+    waiterAccess?: boolean;
     mapboxToken?: string;
     pharmacyProducts?: Array<Record<string, unknown>>;
     foodProducts?: Array<Record<string, unknown>>;
@@ -109,6 +113,15 @@ function createEnvironment(
               ? { storeId: selectedProduct.storeId ?? store.id }
               : null;
           }
+          if (sql.includes('FROM "StoreDiningTable" t')) {
+            return options.diningTable ?? null;
+          }
+          if (sql.includes('FROM "StoreDiningGuestOrder"')) {
+            return options.guestOrder ?? null;
+          }
+          if (sql.includes('FROM "StoreStaff"')) {
+            return options.waiterAccess ? { allowed: 1 } : null;
+          }
           if (sql.includes('FROM "Store" s')) {
             const result = options.stores?.[0] ?? store;
             const resolvedStatus =
@@ -153,17 +166,20 @@ function createEnvironment(
             sql.includes('FROM "StoreOrder"') &&
             sql.includes('"idempotencyKey"')
           ) {
-            return (
-              options.order ?? {
-                id: "order-1",
-                status: "PENDING",
-                totalCents: 5000,
-                deliveryMethod: "PICKUP",
-                paymentMethod: "CONTACT_STORE",
-                paymentStatus: "UNPAID",
-                createdAt: "2026-11-07T12:00:00.000Z",
-              }
-            );
+            return {
+              id: "order-1",
+              status: "PENDING",
+              totalCents: 5000,
+              deliveryMethod: "PICKUP",
+              paymentMethod: "CONTACT_STORE",
+              paymentStatus: "UNPAID",
+              createdAt: "2026-11-07T12:00:00.000Z",
+              orderChannel: "STORE",
+              diningTableId: null,
+              diningSessionId: null,
+              tableLabel: null,
+              ...(options.order ?? {}),
+            };
           }
           return null;
         },
@@ -240,6 +256,12 @@ function createEnvironment(
           if (sql.includes('FROM "StoreCategory"')) {
             return { results: options.categories ?? [] };
           }
+          if (sql.includes('FROM "StoreProductMedia"')) {
+            if (statement.values.length > 100) {
+              throw new Error("too many SQL variables");
+            }
+            return { results: [] };
+          }
           if (sql.includes('FROM "StoreProductOption"')) {
             return { results: options.productOptions ?? [] };
           }
@@ -288,6 +310,7 @@ function createEnvironment(
       DB: database as unknown as D1Database,
       AI: options.ai,
       MAPBOX_ACCESS_TOKEN: options.mapboxToken,
+      JWT_SECRET: options.jwtSecret ?? "test-dining-secret",
     },
     statements,
     queries,
@@ -2321,6 +2344,165 @@ describe("Cloudflare D1 storefront routes", () => {
     ]);
   });
 
+  it("creates QR table orders only for a live dining session", async () => {
+    const environment = createEnvironment({
+      diningTable: {
+        tableId: "table-1",
+        label: "Mesa 1",
+        sessionId: "session-1",
+      },
+      order: {
+        orderChannel: "QR",
+        diningTableId: "table-1",
+        diningSessionId: "session-1",
+        tableLabel: "Mesa 1",
+      },
+    });
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "dine-in-qr-123456",
+        },
+        body: JSON.stringify({
+          orderChannel: "QR",
+          tablePublicId: "fixed-public-table-id",
+          deliveryMethod: "PICKUP",
+          items: [{ productId: "product-1", quantity: 1 }],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(201);
+    expect(await json(response!)).toMatchObject({
+      orderChannel: "QR",
+      tableLabel: "Mesa 1",
+    });
+    expect(environment.statements[0]?.values).toContain("session-1");
+    expect(environment.statements[0]?.values).toContain("table-1");
+  });
+
+  it("creates a guest QR order with a token-bound receipt and no account history", async () => {
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const environment = createEnvironment({
+      diningTable: {
+        tableId: "table-1",
+        label: "Mesa 1",
+        sessionId: "session-1",
+      },
+      guestOrder: { sessionId: "session-1", expiresAt },
+      order: {
+        paymentMethod: "CASH_AT_PICKUP",
+        orderChannel: "QR",
+        diningTableId: "table-1",
+        diningSessionId: "session-1",
+        tableLabel: "Mesa 1",
+      },
+    });
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "dine-in-guest-123",
+        },
+        body: JSON.stringify({
+          orderChannel: "QR",
+          tablePublicId: "fixed-public-table-id",
+          deliveryMethod: "PICKUP",
+          paymentMethod: "CASH_AT_PICKUP",
+          items: [{ productId: "product-1", quantity: 1 }],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "", role: "PUBLIC" },
+      respond,
+    );
+
+    const body = await json(response!);
+    expect(response?.status).toBe(201);
+    expect(body).toMatchObject({
+      orderChannel: "QR",
+      tableLabel: "Mesa 1",
+      guestAccessToken: expect.stringMatching(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/),
+    });
+    expect(environment.statements.some((statement) =>
+      statement.sql.includes('INSERT INTO "StoreDiningGuestOrder"'),
+    )).toBe(true);
+    expect(environment.statements[0]?.values).toContain("flowai-dining-guest");
+    expect(environment.statements[0]?.values.at(-1)).toBeNull();
+  });
+
+  it("does not allow anonymous storefront or waiter orders", async () => {
+    const environment = createEnvironment();
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "dine-in-guest-456",
+        },
+        body: JSON.stringify({
+          orderChannel: "STORE",
+          deliveryMethod: "PICKUP",
+          paymentMethod: "CASH_AT_PICKUP",
+          items: [{ productId: "product-1", quantity: 1 }],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "", role: "PUBLIC" },
+      respond,
+    );
+
+    expect(response?.status).toBe(403);
+    expect(await json(response!)).toMatchObject({
+      error: "Visitantes só podem pedir pelo QR de uma mesa ativa.",
+    });
+    expect(environment.statements).toHaveLength(0);
+  });
+
+  it("requires active store staff for waiter-created table orders", async () => {
+    const environment = createEnvironment({
+      diningTable: {
+        tableId: "table-1",
+        label: "Mesa 1",
+        sessionId: "session-1",
+      },
+    });
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "dine-in-waiter-123",
+        },
+        body: JSON.stringify({
+          orderChannel: "WAITER",
+          tablePublicId: "fixed-public-table-id",
+          deliveryMethod: "PICKUP",
+          items: [{ productId: "product-1", quantity: 1 }],
+        }),
+      }),
+      environment.env,
+      "/stores/smille-foods/orders",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(403);
+    expect(await json(response!)).toMatchObject({
+      error: "Você não tem acesso de garçom ativo nesta loja.",
+    });
+    expect(environment.statements).toHaveLength(0);
+  });
+
   it("rejects orders for a closed food store and reports its next opening", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-05T05:00:00.000Z"));
@@ -3490,6 +3672,41 @@ describe("Cloudflare D1 storefront routes", () => {
       'COALESCE(NULLIF(TRIM(s."coverImage"),\'\'),NULLIF(TRIM(s."heroImage"),\'\')) AS "coverImage"',
     );
     expect(environment.queries[0]).not.toContain('p."imageUrl"');
+  });
+
+  it("loads large store catalogs without exceeding D1's SQL variable limit", async () => {
+    const productCount = 1442;
+    const products = Array.from({ length: productCount }, (_, index) => ({
+      id: `product-${index}`,
+      name: `Product ${index}`,
+      priceCents: 500,
+      featured: 0,
+      categoryId: null,
+      category: null,
+      imageUrl: null,
+      ratingAvg: null,
+      ratingCount: 0,
+    }));
+    const environment = createEnvironment({ products });
+    const response = await handleStorefrontRequest(
+      new Request("https://api.example/api/v1/stores/smille-foods"),
+      environment.env,
+      "/stores/smille-foods",
+      { id: "client-1", role: "CLIENT" },
+      respond,
+    );
+
+    expect(response?.status).toBe(200);
+    const body = await json(response!);
+    expect(body.products).toHaveLength(productCount);
+    const mediaBatchBindings = environment.bindings
+      .filter((binding) => binding.sql.includes('FROM "StoreProductMedia"'))
+      .map((binding) => binding.values.length);
+    expect(mediaBatchBindings.length).toBeGreaterThan(1);
+    expect(mediaBatchBindings.reduce((total, count) => total + count, 0)).toBe(
+      productCount,
+    );
+    expect(mediaBatchBindings.every((count) => count <= 100)).toBe(true);
   });
 
   it("lets customers browse inactive stores and their public catalog", async () => {

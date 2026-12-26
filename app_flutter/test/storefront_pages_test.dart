@@ -476,6 +476,106 @@ void main() {
     expect(find.text('Destaque da loja'), findsOneWidget);
   });
 
+  testWidgets('uses pharmacy styling for medicine product details', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: StoreProductPage(
+          product: PlaceCatalogItem(
+            productKey: 'pharmacy-product',
+            name: 'Medicamento de teste',
+            description: 'Descrição do medicamento.',
+            image: '',
+            price: r'R$ 12,00',
+            priceCents: 1200,
+            category: 'Medicamentos',
+          ),
+          storeKey: 'pharmacy-store',
+          storeName: 'Farmácia Central',
+          storePhone: null,
+          storeType: 'pharmacy',
+          storeBrandColor: '#4B67CA',
+        ),
+      ),
+    );
+
+    expect(find.text('Detalhes do medicamento'), findsOneWidget);
+    expect(find.text('Farmácia: Farmácia Central'), findsOneWidget);
+    final addButton = tester.widget<ElevatedButton>(
+      find.byKey(const ValueKey('add-to-cart-button')),
+    );
+    expect(
+      addButton.style?.backgroundColor?.resolve({}),
+      AppAppearance.freshBuyerPharmacyAction,
+    );
+    expect(
+      addButton.style?.foregroundColor?.resolve({}),
+      AppAppearance.paletteWhite,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('uses the accessible pharmacy color for checkout', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final cart = _cart(
+      productId: 'pharmacy-checkout-product',
+      storeSlug: 'pharmacy-store',
+    );
+    addTearDown(cart.dispose);
+    final service = StoreService(
+      client: MockClient((request) async {
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/stores/pharmacy-store')) {
+          return http.Response(
+            jsonEncode(
+              _storeJson(
+                slug: 'pharmacy-store',
+                deliveryEnabled: false,
+                pickupEnabled: true,
+              ),
+            ),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/payment-options')) {
+          return http.Response(jsonEncode({'pixAvailable': true}), 200);
+        }
+        return http.Response('{}', 200);
+      }),
+      tokenProvider: () => 'current-token',
+    );
+    addTearDown(service.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: cart,
+        child: MaterialApp(
+          home: StoreCartPage(
+            storeSlug: 'pharmacy-store',
+            deliveryEnabled: false,
+            pickupEnabled: true,
+            storeType: 'pharmacy',
+            storeBrandColor: '#4B67CA',
+            storeService: service,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final confirmButton = tester.widget<ElevatedButton>(
+      find.widgetWithText(ElevatedButton, 'Confirmar pedido'),
+    );
+    expect(
+      confirmButton.style!.backgroundColor!.resolve({}),
+      AppAppearance.freshBuyerPharmacyAction,
+    );
+  });
+
   testWidgets('keeps a closed restaurant menu visible but disables ordering', (
     tester,
   ) async {
@@ -854,7 +954,7 @@ void main() {
       'market': Color(0xFF2563EB),
       'food': AppAppearance.appRed,
       'pet': AppAppearance.freshBuyerPet,
-      'pharmacy': AppAppearance.freshBuyerPharmacy,
+      'pharmacy': AppAppearance.freshBuyerPharmacyAction,
       'retail': Color(0xFF059669),
     };
 
@@ -1531,6 +1631,153 @@ void main() {
     );
     expect(find.text('Acompanhamento do pedido: order-1'), findsOneWidget);
     expect(cart.isEmpty, isTrue);
+  });
+
+  testWidgets('starts guest QR Pix payment and opens protected confirmation', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final cart = StoreCart();
+    addTearDown(cart.dispose);
+    expect(
+      cart.attachDiningTable(
+        storeKey: 'store-1',
+        storeSlug: 'smille-foods',
+        storeName: 'Smille Foods',
+        tablePublicId: 'public-table-1',
+        tableLabel: 'Mesa 1',
+        orderChannel: 'QR',
+      ),
+      isTrue,
+    );
+    cart.addProduct(
+      storeKey: 'store-1',
+      storeSlug: 'smille-foods',
+      storeName: 'Smille Foods',
+      storePhone: '9999999999',
+      product: PlaceCatalogItem(
+        productKey: 'product-1',
+        name: 'Combo pastel',
+        description: '',
+        image: '',
+        price: 'R\$ 26,90',
+        priceCents: 2690,
+        category: 'Destaques',
+      ),
+      selectedOptions: const [],
+      quantity: 1,
+      note: '',
+    );
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/stores/smille-foods')) {
+          return http.Response(
+            jsonEncode(_storeJson(deliveryEnabled: false, pickupEnabled: true)),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/payment-options')) {
+          return http.Response(jsonEncode({'pixAvailable': true}), 200);
+        }
+        if (request.method == 'POST' &&
+            request.url.path.endsWith('/payments/pix')) {
+          return http.Response(
+            jsonEncode({
+              'id': 'guest-order-1',
+              'status': 'PENDING',
+              'totalCents': 2690,
+              'deliveryMethod': 'PICKUP',
+              'paymentMethod': 'PIX',
+              'paymentStatus': 'PENDING',
+              'pix': {'qrCode': 'pix-code', 'qrCodeBase64': 'cGl4'},
+            }),
+            200,
+          );
+        }
+        if (request.method == 'POST' && request.url.path.endsWith('/orders')) {
+          return http.Response(
+            jsonEncode({
+              'id': 'guest-order-1',
+              'status': 'PENDING',
+              'totalCents': 2690,
+              'deliveryMethod': 'PICKUP',
+              'paymentMethod': 'PIX',
+              'guestAccessToken': 'signed-guest-token',
+            }),
+            201,
+          );
+        }
+        return http.Response('{}', 200);
+      }),
+      tokenProvider: () => null,
+    );
+    addTearDown(service.dispose);
+    final router = GoRouter(
+      initialLocation: '/cart',
+      routes: [
+        GoRoute(
+          path: '/cart',
+          builder: (context, state) => StoreCartPage(
+            storeSlug: 'smille-foods',
+            deliveryEnabled: false,
+            pickupEnabled: true,
+            storeService: service,
+          ),
+        ),
+        GoRoute(
+          path: '/client/dining-order-confirmation',
+          builder: (context, state) {
+            final extra = state.extra! as Map<String, dynamic>;
+            return Scaffold(body: Text('Token: ${extra['guestAccessToken']}'));
+          },
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: cart,
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Confirmar pedido'), findsOneWidget);
+    await tester.tap(find.text('Alterar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('payment-method-PIX')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('guest-dining-pix-email')),
+      'visitante@example.test',
+    );
+    await tester.tap(find.text('Confirmar pedido'));
+    await tester.pumpAndSettle();
+
+    final orderRequest = requests.singleWhere(
+      (request) =>
+          request.method == 'POST' && request.url.path.endsWith('/orders'),
+    );
+    expect(jsonDecode(orderRequest.body), {
+      'items': [
+        {'productId': 'product-1', 'quantity': 1},
+      ],
+      'deliveryMethod': 'PICKUP',
+      'orderChannel': 'QR',
+      'tablePublicId': 'public-table-1',
+      'paymentMethod': 'PIX',
+    });
+    expect(orderRequest.headers.containsKey('Authorization'), isFalse);
+    final pixRequest = requests.singleWhere(
+      (request) => request.url.path.endsWith('/payments/pix'),
+    );
+    expect(pixRequest.headers['X-Dining-Guest-Token'], 'signed-guest-token');
+    expect(jsonDecode(pixRequest.body), {'email': 'visitante@example.test'});
+    expect(find.text('Token: signed-guest-token'), findsOneWidget);
   });
 
   testWidgets('hides pickup choice when a store has disabled it', (

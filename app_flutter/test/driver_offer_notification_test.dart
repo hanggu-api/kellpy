@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:flowai/services/driver_offer_notification.dart';
+import 'package:flowai/services/ride_offer_voice_scripts.dart';
 
 void main() {
   group('DriverOfferNotificationData', () {
@@ -49,6 +50,47 @@ void main() {
         }),
         isNull,
       );
+    });
+  });
+
+  group('RideOfferVoiceScripts', () {
+    test('announces ride value, both distances, and pickup address', () {
+      final announcement = RideOfferVoiceScripts.announcement(
+        offerAmount: 12.5,
+        distanceToPickupKm: 1.2,
+        tripDistanceKm: 4.3,
+        pickupAddress: 'Rua das Flores, Centro',
+      );
+
+      expect(announcement, contains('12 reais e 50 centavos'));
+      expect(announcement, contains('1,2 quilômetros'));
+      expect(announcement, contains('4,3 quilômetros'));
+      expect(announcement, contains('Rua das Flores, Centro'));
+      expect(announcement, contains('Após o sinal'));
+    });
+
+    test('announces delivery value, distance, and pickup address', () {
+      final announcement = RideOfferVoiceScripts.deliveryAnnouncement(
+        fee: 8.75,
+        distanceKm: 2.5,
+        pickupAddress: 'Avenida Central, Vila Nova',
+      );
+
+      expect(announcement, contains('8 reais e 75 centavos'));
+      expect(announcement, contains('2,5 quilômetros'));
+      expect(announcement, contains('Avenida Central, Vila Nova'));
+    });
+
+    test('accepts only clear accept or decline commands', () {
+      expect(
+        RideOfferVoiceScripts.command('Aceitar!'),
+        DriverOfferAction.accept,
+      );
+      expect(
+        RideOfferVoiceScripts.command('Recusar'),
+        DriverOfferAction.decline,
+      );
+      expect(RideOfferVoiceScripts.command('aceitar ou recusar'), isNull);
     });
   });
 

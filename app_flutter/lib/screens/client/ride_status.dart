@@ -1,13 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:share_plus/share_plus.dart';
 import '../../widgets/osm_map.dart';
 import 'package:provider/provider.dart';
 import '../../providers/service_provider.dart';
 import '../../models/service_model.dart';
 import '../../services/ws_service.dart';
-import '../../services/ride_safety_service.dart';
 import 'package:go_router/go_router.dart';
 import '../../theme/brand_theme.dart';
 import '../../providers/auth_provider.dart';
@@ -27,8 +25,12 @@ import '../../utils/ride_time_estimate.dart';
 import '../../utils/service_status.dart';
 import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/client_ride_progress_card.dart';
+import '../../widgets/early_dropoff_confirmation_card.dart';
 import '../../widgets/google_street_view_embed.dart';
 import '../../widgets/ride_radar_find_button.dart';
+import '../../widgets/ride_safety_actions.dart';
+import '../../widgets/ride_cancellation_dialog.dart';
+import 'client_ride_debt_payment_screen.dart';
 
 class RideStatusScreen extends StatefulWidget {
   final String serviceId;
@@ -60,10 +62,12 @@ class _RideStatusScreenState extends State<RideStatusScreen>
   bool _rideNotFound = false;
   bool _cancellationProposalBusy = false;
   String? _cancellationProposalError;
+  bool _earlyDropoffConfirmationVisible = false;
+  String? _earlyDropoffError;
   bool _wsDisposed = false;
+  bool _rideRefreshInProgress = false;
+  bool _rideRefreshQueued = false;
   bool _pickupGuidanceActive = true;
-  bool _sharingRide = false;
-  bool _revokingRideShare = false;
 
   @override
   void initState() {
@@ -120,12 +124,24 @@ class _RideStatusScreenState extends State<RideStatusScreen>
       if (data['serviceId'] == widget.serviceId &&
           (data['role'] == null || data['role'] == 'PROVIDER') &&
           mounted) {
+        final reportedSpeedKmh = data['speedKmh'];
+        final reportedSpeedMps = data['speedMps'];
+        final speedKmh =
+            reportedSpeedKmh is num &&
+                reportedSpeedKmh.isFinite &&
+                reportedSpeedKmh >= 0
+            ? reportedSpeedKmh.toDouble()
+            : reportedSpeedMps is num &&
+                  reportedSpeedMps.isFinite &&
+                  reportedSpeedMps >= 0
+            ? reportedSpeedMps.toDouble() * 3.6
+            : null;
         context.read<ServiceProvider>().updateDriverLocationLocally(
           widget.serviceId,
           (data['lat'] as num).toDouble(),
           (data['lng'] as num).toDouble(),
           heading: (data['heading'] as num?)?.toDouble(),
-          speedKmh: (data['speedKmh'] as num?)?.toDouble(),
+          speedKmh: speedKmh,
           locationUpdatedAt: parseRideRadarLocationTimestamp(data),
         );
       }
@@ -134,7 +150,24 @@ class _RideStatusScreenState extends State<RideStatusScreen>
       if (data['serviceId'] == widget.serviceId && mounted) _refreshRide();
     });
     _ws.listen('service:payment-method', (data) {
-      if (data['serviceId'] == widget.serviceId && mounted) _refreshRide();
+      if (data['serviceId'] != widget.serviceId || !mounted) return;
+      final paymentMethod = data['paymentMethod'];
+      if (paymentMethod is String) {
+        context.read<ServiceProvider>().updateRidePaymentLocally(
+          serviceId: widget.serviceId,
+          paymentMethod: paymentMethod,
+          pointTender: data['pointTender'] is String
+              ? data['pointTender'] as String
+              : null,
+          paymentStatus: data['paymentStatus'] is String
+              ? data['paymentStatus'] as String
+              : null,
+          updatedAt: data['updatedAt'] is String
+              ? DateTime.tryParse(data['updatedAt'] as String)
+              : null,
+        );
+      }
+      _refreshRide();
     });
     _ws.listen('service:payment-cash-fallback', (data) {
       if (data['serviceId'] == widget.serviceId && mounted) _refreshRide();
@@ -170,6 +203,11 @@ class _RideStatusScreenState extends State<RideStatusScreen>
 
   Future<void> _refreshRide() async {
     if (!mounted || _rideNotFound) return;
+    if (_rideRefreshInProgress) {
+      _rideRefreshQueued = true;
+      return;
+    }
+    _rideRefreshInProgress = true;
     try {
       final services = context.read<ServiceProvider>();
       final request = await services.refreshService(widget.serviceId);
@@ -199,6 +237,12 @@ class _RideStatusScreenState extends State<RideStatusScreen>
       setState(() => _rideNotFound = true);
     } catch (_) {
       // The WebSocket remains available if a temporary poll fails.
+    } finally {
+      _rideRefreshInProgress = false;
+      if (_rideRefreshQueued) {
+        _rideRefreshQueued = false;
+        if (mounted) unawaited(_refreshRide());
+      }
     }
   }
 
@@ -302,24 +346,33 @@ class _RideStatusScreenState extends State<RideStatusScreen>
     super.dispose();
   }
 
-  /// Mostra o diálogo de confirmação de cancelamento da viagem.
-  ///
-  /// Devolve o motivo informado (possivelmente vazio) ao confirmar e `null`
-  /// quando o passageiro decide manter a viagem.
   Future<void> _showCancelDialog(ServiceRequest request) async {
-    final reason = await showAppFullscreenModal<String>(
+    if (request.status == 'IN_PROGRESS') {
+      final reason = await showAppFullscreenModal<String>(
+        context: context,
+        builder: (_) => _CancelRideDialog(request: request),
+      );
+      if (reason == null || !mounted) return;
+      await _cancelRide(reason: reason.trim());
+      return;
+    }
+
+    final choice = await showRideCancellationDialog(
       context: context,
-      builder: (_) => _CancelRideDialog(request: request),
+      request: request,
     );
-    if (reason == null || !mounted) return;
-    await _cancelRide(reason.trim());
+    if (choice == null || !mounted) return;
+    await _cancelRide(choice: choice);
   }
 
-  /// Cancela a viagem atual através da API.
-  Future<void> _cancelRide([String? reason]) async {
+  Future<void> _cancelRide({
+    RideCancellationChoice? choice,
+    String? reason,
+  }) async {
     final provider = context.read<ServiceProvider>();
     final before = provider.currentRequest;
     final wasInProgress = before != null && before.status == 'IN_PROGRESS';
+    if (!wasInProgress && choice == null) return;
     final rideTotal = before == null
         ? 0.0
         : (before.finalAmount > 0
@@ -335,6 +388,20 @@ class _RideStatusScreenState extends State<RideStatusScreen>
       if (!mounted) return;
       final cancelled = provider.currentRequest;
       final compensation = cancelled?.cancellationFee ?? 0.0;
+      bool? paymentConfirmed;
+      String? paymentError;
+      if (choice == RideCancellationChoice.payNow) {
+        try {
+          paymentConfirmed = await openClientRideDebtPaymentScreen(
+            context: context,
+            service: provider,
+            returnHomeOnCompletion: true,
+          );
+        } catch (error) {
+          paymentError = error.toString().replaceFirst('Exception: ', '');
+        }
+      }
+      if (!mounted) return;
       final messages = <String>['Viagem cancelada com sucesso.'];
       if (wasInProgress && rideTotal > 0) {
         messages.add(
@@ -342,11 +409,21 @@ class _RideStatusScreenState extends State<RideStatusScreen>
           'foi mantida. A solicitação de análise de devolução foi enviada ao suporte.',
         );
       }
-      if (!wasInProgress && compensation > 0) {
+      if (!wasInProgress &&
+          compensation > 0 &&
+          (choice == RideCancellationChoice.payLater ||
+              choice == RideCancellationChoice.cancelWithoutFee ||
+              (choice == RideCancellationChoice.payNow &&
+                  paymentConfirmed != true))) {
         messages.add(
-          'O motorista recebeu R\$ ${compensation.toStringAsFixed(2)} '
-          'como compensacao.',
+          'Uma taxa de cancelamento de R\$ '
+          '${compensation.toStringAsFixed(2).replaceAll('.', ',')} '
+          'ficou pendente para esta corrida. Pague-a via Pix antes de solicitar '
+          'outra viagem.',
         );
+      }
+      if (paymentError != null) {
+        messages.add('Não foi possível abrir o Pix: $paymentError');
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -366,164 +443,6 @@ class _RideStatusScreenState extends State<RideStatusScreen>
           backgroundColor: BrandColors.error,
         ),
       );
-    }
-  }
-
-  void _showSos() {
-    showAppFullScreenBottomSheet(
-      context: context,
-      backgroundColor: AppAppearance.background,
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                Icons.emergency_rounded,
-                size: 48,
-                color: AppAppearance.appRed,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'Botão SOS',
-                style: TextStyle(
-                  color: Theme.of(sheetContext).colorScheme.onSurface,
-                  fontSize: AppAppearance.fontSizeDisplaySmall,
-                  fontWeight: AppAppearance.fontWeightBlack,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Em caso de emergência, toque para compartilhar sua localização em tempo real com seus contatos de confiança.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
-                  fontSize: AppAppearance.fontSizeBody,
-                ),
-              ),
-              const SizedBox(height: 20),
-              ElevatedButton(
-                onPressed: () {
-                  Navigator.pop(sheetContext);
-                  Future<void>.delayed(const Duration(milliseconds: 350), () {
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context)
-                      ..hideCurrentSnackBar()
-                      ..showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'SOS acionado — localização compartilhada com contatos de confiança',
-                          ),
-                          backgroundColor: AppAppearance.appRed,
-                          duration: Duration(seconds: 5),
-                        ),
-                      );
-                  });
-                },
-                style: AppAppearance.elevatedButtonStyle(
-                  backgroundColor: AppAppearance.appRed,
-                  foregroundColor: AppAppearance.paletteWhite,
-                  minimumSize: const Size.fromHeight(52),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(
-                      AppAppearance.radiusButton,
-                    ),
-                  ),
-                ),
-                child: const Text(
-                  'Compartilhar localização',
-                  style: TextStyle(
-                    fontWeight: AppAppearance.fontWeightBlack,
-                    fontSize: AppAppearance.fontSizeBodyCompact,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton(
-                onPressed: () => Navigator.pop(sheetContext),
-                style: AppAppearance.outlinedButtonStyle(
-                  foregroundColor: Theme.of(
-                    sheetContext,
-                  ).colorScheme.onSurfaceVariant,
-                  side: BorderSide(
-                    color: Theme.of(sheetContext).colorScheme.outlineVariant,
-                  ),
-                  minimumSize: const Size.fromHeight(48),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(
-                      AppAppearance.radiusButton,
-                    ),
-                  ),
-                ),
-                child: const Text('Cancelar'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _shareRide() async {
-    if (_sharingRide) return;
-    setState(() => _sharingRide = true);
-    try {
-      final url = await RideSafetyService(
-        token: context.read<AuthProvider>().token,
-      ).createShareLink(widget.serviceId);
-      if (!mounted) return;
-      await SharePlus.instance.share(
-        ShareParams(
-          text:
-              'Acompanhe minha viagem em tempo real: $url\nQualquer pessoa com este link poderá ver o trajeto e a localização do motorista até o fim da viagem.',
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Não foi possível compartilhar a viagem: ${error.toString().replaceFirst('Exception: ', '')}',
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _sharingRide = false);
-    }
-  }
-
-  Future<void> _revokeRideShare() async {
-    final confirmed = await showAppConfirmationDialog(
-      context: context,
-      title: 'Revogar acompanhamento?',
-      message:
-          'Os links de acompanhamento desta viagem deixarão de funcionar para todas as pessoas que os receberam.',
-      confirmLabel: 'Revogar link',
-      isDestructive: true,
-    );
-    if (confirmed != true || !mounted || _revokingRideShare) return;
-
-    setState(() => _revokingRideShare = true);
-    try {
-      await RideSafetyService(
-        token: context.read<AuthProvider>().token,
-      ).revokeShareLink(widget.serviceId);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Links de acompanhamento revogados.')),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Não foi possível revogar o link: ${error.toString().replaceFirst('Exception: ', '')}',
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _revokingRideShare = false);
     }
   }
 
@@ -578,48 +497,7 @@ class _RideStatusScreenState extends State<RideStatusScreen>
     }
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Acompanhamento'),
-        actions: request.status == 'COMPLETED' || request.status == 'CANCELLED'
-            ? const []
-            : [
-                IconButton(
-                  icon: _sharingRide
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.share_rounded),
-                  tooltip: 'Compartilhar viagem',
-                  onPressed: _sharingRide ? null : _shareRide,
-                ),
-                IconButton(
-                  icon: _revokingRideShare
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.link_off_rounded),
-                  tooltip: 'Revogar links compartilhados',
-                  onPressed: _revokingRideShare ? null : _revokeRideShare,
-                ),
-              ],
-      ),
-      floatingActionButton:
-          request.status != 'COMPLETED' && request.status != 'CANCELLED'
-          ? FloatingActionButton(
-              backgroundColor: AppAppearance.appRed,
-              heroTag: 'rideSosButton',
-              onPressed: _showSos,
-              child: const Icon(
-                Icons.emergency_rounded,
-                color: AppAppearance.paletteWhite,
-                size: 28,
-              ),
-            )
-          : null,
+      appBar: AppBar(title: const Text('Acompanhamento')),
       body: SingleChildScrollView(
         controller: _pageScrollController,
         padding: EdgeInsets.fromLTRB(
@@ -651,6 +529,11 @@ class _RideStatusScreenState extends State<RideStatusScreen>
               ),
             ),
             const SizedBox(height: 16),
+            RideSafetyActions(
+              serviceId: request.id,
+              status: request.status,
+              trustedContactsRoute: '/client/trusted-contacts',
+            ),
             if (_driverCancellationShown ||
                 (request.status == 'PENDING' &&
                     _driverCancellationReason != null)) ...[
@@ -669,6 +552,38 @@ class _RideStatusScreenState extends State<RideStatusScreen>
                   ],
                   if (request.cancellationProposal != null) ...[
                     _cancellationProposalCard(request),
+                    const SizedBox(height: 14),
+                  ],
+                  if (request.status == 'IN_PROGRESS' &&
+                      request.cancellationProposal == null) ...[
+                    OutlinedButton.icon(
+                      onPressed: _cancellationProposalBusy
+                          ? null
+                          : () => setState(() {
+                              _earlyDropoffConfirmationVisible = true;
+                              _earlyDropoffError = null;
+                            }),
+                      icon: const Icon(Icons.exit_to_app_rounded),
+                      label: const Text('Solicitar Desembarque Antecipado'),
+                      style: AppAppearance.outlinedButtonStyle(
+                        minimumSize: const Size.fromHeight(50),
+                      ),
+                    ),
+                    if (_earlyDropoffConfirmationVisible) ...[
+                      const SizedBox(height: 12),
+                      EarlyDropoffConfirmationCard(
+                        fare: request.finalAmount > 0
+                            ? request.finalAmount
+                            : request.suggestedPrice ?? request.baseFare ?? 0,
+                        busy: _cancellationProposalBusy,
+                        errorMessage: _earlyDropoffError,
+                        onContinue: () => setState(() {
+                          _earlyDropoffConfirmationVisible = false;
+                          _earlyDropoffError = null;
+                        }),
+                        onConfirm: () => _requestEarlyDropoff(request),
+                      ),
+                    ],
                     const SizedBox(height: 14),
                   ],
                   PaymentMethodInfo(
@@ -816,7 +731,7 @@ class _RideStatusScreenState extends State<RideStatusScreen>
                     const SizedBox(height: 16),
                     _pickupPreview(request),
                     const SizedBox(height: 12),
-                    _waitingPanel(request),
+                    _waitingPanel(),
                   ],
                   if (_shouldOfferRideRadar(request)) ...[
                     const SizedBox(height: 12),
@@ -828,24 +743,8 @@ class _RideStatusScreenState extends State<RideStatusScreen>
                         label: Text(
                           'Localizar ${rideRadarFindLabel(category: request.category)}',
                         ),
-                        style: OutlinedButton.styleFrom(
-                          backgroundColor: Colors.transparent,
-                          foregroundColor: BrandColors.primary,
-                          side: const BorderSide(
-                            color: BrandColors.primary,
-                            width: 1.5,
-                          ),
-                          minimumSize: const Size.fromHeight(54),
-                          textStyle: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(
-                              AppAppearance.radiusLarge,
-                            ),
-                          ),
-                        ),
+                        style:
+                            AppAppearance.clientRideStatusPaymentActionButtonStyle(),
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -861,7 +760,8 @@ class _RideStatusScreenState extends State<RideStatusScreen>
               ),
             ),
             const SizedBox(height: 24),
-            if (canCancelService(request.status))
+            if (canCancelService(request.status) &&
+                request.status != 'IN_PROGRESS')
               OutlinedButton.icon(
                 onPressed: () => _showCancelDialog(request),
                 icon: const Icon(Icons.cancel_rounded),
@@ -939,7 +839,7 @@ class _RideStatusScreenState extends State<RideStatusScreen>
       if (updated.status == 'CANCELLED') {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Cancelamento confirmado e devolução processada.'),
+            content: Text('Cancelamento confirmado com a tarifa integral.'),
           ),
         );
         context.go('/client/home');
@@ -948,8 +848,86 @@ class _RideStatusScreenState extends State<RideStatusScreen>
           SnackBar(
             content: Text(
               accept
-                  ? 'Aceite registrado. A viagem só será encerrada após a devolução ser confirmada.'
+                  ? 'Pedido aceito. Confira e confirme a tarifa integral para encerrar a viagem.'
                   : 'Proposta recusada. A viagem continua normalmente.',
+            ),
+          ),
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _cancellationProposalError = error.toString().replaceFirst(
+          'Exception: ',
+          '',
+        );
+      });
+    } finally {
+      if (mounted) setState(() => _cancellationProposalBusy = false);
+    }
+  }
+
+  Future<void> _requestEarlyDropoff(ServiceRequest request) async {
+    if (!mounted || _cancellationProposalBusy) return;
+    setState(() {
+      _cancellationProposalBusy = true;
+      _earlyDropoffError = null;
+    });
+    try {
+      await context.read<ServiceProvider>().requestEarlyDropoff(request.id);
+      if (!mounted) return;
+      setState(() => _earlyDropoffConfirmationVisible = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Pedido enviado. Aguarde a resposta do motorista.'),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _earlyDropoffError = error.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      if (mounted) setState(() => _cancellationProposalBusy = false);
+    }
+  }
+
+  Future<void> _confirmCancellationFare(ServiceRequest request) async {
+    final proposal = request.cancellationProposal;
+    if (proposal == null ||
+        proposal.status != 'FARE_CONFIRMATION_PENDING' ||
+        _cancellationProposalBusy) {
+      return;
+    }
+    setState(() {
+      _cancellationProposalBusy = true;
+      _cancellationProposalError = null;
+    });
+    try {
+      final updated = await context
+          .read<ServiceProvider>()
+          .confirmRideCancellationFarePayment(
+            serviceId: request.id,
+            proposalId: proposal.id,
+          );
+      if (!mounted) return;
+      if (updated.status == 'CANCELLED') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Tarifa integral confirmada. Viagem encerrada.'),
+          ),
+        );
+        context.go('/client/home');
+      } else if (request.paymentMethod == 'MERCADOPAGO_CARD') {
+        context.go('/client/card-payment/${request.id}');
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              request.paymentMethod == 'CASH' ||
+                      request.paymentMethod == 'DIRECT'
+                  ? 'Valor confirmado. O motorista precisa confirmar o recebimento.'
+                  : 'Valor confirmado. Aguarde a confirmação do pagamento pelo gateway.',
             ),
           ),
         );
@@ -1002,9 +980,19 @@ class _RideStatusScreenState extends State<RideStatusScreen>
   Widget _cancellationProposalCard(ServiceRequest request) {
     final proposal = request.cancellationProposal!;
     final isPending = proposal.status == 'PENDING';
+    final isFareConfirmationPending =
+        proposal.status == 'FARE_CONFIRMATION_PENDING';
     final isCashReturnPending = proposal.status == 'CASH_RETURN_PENDING';
     final isCashReturned = proposal.status == 'CASH_RETURNED';
     final message = switch (proposal.status) {
+      'PROVIDER_APPROVAL_PENDING' =>
+        'Aguardando confirmação do motorista. Se aceitar, você confirma a tarifa integral.',
+      'FARE_CONFIRMATION_PENDING' =>
+        'Confirme a tarifa integral de R\$ ${(proposal.amountCents / 100).toStringAsFixed(2)} para encerrar, ou continue a viagem.',
+      'DRIVER_RECEIPT_PENDING' =>
+        'Você confirmou o valor. A viagem será encerrada depois que o motorista confirmar o recebimento.',
+      'GATEWAY_PAYMENT_PENDING' =>
+        'Aguardando o gateway confirmar o pagamento da tarifa integral.',
       'ACCEPTING' =>
         'Estamos confirmando o cancelamento de uma cobrança pendente. A viagem continua ativa até a confirmação.',
       'REFUND_REQUESTING' =>
@@ -1040,6 +1028,8 @@ class _RideStatusScreenState extends State<RideStatusScreen>
                 child: Text(
                   isPending
                       ? 'Pedido de cancelamento do motorista'
+                      : proposal.requestType == 'EARLY_DROPOFF'
+                      ? 'Desembarque Antecipado'
                       : 'Cancelamento em andamento',
                   style: const TextStyle(
                     fontWeight: AppAppearance.fontWeightExtraBold,
@@ -1053,7 +1043,11 @@ class _RideStatusScreenState extends State<RideStatusScreen>
           Text(proposal.reason),
           if (amount > 0) ...[
             const SizedBox(height: 6),
-            Text('Valor a devolver: R\$ ${amount.toStringAsFixed(2)}'),
+            Text(
+              isFareConfirmationPending
+                  ? 'Tarifa integral: R\$ ${amount.toStringAsFixed(2)}'
+                  : 'Valor da corrida: R\$ ${amount.toStringAsFixed(2)}',
+            ),
           ],
           const SizedBox(height: 8),
           Text(
@@ -1110,6 +1104,37 @@ class _RideStatusScreenState extends State<RideStatusScreen>
                   ),
                 ),
               ],
+            ),
+          ],
+          if (isFareConfirmationPending) ...[
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: _cancellationProposalBusy
+                  ? null
+                  : () =>
+                        _respondToCancellationProposal(request, accept: false),
+              style: AppAppearance.outlinedButtonStyle(
+                minimumSize: const Size.fromHeight(48),
+              ),
+              child: const Text('Continuar viagem'),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _cancellationProposalBusy
+                    ? null
+                    : () => _confirmCancellationFare(request),
+                style: AppAppearance.filledButtonStyle(
+                  minimumSize: const Size.fromHeight(48),
+                ),
+                icon: const Icon(Icons.payments_outlined),
+                label: Text(
+                  _cancellationProposalBusy
+                      ? 'Confirmando...'
+                      : 'Confirmar tarifa integral',
+                ),
+              ),
             ),
           ],
           if (isCashReturned) ...[
@@ -1313,38 +1338,25 @@ class _RideStatusScreenState extends State<RideStatusScreen>
     );
   }
 
-  Widget _waitingPanel(ServiceRequest request) {
-    final fee = request.waitingFee;
+  Widget _waitingPanel() {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: fee > 0
-            ? AppAppearance.warningSurface
-            : AppAppearance.rideWaitingSurface,
+        color: AppAppearance.rideWaitingSurface,
         borderRadius: BorderRadius.circular(AppAppearance.radiusButton),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            fee > 0
-                ? 'Motorista aguardando com cobrança'
-                : 'Motorista aguardando',
+            'Motorista aguardando',
             style: const TextStyle(
               fontWeight: AppAppearance.fontWeightExtraBold,
             ),
           ),
           const SizedBox(height: 6),
-          Text(
-            fee > 0
-                ? 'Taxa de espera registrada: R\$ ${fee.toStringAsFixed(2)}'
-                : 'O tempo de espera é registrado, mas não altera a tarifa fixa.',
-          ),
-          if (fee > 0)
-            Text(
-              'Valor da espera: R\$ ${fee.toStringAsFixed(2).replaceAll('.', ',')}',
-            ),
+          const Text('O tempo de espera não altera o valor da corrida.'),
         ],
       ),
     );
@@ -1372,16 +1384,14 @@ class _RideStatusScreenState extends State<RideStatusScreen>
       'ACCEPTED',
       'MISSED_PICKUP',
     }.contains(request.status);
-    final routeMeters = distanceAlongRouteMeters(_driverRoute);
     final driverLat = driver?.lat;
     final driverLng = driver?.lng;
-    final directMeters = driverLat != null && driverLng != null
-        ? distanceBetweenMeters(
+    final distanceMeters = driverLat != null && driverLng != null
+        ? remainingDistanceAlongRouteMeters(
+            _driverRoute,
             LatLng(driverLat, driverLng),
-            LatLng(request.originLat, request.originLng),
           )
         : null;
-    final distanceMeters = routeMeters ?? directMeters;
     final remainingDistanceKm =
         isApproaching &&
             distanceMeters != null &&
@@ -1446,7 +1456,6 @@ class _RideStatusScreenState extends State<RideStatusScreen>
 
   Widget _driverCard(AssignedDriver driver) {
     final isMoto = driver.vehicleType == 'moto';
-    final color = isMoto ? BrandColors.success : BrandColors.warning;
     final vehicleLabel = isMoto ? 'Moto' : 'Carro';
     final avatar = avatarImageProvider(driver.avatarUrl);
     final vehicleDescription = [
@@ -1466,19 +1475,37 @@ class _RideStatusScreenState extends State<RideStatusScreen>
         children: [
           Row(
             children: [
-              CircleAvatar(
-                radius: 28,
-                backgroundColor: color.withValues(alpha: .14),
-                backgroundImage: avatar,
-                child: avatar == null
-                    ? Icon(
-                        isMoto
-                            ? Icons.two_wheeler_rounded
-                            : Icons.directions_car_filled_rounded,
-                        color: color,
-                        size: 25,
-                      )
-                    : null,
+              Semantics(
+                button: avatar != null,
+                label: avatar == null
+                    ? 'Foto de ${driver.name} indisponível'
+                    : 'Ver foto de ${driver.name}',
+                child: GestureDetector(
+                  onTap: avatar == null
+                      ? null
+                      : () => _showDriverPhoto(driver, avatar),
+                  child: CircleAvatar(
+                    radius: AppAppearance.radiusSheet,
+                    backgroundColor: BrandColors.primary.withValues(alpha: .12),
+                    child: avatar == null
+                        ? const Icon(
+                            Icons.person_rounded,
+                            color: BrandColors.primary,
+                            size: 25,
+                          )
+                        : Image(
+                            image: avatar,
+                            width: 56,
+                            height: 56,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => const Icon(
+                              Icons.person_rounded,
+                              color: BrandColors.primary,
+                              size: 25,
+                            ),
+                          ),
+                  ),
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1571,6 +1598,53 @@ class _RideStatusScreenState extends State<RideStatusScreen>
     );
   }
 
+  Future<void> _showDriverPhoto(
+    AssignedDriver driver,
+    ImageProvider<Object> avatar,
+  ) async {
+    final screenSize = MediaQuery.sizeOf(context);
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        backgroundColor: AppAppearance.paletteTransparent,
+        insetPadding: const EdgeInsets.all(24),
+        child: Semantics(
+          label: 'Foto ampliada de ${driver.name}',
+          child: Stack(
+            alignment: Alignment.topRight,
+            children: [
+              InteractiveViewer(
+                minScale: 1,
+                maxScale: 4,
+                child: Image(
+                  image: avatar,
+                  width: screenSize.width - 48,
+                  height: screenSize.height * 0.75,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => const Center(
+                    child: Icon(
+                      Icons.broken_image_outlined,
+                      color: AppAppearance.paletteWhite,
+                      size: 48,
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: IconButton.filled(
+                  tooltip: 'Fechar foto',
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _startPinCard(String pin) => Container(
     width: double.infinity,
     padding: const EdgeInsets.all(14),
@@ -1646,6 +1720,9 @@ class _RideStatusScreenState extends State<RideStatusScreen>
                 fitPadding: const EdgeInsets.all(28),
                 fitMaxZoom: isNearTarget ? 19 : homeMapFollowZoom,
                 routePoints: _driverRoute,
+                routeColor: isInTrip
+                    ? AppAppearance.mapPassengerTripRouteColor
+                    : AppAppearance.mapTrackingRouteColor,
                 onUserInteraction: () {
                   if (!_mapUserInteracted) {
                     setState(() => _mapUserInteracted = true);
@@ -1812,23 +1889,52 @@ class _CancelRideDialogState extends State<_CancelRideDialog> {
     super.dispose();
   }
 
-  double get _rideTotal {
-    final r = widget.request;
-    if (r.finalAmount > 0) return r.finalAmount;
-    return r.suggestedPrice ?? r.baseFare ?? 0.0;
+  String get _warning {
+    final policy = widget.request.cancellationPolicy;
+    return switch (widget.request.status) {
+      'IN_PROGRESS' =>
+        'Após o embarque, a viagem não pode ser cancelada. Solicite o desembarque antecipado; a tarifa e as confirmações serão exibidas nesse fluxo.',
+      'ACCEPTED' || 'MISSED_PICKUP' => _preArrivalCancellationWarning(policy),
+      'ARRIVED' =>
+        policy == null
+            ? 'A taxa ao cancelar e o período para confirmar ausência seguem a política desta corrida. A confirmação de ausência depende de GPS e pode ser encaminhada para análise.'
+            : _arrivalCancellationWarning(policy),
+      _ =>
+        'Tem a certeza que quer cancelar esta viagem? Nenhuma taxa será cobrada.',
+    };
   }
 
-  String get _warning => switch (widget.request.status) {
-    'IN_PROGRESS' =>
-      'A tarifa integral da viagem é R\$ ${_rideTotal.toStringAsFixed(2)} e precisa estar paga antes do cancelamento. '
-          'Depois, o suporte analisará qualquer pedido de devolução. Se o pagamento ainda estiver pendente, a viagem continuará ativa.',
-    'ACCEPTED' || 'MISSED_PICKUP' || 'ARRIVED' =>
-      'O motorista já está a caminho. Esta ação pode gerar uma taxa de '
-          'cancelamento.',
-    _ =>
-      'Tem a certeza que quer cancelar esta viagem? '
-          'Nenhuma taxa será cobrada.',
-  };
+  String _preArrivalCancellationWarning(
+    RideCancellationPolicySnapshot? policy,
+  ) {
+    final request = widget.request;
+    if (request.paymentStatus == 'PAID') return 'Sem taxa adicional.';
+    final label = request.cancellationFeeLabel;
+    if (label == null) {
+      return policy == null
+          ? 'Não foi possível calcular a taxa de cancelamento.'
+          : 'Aguarde a atualização da distância do motorista.';
+    }
+    final fee = request.cancellationFeePreview;
+    if (fee == null) return label;
+    return '$label: R\$ ${fee.toStringAsFixed(2).replaceAll('.', ',')}';
+  }
+
+  String _arrivalCancellationWarning(RideCancellationPolicySnapshot policy) {
+    if (widget.request.paymentStatus == 'PAID') {
+      return 'O pagamento já está confirmado, então não haverá taxa adicional ao cancelar esta corrida.';
+    }
+    final arrivalFee = policy.arrivalFeePercent == 0
+        ? 'não há taxa ao cancelar agora'
+        : 'a taxa ao cancelar agora é ${policy.arrivalFeePercent}% da tarifa';
+    final noShowFee = policy.noShowFeePercent == 0
+        ? 'não há taxa por ausência'
+        : 'a taxa por ausência é ${policy.noShowFeePercent}% da tarifa';
+    return 'Ao cancelar agora, $arrivalFee. Se você optar por manter a corrida '
+        'ativa e não embarcar, '
+        'o motorista poderá confirmar a ausência após 5 minutos de espera, com verificação por GPS; '
+        'nesse caso, $noShowFee.';
+  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_appearance.dart';
+
 /// Badge vermelho circular com número (idêntico à imagem de referência).
 class DestinationBadge extends StatelessWidget {
   final int number;
@@ -10,16 +12,16 @@ class DestinationBadge extends StatelessWidget {
     width: 24,
     height: 24,
     decoration: const BoxDecoration(
-      color: Color(0xFFEB1D36),
+      color: AppAppearance.destinationBadgeAccent,
       shape: BoxShape.circle,
     ),
     child: Center(
       child: Text(
         number.toString(),
         style: const TextStyle(
-          color: Colors.white,
-          fontSize: 12,
-          fontWeight: FontWeight.bold,
+          color: AppAppearance.paletteWhite,
+          fontSize: AppAppearance.fontSizeCaption,
+          fontWeight: AppAppearance.fontWeightBold,
         ),
       ),
     ),
@@ -35,8 +37,8 @@ class DestinationBusFare extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
     decoration: BoxDecoration(
-      color: const Color(0xFFEB1D36).withValues(alpha: 0.10),
-      borderRadius: BorderRadius.circular(6),
+      color: AppAppearance.destinationFareSurface,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusTightest),
     ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
@@ -44,15 +46,15 @@ class DestinationBusFare extends StatelessWidget {
         const Icon(
           Icons.directions_bus_rounded,
           size: 14,
-          color: Color(0xFFEB1D36),
+          color: AppAppearance.destinationBadgeAccent,
         ),
         const SizedBox(width: 4),
         Text(
           label,
           style: const TextStyle(
-            color: Color(0xFFEB1D36),
-            fontSize: 12,
-            fontWeight: FontWeight.bold,
+            color: AppAppearance.destinationBadgeAccent,
+            fontSize: AppAppearance.fontSizeCaption,
+            fontWeight: AppAppearance.fontWeightBold,
           ),
         ),
       ],

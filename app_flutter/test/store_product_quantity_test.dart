@@ -34,6 +34,7 @@ void main() {
             storeName: 'Smille Foods',
             storePhone: null,
             storeType: 'food',
+            storeOpenNow: true,
           ),
         ),
       ),
@@ -88,6 +89,7 @@ void main() {
           storeName: 'Smille Foods',
           storePhone: null,
           storeType: 'food',
+          storeOpenNow: true,
         ),
       ),
     );
@@ -104,7 +106,11 @@ void main() {
     expect(visibleDescription.data, '$firstThirtyWords…');
     expect(find.text('Ler mais'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('product-description-toggle')));
+    final descriptionToggle = find.byKey(
+      const ValueKey('product-description-toggle'),
+    );
+    await tester.ensureVisible(descriptionToggle);
+    await tester.tap(descriptionToggle);
     await tester.pumpAndSettle();
 
     expect(

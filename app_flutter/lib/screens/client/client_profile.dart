@@ -8,12 +8,14 @@ import '../../providers/auth_provider.dart';
 import '../../providers/service_provider.dart';
 import '../../models/service_model.dart';
 import '../../theme/brand_theme.dart';
+import '../../utils/avatar_image.dart';
 import '../../widgets/account_deletion_button.dart';
 import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/app_ui/app_status_view.dart';
 import '../../widgets/client_section_navigation_bar.dart';
 import '../../widgets/logout_confirmation_dialog.dart';
 import '../../services/support_service.dart';
+import '../../modules/media/profile_photo_editor.dart';
 import '../../widgets/screen_layout_body.dart';
 import '../../widgets/skeleton.dart';
 
@@ -28,6 +30,41 @@ class ClientProfileScreen extends StatefulWidget {
 
 class _ClientProfileScreenState extends State<ClientProfileScreen> {
   String _screenTitle = 'Perfil';
+  bool _savingAvatar = false;
+
+  Future<void> _changeAvatar() async {
+    if (_savingAvatar) return;
+    try {
+      final auth = context.read<AuthProvider>();
+      final avatarUrl = await selectProfileAvatar(
+        context,
+        hasCurrentPhoto: avatarImageProvider(auth.user?.avatarUrl) != null,
+      );
+      if (avatarUrl == null || !mounted) return;
+
+      setState(() => _savingAvatar = true);
+      await auth.saveUserAvatar(avatarUrl);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            avatarUrl.isEmpty
+                ? 'Foto do perfil removida.'
+                : 'Foto do perfil atualizada.',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _savingAvatar = false);
+    }
+  }
 
   Future<void> _openSupport() async {
     final subject = TextEditingController();
@@ -285,6 +322,9 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
               name: user?.name ?? 'Cliente',
               email: user?.email,
               phone: user?.phone,
+              avatar: avatarImageProvider(user?.avatarUrl),
+              uploading: _savingAvatar,
+              onChangePhoto: _changeAvatar,
             ),
             const SizedBox(height: AppAppearance.layoutSize18),
             _SectionCard(
@@ -331,6 +371,12 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
                   'Contatos de confiança',
                   'Configure quem recebe o SOS da corrida',
                   onTap: () => context.push('/client/trusted-contacts'),
+                ),
+                _ProfileTile(
+                  Icons.table_restaurant_outlined,
+                  'Acesso de garçom',
+                  'Aceite convites e atenda mesas vinculadas',
+                  onTap: () => context.push('/client/store-staff'),
                 ),
                 _ProfileTile(
                   Icons.help_outline_rounded,
@@ -461,6 +507,7 @@ class _HistoryTile extends StatelessWidget {
           'CARD',
           'PIX',
           'MERCADOPAGO_CARD',
+          'MERCADOPAGO_POINT',
         }.contains(request.paymentMethod);
     final statusLabel = paymentPending
         ? 'COMPLETED • pagamento pendente'
@@ -504,11 +551,13 @@ class _HistoryTile extends StatelessWidget {
                         : '/client/ride-details/${request.id}',
                   ),
                   icon: const Icon(Icons.credit_card_rounded),
-                  label: Text(
-                    request.paymentMethod == 'MERCADOPAGO_CARD'
-                        ? 'Retomar pagamento Mercado Pago'
-                        : 'Retomar pagamento com cartão',
-                  ),
+                  label: Text(switch (request.paymentMethod) {
+                    'MERCADOPAGO_CARD' => 'Retomar pagamento Mercado Pago',
+                    'MERCADOPAGO_POINT' =>
+                      'Ver status da cobrança na maquininha',
+                    'PIX' => 'Ver pagamento Pix pendente',
+                    _ => 'Retomar pagamento com cartão',
+                  }),
                 ),
               ),
             ),
@@ -522,8 +571,18 @@ class _ProfileHeader extends StatelessWidget {
   final String name;
   final String? email;
   final String? phone;
+  final ImageProvider<Object>? avatar;
+  final bool uploading;
+  final VoidCallback onChangePhoto;
 
-  const _ProfileHeader({required this.name, this.email, this.phone});
+  const _ProfileHeader({
+    required this.name,
+    required this.avatar,
+    required this.uploading,
+    required this.onChangePhoto,
+    this.email,
+    this.phone,
+  });
 
   @override
   Widget build(BuildContext context) => Container(
@@ -535,13 +594,76 @@ class _ProfileHeader extends StatelessWidget {
     ),
     child: Row(
       children: [
-        const CircleAvatar(
-          radius: 32,
-          backgroundColor: AppAppearance.surface,
-          child: Icon(
-            Icons.person_rounded,
-            size: AppAppearance.layoutSize34,
-            color: BrandColors.primary,
+        Tooltip(
+          message: 'Alterar foto do perfil',
+          child: Semantics(
+            button: true,
+            label: 'Alterar foto do perfil',
+            child: Material(
+              color: AppAppearance.surface,
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: uploading ? null : onChangePhoto,
+                child: SizedBox.square(
+                  dimension: AppAppearance.layoutSize64,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CircleAvatar(
+                        radius: AppAppearance.layoutSize32,
+                        backgroundColor: AppAppearance.surface,
+                        backgroundImage: avatar,
+                        child: avatar == null
+                            ? const Icon(
+                                Icons.person_rounded,
+                                size: AppAppearance.layoutSize34,
+                                color: BrandColors.primary,
+                              )
+                            : null,
+                      ),
+                      if (uploading)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: AppAppearance.paletteBlack.withValues(
+                                  alpha: 0.4,
+                                ),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Center(
+                                child: SizedBox(
+                                  width: AppAppearance.layoutSize20,
+                                  height: AppAppearance.layoutSize20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppAppearance.paletteWhite,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        const Positioned(
+                          right: 0,
+                          bottom: 0,
+                          child: CircleAvatar(
+                            radius: AppAppearance.layoutSize12,
+                            backgroundColor: AppAppearance.paletteWhite,
+                            child: Icon(
+                              Icons.photo_camera_outlined,
+                              size: AppAppearance.layoutSize14,
+                              color: BrandColors.primary,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
         const SizedBox(width: AppAppearance.layoutSize16),

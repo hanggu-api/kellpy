@@ -3,8 +3,9 @@
 These Workers handle place autocomplete and read-only store/place content.
 Autocomplete, place details, profiles, and read-only food/pharmacy directory
 routes use the primary Cloudflare Worker through its Service Binding. Place
-menus are read directly from D1, and menu photos are served from the Worker's
-R2 bucket.
+menus and their image URLs are read from D1. The optimized image URLs point to
+the primary Worker, which serves the image bytes from R2; the legacy photo
+route continues to read the bound R2 bucket.
 
 Supported paths under `/api/v1`:
 
@@ -13,8 +14,8 @@ Supported paths under `/api/v1`:
 - `GET /geo/places/menu` (authenticated, served from the D1 menu catalog)
 - `GET /geo/places/profile` and `/geo/places/details` (authenticated, forwarded
   to the primary Cloudflare Worker)
-- `GET /geo/places/menu/photo/:file` (public image from the bound R2 bucket,
-  stored under `menu-images/`)
+- `GET /geo/places/menu/photo/:file` (legacy public image from the bound R2
+  bucket, stored under `menu-images/`)
 - `GET /food/nearby`, `/pharmacies/nearby`, `/pharmacies/medicines`, and
   `/pharmacies/medicines/:id/nearby` (authenticated read-only directories and
   catalog lookups)
@@ -57,11 +58,18 @@ Staging uses `uber-db-staging` and `uber-assets-staging`; production uses
 ## Menu catalogs
 
 The Worker reads `PlaceMenuCatalog` and its ordered payload chunks from D1.
-Product photo files from `backend/data/menu_images` are uploaded to the
-environment's R2 bucket under `menu-images/`. The additive schema and catalog snapshot are in
+`PlaceMenuCatalogImage` stores the full Worker URLs for the eight WebP variants
+of each catalog `imageFile`; `imageUrl` is the medium variant. The URLs point to
+the primary Worker route `/api/v1/menu-images/:file`, which reads the image
+bytes from R2. A missing D1 image mapping returns null URLs and is logged; the
+client should show its image placeholder rather than request a local file.
+
+The schema and catalog snapshot are in
 `backend/cloudflare_migrations/1011_place_menu_catalogs.sql` and
-`1012_seed_place_menu_catalogs.sql`. Regenerate the seed snapshot after editing
-the source JSON catalogs with:
+`1012_seed_place_menu_catalogs.sql`. The image URL table is backfilled by
+`1112_place_menu_image_urls.sql`. Back up the target D1 database before applying
+new migrations. Regenerate the catalog seed snapshot after editing the source
+JSON catalogs with:
 
 ```sh
 node backend/scripts/generate_place_menu_seed.mjs

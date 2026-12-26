@@ -54,6 +54,12 @@ interface PlaceMenuCatalogChunk {
   payload: string;
 }
 
+interface PlaceMenuCatalogImage {
+  imageFile: string;
+  imageUrl: string;
+  imageVariants: string;
+}
+
 interface ImportedPlace {
   id: string;
   name: string;
@@ -75,6 +81,7 @@ interface PlaceMenuItem {
   priceCents: number | null;
   priceOriginal: string | null;
   imageUrl: string | null;
+  imageVariants: Record<MenuImageVariant, string> | null;
   optionGroups: Array<{
     id: string;
     name: string;
@@ -83,6 +90,27 @@ interface PlaceMenuItem {
     options: Array<{ id: string; name: string; priceCents: number }>;
   }>;
 }
+
+const menuImageVariantNames = [
+  'thumb',
+  'small',
+  'medium',
+  'large',
+  'thumb_2x',
+  'small_2x',
+  'medium_2x',
+  'large_2x',
+] as const;
+type MenuImageVariant = (typeof menuImageVariantNames)[number];
+type MenuImageLinks = {
+  imageUrl: string;
+  variants: Record<MenuImageVariant, string>;
+};
+
+const menuImageUrlPrefix =
+  'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/';
+const menuImageFilePattern =
+  /^[A-Za-z0-9][A-Za-z0-9_-]*\.(?:jpg|jpeg|png|webp)$/i;
 
 const contentRoutes: Record<string, ContentRoute> = {
   [`${apiPrefix}/geo/places/menu`]: {
@@ -374,7 +402,81 @@ function parseMenuOptionGroups(
   return groups;
 }
 
-function parseMenuCategories(raw: unknown) {
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function menuImageFiles(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const files = new Set<string>();
+  for (const rawCategory of raw) {
+    if (!isJsonObject(rawCategory) || !Array.isArray(rawCategory.items)) {
+      continue;
+    }
+    for (const rawItem of rawCategory.items) {
+      if (!isJsonObject(rawItem) || typeof rawItem.imageFile !== 'string') {
+        continue;
+      }
+      const file = rawItem.imageFile.trim();
+      if (file) files.add(file);
+    }
+  }
+  return [...files];
+}
+
+async function getMenuImageLinks(
+  env: WorkerEnvironment,
+  files: string[],
+): Promise<Map<string, MenuImageLinks>> {
+  const safeFiles = [...new Set(files.filter((file) => menuImageFilePattern.test(file)))];
+  const batches: string[][] = [];
+  for (let offset = 0; offset < safeFiles.length; offset += 80) {
+    batches.push(safeFiles.slice(offset, offset + 80));
+  }
+
+  const results = await Promise.all(
+    batches.map((batch) =>
+      env.DB.prepare(
+        'SELECT "imageFile","imageUrl","imageVariants" ' +
+          'FROM "PlaceMenuCatalogImage" ' +
+          `WHERE "imageFile" IN (${batch.map(() => '?').join(',')})`,
+      ).bind(...batch).all<PlaceMenuCatalogImage>(),
+    ),
+  );
+  const links = new Map<string, MenuImageLinks>();
+  for (const row of results.flatMap((result) => result.results)) {
+    let rawVariants: unknown;
+    try {
+      rawVariants = JSON.parse(row.imageVariants);
+    } catch {
+      throw new Error(`Variantes R2 inválidas no D1 para ${row.imageFile}`);
+    }
+    if (!isJsonObject(rawVariants)) {
+      throw new Error(`Variantes R2 inválidas no D1 para ${row.imageFile}`);
+    }
+
+    const baseName = row.imageFile.slice(0, row.imageFile.lastIndexOf('.'));
+    const variants = {} as Record<MenuImageVariant, string>;
+    for (const variant of menuImageVariantNames) {
+      const expectedUrl =
+        `${menuImageUrlPrefix}${baseName}_${variant}.webp`;
+      if (rawVariants[variant] !== expectedUrl) {
+        throw new Error(`URL R2 inválida no D1 para ${row.imageFile}`);
+      }
+      variants[variant] = expectedUrl;
+    }
+    if (row.imageUrl !== variants.medium) {
+      throw new Error(`URL principal R2 inválida no D1 para ${row.imageFile}`);
+    }
+    links.set(row.imageFile, { imageUrl: row.imageUrl, variants });
+  }
+  return links;
+}
+
+function parseMenuCategories(
+  raw: unknown,
+  imageLinks: ReadonlyMap<string, MenuImageLinks>,
+) {
   if (!Array.isArray(raw)) return [];
   const categories: Array<{ name: string; items: PlaceMenuItem[] }> = [];
   for (const [categoryIndex, rawCategory] of raw.entries()) {
@@ -390,9 +492,8 @@ function parseMenuCategories(raw: unknown) {
       if (typeof item.name !== 'string') continue;
       const price = typeof item.price === 'string' ? item.price : '';
       const imageFile =
-        typeof item.imageFile === 'string' && item.imageFile
-          ? item.imageFile
-          : null;
+        typeof item.imageFile === 'string' ? item.imageFile.trim() : '';
+      const image = imageFile ? imageLinks.get(imageFile) : null;
       items.push({
         productKey: `${categoryIndex}:${itemIndex}`,
         name: item.name,
@@ -404,9 +505,8 @@ function parseMenuCategories(raw: unknown) {
           typeof item.priceOriginal === 'string' && item.priceOriginal
             ? item.priceOriginal
             : null,
-        imageUrl: imageFile
-          ? `/geo/places/menu/photo/${encodeURIComponent(imageFile)}`
-          : null,
+        imageUrl: image?.imageUrl ?? null,
+        imageVariants: image?.variants ?? null,
         optionGroups: parseMenuOptionGroups(
           item.optionGroups,
           categoryIndex,
@@ -480,7 +580,17 @@ async function getPlaceMenu(
   const payload = JSON.parse(
     chunkResult.results.map((chunk) => chunk.payload).join(''),
   ) as { source?: unknown; sourceLabel?: unknown; categories?: unknown };
-  const categories = parseMenuCategories(payload.categories);
+  const imageFiles = menuImageFiles(payload.categories);
+  const imageLinks = await getMenuImageLinks(env, imageFiles);
+  const missingImageFiles = imageFiles.filter((file) => !imageLinks.has(file));
+  if (missingImageFiles.length > 0) {
+    console.warn('Imagens do catálogo sem URLs R2 no D1', {
+      placeKey: match.placeKey,
+      count: missingImageFiles.length,
+      imageFiles: missingImageFiles.slice(0, 20),
+    });
+  }
+  const categories = parseMenuCategories(payload.categories, imageLinks);
 
   return {
     placeKey: match.placeKey,

@@ -679,6 +679,12 @@ class _ClientFoodSocialFeedScreenState
                   icon: const Icon(Icons.search_rounded),
                 ),
                 IconButton(
+                  key: const ValueKey('food-social-dining-scan'),
+                  tooltip: 'Escanear QR da mesa',
+                  onPressed: () => context.push('/client/dining-scan'),
+                  icon: const Icon(Icons.qr_code_scanner_rounded),
+                ),
+                IconButton(
                   key: const ValueKey('food-social-favorites'),
                   tooltip: 'Favoritos',
                   onPressed: () => context.push('/client/favorites'),
@@ -745,6 +751,12 @@ class _ClientFoodSocialFeedScreenState
                       ],
                     ),
               actions: [
+                IconButton(
+                  key: const ValueKey('restaurant-dining-scan'),
+                  tooltip: 'Escanear QR da mesa',
+                  onPressed: () => context.push('/client/dining-scan'),
+                  icon: const Icon(Icons.qr_code_scanner_rounded),
+                ),
                 IconButton(
                   key: const ValueKey('food-social-search'),
                   tooltip: _restaurantDishSearchActive

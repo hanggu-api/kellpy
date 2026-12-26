@@ -8,6 +8,7 @@ import {
   handleStoreOrderPaymentRequest,
   handleStoreOrderPaymentWebhook,
 } from './storeMercadoPagoWorker';
+import { createDiningGuestOrderToken } from './lib/diningGuestOrderToken';
 
 const encryptionKey = 'a'.repeat(64);
 const webhookSecret = 'store-webhook-secret';
@@ -613,6 +614,78 @@ describe('Store Mercado Pago Worker', () => {
     });
     expect(environment.getPayment()?.applicationFeeCents).toBe(50);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('limits visitor payment status to a signed, unexpired QR-order token', async () => {
+    const secret = 'test-secret-with-enough-entropy-for-hmac';
+    const claims = {
+      orderId: 'guest-order-1',
+      sessionId: 'session-1',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const token = await createDiningGuestOrderToken(secret, claims);
+    const guestOrder = {
+      id: claims.orderId,
+      storeId: 'store-1',
+      storeName: 'Smille Foods',
+      userId: 'flowai-dining-guest',
+      userEmail: null,
+      paymentMethod: 'CASH_AT_PICKUP',
+      paymentStatus: 'UNPAID',
+      totalCents: 2500,
+      status: 'PENDING',
+    };
+    const database = {
+      prepare(sql: string) {
+        const statement = {
+          values: [] as unknown[],
+          bind(...values: unknown[]) {
+            statement.values = values;
+            return statement;
+          },
+          async first() {
+            return sql.includes('FROM "StoreDiningGuestOrder"')
+              ? guestOrder
+              : null;
+          },
+        };
+        return statement;
+      },
+    };
+    const environment = {
+      DB: database as unknown as D1Database,
+      JWT_SECRET: secret,
+    };
+    const path =
+      '/stores/smille-foods/orders/guest-order-1/payment';
+    const response = await handleStoreOrderPaymentRequest(
+      new Request(`https://api.example${path}`, {
+        headers: { 'X-Dining-Guest-Token': token },
+      }),
+      environment,
+      path,
+      { id: '', role: 'PUBLIC' },
+      jsonResponse,
+    );
+
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toMatchObject({
+      id: 'guest-order-1',
+      paymentMethod: 'CASH_AT_PICKUP',
+      paymentStatus: 'UNPAID',
+      totalCents: 2500,
+    });
+
+    const rejected = await handleStoreOrderPaymentRequest(
+      new Request(`https://api.example${path}`, {
+        headers: { 'X-Dining-Guest-Token': `${token}tampered` },
+      }),
+      environment,
+      path,
+      { id: '', role: 'PUBLIC' },
+      jsonResponse,
+    );
+    expect(rejected?.status).toBe(404);
   });
 
   it('verifies payment webhooks against the seller account and marks the order paid', async () => {

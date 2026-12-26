@@ -578,7 +578,7 @@ void main() {
         await tester.pumpAndSettle();
 
         final expectedImageUrl =
-            '${ApiConfig.edgeApiBaseUrl}/geo/places/menu/photo/smille_foods_profile.png';
+            '${ApiConfig.baseUrl}/menu-images/smille_foods_profile_medium.webp';
         final image = tester.widget<Image>(
           find.byWidgetPredicate(
             (widget) =>

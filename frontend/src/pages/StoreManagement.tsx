@@ -3,14 +3,18 @@ import StoreAppointmentsPanel from '../components/store-management/StoreAppointm
 import StoreCatalogPanel from '../components/store-management/StoreCatalogPanel';
 import StoreOrdersPanel from '../components/store-management/StoreOrdersPanel';
 import StoreProfilePanel from '../components/store-management/StoreProfilePanel';
+import UniversalCatalogProductPanel from '../components/store-management/UniversalCatalogProductPanel';
+import VehicleListingsPanel from '../components/store-management/VehicleListingsPanel';
 import { listManagedStores } from '../store-management.api';
 import type { ManagedStore } from '../store-management.api';
 
-type StoreTab = 'profile' | 'catalog' | 'orders' | 'appointments';
+type StoreTab = 'profile' | 'catalog' | 'universal-catalog' | 'vehicles' | 'orders' | 'appointments';
 
 const TABS: Array<{ id: StoreTab; label: string }> = [
   { id: 'profile', label: 'Dados da loja' },
   { id: 'catalog', label: 'Cardápio' },
+  { id: 'universal-catalog', label: 'Catálogo universal' },
+  { id: 'vehicles', label: 'Veículos' },
   { id: 'orders', label: 'Pedidos' },
   { id: 'appointments', label: 'Agenda' },
 ];
@@ -103,6 +107,8 @@ export default function StoreManagement() {
 
           {tab === 'profile' && <StoreProfilePanel key={selectedStore.id} store={selectedStore} onSaved={updateStore} />}
           {tab === 'catalog' && <StoreCatalogPanel storeId={selectedStore.id} />}
+          {tab === 'universal-catalog' && <UniversalCatalogProductPanel storeId={selectedStore.id} />}
+          {tab === 'vehicles' && <VehicleListingsPanel storeId={selectedStore.id} />}
           {tab === 'orders' && <StoreOrdersPanel storeId={selectedStore.id} />}
           {tab === 'appointments' && <StoreAppointmentsPanel storeId={selectedStore.id} />}
         </>

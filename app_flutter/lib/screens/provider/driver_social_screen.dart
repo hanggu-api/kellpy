@@ -19,14 +19,13 @@ import '../../services/driver_social_api.dart';
 import '../../services/gps_tracking_service.dart';
 import '../../services/provider_api.dart';
 import '../../services/verification_service.dart';
+import '../../theme/app_appearance.dart';
 import '../../utils/avatar_image.dart';
 import '../../widgets/provider_document_completion_card.dart';
 import 'driver_story_image_editor.dart';
 import 'driver_social_feed_visuals.dart';
 import 'driver_social_network_screen.dart';
 import 'provider_home_bottom_nav.dart';
-
-const _driverSocialAccentColor = Color(0xFF6038EA);
 
 class DriverSocialScreen extends StatefulWidget {
   const DriverSocialScreen({super.key, this.api, this.initialTabIndex = 0});
@@ -133,7 +132,7 @@ class _DriverSocialScreenState extends State<DriverSocialScreen>
                   onPressed: () => context.push('/provider/notifications'),
                   icon: const DriverSocialIcon(
                     glyph: DriverSocialGlyph.bell,
-                    color: Color(0xFF1E2340),
+                    color: AppAppearance.driverSocialHeaderInk,
                   ),
                 ),
                 IconButton(
@@ -141,7 +140,7 @@ class _DriverSocialScreenState extends State<DriverSocialScreen>
                   onPressed: () => _tabs.animateTo(1),
                   icon: const DriverSocialIcon(
                     glyph: DriverSocialGlyph.search,
-                    color: Color(0xFF1E2340),
+                    color: AppAppearance.driverSocialHeaderInk,
                     size: 25,
                   ),
                 ),
@@ -153,15 +152,15 @@ class _DriverSocialScreenState extends State<DriverSocialScreen>
                 preferredSize: const Size.fromHeight(52),
                 child: TabBar(
                   controller: _tabs,
-                  labelColor: Colors.white,
-                  unselectedLabelColor: const Color(0xFF74788F),
+                  labelColor: AppAppearance.paletteWhite,
+                  unselectedLabelColor: AppAppearance.driverSocialUnselectedTab,
                   labelStyle: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
+                    fontSize: AppAppearance.fontSizeBodyCompact,
+                    fontWeight: AppAppearance.fontWeightSemiBold,
                   ),
                   unselectedLabelStyle: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
+                    fontSize: AppAppearance.fontSizeBodyCompact,
+                    fontWeight: AppAppearance.fontWeightMedium,
                   ),
                   labelPadding: const EdgeInsets.symmetric(horizontal: 2),
                   indicatorSize: TabBarIndicatorSize.tab,
@@ -170,10 +169,12 @@ class _DriverSocialScreenState extends State<DriverSocialScreen>
                     vertical: 4,
                   ),
                   indicator: BoxDecoration(
-                    color: _driverSocialAccentColor,
-                    borderRadius: BorderRadius.circular(12),
+                    color: AppAppearance.driverSocialAccent,
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusMedium,
+                    ),
                   ),
-                  dividerColor: Colors.transparent,
+                  dividerColor: AppAppearance.paletteTransparent,
                   tabs: const [
                     Tab(height: 52, text: 'Feed'),
                     Tab(height: 52, text: 'Motoristas'),
@@ -268,8 +269,8 @@ class _DriverSocialHeader extends StatelessWidget {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                color: const Color(0xFF171A30),
-                fontWeight: FontWeight.w700,
+                color: AppAppearance.driverSocialScreenBackground,
+                fontWeight: AppAppearance.fontWeightBold,
                 height: 1.05,
               ),
             ),
@@ -279,9 +280,9 @@ class _DriverSocialHeader extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: Color(0xFF626985),
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
+                color: AppAppearance.driverSocialIconMuted,
+                fontSize: AppAppearance.fontSizeCaptionSmall,
+                fontWeight: AppAppearance.fontWeightMedium,
               ),
             ),
           ],
@@ -699,7 +700,10 @@ class _PostComposerState extends State<_PostComposer> {
             children: [
               const Text(
                 'Emojis e figurinhas',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                style: TextStyle(
+                  fontSize: AppAppearance.fontSizeTitle,
+                  fontWeight: AppAppearance.fontWeightBold,
+                ),
               ),
               const SizedBox(height: 12),
               Wrap(
@@ -710,13 +714,14 @@ class _PostComposerState extends State<_PostComposer> {
                     IconButton(
                       tooltip: 'Inserir $sticker',
                       onPressed: () => Navigator.pop(context, sticker),
-                      style: IconButton.styleFrom(
-                        backgroundColor: const Color(0xFFF4F1FB),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                      style:
+                          AppAppearance.driverSocialStickerActionButtonStyle(),
+                      icon: Text(
+                        sticker,
+                        style: const TextStyle(
+                          fontSize: AppAppearance.fontSizeDisplaySmall,
                         ),
                       ),
-                      icon: Text(sticker, style: const TextStyle(fontSize: 22)),
                     ),
                 ],
               ),
@@ -960,9 +965,12 @@ class _PostComposerState extends State<_PostComposer> {
           key: const ValueKey('post-composer-card'),
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: const Color(0xFFF2F2F2),
-            border: Border.all(color: const Color(0xFF757575), width: 2),
-            borderRadius: BorderRadius.circular(14),
+            color: AppAppearance.driverSocialMediaPlaceholder,
+            border: Border.all(
+              color: AppAppearance.driverSocialMediaBorder,
+              width: AppAppearance.storefrontFocusBorderWidth,
+            ),
+            borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
           ),
           child: AnimatedSize(
             duration: const Duration(milliseconds: 220),
@@ -983,22 +991,18 @@ class _PostComposerState extends State<_PostComposer> {
                           const Spacer(),
                           FilledButton(
                             onPressed: _saving || _recording ? null : _submit,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: _driverSocialAccentColor,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 10,
-                              ),
-                              minimumSize: const Size(0, 40),
-                            ),
+                            style:
+                                AppAppearance.driverSocialAccentActionButtonStyle(
+                                  backgroundColor:
+                                      AppAppearance.driverSocialAccent,
+                                ),
                             child: _saving
                                 ? const SizedBox(
                                     width: 18,
                                     height: 18,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
-                                      color: Colors.white,
+                                      color: AppAppearance.paletteWhite,
                                     ),
                                   )
                                 : const Text('Publicar'),
@@ -1010,7 +1014,7 @@ class _PostComposerState extends State<_PostComposer> {
                                 : widget.onToggle,
                             icon: const Icon(
                               Icons.keyboard_arrow_up_rounded,
-                              color: Color(0xFF6038EA),
+                              color: AppAppearance.driverSocialAccent,
                             ),
                           ),
                         ],
@@ -1023,18 +1027,22 @@ class _PostComposerState extends State<_PostComposer> {
                         maxLength: 2000,
                         decoration: InputDecoration(
                           hintText: 'O que está rolando na pista hoje?',
-                          hintStyle: const TextStyle(color: Color(0xFF77758A)),
+                          hintStyle: const TextStyle(
+                            color: AppAppearance.driverSocialTextMuted,
+                          ),
                           border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(
+                              AppAppearance.radiusInput,
+                            ),
                             borderSide: BorderSide.none,
                           ),
                           filled: true,
-                          fillColor: Colors.white,
+                          fillColor: AppAppearance.paletteWhite,
                           contentPadding: const EdgeInsets.all(14),
                           counterText: '${_text.text.length}/2000',
                           counterStyle: const TextStyle(
-                            color: Color(0xFF77758A),
-                            fontSize: 11,
+                            color: AppAppearance.driverSocialTextMuted,
+                            fontSize: AppAppearance.fontSizeCaptionSmall,
                           ),
                         ),
                       ),
@@ -1043,7 +1051,7 @@ class _PostComposerState extends State<_PostComposer> {
                           _ComposerTool(
                             tooltip: 'Adicionar fotos',
                             icon: Icons.photo_outlined,
-                            color: const Color(0xFF20A76B),
+                            color: AppAppearance.driverSocialStatusPositive,
                             onPressed:
                                 _saving || _recording || _images.length == 10
                                 ? null
@@ -1057,8 +1065,8 @@ class _PostComposerState extends State<_PostComposer> {
                                 ? Icons.stop_rounded
                                 : Icons.mic_none,
                             color: _recording
-                                ? const Color(0xFFB3261E)
-                                : const Color(0xFFEE8A27),
+                                ? AppAppearance.nativeDriverGpsSyncFailureColor
+                                : AppAppearance.driverSocialStatusWarning,
                             onPressed: _saving ? null : _toggleRecording,
                           ),
                           _ComposerTool(
@@ -1068,7 +1076,7 @@ class _PostComposerState extends State<_PostComposer> {
                             icon: _locating
                                 ? Icons.hourglass_top_rounded
                                 : Icons.location_on_outlined,
-                            color: const Color(0xFF4285F4),
+                            color: AppAppearance.socialGoogle,
                             onPressed: _saving || _recording || _locating
                                 ? null
                                 : _toggleLocation,
@@ -1076,15 +1084,15 @@ class _PostComposerState extends State<_PostComposer> {
                           _ComposerTool(
                             tooltip: 'Emojis e figurinhas',
                             icon: Icons.emoji_emotions_outlined,
-                            color: const Color(0xFF6038EA),
+                            color: AppAppearance.driverSocialAccent,
                             onPressed: _saving ? null : _showStickerPicker,
                           ),
                           const Spacer(),
                           Text(
                             'Fotos ${_images.length}/10',
                             style: const TextStyle(
-                              color: Color(0xFF69677A),
-                              fontSize: 12,
+                              color: AppAppearance.driverSocialSecondaryInk,
+                              fontSize: AppAppearance.fontSizeCaption,
                             ),
                           ),
                         ],
@@ -1095,8 +1103,9 @@ class _PostComposerState extends State<_PostComposer> {
                           child: Text(
                             'Gravando ${_formatDuration(_recordedDuration)} / 03:00',
                             style: const TextStyle(
-                              color: Color(0xFFB3261E),
-                              fontWeight: FontWeight.w600,
+                              color:
+                                  AppAppearance.nativeDriverGpsSyncFailureColor,
+                              fontWeight: AppAppearance.fontWeightSemiBold,
                             ),
                           ),
                         ),
@@ -1112,7 +1121,9 @@ class _PostComposerState extends State<_PostComposer> {
                             itemBuilder: (context, index) => Stack(
                               children: [
                                 ClipRRect(
-                                  borderRadius: BorderRadius.circular(10),
+                                  borderRadius: BorderRadius.circular(
+                                    AppAppearance.radiusSmall,
+                                  ),
                                   child: Image.file(
                                     File(_images[index].path),
                                     width: 76,
@@ -1131,11 +1142,12 @@ class _PostComposerState extends State<_PostComposer> {
                                           ),
                                     child: const CircleAvatar(
                                       radius: 11,
-                                      backgroundColor: Colors.black54,
+                                      backgroundColor:
+                                          AppAppearance.paletteBlack54,
                                       child: Icon(
                                         Icons.close,
                                         size: 14,
-                                        color: Colors.white,
+                                        color: AppAppearance.paletteWhite,
                                       ),
                                     ),
                                   ),
@@ -1156,7 +1168,7 @@ class _PostComposerState extends State<_PostComposer> {
                                 snapshot.data?.playing == true
                                     ? Icons.pause_circle_filled
                                     : Icons.play_circle_fill,
-                                color: const Color(0xFF6038EA),
+                                color: AppAppearance.driverSocialAccent,
                                 size: 32,
                               ),
                             ),
@@ -1175,7 +1187,7 @@ class _PostComposerState extends State<_PostComposer> {
                           contentPadding: EdgeInsets.zero,
                           leading: const Icon(
                             Icons.location_on,
-                            color: Color(0xFF4285F4),
+                            color: AppAppearance.socialGoogle,
                           ),
                           title: const Text('Localização anexada'),
                           subtitle: Text(
@@ -1196,7 +1208,9 @@ class _PostComposerState extends State<_PostComposer> {
                   )
                 : InkWell(
                     onTap: _recording || _saving ? null : widget.onToggle,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusInput,
+                    ),
                     child: Row(
                       children: [
                         _DriverAvatar(
@@ -1210,9 +1224,9 @@ class _PostComposerState extends State<_PostComposer> {
                           child: Text(
                             'Compartilhe sua experiência...',
                             style: TextStyle(
-                              color: Color(0xFF626985),
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
+                              color: AppAppearance.driverSocialIconMuted,
+                              fontSize: AppAppearance.fontSizeBody,
+                              fontWeight: AppAppearance.fontWeightMedium,
                             ),
                           ),
                         ),
@@ -1223,7 +1237,7 @@ class _PostComposerState extends State<_PostComposer> {
                               : widget.onToggle,
                           icon: const Icon(
                             Icons.edit_outlined,
-                            color: Color(0xFF6038EA),
+                            color: AppAppearance.driverSocialAccent,
                           ),
                         ),
                       ],
@@ -1368,7 +1382,9 @@ class _StoryBubble extends StatelessWidget {
       label: isAdd ? 'Adicionar ao seu story' : label,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(59.375),
+        borderRadius: BorderRadius.circular(
+          AppAppearance.driverSocialStoryAvatarTapRadius,
+        ),
         child: Column(
           children: [
             Container(
@@ -1381,16 +1397,16 @@ class _StoryBubble extends StatelessWidget {
               decoration: isAdd
                   ? const BoxDecoration(
                       shape: BoxShape.circle,
-                      color: Colors.white,
+                      color: AppAppearance.paletteWhite,
                     )
                   : BoxDecoration(
                       shape: BoxShape.circle,
                       gradient: const SweepGradient(
                         colors: [
-                          Color(0xFF6237F1),
-                          Color(0xFFE44EB8),
-                          Color(0xFFE8AE48),
-                          Color(0xFF6237F1),
+                          AppAppearance.driverSocialStoryGradientPurple,
+                          AppAppearance.driverSocialStoryGradientPink,
+                          AppAppearance.driverSocialStoryGradientGold,
+                          AppAppearance.driverSocialStoryGradientPurple,
                         ],
                       ),
                     ),
@@ -1417,7 +1433,7 @@ class _StoryBubble extends StatelessWidget {
                                 color: Theme.of(context).colorScheme.primary,
                                 shape: BoxShape.circle,
                                 border: Border.all(
-                                  color: Colors.white,
+                                  color: AppAppearance.paletteWhite,
                                   width: 3.125,
                                 ),
                               ),
@@ -1425,7 +1441,7 @@ class _StoryBubble extends StatelessWidget {
                               child: const Icon(
                                 Icons.add,
                                 size: 23.4375,
-                                color: Colors.white,
+                                color: AppAppearance.paletteWhite,
                               ),
                             ),
                           ),
@@ -1435,7 +1451,7 @@ class _StoryBubble extends StatelessWidget {
                   : Container(
                       padding: const EdgeInsets.all(3.90625),
                       decoration: const BoxDecoration(
-                        color: Colors.white,
+                        color: AppAppearance.paletteWhite,
                         shape: BoxShape.circle,
                       ),
                       child: ClipOval(
@@ -1454,9 +1470,11 @@ class _StoryBubble extends StatelessWidget {
                                         textAlign: TextAlign.center,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 15.625,
-                                          fontWeight: FontWeight.w600,
+                                          color: AppAppearance.paletteWhite,
+                                          fontSize: AppAppearance
+                                              .driverSocialStoryTextFontSize,
+                                          fontWeight:
+                                              AppAppearance.fontWeightSemiBold,
                                         ),
                                       ),
                                     ),
@@ -1481,7 +1499,10 @@ class _StoryBubble extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 18.75, color: Color(0xFF1E293B)),
+              style: const TextStyle(
+                fontSize: AppAppearance.driverSocialStoryTitleFontSize,
+                color: AppAppearance.driverSocialStoryTitleInk,
+              ),
             ),
           ],
         ),
@@ -1524,12 +1545,12 @@ class _DriverPostCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 16),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: const BorderSide(color: Color(0xFFE9EAF4)),
+        borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
+        side: const BorderSide(color: AppAppearance.driverSocialOutline),
       ),
-      elevation: 2,
-      shadowColor: const Color(0x163D4B89),
-      color: Colors.white,
+      elevation: AppAppearance.layoutSize2,
+      shadowColor: AppAppearance.driverSocialShadowColor,
+      color: AppAppearance.paletteWhite,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1556,8 +1577,9 @@ class _DriverPostCard extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleSmall
                                   ?.copyWith(
-                                    color: const Color(0xFF171A30),
-                                    fontWeight: FontWeight.w700,
+                                    color: AppAppearance
+                                        .driverSocialScreenBackground,
+                                    fontWeight: AppAppearance.fontWeightBold,
                                   ),
                             ),
                           ),
@@ -1566,7 +1588,7 @@ class _DriverPostCard extends StatelessWidget {
                             const DriverSocialIcon(
                               key: ValueKey('driver-social-verified-author'),
                               glyph: DriverSocialGlyph.verified,
-                              color: Color(0xFF2678F5),
+                              color: AppAppearance.driverSocialBlueAccent,
                               size: 17,
                             ),
                           ],
@@ -1578,19 +1600,21 @@ class _DriverPostCard extends StatelessWidget {
                           Text(
                             _relativeTime(post['createdAt']?.toString()),
                             style: const TextStyle(
-                              color: Color(0xFF727A98),
-                              fontSize: 12,
+                              color: AppAppearance.driverSocialTextSubtle,
+                              fontSize: AppAppearance.fontSizeCaption,
                             ),
                           ),
                           const SizedBox(width: 5),
                           const Text(
                             '·',
-                            style: TextStyle(color: Color(0xFF727A98)),
+                            style: TextStyle(
+                              color: AppAppearance.driverSocialTextSubtle,
+                            ),
                           ),
                           const SizedBox(width: 5),
                           const DriverSocialIcon(
                             glyph: DriverSocialGlyph.globe,
-                            color: Color(0xFF727A98),
+                            color: AppAppearance.driverSocialTextSubtle,
                             size: 13,
                           ),
                         ],
@@ -1613,7 +1637,7 @@ class _DriverPostCard extends StatelessWidget {
                     padding: EdgeInsets.all(8),
                     child: DriverSocialIcon(
                       glyph: DriverSocialGlyph.more,
-                      color: Color(0xFF646B89),
+                      color: AppAppearance.driverSocialIconSubtle,
                     ),
                   ),
                 ),
@@ -1627,7 +1651,7 @@ class _DriverPostCard extends StatelessWidget {
                 _postTextSpan(
                   text,
                   Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: const Color(0xFF171A30),
+                    color: AppAppearance.driverSocialScreenBackground,
                     height: 1.35,
                   ),
                 ),
@@ -1642,21 +1666,23 @@ class _DriverPostCard extends StatelessWidget {
                   latitude.toDouble(),
                   longitude.toDouble(),
                 ),
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 10,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF1F6FF),
-                    borderRadius: BorderRadius.circular(12),
+                    color: AppAppearance.driverSocialInfoSurface,
+                    borderRadius: BorderRadius.circular(
+                      AppAppearance.radiusMedium,
+                    ),
                   ),
                   child: const Row(
                     children: [
                       Icon(
                         Icons.location_on_outlined,
-                        color: Color(0xFF4285F4),
+                        color: AppAppearance.socialGoogle,
                         size: 20,
                       ),
                       SizedBox(width: 8),
@@ -1664,14 +1690,14 @@ class _DriverPostCard extends StatelessWidget {
                         child: Text(
                           'Localização compartilhada',
                           style: TextStyle(
-                            color: Color(0xFF315A94),
-                            fontWeight: FontWeight.w600,
+                            color: AppAppearance.driverSocialInfoInk,
+                            fontWeight: AppAppearance.fontWeightSemiBold,
                           ),
                         ),
                       ),
                       Icon(
                         Icons.open_in_new_rounded,
-                        color: Color(0xFF4285F4),
+                        color: AppAppearance.socialGoogle,
                         size: 17,
                       ),
                     ],
@@ -1697,8 +1723,8 @@ class _DriverPostCard extends StatelessWidget {
                       ? 'Remover curtida'
                       : 'Curtir publicação',
                   color: liked
-                      ? const Color(0xFFEF3F70)
-                      : const Color(0xFF303A65),
+                      ? AppAppearance.driverSocialStoryAccent
+                      : AppAppearance.driverSocialDeepInk,
                   filled: liked,
                   onTap: onLike,
                 ),
@@ -1706,7 +1732,7 @@ class _DriverPostCard extends StatelessWidget {
                   glyph: DriverSocialGlyph.comment,
                   label: '${_asInt(post['commentCount'])}',
                   semanticLabel: 'Comentar publicação',
-                  color: const Color(0xFF303A65),
+                  color: AppAppearance.driverSocialDeepInk,
                   onTap: onComments,
                 ),
                 _PostAction(
@@ -1715,7 +1741,7 @@ class _DriverPostCard extends StatelessWidget {
                       ? '$shareCount'
                       : '',
                   semanticLabel: 'Compartilhar publicação',
-                  color: const Color(0xFF303A65),
+                  color: AppAppearance.driverSocialDeepInk,
                   onTap: onShare,
                 ),
                 const Spacer(),
@@ -1797,8 +1823,8 @@ class _DriverPostAudioState extends State<_DriverPostAudio> {
     margin: const EdgeInsets.fromLTRB(14, 0, 14, 12),
     padding: const EdgeInsets.symmetric(horizontal: 8),
     decoration: BoxDecoration(
-      color: const Color(0xFFF0ECFF),
-      borderRadius: BorderRadius.circular(14),
+      color: AppAppearance.driverSocialPurpleSurface,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
     ),
     child: Row(
       children: [
@@ -1817,12 +1843,15 @@ class _DriverPostAudioState extends State<_DriverPostAudio> {
                     snapshot.data?.playing == true
                         ? Icons.pause_circle_filled
                         : Icons.play_circle_fill,
-                    color: const Color(0xFF6038EA),
+                    color: AppAppearance.driverSocialAccent,
                     size: 30,
                   ),
                 ),
         ),
-        const Icon(Icons.graphic_eq_rounded, color: Color(0xFF6038EA)),
+        const Icon(
+          Icons.graphic_eq_rounded,
+          color: AppAppearance.driverSocialAccent,
+        ),
         const SizedBox(width: 8),
         Expanded(
           child: StreamBuilder<Duration?>(
@@ -1838,8 +1867,8 @@ class _DriverPostAudioState extends State<_DriverPostAudio> {
                         ? 'Áudio da publicação'
                         : '${_formatDuration(position)} / ${_formatDuration(duration)}',
                     style: const TextStyle(
-                      color: Color(0xFF303A65),
-                      fontWeight: FontWeight.w600,
+                      color: AppAppearance.driverSocialDeepInk,
+                      fontWeight: AppAppearance.fontWeightSemiBold,
                     ),
                   );
                 },
@@ -1850,7 +1879,10 @@ class _DriverPostAudioState extends State<_DriverPostAudio> {
         if (_error != null)
           Tooltip(
             message: _error!,
-            child: const Icon(Icons.error_outline, color: Color(0xFFB3261E)),
+            child: const Icon(
+              Icons.error_outline,
+              color: AppAppearance.nativeDriverGpsSyncFailureColor,
+            ),
           ),
       ],
     ),
@@ -1992,15 +2024,15 @@ class _DriverPostPhotoGalleryState extends State<_DriverPostPhotoGallery> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
-                color: const Color(0xB5202030),
-                borderRadius: BorderRadius.circular(14),
+                color: AppAppearance.driverSocialScrim,
+                borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
               ),
               child: Text(
                 '${_currentPage + 1}/${widget.photos.length}',
                 style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
+                  color: AppAppearance.paletteWhite,
+                  fontSize: AppAppearance.fontSizeCaption,
+                  fontWeight: AppAppearance.fontWeightSemiBold,
                 ),
               ),
             ),
@@ -2033,7 +2065,7 @@ class _PostAction extends StatelessWidget {
     label: '$semanticLabel${label.isEmpty ? '' : ', $label'}',
     child: InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(AppAppearance.radiusCardSmall),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
         child: Row(
@@ -2051,8 +2083,8 @@ class _PostAction extends StatelessWidget {
                 label,
                 style: TextStyle(
                   color: color,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+                  fontSize: AppAppearance.fontSizeSmall,
+                  fontWeight: AppAppearance.fontWeightSemiBold,
                 ),
               ),
             ],
@@ -2080,14 +2112,14 @@ class _DriverAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final image = avatarImageProvider(url);
     final fallback = ColoredBox(
-      color: const Color(0xFFE7E9F7),
+      color: AppAppearance.driverSocialCardSurface,
       child: Center(
         child: Text(
           _initial(name),
           style: TextStyle(
-            color: const Color(0xFF4B67CA),
+            color: AppAppearance.foodPrimary,
             fontSize: size * 0.38,
-            fontWeight: FontWeight.w700,
+            fontWeight: AppAppearance.fontWeightBold,
           ),
         ),
       ),
@@ -2101,17 +2133,17 @@ class _DriverAvatar extends StatelessWidget {
               shape: BoxShape.circle,
               gradient: SweepGradient(
                 colors: [
-                  Color(0xFF663DFF),
-                  Color(0xFFE94DB5),
-                  Color(0xFFEBAE48),
-                  Color(0xFF663DFF),
+                  AppAppearance.driverSocialPostGradientPurple,
+                  AppAppearance.driverSocialPostGradientPink,
+                  AppAppearance.driverSocialPostGradientGold,
+                  AppAppearance.driverSocialPostGradientPurple,
                 ],
               ),
             )
           : BoxDecoration(
               shape: BoxShape.circle,
-              color: Colors.white,
-              border: Border.all(color: const Color(0xFFDBDBDB)),
+              color: AppAppearance.paletteWhite,
+              border: Border.all(color: AppAppearance.driverSocialDivider),
             ),
       child: ClipOval(
         child: image == null
@@ -2136,14 +2168,14 @@ class _CreateTextStoryDialog extends StatefulWidget {
 
 class _CreateTextStoryDialogState extends State<_CreateTextStoryDialog> {
   final TextEditingController _text = TextEditingController();
-  Color _color = const Color(0xFF4B67CA);
+  Color _color = AppAppearance.foodPrimary;
   bool _saving = false;
   String? _error;
   static const _colors = [
-    Color(0xFF4B67CA),
-    Color(0xFF238A66),
-    Color(0xFFB44454),
-    Color(0xFF8757A6),
+    AppAppearance.foodPrimary,
+    AppAppearance.driverSocialConnectionGreen,
+    AppAppearance.driverSocialConnectionRed,
+    AppAppearance.driverSocialConnectionPurple,
   ];
 
   @override
@@ -2234,7 +2266,7 @@ class _DriverStoryViewer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Dialog.fullscreen(
-    backgroundColor: Colors.black,
+    backgroundColor: AppAppearance.paletteBlack,
     child: Stack(
       children: [
         PageView.builder(
@@ -2243,7 +2275,9 @@ class _DriverStoryViewer extends StatelessWidget {
             final story = stories[index];
             final isText = story['type'] == 'text';
             return ColoredBox(
-              color: isText ? _storyColor(story['bgColor']) : Colors.black,
+              color: isText
+                  ? _storyColor(story['bgColor'])
+                  : AppAppearance.paletteBlack,
               child: Center(
                 child: isText
                     ? Padding(
@@ -2252,9 +2286,9 @@ class _DriverStoryViewer extends StatelessWidget {
                           story['content']?.toString() ?? '',
                           textAlign: TextAlign.center,
                           style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 28,
-                            fontWeight: FontWeight.w600,
+                            color: AppAppearance.paletteWhite,
+                            fontSize: AppAppearance.fontSizeDisplayHeading,
+                            fontWeight: AppAppearance.fontWeightSemiBold,
                           ),
                         ),
                       )
@@ -2275,8 +2309,8 @@ class _DriverStoryViewer extends StatelessWidget {
                               child: Text(
                                 story['content'].toString(),
                                 style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 18,
+                                  color: AppAppearance.paletteWhite,
+                                  fontSize: AppAppearance.fontSizeTitle,
                                 ),
                               ),
                             ),
@@ -2292,7 +2326,7 @@ class _DriverStoryViewer extends StatelessWidget {
           child: IconButton(
             tooltip: 'Fechar stories',
             onPressed: () => Navigator.pop(context),
-            color: Colors.white,
+            color: AppAppearance.paletteWhite,
             icon: const Icon(Icons.close),
           ),
         ),
@@ -2533,8 +2567,8 @@ TextSpan _postTextSpan(String text, TextStyle? normalStyle) {
       TextSpan(
         text: match.group(0),
         style: normalStyle?.copyWith(
-          color: const Color(0xFF6536F4),
-          fontWeight: FontWeight.w600,
+          color: AppAppearance.driverSocialActionAccent,
+          fontWeight: AppAppearance.fontWeightSemiBold,
         ),
       ),
     );
@@ -2578,7 +2612,9 @@ Color _storyColor(dynamic raw) {
   var value = raw?.toString().trim() ?? '';
   value = value.replaceFirst(RegExp(r'^(0x|#)', caseSensitive: false), '');
   if (value.length == 6) value = 'FF$value';
-  return Color(int.tryParse(value, radix: 16) ?? 0xFF4B67CA);
+  return Color(
+    int.tryParse(value, radix: 16) ?? AppAppearance.foodPrimary.toARGB32(),
+  );
 }
 
 String _relativeTime(String? raw) {

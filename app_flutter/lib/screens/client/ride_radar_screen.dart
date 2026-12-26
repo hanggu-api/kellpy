@@ -1010,8 +1010,8 @@ class _RideRadarScreenState extends State<RideRadarScreen>
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark.copyWith(
-        statusBarColor: Colors.transparent,
-        systemNavigationBarColor: Colors.transparent,
+        statusBarColor: AppAppearance.paletteTransparent,
+        systemNavigationBarColor: AppAppearance.paletteTransparent,
       ),
       child: Scaffold(
         backgroundColor: AppAppearance.surface,
@@ -1165,7 +1165,7 @@ class _RideRadarScreenState extends State<RideRadarScreen>
                                           _targetName == 'moto'
                                       ? 140
                                       : 112,
-                                  markerHeight: 180,
+                                  markerHeight: 224,
                                 );
 
                           return Stack(
@@ -1266,20 +1266,15 @@ class _RideRadarScreenState extends State<RideRadarScreen>
     final label = _cameraOpen ? 'Fechar câmera' : 'Abrir câmera';
     return Material(
       color: AppAppearance.paletteWhite.withValues(alpha: .98),
-      borderRadius: BorderRadius.circular(24),
-      elevation: 3,
+      borderRadius: BorderRadius.circular(AppAppearance.radiusDialog),
+      elevation: AppAppearance.layoutSize3,
       child: TextButton.icon(
         onPressed: () => setState(() => _cameraOpen = !_cameraOpen),
         icon: Icon(
           _cameraOpen ? Icons.videocam_off_rounded : Icons.videocam_rounded,
         ),
         label: Text(label),
-        style: TextButton.styleFrom(
-          foregroundColor: AppAppearance.ink,
-          minimumSize: const Size(48, 48),
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          tapTargetSize: MaterialTapTargetSize.padded,
-        ),
+        style: AppAppearance.clientRideRadarTabActionButtonStyle(),
       ),
     );
   }
@@ -1340,7 +1335,12 @@ class _RideRadarScreenState extends State<RideRadarScreen>
               border: Border.all(color: guidanceColor, width: 4),
             ),
           ),
-          Image.asset(carMarkerAsset, fit: BoxFit.contain),
+          Image.asset(
+            carMarkerAsset,
+            width: 48,
+            height: 96,
+            fit: BoxFit.contain,
+          ),
         ],
       ),
     );
@@ -1376,13 +1376,13 @@ class _RideRadarScreenState extends State<RideRadarScreen>
       padding: const EdgeInsets.fromLTRB(14, 8, 12, 8),
       decoration: BoxDecoration(
         color: AppAppearance.paletteWhite.withValues(alpha: .96),
-        borderRadius: BorderRadius.circular(36),
+        borderRadius: BorderRadius.circular(AppAppearance.layoutSize36),
         boxShadow: const [AppAppearance.componentShadow18],
       ),
       child: Row(
         children: [
           CircleAvatar(
-            radius: 23,
+            radius: AppAppearance.layoutSize23,
             backgroundColor: BrandColors.primary,
             child: const Icon(
               Icons.delivery_dining_rounded,
@@ -1401,7 +1401,7 @@ class _RideRadarScreenState extends State<RideRadarScreen>
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: AppAppearance.ink,
-                    fontSize: 17,
+                    fontSize: AppAppearance.fontSizeLarge,
                     fontWeight: AppAppearance.fontWeightExtraBold,
                   ),
                 ),
@@ -1428,7 +1428,7 @@ class _RideRadarScreenState extends State<RideRadarScreen>
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
               color: BrandColors.primary.withValues(alpha: .1),
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(AppAppearance.radiusDialog),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1484,7 +1484,7 @@ class _RideRadarScreenState extends State<RideRadarScreen>
       padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
       decoration: BoxDecoration(
         color: AppAppearance.paletteWhite.withValues(alpha: .98),
-        borderRadius: BorderRadius.circular(34),
+        borderRadius: BorderRadius.circular(AppAppearance.layoutSize34),
         border: Border.all(color: AppAppearance.appearanceColorFFDCE5F4),
         boxShadow: const [AppAppearance.componentShadow19],
       ),
@@ -1536,7 +1536,9 @@ class _RideRadarScreenState extends State<RideRadarScreen>
                           height: 4,
                           decoration: BoxDecoration(
                             color: AppAppearance.appearanceColorFFDCE5F4,
-                            borderRadius: BorderRadius.circular(4),
+                            borderRadius: BorderRadius.circular(
+                              AppAppearance.radiusThin,
+                            ),
                           ),
                         ),
                       ),
@@ -1647,12 +1649,18 @@ class _RideRadarScreenState extends State<RideRadarScreen>
             targetDetails,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: AppAppearance.muted, fontSize: 10),
+            style: const TextStyle(
+              color: AppAppearance.muted,
+              fontSize: AppAppearance.fontSizeMicro,
+            ),
           ),
           if (targetUpdatedAt != null)
             Text(
               'Atualizado ${targetUpdatedAt.toLocal().toString().split('.').first}',
-              style: const TextStyle(color: AppAppearance.muted, fontSize: 10),
+              style: const TextStyle(
+                color: AppAppearance.muted,
+                fontSize: AppAppearance.fontSizeMicro,
+              ),
             ),
         ],
       ),
@@ -1695,7 +1703,7 @@ class _RideRadarScreenState extends State<RideRadarScreen>
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
             color: AppAppearance.paletteBlack,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(AppAppearance.radiusMedium),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.max,
@@ -1709,7 +1717,7 @@ class _RideRadarScreenState extends State<RideRadarScreen>
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: AppAppearance.paletteWhite,
-                    fontSize: 11,
+                    fontSize: AppAppearance.fontSizeCaptionSmall,
                     fontWeight: AppAppearance.fontWeightSemiBold,
                   ),
                 ),
@@ -1720,9 +1728,9 @@ class _RideRadarScreenState extends State<RideRadarScreen>
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: AppAppearance.paletteWhite,
-                  fontSize: 26,
+                  fontSize: AppAppearance.fontSizeDisplayLarge,
                   fontWeight: AppAppearance.fontWeightBlack,
-                  letterSpacing: 1.5,
+                  letterSpacing: AppAppearance.letterSpacing1_5,
                 ),
               ),
             ],
@@ -1763,8 +1771,8 @@ class _RideRadarScreenState extends State<RideRadarScreen>
               maxLines: 1,
               style: TextStyle(
                 color: AppAppearance.muted,
-                fontSize: 10.5,
-                height: 1.1,
+                fontSize: AppAppearance.fontSize10_5,
+                height: AppAppearance.layoutSize1_1,
               ),
             ),
             const SizedBox(height: 3),
@@ -1789,7 +1797,7 @@ class _RideRadarScreenState extends State<RideRadarScreen>
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: AppAppearance.paletteGreen,
-                      fontSize: 20,
+                      fontSize: AppAppearance.fontSizeHeading,
                       fontWeight: AppAppearance.fontWeightExtraBold,
                     ),
                   ),

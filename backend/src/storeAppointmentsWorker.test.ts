@@ -4,6 +4,7 @@ import { handleStoreAppointmentsRequest } from './storeAppointmentsWorker';
 
 function createEnvironment(options: {
   appointment?: Record<string, unknown> | null;
+  slotUpdateChanges?: number;
 } = {}) {
   const statements: Array<{ sql: string; values: unknown[] }> = [];
   const store = {
@@ -56,7 +57,14 @@ function createEnvironment(options: {
         },
         async run() {
           statements.push({ sql, values: statement.values });
-          return { meta: { changes: 1 } };
+          return {
+            meta: {
+              changes:
+                sql.includes('UPDATE "StoreAvailabilitySlot"')
+                  ? options.slotUpdateChanges ?? 1
+                  : 1,
+            },
+          };
         },
       };
       return statement;
@@ -72,7 +80,7 @@ const json = (body: unknown, status = 200) =>
   Response.json(body, { status });
 
 describe('Cloudflare store appointment routes', () => {
-  it('creates a pending customer request and holds its slot', async () => {
+  it('confirms a customer appointment and books its slot automatically', async () => {
     const environment = createEnvironment();
     const notifications: string[] = [];
     const response = await handleStoreAppointmentsRequest(
@@ -95,14 +103,58 @@ describe('Cloudflare store appointment routes', () => {
       storeId: 'store-1',
       serviceName: 'Corte',
       professionalName: 'Ana',
-      status: 'PENDING',
+      status: 'CONFIRMED',
       customerNote: 'Sem pressa',
     });
     expect(environment.statements).toHaveLength(2);
     expect(environment.statements[0]?.sql).toContain(
-      `"status"='BOOKING_PENDING'`,
+      `"status"='BOOKED'`,
     );
-    expect(notifications).toEqual(['owner-1:STORE_APPOINTMENT_REQUEST']);
+    expect(environment.statements[1]?.sql).toContain("'CONFIRMED'");
+    expect(notifications).toEqual([
+      'owner-1:STORE_APPOINTMENT_REQUEST',
+      'customer-1:STORE_APPOINTMENT_STATUS',
+    ]);
+  });
+
+  it('rejects a slot claimed concurrently before creating an appointment', async () => {
+    const environment = createEnvironment({ slotUpdateChanges: 0 });
+    const response = await handleStoreAppointmentsRequest(
+      new Request('https://api.example/api/v1/stores/smille-foods/appointments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slotId: 'slot-1', customerNote: null }),
+      }),
+      environment.env,
+      '/stores/smille-foods/appointments',
+      { id: 'customer-1', role: 'CLIENT' },
+      json,
+    );
+
+    expect(response?.status).toBe(409);
+    expect(environment.statements).toHaveLength(1);
+    expect(environment.statements[0]?.sql).toContain(`"status"='BOOKED'`);
+  });
+
+  it('accepts a booking when the optional customer note is omitted', async () => {
+    const environment = createEnvironment();
+    const response = await handleStoreAppointmentsRequest(
+      new Request('https://api.example/api/v1/stores/smille-foods/appointments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slotId: 'slot-1' }),
+      }),
+      environment.env,
+      '/stores/smille-foods/appointments',
+      { id: 'customer-1', role: 'CLIENT' },
+      json,
+    );
+
+    expect(response?.status).toBe(201);
+    expect(await response!.json()).toMatchObject({
+      status: 'CONFIRMED',
+      customerNote: null,
+    });
   });
 
   it('confirms a pending request and reserves its slot', async () => {

@@ -208,7 +208,7 @@ class _BeautyScreenState extends State<BeautyScreen> {
                   _selectedService = picked ? service : null;
                 });
               },
-              backgroundColor: Colors.white,
+              backgroundColor: AppAppearance.paletteWhite,
               selectedColor: AppAppearance.primary.withValues(alpha: 0.15),
               checkmarkColor: AppAppearance.primary,
             ),
@@ -241,9 +241,11 @@ class _BeautyScreenState extends State<BeautyScreen> {
                       )
                     : null,
                 filled: true,
-                fillColor: Colors.grey.shade100,
+                fillColor: AppAppearance.paletteGrey.shade100,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(
+                    AppAppearance.radiusMedium,
+                  ),
                   borderSide: BorderSide.none,
                 ),
                 contentPadding: const EdgeInsets.symmetric(vertical: 12),

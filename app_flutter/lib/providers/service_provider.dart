@@ -84,16 +84,19 @@ class ServiceProvider with ChangeNotifier {
   final http.Client _client;
   final Duration requestTimeout;
   final Map<String, Future<ServiceRequest?>> _refreshRequests = {};
+  final Map<String, DateTime> _realtimePaymentUpdatedAt = {};
   Future<Map<String, dynamic>>? _pricingConfigFuture;
   DateTime? _pricingConfigCachedAt;
 
   ServiceProvider(
     this._tokenProvider, {
     this._userIdProvider,
+    ServiceRequest? initialRequest,
     http.Client? client,
     this.requestTimeout = const Duration(seconds: 10),
   }) : _client = client ?? http.Client(),
-       _sessionUserId = _userIdProvider?.call();
+       _sessionUserId = _userIdProvider?.call(),
+       _currentRequest = initialRequest;
 
   @override
   void dispose() {
@@ -109,6 +112,7 @@ class ServiceProvider with ChangeNotifier {
     _requests.clear();
     _currentRequest = null;
     _refreshRequests.clear();
+    _realtimePaymentUpdatedAt.clear();
     _pricingConfigFuture = null;
     _pricingConfigCachedAt = null;
     _loading = false;
@@ -780,6 +784,50 @@ class ServiceProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  void updateRidePaymentLocally({
+    required String serviceId,
+    required String paymentMethod,
+    String? pointTender,
+    String? paymentStatus,
+    DateTime? updatedAt,
+  }) {
+    if (!const {
+      'CASH',
+      'MERCADOPAGO_POINT',
+      'MERCADOPAGO_CARD',
+    }.contains(paymentMethod)) {
+      return;
+    }
+
+    final index = _requests.indexWhere((request) => request.id == serviceId);
+    final current = index >= 0
+        ? _requests[index]
+        : _currentRequest?.id == serviceId
+        ? _currentRequest
+        : null;
+    if (current == null) return;
+    final previousUpdatedAt = _realtimePaymentUpdatedAt[serviceId];
+    if (updatedAt != null &&
+        previousUpdatedAt != null &&
+        updatedAt.isBefore(previousUpdatedAt)) {
+      return;
+    }
+
+    final updated = current.copyWith(
+      paymentMethod: paymentMethod,
+      pointTender: pointTender ?? current.pointTender,
+      paymentStatus: paymentStatus ?? current.paymentStatus,
+    );
+    if (updatedAt != null) _realtimePaymentUpdatedAt[serviceId] = updatedAt;
+    if (index >= 0) {
+      _requests[index] = updated;
+    } else {
+      _requests.insert(0, updated);
+    }
+    if (_currentRequest?.id == serviceId) _currentRequest = updated;
+    notifyListeners();
+  }
+
   /// Recarrega uma corrida para refletir aceite e avanço do motorista.
   /// O simulador atualiza o banco diretamente, então o polling complementa
   /// o WebSocket sem exigir um segundo aparelho para testar o fluxo.
@@ -806,6 +854,24 @@ class ServiceProvider with ChangeNotifier {
       '/services/${Uri.encodeComponent(serviceId)}/cancellation-proposals/'
       '${Uri.encodeComponent(proposalId)}/decision',
       {'decision': accept ? 'ACCEPT' : 'DECLINE'},
+    );
+  }
+
+  Future<ServiceRequest> requestEarlyDropoff(String serviceId) {
+    return _postRideCancellationAction(
+      '/services/${Uri.encodeComponent(serviceId)}/early-dropoff-proposals',
+      const <String, dynamic>{},
+    );
+  }
+
+  Future<ServiceRequest> confirmRideCancellationFarePayment({
+    required String serviceId,
+    required String proposalId,
+  }) {
+    return _postRideCancellationAction(
+      '/services/${Uri.encodeComponent(serviceId)}/cancellation-proposals/'
+      '${Uri.encodeComponent(proposalId)}/confirm-fare-payment',
+      const <String, dynamic>{},
     );
   }
 
@@ -949,6 +1015,7 @@ class ServiceProvider with ChangeNotifier {
         _requests.removeWhere((request) => request.id == serviceId);
         final hadCurrentRequest = _currentRequest?.id == serviceId;
         if (hadCurrentRequest) _currentRequest = null;
+        _realtimePaymentUpdatedAt.remove(serviceId);
         if (hadCachedRequest || hadCurrentRequest) notifyListeners();
         throw ServiceNotFoundException(serviceId);
       }
@@ -961,6 +1028,18 @@ class ServiceProvider with ChangeNotifier {
       orElse: () =>
           _currentRequest?.id == serviceId ? _currentRequest! : updated,
     );
+    final paymentEventUpdatedAt = _realtimePaymentUpdatedAt[serviceId];
+    if (paymentEventUpdatedAt != null) {
+      if (updated.updatedAt.isBefore(paymentEventUpdatedAt)) {
+        updated = updated.copyWith(
+          paymentMethod: previousRequest.paymentMethod,
+          pointTender: previousRequest.pointTender,
+          paymentStatus: previousRequest.paymentStatus,
+        );
+      } else {
+        _realtimePaymentUpdatedAt.remove(serviceId);
+      }
+    }
     final previousDriver = previousRequest.assignedDriver;
     final updatedDriver = updated.assignedDriver;
     if (previousDriver?.locationUpdatedAt != null &&
@@ -970,6 +1049,27 @@ class ServiceProvider with ChangeNotifier {
               previousDriver!.locationUpdatedAt!,
             ))) {
       updated = updated.copyWith(assignedDriver: previousDriver);
+    }
+    final currentDriver = updated.assignedDriver;
+    final currentAvatarUrl = currentDriver?.avatarUrl;
+    if (currentDriver != null &&
+        (currentAvatarUrl == null || currentAvatarUrl.trim().isEmpty)) {
+      final previousAvatarUrl = previousDriver?.id == currentDriver.id
+          ? previousDriver?.avatarUrl
+          : null;
+      final notifiedAvatarUrl = previousRequest.notifiedDrivers
+          .where((driver) => driver.id == currentDriver.id)
+          .map((driver) => driver.avatarUrl)
+          .firstWhere(
+            (url) => url?.trim().isNotEmpty == true,
+            orElse: () => null,
+          );
+      final avatarUrl = previousAvatarUrl ?? notifiedAvatarUrl;
+      if (avatarUrl != null && avatarUrl.trim().isNotEmpty) {
+        updated = updated.copyWith(
+          assignedDriver: currentDriver.copyWith(avatarUrl: avatarUrl),
+        );
+      }
     }
     final index = _requests.indexWhere((request) => request.id == serviceId);
     if (index >= 0) {

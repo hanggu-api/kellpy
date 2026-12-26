@@ -57,6 +57,26 @@ const screenRouteDefinitions = [
     handledInScreen: true,
   ),
   ScreenRouteDefinition(
+    path: '/client/dining-order-confirmation',
+    screenKey: 'client_dining_order_confirmation',
+    handledInScreen: true,
+  ),
+  ScreenRouteDefinition(
+    path: '/client/dining-scan',
+    screenKey: 'client_dining_scan',
+    handledInScreen: true,
+  ),
+  ScreenRouteDefinition(
+    path: '/client/store-staff',
+    screenKey: 'client_store_staff',
+    handledInScreen: true,
+  ),
+  ScreenRouteDefinition(
+    path: '/client/waiter/:storeId',
+    screenKey: 'client_waiter_tables',
+    handledInScreen: true,
+  ),
+  ScreenRouteDefinition(
     path: '/client/verification',
     screenKey: 'client_verification',
     handledInScreen: true,
@@ -120,6 +140,11 @@ const screenRouteDefinitions = [
     screenKey: 'store_owner_home',
   ),
   ScreenRouteDefinition(
+    path: '/store-owner/stores/:storeId/dining',
+    screenKey: 'provider_store_dining',
+    handledInScreen: true,
+  ),
+  ScreenRouteDefinition(
     path: '/delivery-driver/home',
     screenKey: 'delivery_driver_home',
   ),
@@ -164,6 +189,11 @@ const screenRouteDefinitions = [
   ScreenRouteDefinition(
     path: '/provider/storefront',
     screenKey: 'provider_storefront',
+  ),
+  ScreenRouteDefinition(
+    path: '/provider/stores/:storeId/dining',
+    screenKey: 'provider_store_dining',
+    handledInScreen: true,
   ),
   ScreenRouteDefinition(
     path: '/provider/verification',

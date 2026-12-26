@@ -13,6 +13,7 @@ import 'package:flowai/providers/auth_provider.dart';
 import 'package:flowai/providers/location_provider.dart';
 import 'package:flowai/services/dish_illustration_service.dart';
 import 'package:flowai/services/store_cart.dart';
+import 'package:flowai/theme/app_appearance.dart';
 import 'package:flowai/screens/client/client_food_ordering_screen.dart';
 import 'package:flowai/screens/client/pharmacy_screen.dart';
 import 'package:flowai/widgets/fresh_buyer_storefront_widgets.dart'
@@ -534,10 +535,20 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Farmácias próximas'), findsOneWidget);
+      expect(find.text('Medicamentos e farmácias'), findsOneWidget);
+      expect(
+        Theme.of(
+          tester.element(find.text('Farmácias próximas')),
+        ).colorScheme.primary,
+        AppAppearance.freshBuyerPharmacyAction,
+      );
       expect(find.text('TESTE - Farma Centro'), findsOneWidget);
       expect(find.textContaining('1,2 km'), findsOneWidget);
       expect(find.textContaining('Centro • Imperatriz'), findsOneWidget);
-      expect(find.byType(StoreDiscoveryListCard), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('store-discovery-card-pharmacy-1')).first,
+        findsOneWidget,
+      );
       final request = requests.singleWhere(
         (request) => request.url.path == '/api/v1/stores/search',
       );

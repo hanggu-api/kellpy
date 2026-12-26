@@ -173,7 +173,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         return null;
       }
     }
-    return conversationPushRouteFor({...metadataMap, ...item});
+    final notificationData = {...metadataMap, ...item};
+    return storeAppointmentPushRouteFor(notificationData) ??
+        conversationPushRouteFor(notificationData);
   }
 
   Future<void> _openConversation(

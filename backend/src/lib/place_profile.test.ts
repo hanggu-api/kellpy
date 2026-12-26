@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const prismaMock = vi.hoisted(() => ({
   importedPlace: {
@@ -16,8 +16,14 @@ vi.mock('./google_search', () => ({
 
 import { getPlaceProfile } from './place_profile';
 
+afterEach(() => vi.unstubAllEnvs());
+
 describe('getPlaceProfile', () => {
   it('uses the saved profile photo only for Restaurante Smille Foods', async () => {
+    vi.stubEnv(
+      'PUBLIC_API_BASE_URL',
+      'https://uber-backend.carrobomebarato.workers.dev/api/v1',
+    );
     const profile = await getPlaceProfile({
       placeId: 'osm:restaurant-1',
       fallbackName: 'Restaurante Smille Foods',
@@ -28,19 +34,23 @@ describe('getPlaceProfile', () => {
     });
 
     expect(profile.profileImageUrl).toBe(
-      '/geo/places/menu/photo/smille_foods_profile.png',
+      'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/smille_foods_profile_medium.webp',
     );
     expect(otherPlace.profileImageUrl).toBeNull();
   });
 
   it('recognizes the restaurant name returned without its category prefix', async () => {
+    vi.stubEnv(
+      'PUBLIC_API_BASE_URL',
+      'https://uber-backend.carrobomebarato.workers.dev/api/v1',
+    );
     const profile = await getPlaceProfile({
       placeId: 'osm:restaurant-1',
       fallbackName: 'Smille Foods',
     });
 
     expect(profile.profileImageUrl).toBe(
-      '/geo/places/menu/photo/smille_foods_profile.png',
+      'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/smille_foods_profile_medium.webp',
     );
   });
 });

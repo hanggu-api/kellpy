@@ -96,6 +96,49 @@ describe('buildFcmMessage', () => {
     expect(message).toHaveProperty('apns.headers.apns-expiration');
   });
 
+  it('sends passenger cancellation alerts with high-priority sound on Android and iOS', () => {
+    const message = buildFcmMessage({
+      title: 'Passageiro cancelou a viagem',
+      body: 'Você receberá R$ 21,25 de taxa de cancelamento.',
+      data: {
+        type: 'PASSENGER_RIDE_CANCELLED',
+        serviceId: 'ride-1',
+        amount: '21.25',
+      },
+    });
+
+    expect(message).toMatchObject({
+      notification: {
+        title: 'Passageiro cancelou a viagem',
+        body: 'Você receberá R$ 21,25 de taxa de cancelamento.',
+      },
+      data: {
+        type: 'PASSENGER_RIDE_CANCELLED',
+        serviceId: 'ride-1',
+        amount: '21.25',
+      },
+      android: {
+        priority: 'high',
+        notification: {
+          sound: 'default',
+          channel_id: 'ride_alerts_v4',
+        },
+      },
+      apns: {
+        headers: { 'apns-priority': '10' },
+        payload: {
+          aps: {
+            alert: {
+              title: 'Passageiro cancelou a viagem',
+              body: 'Você receberá R$ 21,25 de taxa de cancelamento.',
+            },
+            sound: 'default',
+          },
+        },
+      },
+    });
+  });
+
   it('keeps the existing platform notification for non-dispatch pushes', () => {
     const message = buildFcmMessage({
       title: 'Aviso',

@@ -94,7 +94,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Tirar foto'), findsOneWidget);
     expect(find.text('Escolher da galeria'), findsOneWidget);
-    await tester.tap(find.byTooltip('Fechar'));
+    await tester.tapAt(const Offset(600, 100));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Sair da conta'));
     await tester.pumpAndSettle();
@@ -880,21 +880,7 @@ void main() {
     expect(productActionRequests, hasLength(2));
     expect(jsonDecode(productActionRequests.last.body), {'active': true});
 
-    await tester.ensureVisible(productActions);
-    await tester.tap(productActions);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Arquivar produto'));
-    await tester.pumpAndSettle();
-    expect(find.text('Arquivar produto?'), findsOneWidget);
-    expect(
-      find.textContaining('Os pedidos antigos serão preservados.'),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Arquivar'));
-    await tester.pumpAndSettle();
-    expect(productActionRequests.last.method, 'DELETE');
-
-    final editProduct = find.byTooltip('Editar produto Hambúrguer');
+    final editProduct = merchantProductCard;
     await tester.ensureVisible(editProduct);
     expect(editProduct, findsOneWidget);
     tester.view.physicalSize = const Size(400, 1200);
@@ -966,6 +952,19 @@ void main() {
     );
     await tester.tap(find.byTooltip('Fechar'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(productActions);
+    await tester.tap(productActions);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Arquivar produto'));
+    await tester.pumpAndSettle();
+    expect(find.text('Arquivar produto?'), findsOneWidget);
+    expect(
+      find.textContaining('Os pedidos antigos serão preservados.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Arquivar'));
+    await tester.pumpAndSettle();
+    expect(productActionRequests.last.method, 'DELETE');
     tester.view.physicalSize = const Size(800, 1200);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Pedidos'));
@@ -1963,14 +1962,17 @@ void main() {
                 'createdAt': '2026-11-12T12:00:00.000Z',
                 'customerName': 'Cliente ativo',
               },
-              {
-                'id': 'order-completed-1',
-                'status': 'COMPLETED',
-                'totalCents': 2500,
-                'deliveryMethod': 'PICKUP',
-                'createdAt': '2026-11-11T12:00:00.000Z',
-                'customerName': 'Cliente finalizado',
-              },
+              ...List.generate(
+                40,
+                (index) => {
+                  'id': 'order-completed-$index',
+                  'status': 'COMPLETED',
+                  'totalCents': 2500,
+                  'deliveryMethod': 'PICKUP',
+                  'createdAt': '2026-11-11T12:00:00.000Z',
+                  'customerName': 'Cliente finalizado $index',
+                },
+              ),
               {
                 'id': 'order-cancelled-1',
                 'status': 'CANCELLED',
@@ -2037,19 +2039,30 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Expedição'), findsOneWidget);
+    expect(find.text('Cliente finalizado 39'), findsNothing);
     await tester.scrollUntilVisible(
-      find.text('Cliente finalizado'),
+      find.text('Finalizados'),
       240,
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.text('Finalizados'), findsOneWidget);
-    expect(find.text('Cliente finalizado'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Cliente finalizado 39'),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Cliente finalizado 39'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Cancelados'),
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Cancelados'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Cliente cancelado'),
       240,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Cancelados'), findsOneWidget);
     expect(find.text('Cliente cancelado'), findsOneWidget);
     service.dispose();
   });

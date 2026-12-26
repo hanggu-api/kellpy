@@ -23,6 +23,41 @@ Finder _remoteAssetImage(String assetPath) => find.byWidgetPredicate(
 );
 
 void main() {
+  testWidgets('resumes without listening to auth from a lifecycle callback', (
+    tester,
+  ) async {
+    final router = GoRouter(
+      initialLocation: '/client/home',
+      routes: [
+        GoRoute(
+          path: '/client/home',
+          builder: (context, state) => Scaffold(
+            body: const SizedBox.shrink(),
+            bottomNavigationBar: ClientSectionNavigationBar(
+              currentLocation: state.uri.toString(),
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+
+    await tester.pumpWidget(
+      Provider<AuthProvider?>.value(
+        value: null,
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('uses the car illustration for the car request destination', (
     tester,
   ) async {

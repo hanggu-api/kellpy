@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -17,6 +16,7 @@ import '../../models/store_link_request.dart';
 import '../../models/user_model.dart';
 import '../../modules/media/in_app_camera_page.dart';
 import '../../modules/media/media_selection_service.dart';
+import '../../modules/media/profile_photo_editor.dart';
 import '../../modules/payment_wallet/payment_wallet_panel.dart';
 import '../../modules/payment_wallet/payment_wallet_service.dart';
 import '../../providers/auth_provider.dart';
@@ -41,6 +41,7 @@ import '../../widgets/promotion_artwork.dart';
 import '../../widgets/store_category_photo.dart';
 import '../../widgets/merchant_onboarding_sheet.dart';
 import '../../widgets/optimized_network_image.dart';
+import '../../widgets/pharmacy_prescription_review_page.dart';
 import '../../widgets/store_service_request_page.dart';
 import '../../widgets/store_order_chat_screen.dart';
 import '../../widgets/place_group_config.dart' show PlaceCatalogItem;
@@ -675,35 +676,23 @@ class _ProviderStoreDashboardScreenState
   Future<void> _editProfileAvatar() async {
     if (_savingProfileAvatar) return;
     final authProvider = context.read<AuthProvider>();
-    final source = await _chooseMerchantImageSource();
-    if (source == null || !mounted) return;
     try {
-      final file = await _pickMerchantImage(
-        source: source,
-        imageQuality: 60,
-        maxWidth: 512,
-        maxHeight: 512,
+      final avatarUrl = await selectProfileAvatar(
+        context,
+        hasCurrentPhoto:
+            avatarImageProvider(authProvider.user?.avatarUrl) != null,
       );
-      if (file == null || !mounted) return;
-      final bytes = await file.readAsBytes();
-      final contentType = _imageContentTypeFor(file);
-      if (bytes.isEmpty ||
-          contentType == null ||
-          !const {
-            'image/jpeg',
-            'image/png',
-            'image/webp',
-          }.contains(contentType)) {
-        throw const FormatException('Escolha uma imagem JPG, PNG ou WEBP.');
-      }
-      final dataUrl = 'data:$contentType;base64,${base64Encode(bytes)}';
-      if (dataUrl.length > 800000) {
-        throw const FormatException('A imagem deve ter até 600 KB.');
-      }
+      if (avatarUrl == null || !mounted) return;
 
       setState(() => _savingProfileAvatar = true);
-      await authProvider.saveUserAvatar(dataUrl);
-      if (mounted) _showMessage('Foto do perfil atualizada.');
+      await authProvider.saveUserAvatar(avatarUrl);
+      if (mounted) {
+        _showMessage(
+          avatarUrl.isEmpty
+              ? 'Foto do perfil removida.'
+              : 'Foto do perfil atualizada.',
+        );
+      }
     } catch (error) {
       if (!mounted) return;
       _showMessage(
@@ -2773,6 +2762,19 @@ class _ProviderStoreDashboardScreenState
     );
   }
 
+  Future<void> _openPharmacyPrescriptionRequests() async {
+    final store = _store;
+    if (store == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => PharmacyPrescriptionReviewPage(
+          storeService: _service,
+          storeId: store.id,
+        ),
+      ),
+    );
+  }
+
   ThemeData _dashboardTheme(ThemeData baseTheme) => baseTheme.copyWith(
     colorScheme: baseTheme.colorScheme.copyWith(
       primary: _brand,
@@ -3641,6 +3643,31 @@ class _ProviderStoreDashboardScreenState
           subtitle: 'Cadastre e organize o que sua loja oferece.',
           onTap: () => _openMoreDetail(8),
         ),
+        if (_store != null)
+          _merchantActionCard(
+            key: const ValueKey('merchant-more-dining'),
+            icon: Icons.table_restaurant_outlined,
+            title: 'Mesas e garçons',
+            subtitle: 'Gere QR codes, sessões e acessos da equipe.',
+            onTap: () {
+              final prefix = context.read<AuthProvider>().isStoreOwner
+                  ? '/store-owner'
+                  : '/provider';
+              context.push(
+                '$prefix/stores/${Uri.encodeComponent(_store!.id)}/dining',
+                extra: _store,
+              );
+            },
+          ),
+        if (_store != null &&
+            FreshBuyerStorefrontTheme.isPharmacyType(_store!.type))
+          _merchantActionCard(
+            key: const ValueKey('merchant-more-prescriptions'),
+            icon: Icons.receipt_long_outlined,
+            title: 'Receitas para revisar',
+            subtitle: 'Acesse os arquivos enviados pelos clientes.',
+            onTap: _openPharmacyPrescriptionRequests,
+          ),
         _merchantActionCard(
           key: const ValueKey('merchant-more-service-requests'),
           icon: Icons.assignment_outlined,
@@ -4880,89 +4907,82 @@ class _ProviderStoreDashboardScreenState
             padding: const EdgeInsets.all(AppAppearance.spacing16),
             child: Row(
               children: [
-                if (_isAndroidDashboard)
-                  Material(
-                    color: AppAppearance.colorFFEDEDED,
-                    shape: const CircleBorder(),
-                    child: InkWell(
-                      key: const ValueKey('merchant-profile-avatar-edit'),
-                      customBorder: const CircleBorder(),
-                      onTap: _savingProfileAvatar ? null : _editProfileAvatar,
-                      child: SizedBox(
-                        width: AppAppearance.layoutSize64,
-                        height: AppAppearance.layoutSize64,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            CircleAvatar(
-                              radius: AppAppearance.layoutSize32,
-                              backgroundColor: AppAppearance.colorFFEDEDED,
-                              backgroundImage: avatar,
-                              child: avatar == null
-                                  ? Icon(
-                                      Icons.person_outline_rounded,
-                                      size: AppAppearance.layoutSize32,
-                                      color: _muted,
-                                    )
-                                  : null,
-                            ),
-                            if (_savingProfileAvatar)
-                              const Positioned.fill(
+                Tooltip(
+                  message: 'Alterar foto do perfil',
+                  child: Semantics(
+                    button: true,
+                    label: 'Alterar foto do perfil',
+                    child: Material(
+                      color: AppAppearance.colorFFEDEDED,
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        key: const ValueKey('merchant-profile-avatar-edit'),
+                        customBorder: const CircleBorder(),
+                        onTap: _savingProfileAvatar ? null : _editProfileAvatar,
+                        child: SizedBox(
+                          width: AppAppearance.layoutSize64,
+                          height: AppAppearance.layoutSize64,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              CircleAvatar(
+                                radius: AppAppearance.layoutSize32,
+                                backgroundColor: AppAppearance.colorFFEDEDED,
+                                backgroundImage: avatar,
+                                child: avatar == null
+                                    ? Icon(
+                                        Icons.person_outline_rounded,
+                                        size: AppAppearance.layoutSize32,
+                                        color: _muted,
+                                      )
+                                    : null,
+                              ),
+                              if (_savingProfileAvatar)
+                                const Positioned.fill(
+                                  child: IgnorePointer(
+                                    child: Center(
+                                      child: SizedBox(
+                                        width: AppAppearance.layoutSize24,
+                                        height: AppAppearance.layoutSize24,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              Positioned(
+                                right: AppAppearance.spacing0,
+                                bottom: AppAppearance.spacing0,
                                 child: IgnorePointer(
-                                  child: Center(
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: AppAppearance.neutralSurface,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: AppAppearance.paletteWhite,
+                                        width: AppAppearance.layoutSize2,
+                                      ),
+                                    ),
                                     child: SizedBox(
                                       width: AppAppearance.layoutSize24,
                                       height: AppAppearance.layoutSize24,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
+                                      child: Icon(
+                                        Icons.photo_camera_outlined,
+                                        size: AppAppearance.layoutSize14,
+                                        color: _muted,
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
-                            Positioned(
-                              right: AppAppearance.spacing0,
-                              bottom: AppAppearance.spacing0,
-                              child: IgnorePointer(
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: AppAppearance.neutralSurface,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: AppAppearance.paletteWhite,
-                                      width: AppAppearance.layoutSize2,
-                                    ),
-                                  ),
-                                  child: SizedBox(
-                                    width: AppAppearance.layoutSize24,
-                                    height: AppAppearance.layoutSize24,
-                                    child: Icon(
-                                      Icons.photo_camera_outlined,
-                                      size: AppAppearance.layoutSize14,
-                                      color: _muted,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  )
-                else
-                  CircleAvatar(
-                    radius: AppAppearance.layoutSize32,
-                    backgroundColor: AppAppearance.colorFFEDEDED,
-                    backgroundImage: avatar,
-                    child: avatar == null
-                        ? Icon(
-                            Icons.person_outline_rounded,
-                            size: AppAppearance.layoutSize32,
-                            color: _muted,
-                          )
-                        : null,
                   ),
+                ),
                 const SizedBox(width: AppAppearance.layoutSize14),
                 Expanded(
                   child: Column(
@@ -5759,51 +5779,10 @@ class _ProviderStoreDashboardScreenState
                         ),
                       ),
                     ),
-                  if (_orderExpeditionFilterValue == 'ALL' &&
-                      (completedOrders.isNotEmpty ||
-                          cancelledOrders.isNotEmpty))
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(
-                        AppAppearance.spacing12,
-                        AppAppearance.spacing12,
-                        AppAppearance.spacing12,
-                        AppAppearance.spacing24,
-                      ),
-                      sliver: SliverToBoxAdapter(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (completedOrders.isNotEmpty) ...[
-                              Text(
-                                'Finalizados',
-                                style: Theme.of(context).textTheme.titleMedium
-                                    ?.copyWith(
-                                      color: BrandColors.ink,
-                                      fontWeight: AppAppearance.fontWeightBold,
-                                    ),
-                              ),
-                              const SizedBox(height: AppAppearance.spacing8),
-                              for (final order in completedOrders)
-                                _buildOrderTile(order),
-                            ],
-                            if (cancelledOrders.isNotEmpty) ...[
-                              if (completedOrders.isNotEmpty)
-                                const SizedBox(height: AppAppearance.spacing12),
-                              Text(
-                                'Cancelados',
-                                style: Theme.of(context).textTheme.titleMedium
-                                    ?.copyWith(
-                                      color: BrandColors.ink,
-                                      fontWeight: AppAppearance.fontWeightBold,
-                                    ),
-                              ),
-                              const SizedBox(height: AppAppearance.spacing8),
-                              for (final order in cancelledOrders)
-                                _buildOrderTile(order),
-                            ],
-                          ],
-                        ),
-                      ),
+                  if (_orderExpeditionFilterValue == 'ALL')
+                    ..._buildOrderHistorySlivers(
+                      completedOrders,
+                      cancelledOrders,
                     ),
                 ],
               ),
@@ -5812,6 +5791,68 @@ class _ProviderStoreDashboardScreenState
           },
         ),
       ],
+    );
+  }
+
+  List<Widget> _buildOrderHistorySlivers(
+    List<StoreOrderSummary> completedOrders,
+    List<StoreOrderSummary> cancelledOrders,
+  ) {
+    final slivers = <Widget>[];
+    if (completedOrders.isNotEmpty) {
+      slivers.add(
+        _buildOrderHistorySliver(
+          title: 'Finalizados',
+          orders: completedOrders,
+          bottomPadding: cancelledOrders.isEmpty
+              ? AppAppearance.spacing24
+              : AppAppearance.spacing12,
+        ),
+      );
+    }
+    if (cancelledOrders.isNotEmpty) {
+      slivers.add(
+        _buildOrderHistorySliver(
+          title: 'Cancelados',
+          orders: cancelledOrders,
+          topPadding: completedOrders.isEmpty ? AppAppearance.spacing12 : 0,
+          bottomPadding: AppAppearance.spacing24,
+        ),
+      );
+    }
+    return slivers;
+  }
+
+  Widget _buildOrderHistorySliver({
+    required String title,
+    required List<StoreOrderSummary> orders,
+    double topPadding = AppAppearance.spacing12,
+    double bottomPadding = AppAppearance.spacing24,
+  }) {
+    return SliverPadding(
+      padding: EdgeInsets.fromLTRB(
+        AppAppearance.spacing12,
+        topPadding,
+        AppAppearance.spacing12,
+        bottomPadding,
+      ),
+      sliver: SliverList(
+        delegate: SliverChildBuilderDelegate((context, index) {
+          if (index == 0) {
+            return Text(
+              title,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: BrandColors.ink,
+                fontWeight: AppAppearance.fontWeightBold,
+              ),
+            );
+          }
+          if (index == 1) {
+            return const SizedBox(height: AppAppearance.spacing8);
+          }
+          return _buildOrderTile(orders[index - 2]);
+        }, childCount: orders.length + 2),
+      ),
     );
   }
 
@@ -6354,9 +6395,11 @@ class _OrderTile extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      order.deliveryMethod == 'DELIVERY'
-                          ? 'Entrega'
-                          : 'Retirada',
+                      order.orderChannel == 'STORE'
+                          ? order.deliveryMethod == 'DELIVERY'
+                                ? 'Entrega'
+                                : 'Retirada'
+                          : 'Mesa: ${order.tableLabel ?? 'Pedido por QR'}',
                       style: const TextStyle(
                         color: AppAppearance.storefrontMuted,
                       ),
@@ -7992,7 +8035,7 @@ class _StoreEditorSheetState extends State<_StoreEditorSheet> {
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Aceita solicitações de agendamento'),
+              title: const Text('Aceita agendamentos com confirmação automática'),
               value: _bookingEnabled,
               onChanged: (value) => setState(() => _bookingEnabled = value),
             ),

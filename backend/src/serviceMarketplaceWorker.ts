@@ -194,6 +194,48 @@ export async function handleServiceMarketplaceRequest(
   if (!routeMatch) return null;
   const subPath = routeMatch[1] || '/';
   const method = request.method;
+
+  if (method === 'POST' && subPath === '/pharmacy-prescriptions') {
+    return createPharmacyPrescription(request, env, user, json);
+  }
+  if (method === 'GET' && subPath === '/pharmacy-prescriptions') {
+    return listCustomerPharmacyPrescriptions(env, user, json);
+  }
+  const pharmacyRequestsMatch = subPath.match(
+    /^\/provider\/stores\/([^/]+)\/pharmacy-prescriptions(?:\/([^/]+)\/(file|review))?$/,
+  );
+  if (pharmacyRequestsMatch) {
+    const storeId = decodeRouteSegment(pharmacyRequestsMatch[1]!);
+    const requestId = pharmacyRequestsMatch[2]
+      ? decodeRouteSegment(pharmacyRequestsMatch[2])
+      : null;
+    if (!storeId || (pharmacyRequestsMatch[2] && !requestId)) {
+      return response(json, { error: 'Identificador inválido.' }, 400);
+    }
+    const action = pharmacyRequestsMatch[3];
+    if (method === 'GET' && requestId && action === 'file') {
+      return getPharmacyPrescriptionFile(
+        env,
+        user,
+        json,
+        storeId,
+        requestId,
+      );
+    }
+    if (method === 'POST' && requestId && action === 'review') {
+      return reviewPharmacyPrescription(
+        request,
+        env,
+        user,
+        json,
+        storeId,
+        requestId,
+      );
+    }
+    if (method === 'GET' && !requestId && !action) {
+      return listStorePharmacyPrescriptions(env, user, json, storeId);
+    }
+  }
   
   // CLIENT: Create service request
   if (method === 'POST' && subPath === '/requests') {
@@ -343,6 +385,411 @@ export async function handleServiceMarketplaceRequest(
   }
   
   return null;
+}
+
+function decodeRouteSegment(value: string): string | null {
+  try {
+    const decoded = decodeURIComponent(value);
+    return decoded.trim().length === 0 ? null : decoded;
+  } catch {
+    return null;
+  }
+}
+
+const pharmacyPrescriptionMaxBytes = 10 * 1024 * 1024;
+const pharmacyPrescriptionTypes = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+
+type PharmacyPrescriptionRow = {
+  id: string;
+  storeId: string;
+  storeName?: string;
+  contentType: string;
+  sizeBytes: number;
+  status: string;
+  reviewNote: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+};
+
+async function readBoundedBody(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    totalBytes += value.byteLength;
+    if (totalBytes > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  if (totalBytes === 0) return null;
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+function hasPrescriptionFileSignature(
+  contentType: string,
+  bytes: Uint8Array,
+): boolean {
+  if (contentType === 'application/pdf') {
+    return new TextDecoder().decode(bytes.subarray(0, 5)) === '%PDF-';
+  }
+  if (contentType === 'image/jpeg') {
+    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (contentType === 'image/png') {
+    return (
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    );
+  }
+  if (contentType === 'image/webp') {
+    return (
+      new TextDecoder().decode(bytes.subarray(0, 4)) === 'RIFF' &&
+      new TextDecoder().decode(bytes.subarray(8, 12)) === 'WEBP'
+    );
+  }
+  return false;
+}
+
+async function isPharmacyStore(
+  env: ServiceEnv,
+  storeId: string,
+): Promise<boolean> {
+  const store = await env.DB.prepare(`
+    SELECT "id" FROM "Store"
+    WHERE "id"=? AND (
+      lower("type") LIKE '%pharmac%' OR
+      lower("type") LIKE '%drugstore%' OR
+      lower("type") LIKE '%health%' OR
+      lower("type") LIKE '%farmac%' OR
+      lower("type") LIKE '%saúde%' OR
+      lower("type") LIKE '%saude%' OR
+      lower("type") LIKE '%drogaria%'
+    )
+    LIMIT 1
+  `)
+    .bind(storeId)
+    .first<{ id: string }>();
+  return store !== null;
+}
+
+async function isManagedPharmacyStore(
+  env: ServiceEnv,
+  storeId: string,
+  user: ServiceUser,
+): Promise<boolean> {
+  if (
+    !user.id ||
+    (user.role !== 'PROVIDER' && user.role !== 'STORE_OWNER')
+  ) {
+    return false;
+  }
+  const store = await env.DB.prepare(`
+    SELECT s."id" FROM "Store" s
+    JOIN "StoreAdmin" sa ON sa."storeId"=s."placeId"
+    WHERE s."id"=? AND sa."userId"=? AND (
+      lower(s."type") LIKE '%pharmac%' OR
+      lower(s."type") LIKE '%drugstore%' OR
+      lower(s."type") LIKE '%health%' OR
+      lower(s."type") LIKE '%farmac%' OR
+      lower(s."type") LIKE '%saúde%' OR
+      lower(s."type") LIKE '%saude%' OR
+      lower(s."type") LIKE '%drogaria%'
+    )
+    LIMIT 1
+  `)
+    .bind(storeId, user.id)
+    .first<{ id: string }>();
+  return store !== null;
+}
+
+async function createPharmacyPrescription(
+  request: Request,
+  env: ServiceEnv,
+  user: ServiceUser,
+  json: JsonResponse,
+): Promise<Response> {
+  if (user.role !== 'CLIENT' || !user.id) {
+    return response(json, { error: 'Acesso negado.' }, 403);
+  }
+  if (!env.ASSETS_BUCKET) {
+    return response(json, { error: 'Armazenamento indisponível.' }, 503);
+  }
+
+  const storeId = new URL(request.url).searchParams.get('storeId')?.trim() ?? '';
+  const contentType =
+    request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ??
+    '';
+  const declaredLength = request.headers.get('content-length');
+  if (
+    !storeId ||
+    !pharmacyPrescriptionTypes.has(contentType) ||
+    (declaredLength !== null &&
+      (!/^\d+$/.test(declaredLength) ||
+        Number(declaredLength) <= 0 ||
+        Number(declaredLength) > pharmacyPrescriptionMaxBytes))
+  ) {
+    return response(
+      json,
+      { error: 'Envie uma foto ou PDF válido de até 10 MB.' },
+      400,
+    );
+  }
+  if (!(await isPharmacyStore(env, storeId))) {
+    return response(json, { error: 'Farmácia não encontrada.' }, 404);
+  }
+
+  const bytes = await readBoundedBody(request, pharmacyPrescriptionMaxBytes);
+  if (
+    !bytes ||
+    !hasPrescriptionFileSignature(contentType, bytes)
+  ) {
+    return response(
+      json,
+      { error: 'O arquivo está vazio ou não corresponde ao formato informado.' },
+      400,
+    );
+  }
+
+  const id = generateId();
+  const objectKey = `pharmacy-prescriptions/${id}`;
+  const now = nowISO();
+  await env.ASSETS_BUCKET.put(objectKey, bytes, {
+    httpMetadata: {
+      contentType,
+      cacheControl: 'private, no-store',
+    },
+    customMetadata: { requestId: id, storeId, customerId: user.id },
+  });
+  try {
+    await env.DB.prepare(`
+      INSERT INTO "PharmacyPrescriptionRequest"
+        ("id","storeId","customerId","objectKey","contentType","sizeBytes",
+         "status","createdAt","updatedAt")
+      VALUES (?,?,?,?,?,?,'PENDING',?,?)
+    `)
+      .bind(id, storeId, user.id, objectKey, contentType, bytes.byteLength, now, now)
+      .run();
+  } catch (error) {
+    try {
+      await env.ASSETS_BUCKET.delete(objectKey);
+    } catch (cleanupError) {
+      console.error(
+        'Failed to remove orphaned prescription file from R2.',
+        cleanupError,
+      );
+    }
+    throw error;
+  }
+
+  return response(
+    json,
+    { id, storeId, contentType, sizeBytes: bytes.byteLength, status: 'PENDING', createdAt: now },
+    201,
+  );
+}
+
+async function listCustomerPharmacyPrescriptions(
+  env: ServiceEnv,
+  user: ServiceUser,
+  json: JsonResponse,
+): Promise<Response> {
+  if (user.role !== 'CLIENT' || !user.id) {
+    return response(json, { error: 'Acesso negado.' }, 403);
+  }
+  const { results = [] } = await env.DB.prepare(`
+    SELECT p."id",p."storeId",s."name" AS "storeName",p."contentType",
+           p."sizeBytes",p."status",p."reviewNote",p."reviewedAt",p."createdAt"
+    FROM "PharmacyPrescriptionRequest" p
+    JOIN "Store" s ON s."id"=p."storeId"
+    WHERE p."customerId"=?
+    ORDER BY p."createdAt" DESC
+    LIMIT 50
+  `)
+    .bind(user.id)
+    .all<PharmacyPrescriptionRow>();
+  return response(json, results);
+}
+
+async function listStorePharmacyPrescriptions(
+  env: ServiceEnv,
+  user: ServiceUser,
+  json: JsonResponse,
+  storeId: string,
+): Promise<Response> {
+  if (!(await isManagedPharmacyStore(env, storeId, user))) {
+    return response(json, { error: 'Farmácia não encontrada.' }, 404);
+  }
+  const { results = [] } = await env.DB.prepare(`
+    SELECT "id","storeId","contentType","sizeBytes","status",
+           "reviewNote","reviewedAt","fileDeletedAt","createdAt"
+    FROM "PharmacyPrescriptionRequest"
+    WHERE "storeId"=?
+    ORDER BY CASE "status" WHEN 'PENDING' THEN 0 ELSE 1 END,"createdAt" DESC
+    LIMIT 100
+  `)
+    .bind(storeId)
+    .all<PharmacyPrescriptionRow>();
+  return response(json, results);
+}
+
+async function getPharmacyPrescriptionFile(
+  env: ServiceEnv,
+  user: ServiceUser,
+  json: JsonResponse,
+  storeId: string,
+  requestId: string,
+): Promise<Response> {
+  if (!env.ASSETS_BUCKET) {
+    return response(json, { error: 'Armazenamento indisponível.' }, 503);
+  }
+  if (!(await isManagedPharmacyStore(env, storeId, user))) {
+    return response(json, { error: 'Arquivo não encontrado.' }, 404);
+  }
+  const record = await env.DB.prepare(`
+    SELECT "objectKey","contentType","fileDeletedAt"
+    FROM "PharmacyPrescriptionRequest"
+    WHERE "id"=? AND "storeId"=?
+    LIMIT 1
+  `)
+    .bind(requestId, storeId)
+    .first<{
+      objectKey: string;
+      contentType: string;
+      fileDeletedAt: string | null;
+    }>();
+  if (!record) {
+    return response(json, { error: 'Arquivo não encontrado.' }, 404);
+  }
+  if (record.fileDeletedAt) {
+    return response(json, { error: 'Arquivo excluído após a revisão.' }, 410);
+  }
+  const object = await env.ASSETS_BUCKET.get(record.objectKey);
+  if (!object) {
+    return response(json, { error: 'Arquivo não encontrado.' }, 404);
+  }
+  const extension =
+    record.contentType === 'application/pdf'
+      ? 'pdf'
+      : record.contentType === 'image/png'
+        ? 'png'
+        : record.contentType === 'image/webp'
+          ? 'webp'
+          : 'jpg';
+  return new Response(object.body, {
+    headers: {
+      'Cache-Control': 'private, no-store',
+      'Content-Disposition': `inline; filename="receita.${extension}"`,
+      'Content-Type': record.contentType,
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+async function reviewPharmacyPrescription(
+  request: Request,
+  env: ServiceEnv,
+  user: ServiceUser,
+  json: JsonResponse,
+  storeId: string,
+  requestId: string,
+): Promise<Response> {
+  if (!env.ASSETS_BUCKET) {
+    return response(json, { error: 'Armazenamento indisponível.' }, 503);
+  }
+  if (!(await isManagedPharmacyStore(env, storeId, user))) {
+    return response(json, { error: 'Solicitação não encontrada.' }, 404);
+  }
+  const input = await readInput(request);
+  const reviewNote = input?.note;
+  if (
+    !input ||
+    (reviewNote !== undefined &&
+      (typeof reviewNote !== 'string' || reviewNote.trim().length > 1000))
+  ) {
+    return response(json, { error: 'Confira a observação da farmácia.' }, 400);
+  }
+  const existing = await env.DB.prepare(`
+    SELECT "id","objectKey","fileDeletedAt"
+    FROM "PharmacyPrescriptionRequest"
+    WHERE "id"=? AND "storeId"=?
+    LIMIT 1
+  `)
+    .bind(requestId, storeId)
+    .first<{
+      id: string;
+      objectKey: string;
+      fileDeletedAt: string | null;
+    }>();
+  if (!existing) {
+    return response(json, { error: 'Solicitação não encontrada.' }, 404);
+  }
+  const reviewedAt = nowISO();
+  await env.DB.prepare(`
+    UPDATE "PharmacyPrescriptionRequest"
+    SET "status"='REVIEWED',"reviewNote"=?,"reviewedAt"=?,"updatedAt"=?
+    WHERE "id"=? AND "storeId"=?
+  `)
+    .bind(
+      typeof reviewNote === 'string' && reviewNote.trim()
+        ? reviewNote.trim()
+        : null,
+      reviewedAt,
+      reviewedAt,
+      requestId,
+      storeId,
+    )
+    .run();
+  if (!existing.fileDeletedAt) {
+    try {
+      await env.ASSETS_BUCKET.delete(existing.objectKey);
+    } catch (error) {
+      console.error('Failed to delete reviewed prescription file from R2.', error);
+      return response(
+        json,
+        {
+          error:
+            'Receita revisada, mas não foi possível excluir o arquivo. Atualize para tentar novamente.',
+        },
+        503,
+      );
+    }
+    await env.DB.prepare(`
+      UPDATE "PharmacyPrescriptionRequest"
+      SET "fileDeletedAt"=?,"updatedAt"=?
+      WHERE "id"=? AND "storeId"=?
+    `)
+      .bind(reviewedAt, reviewedAt, requestId, storeId)
+      .run();
+  }
+  return response(json, { id: requestId, status: 'REVIEWED', reviewedAt });
 }
 
 async function uploadRequestMedia(

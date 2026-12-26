@@ -31,15 +31,15 @@ class RideRadarFindButton extends StatelessWidget {
           ? OutlinedButton(
               key: const ValueKey('client-home-find-driver-ar'),
               onPressed: openRideRadar,
-              style: OutlinedButton.styleFrom(
-                backgroundColor: Colors.transparent,
+              style: AppAppearance.outlinedButtonStyle(
+                backgroundColor: AppAppearance.paletteTransparent,
                 foregroundColor: BrandColors.primary,
                 side: const BorderSide(color: BrandColors.primary, width: 1.5),
                 minimumSize: const Size.fromHeight(48),
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 textStyle: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
+                  fontSize: AppAppearance.fontSizeSmall,
+                  fontWeight: AppAppearance.fontWeightExtraBold,
                 ),
                 shape: shape,
               ),
@@ -63,14 +63,14 @@ class RideRadarFindButton extends StatelessWidget {
               onPressed: openRideRadar,
               icon: const RideRadarLocateIcon(),
               label: Text(label),
-              style: OutlinedButton.styleFrom(
-                backgroundColor: Colors.transparent,
+              style: AppAppearance.outlinedButtonStyle(
+                backgroundColor: AppAppearance.paletteTransparent,
                 foregroundColor: BrandColors.primary,
                 side: const BorderSide(color: BrandColors.primary, width: 1.5),
                 minimumSize: const Size.fromHeight(54),
                 textStyle: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
+                  fontSize: AppAppearance.fontSizeBodyLarge,
+                  fontWeight: AppAppearance.fontWeightExtraBold,
                 ),
                 shape: shape,
               ),

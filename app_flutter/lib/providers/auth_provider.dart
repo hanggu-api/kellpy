@@ -9,6 +9,7 @@ import '../services/auth_token_store.dart';
 import '../services/push_service.dart';
 import '../services/active_service_storage.dart';
 import '../services/ride_location_sync.dart';
+import '../services/native_passenger_gps_tracking_service.dart';
 import '../models/user_model.dart';
 import '../utils/app_logger.dart';
 
@@ -267,6 +268,11 @@ class AuthProvider with ChangeNotifier {
       await FirebaseMessaging.instance.deleteToken();
     } catch (e) {
       debugPrint('Erro ao remover token FCM no logout: $e');
+    }
+    try {
+      await NativePassengerGpsTrackingService.instance.stop();
+    } catch (e) {
+      debugPrint('Erro ao encerrar GPS do passageiro no logout: $e');
     }
     try {
       await _authService?.logout();

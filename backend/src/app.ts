@@ -30,6 +30,7 @@ import vehicleCatalogRoutes from './routes/vehicleCatalog';
 import driverNetworkRoutes from './routes/driverNetwork';
 import storesRoutes from './routes/stores';
 import appLinkRoutes from './routes/appLinks';
+import translationRoutes from './routes/translations';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -103,6 +104,7 @@ app.use('/api/v1/notifications', notificationRoutes);
 app.use('/api/v1/driver-network', driverNetworkRoutes);
 app.use('/api/v1/vehicle-catalog', vehicleCatalogRoutes);
 app.use('/api/v1/app-links', appLinkRoutes);
+app.use('/api/v1/translations', translationRoutes);
 
 
 

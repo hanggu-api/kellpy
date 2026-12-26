@@ -83,9 +83,11 @@ void main() {
     final preferences = await SharedPreferences.getInstance();
     final tokenStore = _MemoryAuthTokenStore()..value = 'saved-token';
     Uri? requestUri;
+    String? requestMethod;
     Map<String, dynamic>? requestBody;
     final client = MockClient((request) async {
       requestUri = request.url;
+      requestMethod = request.method;
       requestBody = jsonDecode(request.body) as Map<String, dynamic>;
       return http.Response(
         jsonEncode({'avatarUrl': 'data:image/jpeg;base64,/9j/2Q=='}),
@@ -105,6 +107,7 @@ void main() {
 
     expect(requestUri!.path, endsWith('/users/me/avatar'));
     expect(requestUri!.path, isNot(contains('/providers/me/avatar')));
+    expect(requestMethod, 'PUT');
     expect(requestBody, {'avatarUrl': 'data:image/jpeg;base64,/9j/2Q=='});
     expect(avatar, 'data:image/jpeg;base64,/9j/2Q==');
     expect(authService.user?.avatarUrl, avatar);

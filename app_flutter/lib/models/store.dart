@@ -1151,10 +1151,13 @@ class StoreOrderReceipt {
     this.deliveryFeeCents = 0,
     this.paymentMethod = 'CONTACT_STORE',
     this.paymentStatus = 'UNPAID',
+    this.orderChannel = 'STORE',
+    this.tableLabel,
     this.pixQrCode,
     this.pixQrCodeBase64,
     this.pixTicketUrl,
     this.paymentExpiresAt,
+    this.guestAccessToken,
   });
 
   final String id;
@@ -1165,10 +1168,13 @@ class StoreOrderReceipt {
   final int deliveryFeeCents;
   final String paymentMethod;
   final String paymentStatus;
+  final String orderChannel;
+  final String? tableLabel;
   final String? pixQrCode;
   final String? pixQrCodeBase64;
   final String? pixTicketUrl;
   final DateTime? paymentExpiresAt;
+  final String? guestAccessToken;
 
   factory StoreOrderReceipt.fromJson(Map<String, dynamic> json) {
     final pix = _storeJsonMap(json['pix']);
@@ -1181,10 +1187,13 @@ class StoreOrderReceipt {
       deliveryFeeCents: (json['deliveryFeeCents'] as num?)?.toInt() ?? 0,
       paymentMethod: json['paymentMethod'] as String? ?? 'CONTACT_STORE',
       paymentStatus: json['paymentStatus'] as String? ?? 'UNPAID',
+      orderChannel: json['orderChannel'] as String? ?? 'STORE',
+      tableLabel: _storeOptionalString(json['tableLabel']),
       pixQrCode: _storeOptionalString(pix['qrCode']),
       pixQrCodeBase64: _storeOptionalString(pix['qrCodeBase64']),
       pixTicketUrl: _storeOptionalString(pix['ticketUrl']),
       paymentExpiresAt: DateTime.tryParse(pix['expiresAt'] as String? ?? ''),
+      guestAccessToken: _storeOptionalString(json['guestAccessToken']),
     );
   }
 }
@@ -1292,6 +1301,8 @@ class StoreOrderSummary {
     this.customerPhone,
     this.paymentMethod = 'CONTACT_STORE',
     this.paymentStatus = 'UNPAID',
+    this.orderChannel = 'STORE',
+    this.tableLabel,
     this.courierFeeCents,
     this.courierSettlementStatus,
     this.courierSettlementMethod,
@@ -1310,6 +1321,8 @@ class StoreOrderSummary {
   final String? customerPhone;
   final String paymentMethod;
   final String paymentStatus;
+  final String orderChannel;
+  final String? tableLabel;
   final int? courierFeeCents;
   final String? courierSettlementStatus;
   final String? courierSettlementMethod;
@@ -1329,6 +1342,8 @@ class StoreOrderSummary {
     customerPhone: _storeOptionalString(json['customerPhone']),
     paymentMethod: json['paymentMethod'] as String? ?? 'CONTACT_STORE',
     paymentStatus: json['paymentStatus'] as String? ?? 'UNPAID',
+    orderChannel: json['orderChannel'] as String? ?? 'STORE',
+    tableLabel: _storeOptionalString(json['tableLabel']),
     courierFeeCents: (json['courierFeeCents'] as num?)?.toInt(),
     courierSettlementStatus: _storeOptionalString(
       json['courierSettlementStatus'],
@@ -1550,6 +1565,8 @@ class StoreOrderTracking {
     required this.deliveryFeeCents,
     required this.paymentMethod,
     required this.paymentStatus,
+    this.orderChannel = 'STORE',
+    this.tableLabel,
     required this.createdAt,
     required this.store,
     required this.destination,
@@ -1570,6 +1587,8 @@ class StoreOrderTracking {
   final int deliveryFeeCents;
   final String paymentMethod;
   final String paymentStatus;
+  final String orderChannel;
+  final String? tableLabel;
   final DateTime? createdAt;
   final StoreTrackingLocation store;
   final StoreTrackingLocation destination;
@@ -1597,6 +1616,8 @@ class StoreOrderTracking {
     deliveryFeeCents: deliveryFeeCents,
     paymentMethod: paymentMethod,
     paymentStatus: paymentStatus,
+    orderChannel: orderChannel,
+    tableLabel: tableLabel,
     createdAt: createdAt,
     store: store,
     destination: destination,
@@ -1621,6 +1642,8 @@ class StoreOrderTracking {
     deliveryFeeCents: (json['deliveryFeeCents'] as num?)?.toInt() ?? 0,
     paymentMethod: json['paymentMethod'] as String? ?? 'CONTACT_STORE',
     paymentStatus: json['paymentStatus'] as String? ?? 'UNPAID',
+    orderChannel: json['orderChannel'] as String? ?? 'STORE',
+    tableLabel: _storeOptionalString(json['tableLabel']),
     createdAt: DateTime.tryParse(json['createdAt'] as String? ?? ''),
     store: StoreTrackingLocation.fromJson(_storeJsonMap(json['store'])),
     destination: StoreTrackingLocation.fromJson(

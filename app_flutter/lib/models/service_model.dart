@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 double? _jsonDouble(dynamic value) {
   if (value is num) return value.toDouble();
   if (value is String) {
@@ -30,12 +32,14 @@ class RideCancellationProposal {
     required this.status,
     required this.reason,
     required this.amountCents,
+    this.requestType = 'DRIVER_CANCELLATION',
   });
 
   final String id;
   final String status;
   final String reason;
   final int amountCents;
+  final String requestType;
 
   factory RideCancellationProposal.fromJson(Map<String, dynamic> json) =>
       RideCancellationProposal(
@@ -43,6 +47,7 @@ class RideCancellationProposal {
         status: json['status'] as String,
         reason: json['reason'] as String? ?? '',
         amountCents: _jsonInt(json['amountCents']) ?? 0,
+        requestType: json['requestType'] as String? ?? 'DRIVER_CANCELLATION',
       );
 
   Map<String, dynamic> toJson() => {
@@ -50,6 +55,98 @@ class RideCancellationProposal {
     'status': status,
     'reason': reason,
     'amountCents': amountCents,
+    'requestType': requestType,
+  };
+}
+
+class RideCancellationPolicySnapshot {
+  const RideCancellationPolicySnapshot({
+    required this.movementThresholdM,
+    required this.movementFeeCents,
+    required this.movementFeePercent,
+    required this.stationaryWaitSeconds,
+    required this.movingWaitSeconds,
+    required this.arrivalFeePercent,
+    required this.noShowFeePercent,
+  });
+
+  final int movementThresholdM;
+  final int movementFeeCents;
+  final int movementFeePercent;
+  final int stationaryWaitSeconds;
+  final int movingWaitSeconds;
+  final int arrivalFeePercent;
+  final int noShowFeePercent;
+
+  static RideCancellationPolicySnapshot? tryParse(dynamic value) {
+    if (value is! String) return null;
+    try {
+      final decoded = jsonDecode(value);
+      if (decoded is! Map<String, dynamic>) return null;
+      int? readInteger(String key) {
+        final number = decoded[key];
+        if (number is int) return number;
+        if (number is num &&
+            number.isFinite &&
+            number == number.roundToDouble()) {
+          return number.toInt();
+        }
+        return null;
+      }
+
+      final movementThresholdM = readInteger('movementThresholdM');
+      final movementFeeCents = readInteger('movementFeeCents');
+      final movementFeePercent = readInteger('movementFeePercent');
+      final stationaryWaitSeconds = readInteger('stationaryWaitSeconds');
+      final movingWaitSeconds = readInteger('movingWaitSeconds');
+      final arrivalFeePercent = readInteger('arrivalFeePercent');
+      final noShowFeePercent = readInteger('noShowFeePercent');
+      if (movementThresholdM == null ||
+          movementThresholdM < 50 ||
+          movementThresholdM > 20000 ||
+          movementFeeCents == null ||
+          movementFeeCents < 0 ||
+          movementFeeCents > 100000 ||
+          movementFeePercent == null ||
+          movementFeePercent < 0 ||
+          movementFeePercent > 100 ||
+          stationaryWaitSeconds == null ||
+          stationaryWaitSeconds < 60 ||
+          stationaryWaitSeconds > 3600 ||
+          movingWaitSeconds == null ||
+          movingWaitSeconds < stationaryWaitSeconds ||
+          movingWaitSeconds > 3600 ||
+          arrivalFeePercent == null ||
+          arrivalFeePercent < 0 ||
+          arrivalFeePercent > 100 ||
+          noShowFeePercent == null ||
+          noShowFeePercent < 0 ||
+          noShowFeePercent > 100 ||
+          (movementFeePercent > 0 && movementFeeCents > 0)) {
+        return null;
+      }
+      return RideCancellationPolicySnapshot(
+        movementThresholdM: movementThresholdM,
+        movementFeeCents: movementFeeCents,
+        movementFeePercent: movementFeePercent,
+        stationaryWaitSeconds: stationaryWaitSeconds,
+        movingWaitSeconds: movingWaitSeconds,
+        arrivalFeePercent: arrivalFeePercent,
+        noShowFeePercent: noShowFeePercent,
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Map<String, int> toJson() => {
+    'movementThresholdM': movementThresholdM,
+    'movementFeeCents': movementFeeCents,
+    'movementFeePercent': movementFeePercent,
+    'stationaryWaitSeconds': stationaryWaitSeconds,
+    'movingWaitSeconds': movingWaitSeconds,
+    'arrivalFeePercent': arrivalFeePercent,
+    'noShowFeePercent': noShowFeePercent,
   };
 }
 
@@ -77,11 +174,14 @@ class ServiceRequest {
   final String? providerId;
   final AssignedDriver? assignedDriver;
   final RideLocationSnapshot? passengerLocation;
+  final double? driverDistanceM;
   final DateTime createdAt;
   final DateTime updatedAt;
 
   /// Valor entregue ao motorista quando o cliente cancela a viagem atribuída.
   final double cancellationFee;
+  final String? cancellationReason;
+  final RideCancellationPolicySnapshot? cancellationPolicy;
   final RideCancellationProposal? cancellationProposal;
   final DateTime? waitingStartedAt;
   final DateTime? waitingFreeUntil;
@@ -124,9 +224,12 @@ class ServiceRequest {
     this.providerId,
     this.assignedDriver,
     this.passengerLocation,
+    this.driverDistanceM,
     required this.createdAt,
     required this.updatedAt,
     this.cancellationFee = 0.0,
+    this.cancellationReason,
+    this.cancellationPolicy,
     this.cancellationProposal,
     this.waitingStartedAt,
     this.waitingFreeUntil,
@@ -144,6 +247,52 @@ class ServiceRequest {
 
   bool get canShowStartPin =>
       status == 'ARRIVED' && (startPin?.isNotEmpty ?? false);
+
+  double? get cancellationFeePreview {
+    if (!const {'ACCEPTED', 'MISSED_PICKUP', 'ARRIVED'}.contains(status) ||
+        paymentStatus == 'PAID') {
+      return null;
+    }
+
+    final policy = cancellationPolicy;
+    final fare = finalAmount > 0
+        ? finalAmount
+        : suggestedPrice ?? baseFare ?? 0;
+    if (policy == null || !fare.isFinite || fare <= 0) return null;
+
+    final fareCents = (fare * 100).round();
+    final feeCents = switch (status) {
+      'ARRIVED' => (fareCents * policy.arrivalFeePercent / 100).round(),
+      'ACCEPTED' || 'MISSED_PICKUP'
+          when driverDistanceM != null &&
+              driverDistanceM! >= policy.movementThresholdM =>
+        policy.movementFeePercent > 0
+            ? (fareCents * policy.movementFeePercent / 100).round()
+            : policy.movementFeeCents,
+      _ => 0,
+    };
+    return feeCents > 0 ? feeCents / 100 : null;
+  }
+
+  String? get cancellationFeeLabel {
+    if (paymentStatus == 'PAID') return null;
+    final policy = cancellationPolicy;
+    if (policy == null) return null;
+
+    if (status == 'ARRIVED') {
+      if (policy.arrivalFeePercent <= 0) return 'Cancelamento grátis';
+      return cancellationFeePreview == null ? null : 'Taxa de cancelamento';
+    }
+
+    if (!const {'ACCEPTED', 'MISSED_PICKUP'}.contains(status)) return null;
+    if (policy.movementFeePercent <= 0 && policy.movementFeeCents <= 0) {
+      return 'Cancelamento grátis';
+    }
+    final distance = driverDistanceM;
+    if (distance == null) return null;
+    if (distance < policy.movementThresholdM) return 'Cancelamento grátis';
+    return cancellationFeePreview == null ? null : 'Taxa de cancelamento';
+  }
 
   ({double lat, double lng}) get pickupPhotoLocation {
     final driverLat = assignedDriver?.lat;
@@ -196,9 +345,14 @@ class ServiceRequest {
             json['passengerLocation'] as Map<String, dynamic>,
           )
         : null,
+    driverDistanceM: _jsonDouble(json['driverDistanceM']),
     createdAt: _jsonDate(json['createdAt']),
     updatedAt: _jsonDate(json['updatedAt']),
     cancellationFee: _jsonDouble(json['cancellationFee']) ?? 0.0,
+    cancellationReason: json['cancellationReason'] as String?,
+    cancellationPolicy: RideCancellationPolicySnapshot.tryParse(
+      json['cancellationPolicySnapshot'],
+    ),
     cancellationProposal: json['cancellationProposal'] is Map<String, dynamic>
         ? RideCancellationProposal.fromJson(
             json['cancellationProposal'] as Map<String, dynamic>,
@@ -246,7 +400,11 @@ class ServiceRequest {
     'finalAmount': finalAmount,
     'status': status,
     'providerId': providerId,
+    'driverDistanceM': driverDistanceM,
     'cancellationFee': cancellationFee,
+    'cancellationReason': cancellationReason,
+    if (cancellationPolicy != null)
+      'cancellationPolicySnapshot': jsonEncode(cancellationPolicy!.toJson()),
     'cancellationProposal': cancellationProposal?.toJson(),
     'scheduledFor': scheduledFor?.toIso8601String(),
     'quietRide': quietRide,
@@ -284,9 +442,12 @@ class ServiceRequest {
     String? providerId,
     AssignedDriver? assignedDriver,
     RideLocationSnapshot? passengerLocation,
+    double? driverDistanceM,
     DateTime? createdAt,
     DateTime? updatedAt,
     double? cancellationFee,
+    String? cancellationReason,
+    RideCancellationPolicySnapshot? cancellationPolicy,
     RideCancellationProposal? cancellationProposal,
     DateTime? waitingStartedAt,
     DateTime? waitingFreeUntil,
@@ -325,9 +486,12 @@ class ServiceRequest {
       providerId: providerId ?? this.providerId,
       assignedDriver: assignedDriver ?? this.assignedDriver,
       passengerLocation: passengerLocation ?? this.passengerLocation,
+      driverDistanceM: driverDistanceM ?? this.driverDistanceM,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       cancellationFee: cancellationFee ?? this.cancellationFee,
+      cancellationReason: cancellationReason ?? this.cancellationReason,
+      cancellationPolicy: cancellationPolicy ?? this.cancellationPolicy,
       cancellationProposal: cancellationProposal ?? this.cancellationProposal,
       waitingStartedAt: waitingStartedAt ?? this.waitingStartedAt,
       waitingFreeUntil: waitingFreeUntil ?? this.waitingFreeUntil,
@@ -474,6 +638,7 @@ class AssignedDriver {
     String? id,
     String? name,
     String? vehicleType,
+    String? avatarUrl,
     String? vehicleBrand,
     String? vehicleModel,
     String? vehicleColor,
@@ -489,7 +654,7 @@ class AssignedDriver {
       id: id ?? this.id,
       name: name ?? this.name,
       vehicleType: vehicleType ?? this.vehicleType,
-      avatarUrl: avatarUrl ?? avatarUrl,
+      avatarUrl: avatarUrl ?? this.avatarUrl,
       ratingAvg: ratingAvg,
       ratingCount: ratingCount,
       completedTrips: completedTrips,
@@ -530,8 +695,8 @@ class RideLocationSnapshot {
 
 /// Prestador notificado no despacho, ainda sem aceite da corrida.
 ///
-/// Não traz telefone nem avaliações: apenas o suficiente para o passageiro
-/// enxergar o veículo e o nome de quem está recebendo a notificação.
+/// Não traz telefone nem avaliações: apenas os dados de perfil e veículo
+/// necessários para identificar quem está recebendo a notificação.
 class NotifiedDriver {
   final String id;
   final String name;

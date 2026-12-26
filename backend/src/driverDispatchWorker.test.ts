@@ -62,11 +62,24 @@ function createEnv(options: {
   currentRide?: Record<string, unknown>;
   candidates?: Array<Record<string, unknown>>;
   previousProviderIds?: string[];
+  driverCancelledProviderIds?: string[];
   connectedProviderIds?: string[];
   favoriteUserId?: string;
 } = {}) {
   const statements: Array<{ sql: string; values: unknown[] }> = [];
   const offers: Array<Record<string, unknown>> = [];
+  const driverCancelledOffers = new Map(
+    (options.driverCancelledProviderIds ?? []).map((providerId, index) => [
+      providerId,
+      {
+        id: `driver-cancelled-offer-${index}`,
+        serviceRequestId: (options.currentRide?.id as string | undefined) ?? ride.id,
+        providerId,
+        status: 'DRIVER_CANCELLED',
+        attempts: 1,
+      },
+    ]),
+  );
   const events: Array<Record<string, unknown>> = [];
   const currentRide = { ...ride, ...options.currentRide };
   const candidates = options.candidates ?? [
@@ -93,6 +106,13 @@ function createEnv(options: {
               (offer.expiresAt == null || String(offer.expiresAt) > String(statement.values[1])),
             );
             return found ? { id: found.id } : null;
+          }
+          if (sql.includes('FROM "ServiceOffer"') && sql.includes("'DRIVER_CANCELLED'")) {
+            const found = [...driverCancelledOffers.values()].find((offer) =>
+              offer.serviceRequestId === statement.values[0] &&
+              offer.providerId === statement.values[1],
+            );
+            return found ?? null;
           }
           if (sql.includes('SELECT p."userId" FROM "Provider" p')) {
             return options.favoriteUserId ? { userId: options.favoriteUserId } : null;
@@ -126,6 +146,23 @@ function createEnv(options: {
             if (alreadyOffered.has(String(providerId))) return { meta: { changes: 0 } };
             alreadyOffered.add(String(providerId));
             offers.push({ id, serviceRequestId, providerId, status, expiresAt, isFavoriteDriver });
+            return { meta: { changes: 1 } };
+          }
+          if (sql.includes('UPDATE "ServiceOffer"') && sql.includes("'DRIVER_CANCELLED'")) {
+            const [price, , createdAt, expiresAt, attempts, isFavoriteDriver, offerId] = statement.values;
+            const offer = [...driverCancelledOffers.values()].find((item) => item.id === offerId);
+            if (!offer) return { meta: { changes: 0 } };
+            Object.assign(offer, {
+              price,
+              status: 'PENDING',
+              createdAt,
+              respondedAt: null,
+              expiresAt,
+              attempts,
+              isFavoriteDriver,
+            });
+            alreadyOffered.add(String(offer.providerId));
+            offers.push(offer);
             return { meta: { changes: 1 } };
           }
           return { meta: { changes: 1 } };
@@ -165,6 +202,11 @@ describe('Cloudflare driver dispatch notifications', () => {
     const created = await dispatchRideToDrivers(fixture.env, ride.id, fixture.notify);
 
     expect(created).toBe(1);
+    const candidateQuery = fixture.statements.find(({ sql }) =>
+      sql.includes('FROM "Provider" p') && sql.includes('JOIN "ProviderLocation"'),
+    )?.sql;
+    expect(candidateQuery).toContain('p."mercadoPagoPointAccountId" IS NOT NULL');
+    expect(candidateQuery).toContain('p."mercadoPagoPointCredentialsEncrypted" IS NOT NULL');
     expect(fixture.offers).toHaveLength(1);
     expect(fixture.offers[0]).toMatchObject({
       providerId: favoriteId,
@@ -303,6 +345,31 @@ describe('Cloudflare driver dispatch notifications', () => {
     expect(created).toBe(1);
     expect(fixture.offers.map((offer) => offer.providerId)).toEqual([networkId]);
     expect(fixture.notifications.map(({ userId }) => userId)).toEqual([`${networkId}-user`]);
+  });
+
+  it('reoffers a canceled driver without reopening offers declined by other drivers', async () => {
+    const fixture = createEnv({
+      currentRide: { preferredProviderId: null },
+      candidates: [candidate(favoriteId), candidate(networkId)],
+      previousProviderIds: [networkId],
+      driverCancelledProviderIds: [favoriteId],
+    });
+
+    const created = await dispatchRideToDrivers(fixture.env, ride.id, fixture.notify, {
+      broadcastNearby: true,
+    });
+
+    expect(created).toBe(1);
+    expect(fixture.offers).toHaveLength(1);
+    expect(fixture.offers[0]).toMatchObject({
+      id: 'driver-cancelled-offer-0',
+      providerId: favoriteId,
+      status: 'PENDING',
+      attempts: 2,
+    });
+    expect(fixture.notifications[0]?.notification.dedupeKey).toBe(
+      'DISPATCH:driver-cancelled-offer-0:2',
+    );
   });
 
   it('offers first to the closest eligible driver in the shared network', async () => {

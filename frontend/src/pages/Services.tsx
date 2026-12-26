@@ -171,6 +171,29 @@ const STATUS_LABEL: Record<string, string> = {
   CANCELLED: 'Cancelada',
 };
 
+function cancellationStatusLabel(status: string) {
+  return STATUS_LABEL[status] ?? status.replace(/_/g, ' ').toLocaleLowerCase('pt-BR');
+}
+
+function cancellationStageLabel(stage: string) {
+  const labels: Record<string, string> = {
+    DISPATCH: 'Despacho',
+    DRIVER_EN_ROUTE: 'Motorista a caminho',
+    IN_PROGRESS: 'Em andamento',
+  };
+  return STATUS_LABEL[stage] ?? labels[stage] ?? stage.replace(/_/g, ' ').toLocaleLowerCase('pt-BR');
+}
+
+function cancellationInitiatorLabel(initiator: string) {
+  const labels: Record<string, string> = {
+    PASSENGER: 'Passageiro',
+    DRIVER: 'Motorista',
+    OPERATOR: 'Operação',
+    UNKNOWN: 'Não identificado',
+  };
+  return labels[initiator] ?? 'Não identificado';
+}
+
 const ALL_STATUSES = Object.keys(STATUS_LABEL);
 
 /**
@@ -469,6 +492,40 @@ export default function Services() {
         <div className="ride-summary-item"><span>Concluídas sem pagamento</span><b>{operations?.completedUnpaid ?? '...'}</b></div>
         <div className="ride-summary-item"><span>Média até aceite</span><b>{fmtDuration(operations?.averages.requestToAcceptance.seconds)}</b></div>
         <div className="ride-summary-item"><span>Média da viagem</span><b>{fmtDuration(operations?.averages.tripDuration.seconds)}</b></div>
+      </section>
+
+      <section className="ride-incident-queue ride-cancellation-monitor" aria-labelledby="ride-cancellation-monitor-title" aria-busy={!operations}>
+        <div className="ride-audit-section-head">
+          <h2 id="ride-cancellation-monitor-title">Monitoramento de cancelamentos</h2>
+          {operations && <span>{operations.cancellations.length} registros</span>}
+        </div>
+        {!operations && !operationsError && <p className="detail-note">Carregando cancelamentos...</p>}
+        {operations?.cancellations.length === 0 && (
+          <p className="detail-note">Nenhum cancelamento ou proposta no período selecionado.</p>
+        )}
+        {operations?.cancellations.map((cancellation) => (
+          <div className="ride-incident-queue-row" key={cancellation.id}>
+            <div className="ride-incident-queue-route">
+              <b>{cancellation.title}</b>
+              <span>
+                {cancellation.clientName} · {cancellation.providerName ?? 'Motorista não atribuído'} · {cancellationInitiatorLabel(cancellation.initiator)}
+              </span>
+              <span>
+                {cancellation.type === 'PROPOSAL' ? 'Proposta' : 'Cancelamento'} · {cancellation.reason ?? 'Motivo não informado'}
+              </span>
+            </div>
+            <div className="ride-incident-queue-meta">
+              <span className={`badge ${STATUS_BADGE[cancellation.status] ?? 'yellow'}`}>
+                {cancellationStatusLabel(cancellation.status)}
+              </span>
+              <span>Etapa: {cancellationStageLabel(cancellation.stage)}</span>
+              <span>{fmtDate(cancellation.activityAt)}</span>
+              <button className="btn btn-sm" disabled={detailLoading} onClick={() => openDetail(cancellation.serviceId)}>
+                Ver viagem
+              </button>
+            </div>
+          </div>
+        ))}
       </section>
 
       <section className="ride-incident-queue" aria-labelledby="ride-incident-queue-title" aria-busy={!incidentQueue}>

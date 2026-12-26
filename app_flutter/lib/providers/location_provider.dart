@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/api_config.dart';
 import '../services/gps_tracking_service.dart';
 import '../services/maps_service.dart';
+import '../services/native_client_location_sync_service.dart';
 import '../utils/app_logger.dart';
 import '../utils/perf_monitor.dart';
 
@@ -28,6 +29,9 @@ class CurrentLocationSnapshot {
 
 class LocationProvider with ChangeNotifier {
   static const monitoringInterval = Duration(seconds: 10);
+  static const _clientLocationRetryInterval = Duration(seconds: 5);
+  static const _clientLocationSyncInterval = Duration(minutes: 1);
+  static const _clientLocationRequestTimeout = Duration(seconds: 10);
   static const _positionCacheKey = 'location.last_position.v1';
   static const _cachedPositionMaxAge = Duration(minutes: 2);
   static const _currentLocationRefreshInterval = Duration(minutes: 2);
@@ -49,12 +53,19 @@ class LocationProvider with ChangeNotifier {
   bool _backgroundMonitoringEnabled = false;
   bool _refreshInProgress = false;
   bool _refreshRequestedAgain = false;
+  bool _clientLocationSyncEnabled = false;
+  bool _clientLocationSyncInProgress = false;
+  bool _clientLocationSyncRequestedAgain = false;
+  bool _clientLocationPermissionRequested = false;
+  String? _clientLocationSessionId;
   AppLifecycleListener? _lifecycleListener;
   Timer? _monitoringTimer;
+  Timer? _clientLocationSyncTimer;
   StreamSubscription<Position>? _positionSubscription;
   Future<void>? _startFuture;
   int _monitoringGeneration = 0;
   int _trackingModeGeneration = 0;
+  int _clientLocationSyncGeneration = 0;
   AppLifecycleState _lifecycleState =
       WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed;
 
@@ -68,7 +79,12 @@ class LocationProvider with ChangeNotifier {
     _disposed = true;
     _monitoringGeneration++;
     _trackingModeGeneration++;
+    _clientLocationSyncGeneration++;
     _monitoringTimer?.cancel();
+    _clientLocationSyncTimer?.cancel();
+    if (_usesNativeClientLocationSync && _clientLocationSyncEnabled) {
+      unawaited(_stopNativeClientLocationSync());
+    }
     _lifecycleListener?.dispose();
     _lifecycleListener = null;
     final subscription = _positionSubscription;
@@ -189,6 +205,7 @@ class LocationProvider with ChangeNotifier {
   final Future<Position> Function()? currentPositionFetcher;
   final Future<Position?> Function()? lastKnownPositionFetcher;
   final Future<LocationPermission> Function()? permissionFetcher;
+  final Future<void> Function(Position position)? clientLocationUploader;
   final Stream<Position> Function(LocationSettings settings)?
   positionStreamFactory;
   final Future<ReverseGeocodedAddress?> Function(
@@ -196,6 +213,8 @@ class LocationProvider with ChangeNotifier {
     double longitude,
   )?
   reverseGeocodeFetcher;
+  final NativeClientLocationSyncService _nativeClientLocationSyncService;
+  final bool _usesNativeClientLocationSync;
   final GpsTrackingService gpsService;
   final bool _ownsGpsService;
 
@@ -205,9 +224,18 @@ class LocationProvider with ChangeNotifier {
     this.currentPositionFetcher,
     this.lastKnownPositionFetcher,
     this.permissionFetcher,
+    this.clientLocationUploader,
     this.positionStreamFactory,
     this.reverseGeocodeFetcher,
-  }) : _ownsGpsService =
+    NativeClientLocationSyncService? nativeClientLocationSyncService,
+    bool? isAndroid,
+  }) : _nativeClientLocationSyncService =
+           nativeClientLocationSyncService ??
+           NativeClientLocationSyncService.instance,
+       _usesNativeClientLocationSync =
+           isAndroid ??
+           (!kIsWeb && defaultTargetPlatform == TargetPlatform.android),
+       _ownsGpsService =
            gpsService == null &&
            (currentPositionFetcher != null ||
                lastKnownPositionFetcher != null ||
@@ -683,7 +711,16 @@ class LocationProvider with ChangeNotifier {
 
   Future<void> _startMonitoring() async {
     final generation = ++_monitoringGeneration;
-    await getCurrentLocation();
+    try {
+      await getCurrentLocation();
+    } on TimeoutException catch (error, stack) {
+      AppLogger.warn(
+        'LocationProvider',
+        'O primeiro fix GPS demorou; o monitoramento continuará tentando.',
+        error: error,
+        stack: stack,
+      );
+    }
     if (_disposed || generation != _monitoringGeneration) return;
 
     final permission =
@@ -700,9 +737,7 @@ class LocationProvider with ChangeNotifier {
     }
 
     _monitoring = true;
-    _lifecycleListener = AppLifecycleListener(
-      onStateChange: didChangeAppLifecycleState,
-    );
+    _ensureLifecycleListener();
     await _updateTrackingMode();
   }
 
@@ -714,8 +749,7 @@ class LocationProvider with ChangeNotifier {
     _backgroundMonitoringEnabled = false;
     _monitoringTimer?.cancel();
     _monitoringTimer = null;
-    _lifecycleListener?.dispose();
-    _lifecycleListener = null;
+    _releaseLifecycleListenerIfIdle();
     final subscription = _positionSubscription;
     _positionSubscription = null;
     await subscription?.cancel();
@@ -723,6 +757,19 @@ class LocationProvider with ChangeNotifier {
 
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lifecycleState = state;
+    if (_clientLocationSyncEnabled) {
+      if (state == AppLifecycleState.resumed) {
+        _clientLocationSyncTimer?.cancel();
+        _clientLocationSyncTimer = null;
+        unawaited(_syncClientLocation(_clientLocationSyncGeneration));
+      } else {
+        _clientLocationSyncTimer?.cancel();
+        _clientLocationSyncTimer = null;
+        if (_usesNativeClientLocationSync) {
+          unawaited(_stopNativeClientLocationSync());
+        }
+      }
+    }
     if (!_monitoring) return;
 
     if (state == AppLifecycleState.resumed) {
@@ -776,6 +823,245 @@ class LocationProvider with ChangeNotifier {
     } catch (error, stack) {
       _recordMonitoringError(error, stack);
     }
+  }
+
+  void synchronizeClientLocation({required bool enabled, String? sessionId}) {
+    if (_disposed) return;
+    final shouldEnable = enabled && sessionId != null && sessionId.isNotEmpty;
+    final nextSessionId = shouldEnable ? sessionId : null;
+    if (_clientLocationSyncEnabled == shouldEnable &&
+        _clientLocationSessionId == nextSessionId) {
+      return;
+    }
+
+    final sessionChanged = _clientLocationSessionId != nextSessionId;
+    final generation = ++_clientLocationSyncGeneration;
+    _clientLocationSyncTimer?.cancel();
+    _clientLocationSyncTimer = null;
+    _clientLocationSyncEnabled = shouldEnable;
+    _clientLocationSessionId = nextSessionId;
+    _clientLocationPermissionRequested = false;
+
+    if (sessionChanged || !shouldEnable) {
+      _nativeClientLocationSyncService.clearResult();
+    }
+
+    if (!shouldEnable) {
+      if (_usesNativeClientLocationSync) {
+        unawaited(_stopNativeClientLocationSync());
+      }
+      _releaseLifecycleListenerIfIdle();
+      return;
+    }
+
+    _ensureLifecycleListener();
+    if (_lifecycleState == AppLifecycleState.resumed) {
+      unawaited(_syncClientLocation(generation));
+    }
+  }
+
+  Future<void> _syncClientLocation(int generation) async {
+    if (!_clientLocationSyncEnabled ||
+        _disposed ||
+        _lifecycleState != AppLifecycleState.resumed ||
+        generation != _clientLocationSyncGeneration) {
+      return;
+    }
+    if (_clientLocationSyncInProgress) {
+      _clientLocationSyncRequestedAgain = true;
+      return;
+    }
+
+    _clientLocationSyncInProgress = true;
+    Duration? nextDelay = _clientLocationRetryInterval;
+    try {
+      var permission =
+          await (permissionFetcher?.call() ?? gpsService.checkPermission());
+      if (!_isCurrentClientLocationSync(generation)) return;
+
+      if (permission == LocationPermission.denied &&
+          !_clientLocationPermissionRequested) {
+        _clientLocationPermissionRequested = true;
+        permission = await gpsService.requestPermission();
+        if (!_isCurrentClientLocationSync(generation)) return;
+      } else {
+        _clientLocationPermissionRequested = true;
+      }
+
+      if (permission == LocationPermission.deniedForever) {
+        AppLogger.warn(
+          'LocationProvider',
+          'A permissão de localização foi negada permanentemente; '
+              'ative-a nas configurações para sincronizar a posição.',
+        );
+        nextDelay = null;
+        return;
+      }
+      if (permission == LocationPermission.denied) {
+        AppLogger.warn(
+          'LocationProvider',
+          'Permissão de localização negada; aguardando nova tentativa.',
+        );
+        return;
+      }
+
+      if (_usesNativeClientLocationSync) {
+        await _nativeClientLocationSyncService.start(
+          apiBaseUrl: ApiConfig.baseUrl,
+        );
+        if (!_isCurrentClientLocationSync(generation)) {
+          await _nativeClientLocationSyncService.stop();
+          return;
+        }
+        PerfMonitor.countEvent(
+          'gps.location_provider.native_client_sync_started',
+        );
+        nextDelay = null;
+        return;
+      }
+
+      final position = await getCurrentPosition();
+      if (!_isCurrentClientLocationSync(generation)) return;
+      await (clientLocationUploader?.call(position) ??
+          _uploadClientLocation(position));
+      if (!_isCurrentClientLocationSync(generation)) return;
+
+      PerfMonitor.countEvent('gps.location_provider.client_sync_success');
+      nextDelay = _clientLocationSyncInterval;
+    } catch (error, stack) {
+      AppLogger.warn(
+        'LocationProvider',
+        'Não foi possível sincronizar a localização do cliente.',
+        error: error,
+        stack: stack,
+      );
+    } finally {
+      _clientLocationSyncInProgress = false;
+      final shouldRunAgain = _clientLocationSyncRequestedAgain;
+      _clientLocationSyncRequestedAgain = false;
+      if (shouldRunAgain &&
+          _isCurrentClientLocationSync(_clientLocationSyncGeneration)) {
+        unawaited(_syncClientLocation(_clientLocationSyncGeneration));
+      } else if (nextDelay != null) {
+        _scheduleClientLocationSync(generation, nextDelay);
+      }
+    }
+  }
+
+  bool _isCurrentClientLocationSync(int generation) =>
+      !_disposed &&
+      _clientLocationSyncEnabled &&
+      _lifecycleState == AppLifecycleState.resumed &&
+      generation == _clientLocationSyncGeneration;
+
+  void _scheduleClientLocationSync(int generation, Duration delay) {
+    if (!_isCurrentClientLocationSync(generation)) return;
+    _clientLocationSyncTimer?.cancel();
+    _clientLocationSyncTimer = Timer(delay, () {
+      _clientLocationSyncTimer = null;
+      unawaited(_syncClientLocation(generation));
+    });
+  }
+
+  Future<void> _stopNativeClientLocationSync() async {
+    try {
+      await _nativeClientLocationSyncService.stop();
+    } catch (error, stack) {
+      AppLogger.warn(
+        'LocationProvider',
+        'Não foi possível encerrar a sincronização nativa da localização.',
+        error: error,
+        stack: stack,
+      );
+    }
+  }
+
+  Future<void> _uploadClientLocation(Position position) async {
+    final token = tokenProvider?.call();
+    if (token == null || token.isEmpty) {
+      final error = StateError(
+        'Sessão do cliente indisponível para sincronizar GPS.',
+      );
+      _nativeClientLocationSyncService.recordResult(
+        ClientLocationSyncResult.failure(error),
+      );
+      throw error;
+    }
+
+    final payload = <String, Object?>{
+      'lat': position.latitude,
+      'lng': position.longitude,
+      'accuracyM': position.accuracy,
+      'capturedAt': position.timestamp.toUtc().toIso8601String(),
+    };
+    var resultRecorded = false;
+    try {
+      final response = await http
+          .post(
+            Uri.parse('${ApiConfig.baseUrl}/users/me/location'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(_clientLocationRequestTimeout);
+      final decoded = jsonDecode(response.body);
+      final accepted =
+          response.statusCode == 200 &&
+          decoded is Map &&
+          decoded['accepted'] == true;
+      final persisted =
+          accepted &&
+          (decoded['updated'] is bool ? decoded['updated'] as bool : true);
+      final error = response.statusCode != 200
+          ? 'O servidor recusou a localização do cliente '
+                '(HTTP ${response.statusCode}).'
+          : accepted
+          ? null
+          : 'O servidor não confirmou a localização do cliente.';
+      _nativeClientLocationSyncService.recordResult(
+        ClientLocationSyncResult(
+          timestampMilliseconds: position.timestamp.millisecondsSinceEpoch,
+          accepted: accepted,
+          locationStatePersisted: persisted,
+          retryable: !accepted,
+          error: error,
+          sentPayload: payload,
+          backendResponse: decoded,
+          httpStatusCode: response.statusCode,
+        ),
+      );
+      resultRecorded = true;
+
+      if (response.statusCode != 200) {
+        throw StateError(error!);
+      }
+      if (!accepted) {
+        throw const FormatException(
+          'Resposta inválida ao sincronizar localização do cliente.',
+        );
+      }
+    } catch (error) {
+      if (!resultRecorded) {
+        _nativeClientLocationSyncService.recordResult(
+          ClientLocationSyncResult.failure(error, sentPayload: payload),
+        );
+      }
+      rethrow;
+    }
+  }
+
+  void _ensureLifecycleListener() {
+    _lifecycleListener ??= AppLifecycleListener(
+      onStateChange: didChangeAppLifecycleState,
+    );
+  }
+
+  void _releaseLifecycleListenerIfIdle() {
+    if (_monitoring || _clientLocationSyncEnabled) return;
+    _lifecycleListener?.dispose();
+    _lifecycleListener = null;
   }
 
   LocationSettings get _backgroundLocationSettings {

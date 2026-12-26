@@ -3,8 +3,54 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:flowai/services/gps_tracking_service.dart';
+import 'package:flowai/services/permission_request_coordinator.dart';
 
 void main() {
+  test('serializes concurrent permission requests', () async {
+    final firstRequestGate = Completer<void>();
+    final events = <String>[];
+    final firstRequest = PermissionRequestCoordinator.run(() async {
+      events.add('first-started');
+      await firstRequestGate.future;
+      events.add('first-finished');
+      return 1;
+    });
+    final secondRequest = PermissionRequestCoordinator.run(() async {
+      events.add('second-started');
+      return 2;
+    });
+
+    await Future<void>.delayed(Duration.zero);
+    expect(events, ['first-started']);
+
+    firstRequestGate.complete();
+    expect(await firstRequest, 1);
+    expect(await secondRequest, 2);
+    expect(events, ['first-started', 'first-finished', 'second-started']);
+  });
+
+  test('coalesces concurrent location permission prompts', () async {
+    final permissionResult = Completer<LocationPermission>();
+    var permissionRequestCount = 0;
+    final service = GpsTrackingService(
+      permissionFetcher: () async => LocationPermission.denied,
+      permissionRequester: () {
+        permissionRequestCount++;
+        return permissionResult.future;
+      },
+    );
+    addTearDown(service.dispose);
+
+    final firstRequest = service.requestPermissionIfDenied();
+    final secondRequest = service.requestPermissionIfDenied();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(permissionRequestCount, 1);
+    permissionResult.complete(LocationPermission.whileInUse);
+    expect(await firstRequest, LocationPermission.whileInUse);
+    expect(await secondRequest, LocationPermission.whileInUse);
+  });
+
   test(
     'shares one native stream and merges active accuracy requests',
     () async {
@@ -53,7 +99,7 @@ void main() {
         openedSettings.single.accuracy,
         LocationAccuracy.bestForNavigation,
       );
-      expect(openedSettings.single.distanceFilter, 2);
+      expect(openedSettings.single.distanceFilter, 5);
 
       final position = _position();
       streamControllers.single.add(position);
@@ -65,7 +111,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(openedSettings, hasLength(2));
       expect(openedSettings.last.accuracy, LocationAccuracy.high);
-      expect(openedSettings.last.distanceFilter, 3);
+      expect(openedSettings.last.distanceFilter, 5);
 
       await firstSubscription.cancel();
       expect(activeNativeStreams, 0);

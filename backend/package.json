@@ -6,6 +6,7 @@
     "dev": "wrangler dev --config wrangler.staging.toml --port 3001",
     "build": "wrangler deploy --dry-run --config wrangler.production.toml",
     "point:store-charge": "tsx src/scripts/store-point-charge.ts",
+    "ride:cancellation-policy": "tsx src/scripts/ride-cancellation-policy.ts",
     "seed:place-menus": "tsx prisma/seed_place_menus.ts",
     "simulate": "ALLOW_DRIVER_SIMULATOR=true tsx src/simulation/driver_simulator.ts",
     "simulate:passengers": "ALLOW_PASSENGER_SIMULATOR=true tsx src/simulation/passenger_simulator.ts",

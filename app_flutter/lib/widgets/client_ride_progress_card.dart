@@ -31,9 +31,13 @@ class ClientRideProgressCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final content = _content;
+    final hasValidDistance =
+        remainingDistanceKm != null &&
+        remainingDistanceKm!.isFinite &&
+        remainingDistanceKm! >= 0;
     final hasRideMetrics =
         const {'ACCEPTED', 'MISSED_PICKUP'}.contains(status) &&
-        remainingDistanceKm != null &&
+        hasValidDistance &&
         remainingMinutes != null;
     final hasSpeed = speedKmh != null && speedKmh!.isFinite && speedKmh! > 0;
     return RideProgressCard(
@@ -46,8 +50,7 @@ class ClientRideProgressCard extends StatelessWidget {
           RideProgressMetric(
             icon: Icons.route_rounded,
             label: 'Até o embarque',
-            value:
-                '${remainingDistanceKm!.toStringAsFixed(1).replaceAll('.', ',')} km',
+            value: _formatRemainingDistance(remainingDistanceKm!),
           ),
         if (hasRideMetrics)
           RideProgressMetric(
@@ -55,7 +58,7 @@ class ClientRideProgressCard extends StatelessWidget {
             label: 'Chegada estimada',
             value: '$remainingMinutes min',
           ),
-        if (hasRideMetrics && hasSpeed)
+        if (hasRideMetrics && hasSpeed && !titleOnly)
           RideProgressMetric(
             icon: Icons.speed_rounded,
             label: 'Velocidade',
@@ -68,6 +71,15 @@ class ClientRideProgressCard extends StatelessWidget {
       cardKey: const ValueKey('client-ride-progress-card'),
       titleKey: const ValueKey('client-ride-progress-title'),
     );
+  }
+
+  static String _formatRemainingDistance(double distanceKm) {
+    final remainingMeters = (distanceKm * 1000).round();
+    if (remainingMeters < 1000) return '$remainingMeters m';
+
+    final kilometers = remainingMeters ~/ 1000;
+    final meters = remainingMeters % 1000;
+    return meters == 0 ? '$kilometers km' : '$kilometers km $meters m';
   }
 
   _RideProgressContent get _content => switch (status) {
@@ -203,7 +215,7 @@ class ClientRideArrivalActionRow extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: AppAppearance.paletteWhite,
-                  fontSize: 10,
+                  fontSize: AppAppearance.fontSizeMicro,
                   fontWeight: AppAppearance.fontWeightExtraBold,
                 ),
               ),
@@ -215,9 +227,9 @@ class ClientRideArrivalActionRow extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 color: AppAppearance.paletteWhite,
-                fontSize: 20,
+                fontSize: AppAppearance.fontSizeHeading,
                 fontWeight: AppAppearance.fontWeightBlack,
-                letterSpacing: 1,
+                letterSpacing: AppAppearance.letterSpacing1,
               ),
             ),
           ],

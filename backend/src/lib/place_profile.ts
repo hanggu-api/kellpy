@@ -1,6 +1,7 @@
 import { prisma } from './prisma';
 import { googlePlaceProfile, placesConfigured } from './google_search';
 import { haversineKm } from './geo';
+import { menuImageUrl } from './menu_image_url';
 import type { PlaceProfile } from './google_search';
 
 // Redes sociais/contatos vindos do catálogo local (scraper/enrich.py).
@@ -71,7 +72,7 @@ function placeProfileImageUrl(
     && localPlaceId !== smilleFoodsId
     && placeId !== `catalog:place:${smilleFoodsId}`
   ) return null;
-  return '/geo/places/menu/photo/smille_foods_profile.png';
+  return menuImageUrl('smille_foods_profile.png');
 }
 
 import type { ImportedPlace, Pharmacy } from '@prisma/client';

@@ -31,7 +31,7 @@ import '../../widgets/client_section_navigation_bar.dart';
 import '../../widgets/app_ui/app_dialog.dart';
 import '../../widgets/backend_storefront_page.dart';
 import '../../widgets/osm_map.dart';
-import '../../widgets/optimized_network_image.dart';
+import '../../widgets/progressive_network_image.dart';
 import '../../widgets/remote_asset_image.dart';
 import '../../widgets/store_directory_card.dart';
 import '../../widgets/store_category_photo.dart';
@@ -54,6 +54,7 @@ class ClientUniversalSearchField extends StatelessWidget {
     this.onChanged,
     this.onSubmitted,
     this.onClose,
+    this.hintText = 'Lojas, serviços, produtos ou endereços',
   });
 
   final TextEditingController? controller;
@@ -63,6 +64,7 @@ class ClientUniversalSearchField extends StatelessWidget {
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
   final VoidCallback? onClose;
+  final String hintText;
 
   @override
   Widget build(BuildContext context) => TextField(
@@ -77,7 +79,7 @@ class ClientUniversalSearchField extends StatelessWidget {
     onSubmitted: onSubmitted,
     decoration: InputDecoration(
       isDense: true,
-      hintText: 'Lojas, serviços, produtos ou endereços',
+      hintText: hintText,
       prefixIcon: const Icon(Icons.search_rounded),
       suffixIcon: onClose == null
           ? null
@@ -312,10 +314,13 @@ class ClientStoreDiscoverySection extends StatefulWidget {
     this.onRequestRide,
     this.afterCategoryCards,
     this.homeScrollController,
+    this.homeMapHeader,
+    this.showExploreFiltersInHome = false,
     this.searchOnly = false,
     this.onSearchClosed,
     this.onUniversalSearchRequested,
-  });
+    this.onHomeScrollActivityChanged,
+  }) : assert(homeMapHeader == null || homeScrollController != null);
 
   final double? lat;
   final double? lng;
@@ -326,9 +331,12 @@ class ClientStoreDiscoverySection extends StatefulWidget {
   final ValueChanged<StoreData>? onRequestRide;
   final Widget? afterCategoryCards;
   final ScrollController? homeScrollController;
+  final Widget? homeMapHeader;
+  final bool showExploreFiltersInHome;
   final bool searchOnly;
   final VoidCallback? onSearchClosed;
   final VoidCallback? onUniversalSearchRequested;
+  final ValueChanged<bool>? onHomeScrollActivityChanged;
 
   @override
   State<ClientStoreDiscoverySection> createState() =>
@@ -337,8 +345,10 @@ class ClientStoreDiscoverySection extends StatefulWidget {
 
 class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
   static const _locationRefreshThresholdMeters = 500.0;
-  static const _initialHomeDiscoveryPageSize = 12;
-  static const _storePageSize = 12;
+  static const _exploreStorePageSize = 12;
+  static const _homeStorePageSize = 50;
+  static const _homeAutoLoadAdditionalLimit = 290;
+  static const _homeScrollIdleDelay = Duration(seconds: 2);
 
   static const _categories = [
     _StoreCategory(label: 'Todos', icon: Icons.grid_view_rounded),
@@ -386,6 +396,7 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
   late final FoodDiscoveryBloc _foodDiscoveryBloc;
   final TextEditingController _searchController = TextEditingController();
   Timer? _searchDebounce;
+  Timer? _homeScrollIdleTimer;
   List<StoreData> _stores = const [];
   List<Map<String, dynamic>> _professionals = const [];
   List<StoreProductSearchResult> _foodProductResults = const [];
@@ -403,22 +414,28 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
   bool _foodProductSearchNeedsLocation = false;
   bool _isExpandedListScrolled = false;
   bool _isHomeCategoryMenuPinned = false;
+  bool _isHomeScrollActive = false;
   bool _homeCategoryMenuUpdateQueued = false;
+  double? _homeCategoryMenuPinOffset;
+  double? _homeCategorySectionEndOffset;
   bool _hasMore = false;
   bool _hasMoreFoodProducts = false;
   int _nextOffset = 0;
   int _nextFoodProductOffset = 0;
   int _storeRequestGeneration = 0;
+  int _homeAutoLoadGeneration = 0;
+  int _homeScrollGeneration = 0;
+  int? _homeAutoLoadTarget;
+  Completer<void>? _loadMoreCompletion;
+  bool _homeAutoLoadPending = false;
+  bool _homeAutoLoadRunning = false;
   String? _addingProductId;
   bool _hasCenteredOnCurrentLocation = false;
   final Map<String, GlobalKey> _storeCardKeys = {};
   ({String id, double top})? _pendingStoreAnchor;
   ({double latitude, double longitude})? _lastSearchCenter;
   final ScrollController _scrollController = ScrollController();
-  final InfiniteListWindow _storeWindow = InfiniteListWindow(
-    initialCount: _storePageSize,
-    pageSize: _storePageSize,
-  );
+  late final InfiniteListWindow _storeWindow;
   final MapController _mapController = MapController();
   final OverlayPortalController _homeCategoryPortalController =
       OverlayPortalController();
@@ -427,6 +444,12 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
 
   bool get _supportsFoodProductSearch =>
       widget.expanded && _selectedType == 'food';
+
+  int get _storePageSize => widget.homeScrollController == null
+      ? _exploreStorePageSize
+      : _homeStorePageSize;
+  int get _initialHomeDiscoveryPageSize => _storePageSize;
+  int get _homeAutoLoadPageSize => _storePageSize;
 
   bool get _isFoodProductSearch =>
       _supportsFoodProductSearch && (_searchQuery?.runes.length ?? 0) >= 2;
@@ -440,7 +463,14 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
     _storeService =
         widget.storeService ??
         StoreService(tokenProvider: () => context.read<AuthProvider>().token);
-    _discoveryBloc = ClientStoreDiscoveryBloc(storeService: _storeService);
+    _storeWindow = InfiniteListWindow(
+      initialCount: _storePageSize,
+      pageSize: _storePageSize,
+    );
+    _discoveryBloc = ClientStoreDiscoveryBloc(
+      storeService: _storeService,
+      pageSize: _storePageSize,
+    );
     _foodDiscoveryBloc = FoodDiscoveryBloc(storeService: _storeService);
     _scrollController.addListener(_loadMoreWhenNearEnd);
     widget.homeScrollController?.addListener(_onHomeScroll);
@@ -450,17 +480,22 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
     } else {
       unawaited(_loadStores());
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scheduleHomeCategoryMenuUpdate();
-    });
+    _scheduleHomeCategoryMenuUpdate();
   }
 
   @override
   void didUpdateWidget(covariant ClientStoreDiscoverySection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.homeScrollController != widget.homeScrollController) {
+    final homeScrollControllerChanged =
+        oldWidget.homeScrollController != widget.homeScrollController;
+    if (homeScrollControllerChanged) {
       oldWidget.homeScrollController?.removeListener(_onHomeScroll);
       widget.homeScrollController?.addListener(_onHomeScroll);
+    }
+    if (homeScrollControllerChanged ||
+        oldWidget.homeMapHeader != widget.homeMapHeader ||
+        oldWidget.afterCategoryCards != widget.afterCategoryCards ||
+        oldWidget.showExploreFiltersInHome != widget.showExploreFiltersInHome) {
       _scheduleHomeCategoryMenuUpdate();
     }
     if (widget.expanded || widget.homeScrollController == null) {
@@ -502,6 +537,10 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _homeScrollIdleTimer?.cancel();
+    if (_isHomeScrollActive) {
+      widget.onHomeScrollActivityChanged?.call(false);
+    }
     _scrollController
       ..removeListener(_loadMoreWhenNearEnd)
       ..dispose();
@@ -515,22 +554,16 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
   }
 
   void _loadMoreWhenNearEnd() {
-    final localScrollPosition = _scrollController.hasClients
-        ? _scrollController.position
-        : null;
-    final localScrollAtEnd =
-        localScrollPosition != null &&
-        localScrollPosition.extentAfter <=
-            localScrollPosition.viewportDimension * 0.75;
-    final homeScrollController = widget.homeScrollController;
-    final homeScrollPosition = homeScrollController?.hasClients == true
-        ? homeScrollController!.position
-        : null;
+    final localScrollAtEnd = _scrollController.positions.any(
+      (position) => position.extentAfter <= position.viewportDimension * 0.75,
+    );
     final homeScrollAtEnd =
         !widget.expanded &&
-        homeScrollPosition != null &&
-        homeScrollPosition.extentAfter <=
-            homeScrollPosition.viewportDimension * 0.75;
+        (widget.homeScrollController?.positions.any(
+              (position) =>
+                  position.extentAfter <= position.viewportDimension * 0.75,
+            ) ??
+            false);
     if (!localScrollAtEnd && !homeScrollAtEnd) return;
     if (_isFoodProductSearch && _hasMoreFoodProducts) {
       unawaited(_loadMoreFoodProducts());
@@ -546,8 +579,113 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
   }
 
   void _onHomeScroll() {
+    _homeScrollGeneration++;
     _loadMoreWhenNearEnd();
-    _scheduleHomeCategoryMenuUpdate();
+    _updateHomeCategoryMenuPinned();
+  }
+
+  bool _handleHomeScrollNotification(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    if (notification is ScrollStartNotification) {
+      _homeScrollIdleTimer?.cancel();
+      _homeScrollIdleTimer = null;
+      _setHomeScrollActive(true);
+    } else if (notification is ScrollEndNotification && _isHomeScrollActive) {
+      _homeScrollIdleTimer?.cancel();
+      _homeScrollIdleTimer = Timer(_homeScrollIdleDelay, () {
+        _homeScrollIdleTimer = null;
+        _setHomeScrollActive(false);
+      });
+    }
+    return false;
+  }
+
+  void _setHomeScrollActive(bool active) {
+    if (_isHomeScrollActive == active) return;
+    _isHomeScrollActive = active;
+    widget.onHomeScrollActivityChanged?.call(active);
+    if (active) return;
+    _homeAutoLoadPending = true;
+    unawaited(_loadHomeStoresUntilLimit());
+  }
+
+  Future<void> _loadHomeStoresUntilLimit() async {
+    if (!mounted ||
+        widget.expanded ||
+        widget.homeScrollController == null ||
+        !widget.includeAllPlaces ||
+        (_searchQuery?.trim().isNotEmpty ?? false)) {
+      _homeAutoLoadPending = false;
+      return;
+    }
+    _homeAutoLoadPending = true;
+    if (_homeAutoLoadRunning || _loading) return;
+
+    _homeAutoLoadPending = false;
+    _homeAutoLoadRunning = true;
+    final generation = _homeAutoLoadGeneration;
+    final scrollGeneration = _homeScrollGeneration;
+    final target = _homeAutoLoadTarget ??=
+        _stores.length + _homeAutoLoadAdditionalLimit;
+    try {
+      while (mounted &&
+          generation == _homeAutoLoadGeneration &&
+          scrollGeneration == _homeScrollGeneration &&
+          _hasMore &&
+          _stores.length < target) {
+        final previousCount = _stores.length;
+        final previousOffset = _nextOffset;
+        final remaining = target - previousCount;
+        await _loadStores(
+          loadMore: true,
+          loadLimit: remaining.clamp(1, _homeAutoLoadPageSize).toInt(),
+        );
+        if (!mounted ||
+            generation != _homeAutoLoadGeneration ||
+            scrollGeneration != _homeScrollGeneration ||
+            _error != null ||
+            (_stores.length <= previousCount &&
+                _nextOffset == previousOffset) ||
+            _loading) {
+          break;
+        }
+      }
+    } finally {
+      _homeAutoLoadRunning = false;
+      if (generation == _homeAutoLoadGeneration) {
+        _homeAutoLoadPending = false;
+      }
+    }
+  }
+
+  void _resetHomeAutoLoad() {
+    _homeAutoLoadGeneration++;
+    _homeAutoLoadTarget = null;
+    _homeAutoLoadPending = false;
+  }
+
+  void _resumePendingHomeAutoLoad() {
+    if (!_homeAutoLoadPending || !mounted) return;
+    scheduleMicrotask(() {
+      if (mounted && _homeAutoLoadPending) {
+        unawaited(_loadHomeStoresUntilLimit());
+      }
+    });
+  }
+
+  void _updateHomeCategoryMenuPinned() {
+    final scrollController = widget.homeScrollController;
+    final pinOffset = _homeCategoryMenuPinOffset;
+    if (widget.expanded || scrollController == null || pinOffset == null) {
+      return;
+    }
+    final sectionEndOffset = _homeCategorySectionEndOffset;
+    final shouldPin = scrollController.positions.any((position) {
+      return position.pixels > 8 &&
+          position.pixels >= pinOffset &&
+          (sectionEndOffset == null || position.pixels < sectionEndOffset);
+    });
+    _setHomeCategoryMenuPinned(shouldPin);
   }
 
   void _scheduleHomeCategoryMenuUpdate() {
@@ -570,17 +708,19 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
           !sectionObject.hasSize) {
         return;
       }
-
+      final positions = scrollController.positions.toList(growable: false);
+      if (positions.isEmpty) return;
       final menuTop = menuObject.localToGlobal(Offset.zero).dy;
       final sectionBottom = sectionObject
           .localToGlobal(Offset(0, sectionObject.size.height))
           .dy;
       final stickyTop = MediaQuery.paddingOf(context).top;
-      final shouldPin =
-          scrollController.offset > 8 &&
-          menuTop <= stickyTop &&
-          sectionBottom > stickyTop;
-      _setHomeCategoryMenuPinned(shouldPin);
+      final currentOffset = positions.first.pixels;
+      _homeCategoryMenuPinOffset = currentOffset + menuTop - stickyTop;
+      _homeCategorySectionEndOffset = widget.homeMapHeader == null
+          ? currentOffset + sectionBottom - stickyTop
+          : null;
+      _updateHomeCategoryMenuPinned();
     });
   }
 
@@ -604,8 +744,17 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
     unawaited(_loadStores(loadMore: true));
   }
 
-  Future<void> _loadStores({bool quiet = false, bool loadMore = false}) async {
-    if (loadMore && (!_hasMore || _loadingMore)) return;
+  Future<void> _loadStores({
+    bool quiet = false,
+    bool loadMore = false,
+    int? loadLimit,
+  }) async {
+    if (loadMore && !_hasMore) return;
+    if (loadMore && _loadingMore) {
+      await _loadMoreCompletion?.future;
+      return;
+    }
+    if (!loadMore) _resetHomeAutoLoad();
     final searchQuery = _searchQuery?.trim() ?? '';
     if (widget.includeAllPlaces && searchQuery.isEmpty && !loadMore) {
       _discoveryBloc.add(
@@ -644,7 +793,9 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
       if (!quiet) _storeWindow.reset();
     }
     final requestGeneration = ++_storeRequestGeneration;
+    final loadMoreCompletion = loadMore && mounted ? Completer<void>() : null;
     if (mounted && loadMore) {
+      _loadMoreCompletion = loadMoreCompletion;
       setState(() => _loadingMore = true);
     } else if (mounted && !quiet) {
       setState(() {
@@ -771,7 +922,7 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
             lng: widget.lng,
             type: _selectedType,
             limit: loadMore
-                ? _storePageSize
+                ? (loadLimit ?? _storePageSize).clamp(1, 50).toInt()
                 : _selectedType == null
                 ? _initialHomeDiscoveryPageSize
                 : _storePageSize,
@@ -786,7 +937,11 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
         setState(() {
           _stores = stores;
           if (loadMore || _selectedType == null) {
-            _storeWindow.revealNext(_stores.length);
+            if (loadLimit == null) {
+              _storeWindow.revealNext(_stores.length);
+            } else {
+              while (_storeWindow.revealNext(_stores.length)) {}
+            }
           }
           _hasMore = page.hasMore;
           _nextOffset = page.nextOffset;
@@ -832,6 +987,16 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
         _error = 'Não foi possível carregar os estabelecimentos.';
       });
       _pendingStoreAnchor = null;
+    } finally {
+      if (loadMoreCompletion != null) {
+        if (identical(_loadMoreCompletion, loadMoreCompletion)) {
+          _loadMoreCompletion = null;
+        }
+        if (!loadMoreCompletion.isCompleted) {
+          loadMoreCompletion.complete();
+        }
+      }
+      _resumePendingHomeAutoLoad();
     }
   }
 
@@ -1015,7 +1180,14 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
       _isStale = false;
       _error = null;
     });
+    _scheduleHomeCategoryMenuUpdate();
     unawaited(_loadStores(quiet: true));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scheduleHomeCategoryMenuUpdate();
   }
 
   ({String id, double top})? _captureVisibleStoreAnchor() {
@@ -1059,16 +1231,17 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
       if (anchorContext == null) return;
       final renderObject = anchorContext.findRenderObject();
       final controller = widget.homeScrollController;
+      final positions = controller?.positions.toList(growable: false) ?? [];
       if (renderObject is RenderBox &&
           renderObject.hasSize &&
-          controller?.hasClients == true) {
+          positions.length == 1) {
         final delta = renderObject.localToGlobal(Offset.zero).dy - anchor.top;
-        final position = controller!.position;
+        final position = positions.single;
         final target = (position.pixels + delta)
             .clamp(position.minScrollExtent, position.maxScrollExtent)
             .toDouble();
         if ((target - position.pixels).abs() >= 0.5) {
-          controller.jumpTo(target);
+          position.jumpTo(target);
         }
         return;
       }
@@ -1231,6 +1404,9 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
     onChanged: _onStoreSearchChanged,
     onSubmitted: (query) => unawaited(_submitStoreSearch(query)),
     onClose: _closeStoreSearch,
+    hintText: widget.onlyStoreType == 'food'
+        ? 'Buscar restaurante, prato ou bebida'
+        : 'Lojas, serviços, produtos ou endereços',
   );
 
   @override
@@ -1238,8 +1414,8 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
     if (widget.searchOnly) {
       return _withDiscoveryProviders(_buildSearchOnlySection());
     }
-    final section = Column(
-      key: _homeSectionKey,
+    final isHomeScrollRoot = widget.homeMapHeader != null;
+    final categoryContent = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: widget.expanded ? MainAxisSize.max : MainAxisSize.min,
       children: [
@@ -1264,8 +1440,10 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
                           Icons.search_rounded,
                           size: AppAppearance.layoutSize18,
                         ),
-                        label: const Text(
-                          'Lojas, serviços, produtos ou endereços',
+                        label: Text(
+                          widget.onlyStoreType == 'food'
+                              ? 'Buscar restaurante, prato ou bebida'
+                              : 'Lojas, serviços, produtos ou endereços',
                         ),
                         style: AppAppearance.outlinedButtonStyle(
                           foregroundColor: _DiscoveryColors.ink,
@@ -1287,6 +1465,31 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
                 else
                   Expanded(child: _categoryFilterBar()),
               ],
+            ),
+          ),
+        ] else if (widget.showExploreFiltersInHome) ...[
+          Column(
+            key: const ValueKey('client-home-category-shortcuts'),
+            children: [
+              _homeCategoriesHeading(context),
+              const SizedBox(height: AppAppearance.layoutSize10),
+              _homeCategoryCards(),
+            ],
+          ),
+          if (_selectedType == null && widget.afterCategoryCards != null) ...[
+            const SizedBox(height: AppAppearance.layoutSize12),
+            widget.afterCategoryCards!,
+          ],
+          const SizedBox(height: AppAppearance.layoutSize18),
+          Visibility(
+            visible: !_isHomeCategoryMenuPinned,
+            maintainAnimation: true,
+            maintainSize: true,
+            maintainState: true,
+            child: SizedBox(
+              key: _homeCategoryMenuKey,
+              height: AppAppearance.layoutSize48,
+              child: _categoryFilterBar(),
             ),
           ),
         ] else ...[
@@ -1317,22 +1520,171 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
           const SizedBox(height: AppAppearance.layoutSize10),
           const _OfflineStoresNotice(),
         ],
-        if (widget.expanded) ...[
-          const SizedBox(height: AppAppearance.layoutSize12),
-          Expanded(child: _expandedResults()),
-        ] else ...[
-          const SizedBox(height: AppAppearance.layoutSize10),
-          _selectedType == null
-              ? _homeDiscoveryResults()
-              : _homeCategoryResults(),
-        ],
       ],
     );
-    final child = !widget.expanded && Scrollable.maybeOf(context) == null
-        ? SingleChildScrollView(child: section)
-        : section;
-    return _withDiscoveryProviders(child);
+    final homeCategoryContent = isHomeScrollRoot
+        ? Container(
+            width: double.infinity,
+            decoration: const BoxDecoration(
+              color: AppAppearance.paletteWhite,
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(AppAppearance.radiusSheet),
+              ),
+            ),
+            padding: EdgeInsets.fromLTRB(
+              AppAppearance.pageGutter(context),
+              18,
+              AppAppearance.pageGutter(context),
+              0,
+            ),
+            child: categoryContent,
+          )
+        : categoryContent;
+    final slivers = <Widget>[
+      if (isHomeScrollRoot) SliverToBoxAdapter(child: widget.homeMapHeader!),
+      SliverToBoxAdapter(child: homeCategoryContent),
+      if (widget.expanded) ...[
+        const SliverToBoxAdapter(
+          child: SizedBox(height: AppAppearance.layoutSize12),
+        ),
+        SliverFillRemaining(child: _expandedResults()),
+      ] else ...[
+        const SliverToBoxAdapter(
+          child: SizedBox(height: AppAppearance.layoutSize10),
+        ),
+        ..._homeResultsSlivers(),
+      ],
+    ];
+
+    final scrollView = CustomScrollView(
+      key: widget.expanded ? null : _homeSectionKey,
+      controller: widget.expanded
+          ? _scrollController
+          : isHomeScrollRoot
+          ? widget.homeScrollController
+          : null,
+      shrinkWrap: !widget.expanded && !isHomeScrollRoot,
+      physics: widget.expanded || isHomeScrollRoot
+          ? isHomeScrollRoot
+                ? const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  )
+                : null
+          : const NeverScrollableScrollPhysics(),
+      scrollCacheExtent: isHomeScrollRoot
+          ? const ScrollCacheExtent.viewport(1)
+          : const ScrollCacheExtent.pixels(600),
+      slivers: slivers,
+    );
+    final child = isHomeScrollRoot
+        ? NotificationListener<ScrollNotification>(
+            onNotification: _handleHomeScrollNotification,
+            child: scrollView,
+          )
+        : scrollView;
+    return _withDiscoveryProviders(
+      isHomeScrollRoot
+          ? ColoredBox(color: AppAppearance.paletteWhite, child: child)
+          : child,
+    );
   }
+
+  Widget _padHomeResultsSliver(Widget sliver) => widget.homeMapHeader == null
+      ? sliver
+      : SliverPadding(
+          padding: EdgeInsets.symmetric(
+            horizontal: AppAppearance.pageGutter(context),
+          ),
+          sliver: sliver,
+        );
+
+  List<Widget> _homeResultsSlivers() {
+    final listKey = ValueKey(
+      _selectedType == null
+          ? 'home-discovery-store-list'
+          : 'home-category-store-list',
+    );
+    if (_loading && _stores.isEmpty) {
+      final itemCount = _selectedType == null
+          ? _initialHomeDiscoveryPageSize
+          : 4;
+      return [
+        _padHomeResultsSliver(
+          SliverList(
+            key: listKey,
+            delegate: SliverChildBuilderDelegate(
+              (_, index) => StoreListingCardSkeleton(
+                key: ValueKey(
+                  '${_selectedType == null ? 'home-discovery' : 'home-category'}-skeleton-$index',
+                ),
+              ),
+              childCount: itemCount,
+            ),
+          ),
+        ),
+      ];
+    }
+    if (_error != null && _stores.isEmpty) {
+      return [
+        _padHomeResultsSliver(
+          SliverToBoxAdapter(child: _emptyState(isError: true)),
+        ),
+      ];
+    }
+    if (_stores.isEmpty) {
+      return [
+        _padHomeResultsSliver(
+          SliverToBoxAdapter(child: _emptyState(isError: false)),
+        ),
+      ];
+    }
+
+    final itemCount = _storeWindow.countFor(_stores.length);
+    return [
+      _padHomeResultsSliver(
+        SliverList(
+          key: listKey,
+          delegate: SliverChildBuilderDelegate((context, index) {
+            if (index.isOdd) {
+              return const SizedBox(height: AppAppearance.layoutSize10);
+            }
+            final storeIndex = index ~/ 2;
+            final store = _stores[storeIndex];
+            return StoreDiscoveryCard(
+              key: _storeCardKey(store, storeIndex),
+              store: store,
+              homeList: true,
+              onRequestRide: widget.onRequestRide,
+              storeService: _storeService,
+              originLat: widget.lat,
+              originLng: widget.lng,
+            );
+          }, childCount: itemCount * 2 - 1),
+        ),
+      ),
+      if (_error != null)
+        _padHomeResultsSliver(
+          SliverToBoxAdapter(child: _homeCategoryLoadMoreFooter()),
+        ),
+      const SliverToBoxAdapter(
+        child: SizedBox(height: AppAppearance.layoutSize48 + 20),
+      ),
+    ];
+  }
+
+  Widget _homeCategoryLoadMoreFooter() => Padding(
+    padding: const EdgeInsets.all(AppAppearance.spacing8),
+    child: Column(
+      children: [
+        Text(_error!, textAlign: TextAlign.center),
+        TextButton.icon(
+          onPressed: _loadNextPage,
+          icon: const Icon(Icons.refresh_rounded),
+          label: const Text('Tentar novamente'),
+        ),
+      ],
+    ),
+  );
 
   Widget _withDiscoveryProviders(Widget child) => BlocProvider.value(
     value: _discoveryBloc,
@@ -1464,6 +1816,7 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
         _error = state.message;
         _stores = state.stores;
       });
+      _homeAutoLoadPending = false;
       return;
     }
     if (state is ClientStoreDiscoveryEmpty) {
@@ -1475,6 +1828,7 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
         _hasMore = false;
         _nextOffset = 0;
       });
+      _homeAutoLoadPending = false;
       return;
     }
     if (state is ClientStoreDiscoveryLoaded) {
@@ -1499,6 +1853,7 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
         _isStale = false;
       });
       _restorePendingStoreAnchor();
+      _resumePendingHomeAutoLoad();
     }
   }
 
@@ -1876,123 +2231,6 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
         ),
       ),
     ),
-  );
-
-  Widget _homeDiscoveryResults() {
-    if (_loading && _stores.isEmpty) {
-      return _homeDiscoveryList(
-        itemCount: _initialHomeDiscoveryPageSize,
-        itemBuilder: (_, index) => StoreListingCardSkeleton(
-          key: ValueKey('home-discovery-skeleton-$index'),
-        ),
-      );
-    }
-    if (_error != null && _stores.isEmpty) return _emptyState(isError: true);
-    if (_stores.isEmpty) return _emptyState(isError: false);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _homeDiscoveryList(
-          itemCount: _storeWindow.countFor(_stores.length),
-          itemBuilder: (context, index) {
-            final store = _stores[index];
-            return StoreDiscoveryCard(
-              key: _storeCardKey(store, index),
-              store: store,
-              homeList: true,
-              onRequestRide: widget.onRequestRide,
-              storeService: _storeService,
-              originLat: widget.lat,
-              originLng: widget.lng,
-            );
-          },
-        ),
-        if (_error != null) _homeCategoryLoadMoreFooter(),
-      ],
-    );
-  }
-
-  Widget _homeDiscoveryList({
-    required int itemCount,
-    required Widget Function(BuildContext, int) itemBuilder,
-  }) => ListView.separated(
-    key: const ValueKey('home-discovery-store-list'),
-    shrinkWrap: true,
-    physics: const NeverScrollableScrollPhysics(),
-    itemCount: itemCount,
-    separatorBuilder: (_, _) =>
-        const SizedBox(height: AppAppearance.layoutSize10),
-    itemBuilder: itemBuilder,
-  );
-
-  Widget _homeCategoryResults() {
-    if (_loading && _stores.isEmpty) {
-      return _homeCategoryList(
-        itemCount: 4,
-        itemBuilder: (_, index) => StoreListingCardSkeleton(
-          key: ValueKey('home-category-skeleton-$index'),
-        ),
-      );
-    }
-    if (_error != null && _stores.isEmpty) return _emptyState(isError: true);
-    if (_stores.isEmpty) return _emptyState(isError: false);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _homeCategoryList(
-          itemCount: _storeWindow.countFor(_stores.length),
-          itemBuilder: (context, index) {
-            final store = _stores[index];
-            return StoreDiscoveryCard(
-              key: _storeCardKey(store, index),
-              store: store,
-              homeList: true,
-              onRequestRide: widget.onRequestRide,
-              storeService: _storeService,
-              originLat: widget.lat,
-              originLng: widget.lng,
-            );
-          },
-        ),
-        if (_error != null) _homeCategoryLoadMoreFooter(),
-      ],
-    );
-  }
-
-  Widget _homeCategoryLoadMoreFooter() {
-    if (_error != null) {
-      return Padding(
-        padding: const EdgeInsets.all(AppAppearance.spacing8),
-        child: Column(
-          children: [
-            Text(_error!, textAlign: TextAlign.center),
-            TextButton.icon(
-              onPressed: _loadNextPage,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Tentar novamente'),
-            ),
-          ],
-        ),
-      );
-    }
-    return const SizedBox.shrink();
-  }
-
-  Widget _homeCategoryList({
-    required int itemCount,
-    required Widget Function(BuildContext, int) itemBuilder,
-  }) => ListView.separated(
-    key: const ValueKey('home-category-store-list'),
-    shrinkWrap: true,
-    physics: const NeverScrollableScrollPhysics(),
-    itemCount: itemCount,
-    separatorBuilder: (_, _) =>
-        const SizedBox(height: AppAppearance.layoutSize10),
-    itemBuilder: itemBuilder,
   );
 
   Widget _expandedResults() {
@@ -2750,6 +2988,66 @@ class _ClientStoreDiscoveryState extends State<ClientStoreDiscoverySection> {
   );
 }
 
+class _DeferredStoreOpenStatus extends StatefulWidget {
+  const _DeferredStoreOpenStatus({
+    required this.openingHours,
+    required this.now,
+    required this.enabled,
+    required this.builder,
+  });
+
+  final List<String> openingHours;
+  final DateTime? now;
+  final bool enabled;
+  final Widget Function(BuildContext context, bool? isOpen) builder;
+
+  @override
+  State<_DeferredStoreOpenStatus> createState() =>
+      _DeferredStoreOpenStatusState();
+}
+
+class _DeferredStoreOpenStatusState extends State<_DeferredStoreOpenStatus> {
+  bool? _isOpen;
+  int _generation = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleStatusCalculation();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DeferredStoreOpenStatus oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.openingHours != widget.openingHours ||
+        oldWidget.now != widget.now ||
+        oldWidget.enabled != widget.enabled) {
+      _isOpen = null;
+      _scheduleStatusCalculation();
+    }
+  }
+
+  void _scheduleStatusCalculation() {
+    final generation = ++_generation;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          generation != _generation ||
+          !widget.enabled ||
+          widget.openingHours.isEmpty) {
+        return;
+      }
+      final schedule = BusinessHoursSchedule.resolve(
+        widget.openingHours,
+        now: widget.now,
+      );
+      setState(() => _isOpen = schedule.isOpen);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _isOpen);
+}
+
 class StoreDiscoveryCard extends StatelessWidget {
   const StoreDiscoveryCard({
     super.key,
@@ -2788,17 +3086,22 @@ class StoreDiscoveryCard extends StatelessWidget {
         StoreCategoryImages.forCategory(rawCategory) ??
         StoreCategoryImages.forCategory(translatedCategory);
     final profileRoute = _storeDestinationRoute(store);
-    if (homeList) {
-      return _homeListCard(
-        context,
-        image,
-        imageAsset,
-        categoryImage,
-        translatedCategory,
+    if (homeList || !vertical) {
+      return _DeferredStoreOpenStatus(
+        openingHours: store.openingHours,
+        now: now,
+        enabled: showStatus,
+        builder: (context, isOpen) => homeList
+            ? _homeListCard(
+                context,
+                image,
+                imageAsset,
+                categoryImage,
+                translatedCategory,
+                isOpen,
+              )
+            : _homeCard(context, image, imageAsset, categoryImage, isOpen),
       );
-    }
-    if (!vertical) {
-      return _homeCard(context, image, imageAsset, categoryImage);
     }
 
     return StoreDirectoryCard(
@@ -2828,6 +3131,7 @@ class StoreDiscoveryCard extends StatelessWidget {
     String? imageAsset,
     StoreCategoryImage? categoryImage,
     String translatedCategory,
+    bool? isOpen,
   ) {
     final address =
         [
@@ -2846,8 +3150,6 @@ class StoreDiscoveryCard extends StatelessWidget {
     final rating = store.ratingAvg;
     final reviews = store.ratingCount;
     final isActive = showStatus && store.status.toLowerCase() == 'active';
-    final hours = BusinessHoursSchedule.resolve(store.openingHours, now: now);
-    final isOpen = hours.isOpen;
     final statusLabel = isOpen == true ? 'Aberta' : 'Fechada';
     final profileRoute = _storeDestinationRoute(store);
     final openDetails =
@@ -2870,7 +3172,7 @@ class StoreDiscoveryCard extends StatelessWidget {
             key: ValueKey('store-discovery-card-${store.id}'),
             padding: const EdgeInsets.all(AppAppearance.spacing8),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: AppAppearance.paletteWhite,
               borderRadius: BorderRadius.circular(
                 AppAppearance.radiusLargeSmall,
               ),
@@ -2886,7 +3188,9 @@ class StoreDiscoveryCard extends StatelessWidget {
                     fit: StackFit.expand,
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(48),
+                        borderRadius: BorderRadius.circular(
+                          AppAppearance.layoutSize48,
+                        ),
                         child: _StoreImage(
                           url: image,
                           asset: imageAsset,
@@ -2904,10 +3208,13 @@ class StoreDiscoveryCard extends StatelessWidget {
                             height: 20,
                             decoration: BoxDecoration(
                               color: isOpen == true
-                                  ? const Color(0xFF1DB56A)
-                                  : const Color(0xFFE53935),
+                                  ? AppAppearance.colorFF1DB56A
+                                  : AppAppearance.storeClosedIndicatorColor,
                               shape: BoxShape.circle,
-                              border: Border.all(color: Colors.white, width: 2),
+                              border: Border.all(
+                                color: AppAppearance.paletteWhite,
+                                width: AppAppearance.layoutSize2,
+                              ),
                             ),
                           ),
                         ),
@@ -2989,17 +3296,22 @@ class StoreDiscoveryCard extends StatelessWidget {
                           ),
                         ),
                       ],
-                      if (isActive && isOpen != null) ...[
+                      if (isActive && store.openingHours.isNotEmpty) ...[
                         const SizedBox(height: AppAppearance.layoutSize2),
-                        Text(
-                          statusLabel,
-                          style: TextStyle(
-                            color: isOpen == true
-                                ? AppAppearance.colorFF11663B
-                                : AppAppearance.colorFFC62828,
-                            fontSize: AppAppearance.fontSizeMicro,
-                            fontWeight: AppAppearance.fontWeightBold,
-                          ),
+                        SizedBox(
+                          height: 14,
+                          child: isOpen == null
+                              ? const SizedBox.shrink()
+                              : Text(
+                                  statusLabel,
+                                  style: TextStyle(
+                                    color: isOpen
+                                        ? AppAppearance.colorFF11663B
+                                        : AppAppearance.colorFFC62828,
+                                    fontSize: AppAppearance.fontSizeMicro,
+                                    fontWeight: AppAppearance.fontWeightBold,
+                                  ),
+                                ),
                         ),
                       ],
                       const SizedBox(height: AppAppearance.layoutSize6),
@@ -3079,6 +3391,7 @@ class StoreDiscoveryCard extends StatelessWidget {
     String? image,
     String? imageAsset,
     StoreCategoryImage? categoryImage,
+    bool? isOpen,
   ) {
     final address =
         [
@@ -3097,8 +3410,6 @@ class StoreDiscoveryCard extends StatelessWidget {
     final rating = store.ratingAvg;
     final reviews = store.ratingCount;
     final isActive = showStatus && store.status.toLowerCase() == 'active';
-    final hours = BusinessHoursSchedule.resolve(store.openingHours, now: now);
-    final isOpen = hours.isOpen;
     final statusLabel = isOpen == true ? 'Aberta' : 'Fechada';
     final profileRoute = _storeDestinationRoute(store);
 
@@ -3117,7 +3428,7 @@ class StoreDiscoveryCard extends StatelessWidget {
           child: Container(
             key: ValueKey('store-discovery-card-${store.id}'),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: AppAppearance.paletteWhite,
               borderRadius: BorderRadius.circular(
                 AppAppearance.radiusLargeSmall,
               ),
@@ -3190,10 +3501,13 @@ class StoreDiscoveryCard extends StatelessWidget {
                             height: 20,
                             decoration: BoxDecoration(
                               color: isOpen == true
-                                  ? const Color(0xFF1DB56A)
-                                  : const Color(0xFFE53935),
+                                  ? AppAppearance.colorFF1DB56A
+                                  : AppAppearance.storeClosedIndicatorColor,
                               shape: BoxShape.circle,
-                              border: Border.all(color: Colors.white, width: 2),
+                              border: Border.all(
+                                color: AppAppearance.paletteWhite,
+                                width: AppAppearance.layoutSize2,
+                              ),
                             ),
                           ),
                         ),
@@ -3403,7 +3717,7 @@ class StoreDiscoveryCard extends StatelessWidget {
   }
 }
 
-class _StoreImage extends StatelessWidget {
+class _StoreImage extends StatefulWidget {
   const _StoreImage({
     required this.url,
     this.asset,
@@ -3419,18 +3733,58 @@ class _StoreImage extends StatelessWidget {
   final double height;
 
   @override
+  State<_StoreImage> createState() => _StoreImageState();
+}
+
+class _StoreImageState extends State<_StoreImage> {
+  bool _shouldLoadImage = false;
+  int _loadGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleImageLoad();
+  }
+
+  @override
+  void didUpdateWidget(covariant _StoreImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url ||
+        oldWidget.asset != widget.asset ||
+        oldWidget.categoryImage?.assetPath != widget.categoryImage?.assetPath) {
+      _shouldLoadImage = false;
+      _scheduleImageLoad();
+    }
+  }
+
+  void _scheduleImageLoad() {
+    final generation = ++_loadGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() => _shouldLoadImage = true);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (!_shouldLoadImage) {
+      return const ColoredBox(color: AppAppearance.colorFFEDEDED);
+    }
+
+    final url = widget.url;
+    final width = widget.width;
+    final height = widget.height;
     final cacheWidth = width.isFinite
         ? (width * MediaQuery.devicePixelRatioOf(context) * 1.25)
               .ceil()
               .clamp(1, 520)
               .toInt()
         : 520;
-    if (asset case final asset?) {
+    if (widget.asset case final asset?) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
         child: ColoredBox(
-          color: AppAppearance.appRed,
+          color: AppAppearance.colorFFEDEDED,
           child: RemoteAssetImage(
             assetPath: asset,
             key: ValueKey(asset),
@@ -3456,23 +3810,24 @@ class _StoreImage extends StatelessWidget {
         : Uri.parse(ApiConfig.baseUrl).resolve(value).toString();
     return ClipRRect(
       borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
-      child: OptimizedNetworkImage.network(
-        imageUrl,
+      child: ProgressiveNetworkImage(
+        imageUrl: imageUrl,
+        placeholder: ColoredBox(color: AppAppearance.colorFFEDEDED),
+        errorPlaceholder: _categoryPhotoOrPlaceholder(cacheWidth),
         width: width,
         height: height,
         fit: BoxFit.cover,
         cacheWidth: cacheWidth,
-        errorBuilder: (_, _, _) => _categoryPhotoOrPlaceholder(cacheWidth),
       ),
     );
   }
 
   Widget _categoryPhotoOrPlaceholder(int cacheWidth) {
-    final image = categoryImage ?? StoreCategoryImages.defaultStore;
+    final image = widget.categoryImage ?? StoreCategoryImages.defaultStore;
     return StoreCategoryPhoto(
       image: image,
-      width: width,
-      height: height,
+      width: widget.width,
+      height: widget.height,
       fit: BoxFit.cover,
       cacheWidth: cacheWidth,
       errorBuilder: (_, _, _) => _placeholder(),
@@ -3480,8 +3835,8 @@ class _StoreImage extends StatelessWidget {
   }
 
   Widget _placeholder() => Container(
-    width: width,
-    height: height,
+    width: widget.width,
+    height: widget.height,
     color: _DiscoveryColors.soft,
     alignment: Alignment.center,
     child: const Icon(

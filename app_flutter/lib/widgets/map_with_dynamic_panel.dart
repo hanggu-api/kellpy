@@ -18,12 +18,14 @@ class MapWithDynamicPanel extends StatelessWidget {
     required this.panel,
     this.minimumMapHeight = minimumRideMapViewportHeight,
     this.scrollPanel = true,
+    this.scrollController,
   });
 
   final DynamicMapBuilder mapBuilder;
   final Widget panel;
   final double minimumMapHeight;
   final bool scrollPanel;
+  final ScrollController? scrollController;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -47,6 +49,7 @@ class MapWithDynamicPanel extends StatelessWidget {
             top: false,
             child: scrollPanel
                 ? SingleChildScrollView(
+                    controller: scrollController,
                     key: const ValueKey('map-dynamic-panel-scroll-view'),
                     child: panel,
                   )

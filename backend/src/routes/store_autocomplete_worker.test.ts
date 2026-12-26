@@ -12,12 +12,15 @@ function createMenuDatabase(
   catalogs: Record<string, unknown>[],
   chunks: Record<string, unknown>[],
   importedPlaces: Record<string, unknown>[] = [],
+  menuImages: Record<string, unknown>[] = [],
 ): D1Database {
   return {
     prepare(sql: string) {
       const all = async () => ({
         results: sql.includes('ImportedPlace')
           ? importedPlaces
+          : sql.includes('PlaceMenuCatalogImage')
+            ? menuImages
           : sql.includes('PlaceMenuCatalogChunk')
             ? chunks
             : catalogs,
@@ -37,11 +40,22 @@ function createMenuDatabase(
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it('serve cardápio cadastrado no D1 sem encaminhar a chamada', async () => {
   const fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);
+  const imageVariants = {
+    thumb: 'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/vitta_creme_thumb.webp',
+    small: 'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/vitta_creme_small.webp',
+    medium: 'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/vitta_creme_medium.webp',
+    large: 'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/vitta_creme_large.webp',
+    thumb_2x: 'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/vitta_creme_thumb_2x.webp',
+    small_2x: 'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/vitta_creme_small_2x.webp',
+    medium_2x: 'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/vitta_creme_medium_2x.webp',
+    large_2x: 'https://uber-backend.carrobomebarato.workers.dev/api/v1/menu-images/vitta_creme_large_2x.webp',
+  };
   const db = createMenuDatabase(
     [{
       placeKey: 'catalog:place:store-1',
@@ -66,6 +80,12 @@ it('serve cardápio cadastrado no D1 sem encaminhar a chamada', async () => {
         }],
       }),
     }],
+    [],
+    [{
+      imageFile: 'vitta_creme.jpg',
+      imageUrl: imageVariants.medium,
+      imageVariants: JSON.stringify(imageVariants),
+    }],
   );
   const response = await worker.fetch(
     new Request(
@@ -89,12 +109,61 @@ it('serve cardápio cadastrado no D1 sem encaminhar a chamada', async () => {
         name: 'Creme',
         price: 'R$ 15,00',
         priceCents: 1500,
-        imageUrl: '/geo/places/menu/photo/vitta_creme.jpg',
+        imageUrl: imageVariants.medium,
+        imageVariants,
         optionGroups: [],
       }],
     }],
   });
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('retorna placeholder para imagem sem mapeamento R2 no D1', async () => {
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const db = createMenuDatabase(
+    [{
+      placeKey: 'catalog:place:store-1',
+      name: 'Vitta Farma Popular',
+      lat: -5.5095,
+      lng: -47.456,
+      source: 'ifood',
+      sourceLabel: 'Catálogo local',
+    }],
+    [{
+      chunkIndex: 0,
+      payload: JSON.stringify({
+        categories: [{
+          name: 'Cuidados',
+          items: [{
+            name: 'Creme',
+            price: 'R$ 15,00',
+            imageFile: 'sem-imagem.jpg',
+          }],
+        }],
+      }),
+    }],
+  );
+  const response = await worker.fetch(
+    new Request(
+      'https://autocomplete.example/api/v1/geo/places/menu?placeId=catalog%3Aplace%3Astore-1',
+      { headers: { Authorization: 'Bearer test-token' } },
+    ),
+    { ...environment, DB: db },
+  );
+
+  expect(response.status).toBe(200);
+  await expect(response.json()).resolves.toMatchObject({
+    categories: [{
+      items: [{
+        imageUrl: null,
+        imageVariants: null,
+      }],
+    }],
+  });
+  expect(warning).toHaveBeenCalledWith(
+    'Imagens do catálogo sem URLs R2 no D1',
+    expect.objectContaining({ count: 1, imageFiles: ['sem-imagem.jpg'] }),
+  );
 });
 
 it('encaminha perfil autenticado para a Worker principal do Cloudflare', async () => {

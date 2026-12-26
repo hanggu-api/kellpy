@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flowai/providers/location_provider.dart';
 import 'package:flowai/services/maps_service.dart';
+import 'package:flowai/services/native_client_location_sync_service.dart';
 
 void main() {
   setUp(() {
@@ -29,6 +31,32 @@ void main() {
     );
 
     expect(attempts, 1);
+  });
+
+  testWidgets('keeps monitoring active when the initial GPS fix times out', (
+    _,
+  ) async {
+    var attempts = 0;
+    final provider = LocationProvider(
+      currentPositionFetcher: () async {
+        attempts++;
+        throw TimeoutException('GPS fix timed out');
+      },
+      permissionFetcher: () async => LocationPermission.whileInUse,
+    );
+    addTearDown(() async {
+      await provider.stopMonitoring();
+      provider.dispose();
+    });
+
+    await provider.startMonitoring();
+
+    expect(attempts, 1);
+    expect(provider.position, isNull);
+    await provider.startMonitoring();
+    expect(attempts, 1);
+
+    await provider.stopMonitoring();
   });
 
   test(
@@ -262,6 +290,144 @@ void main() {
         (saved['reverseGeocodedAddress'] as Map)['address'],
         'Rua atualizada',
       );
+    },
+  );
+
+  testWidgets(
+    'retries client location after five seconds and syncs every minute after success',
+    (tester) async {
+      var uploadAttempts = 0;
+      final provider = LocationProvider(
+        isAndroid: false,
+        currentPositionFetcher: () async =>
+            _position(-5.5, -47.4, timestamp: DateTime.now().toUtc()),
+        permissionFetcher: () async => LocationPermission.whileInUse,
+        clientLocationUploader: (_) async {
+          uploadAttempts++;
+          if (uploadAttempts == 1) {
+            throw StateError('Network unavailable');
+          }
+        },
+      );
+      addTearDown(provider.dispose);
+
+      provider.synchronizeClientLocation(enabled: true, sessionId: 'client-1');
+      await tester.pumpAndSettle();
+      expect(uploadAttempts, 1);
+
+      await tester.pump(const Duration(seconds: 4));
+      expect(uploadAttempts, 1);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(uploadAttempts, 2);
+
+      await tester.pump(const Duration(seconds: 59));
+      expect(uploadAttempts, 2);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(uploadAttempts, 3);
+
+      provider.synchronizeClientLocation(enabled: false);
+    },
+  );
+
+  testWidgets(
+    'pauses client location sync in background and retries immediately on resume',
+    (tester) async {
+      var uploadAttempts = 0;
+      final provider = LocationProvider(
+        isAndroid: false,
+        currentPositionFetcher: () async =>
+            _position(-5.5, -47.4, timestamp: DateTime.now().toUtc()),
+        permissionFetcher: () async => LocationPermission.whileInUse,
+        clientLocationUploader: (_) async {
+          uploadAttempts++;
+        },
+      );
+      addTearDown(provider.dispose);
+
+      provider.synchronizeClientLocation(enabled: true, sessionId: 'client-1');
+      await tester.pumpAndSettle();
+      expect(uploadAttempts, 1);
+
+      provider.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await tester.pump(const Duration(minutes: 2));
+      expect(uploadAttempts, 1);
+
+      provider.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(uploadAttempts, 2);
+      provider.synchronizeClientLocation(enabled: false);
+    },
+  );
+
+  testWidgets(
+    'delegates Android client location capture and upload to the native service',
+    (tester) async {
+      const channel = MethodChannel('native_client_location_sync_test');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      final syncEvents = StreamController<Object?>.broadcast();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      addTearDown(syncEvents.close);
+
+      var gpsCalls = 0;
+      var uploadCalls = 0;
+      final provider = LocationProvider(
+        isAndroid: true,
+        nativeClientLocationSyncService: NativeClientLocationSyncService(
+          methodChannel: channel,
+          isAndroid: true,
+          syncEventStream: syncEvents.stream,
+        ),
+        currentPositionFetcher: () async {
+          gpsCalls++;
+          return _position(-5.5, -47.4);
+        },
+        permissionFetcher: () async => LocationPermission.whileInUse,
+        clientLocationUploader: (_) async {
+          uploadCalls++;
+        },
+      );
+      addTearDown(provider.dispose);
+
+      provider.synchronizeClientLocation(enabled: true, sessionId: 'client-1');
+      await tester.pumpAndSettle();
+
+      expect(calls.map((call) => call.method), ['startClientLocationSync']);
+      expect(calls.single.arguments, {
+        'activeTrip': false,
+        'intervalSeconds': 5,
+        'apiBaseUrl': 'https://uber-backend.carrobomebarato.workers.dev/api/v1',
+      });
+      expect(gpsCalls, 0);
+      expect(uploadCalls, 0);
+
+      provider.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await tester.pumpAndSettle();
+      expect(calls.map((call) => call.method), [
+        'startClientLocationSync',
+        'stopClientLocationSync',
+      ]);
+
+      provider.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(calls.map((call) => call.method), [
+        'startClientLocationSync',
+        'stopClientLocationSync',
+        'startClientLocationSync',
+      ]);
+      expect(gpsCalls, 0);
+      expect(uploadCalls, 0);
+
+      provider.synchronizeClientLocation(enabled: false);
+      await tester.pumpAndSettle();
+      expect(calls.last.method, 'stopClientLocationSync');
     },
   );
 

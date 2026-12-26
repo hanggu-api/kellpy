@@ -33,6 +33,10 @@ import 'screens/client/client_explore_screen.dart';
 import 'screens/client/client_favorites_screen.dart';
 import 'screens/client/client_favorite_driver_screen.dart';
 import 'screens/client/client_profile.dart';
+import 'screens/client/client_ride_destination_confirmation.dart';
+import 'screens/client/client_dining_qr_scanner_screen.dart';
+import 'screens/client/client_store_staff_access_screen.dart';
+import 'screens/client/client_waiter_tables_screen.dart';
 import 'screens/client/trusted_contacts_screen.dart';
 import 'screens/client/ride_status.dart';
 import 'screens/client/ride_radar_screen.dart';
@@ -44,6 +48,7 @@ import 'screens/provider/provider_home.dart';
 import 'screens/provider/provider_profile.dart';
 import 'screens/provider/provider_point_charge.dart';
 import 'screens/provider/provider_store_dashboard_screen.dart';
+import 'screens/provider/provider_store_dining_screen.dart';
 import 'screens/provider/driver_social_chat_sheet.dart';
 import 'screens/provider/driver_social_screen.dart';
 import 'screens/provider/driver_social_network_screen.dart';
@@ -362,7 +367,10 @@ final _router = GoRouter(
     if (loc == '/' || isPublicPlacePath) return null;
     final isVisitorBrowsingPath = const {
       '/cart',
+      '/client/dining-scan',
+      '/client/dining-order-confirmation',
       '/client/home',
+      '/client/ride-confirm-destination',
       '/client/explore',
       '/client/food',
       '/client/pharmacies',
@@ -459,6 +467,64 @@ final _router = GoRouter(
           RegisterScreen(referralCode: state.uri.queryParameters['ref']),
     ),
     GoRoute(
+      path: '/client/ride-confirm-destination',
+      redirect: (context, state) {
+        final query = state.uri.queryParameters;
+        final latitude = double.tryParse(query['destLat'] ?? '');
+        final longitude = double.tryParse(query['destLng'] ?? '');
+        if (latitude == null ||
+            longitude == null ||
+            !latitude.isFinite ||
+            !longitude.isFinite ||
+            latitude < -90 ||
+            latitude > 90 ||
+            longitude < -180 ||
+            longitude > 180) {
+          return '/client/home';
+        }
+        return null;
+      },
+      builder: (context, state) {
+        final query = state.uri.queryParameters;
+        final destination = PlaceLocation(
+          lat: double.parse(query['destLat']!),
+          lng: double.parse(query['destLng']!),
+          formattedAddress: query['destAddress'],
+          addressForDisplay:
+              query['destDisplayAddress']?.trim().isNotEmpty == true
+              ? query['destDisplayAddress']
+              : query['destAddress'],
+          placeName: query['destPlaceName'],
+          businessType: query['destBusinessType'],
+          city: query['destCity'],
+        );
+        final originLatitude = double.tryParse(query['originLat'] ?? '');
+        final originLongitude = double.tryParse(query['originLng'] ?? '');
+        PlaceLocation? origin;
+        if (originLatitude != null &&
+            originLongitude != null &&
+            originLatitude.isFinite &&
+            originLongitude.isFinite &&
+            originLatitude >= -90 &&
+            originLatitude <= 90 &&
+            originLongitude >= -180 &&
+            originLongitude <= 180) {
+          origin = PlaceLocation(
+            lat: originLatitude,
+            lng: originLongitude,
+            formattedAddress: query['originAddress'],
+          );
+        }
+        return ClientRideDestinationConfirmationScreen(
+          origin: origin,
+          destination: destination,
+          mapsService: MapsService(
+            tokenProvider: () => context.read<AuthProvider>().token,
+          ),
+        );
+      },
+    ),
+    GoRoute(
       path: '/client/home',
       builder: (context, state) {
         final trackingRideId = state.uri.queryParameters['trackingRide'];
@@ -552,12 +618,52 @@ final _router = GoRouter(
       builder: (context, state) => const TrustedContactsScreen(),
     ),
     GoRoute(
+      path: '/provider/trusted-contacts',
+      builder: (context, state) =>
+          const ProviderTheme(child: TrustedContactsScreen()),
+    ),
+    GoRoute(
       path: '/client/history',
       builder: (context, state) => const ClientHistoryScreen(),
     ),
     GoRoute(
       path: '/client/store-orders',
       builder: (context, state) => const StoreOrdersScreen(),
+    ),
+    GoRoute(
+      path: '/client/dining-order-confirmation',
+      builder: (context, state) {
+        final extra = state.extra is Map
+            ? Map<String, dynamic>.from(state.extra as Map)
+            : const <String, dynamic>{};
+        final receipt = extra['receipt'];
+        final guestAccessToken = extra['guestAccessToken'];
+        if (receipt is! StoreOrderReceipt ||
+            guestAccessToken is! String ||
+            guestAccessToken.isEmpty) {
+          return const ClientHomeScreen();
+        }
+        return StoreOrderConfirmationPage(
+          storeName: extra['storeName']?.toString() ?? 'Loja',
+          receipt: receipt,
+          storeSlug: extra['storeSlug']?.toString(),
+          guestAccessToken: guestAccessToken,
+          tokenProvider: () => context.read<AuthProvider>().token,
+        );
+      },
+    ),
+    GoRoute(
+      path: '/client/dining-scan',
+      builder: (context, state) => const ClientDiningQrScannerScreen(),
+    ),
+    GoRoute(
+      path: '/client/store-staff',
+      builder: (context, state) => const ClientStoreStaffAccessScreen(),
+    ),
+    GoRoute(
+      path: '/client/waiter/:storeId',
+      builder: (context, state) =>
+          ClientWaiterTablesScreen(storeId: state.pathParameters['storeId']!),
     ),
     GoRoute(
       path: '/store-order-chat/:id/:channel',
@@ -631,6 +737,20 @@ final _router = GoRouter(
     GoRoute(
       path: '/store-owner/home',
       builder: (context, state) => const ProviderStoreDashboardScreen(),
+    ),
+    GoRoute(
+      path: '/store-owner/stores/:storeId/dining',
+      builder: (context, state) {
+        final store = state.extra is StoreData
+            ? state.extra as StoreData
+            : null;
+        return ProviderTheme(
+          child: ProviderStoreDiningScreen(
+            storeId: state.pathParameters['storeId']!,
+            storeName: store?.name ?? 'Gestão de mesas',
+          ),
+        );
+      },
     ),
     GoRoute(
       path: '/delivery-driver/home',
@@ -720,6 +840,20 @@ final _router = GoRouter(
           key: ValueKey(query['oauth_refresh'] ?? 'default'),
           preferredStoreId: query['store_id'],
           skipStartupRouteRestore: query.containsKey('mercadopago_result'),
+        );
+      },
+    ),
+    GoRoute(
+      path: '/provider/stores/:storeId/dining',
+      builder: (context, state) {
+        final store = state.extra is StoreData
+            ? state.extra as StoreData
+            : null;
+        return ProviderTheme(
+          child: ProviderStoreDiningScreen(
+            storeId: state.pathParameters['storeId']!,
+            storeName: store?.name ?? 'Gestão de mesas',
+          ),
         );
       },
     ),

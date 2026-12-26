@@ -53,8 +53,10 @@
 	<string>O Killpy usa a câmera para encontrar o motorista durante o embarque e para capturar fotos e vídeos de vistoria.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>O Killpy acessa suas fotos para anexar a CNH/documentos e as fotos do veículo para verificação.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>O Killpy usa reconhecimento de fala para permitir que o motorista aceite ou recuse ofertas de corrida e entrega por voz.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>O Killpy utiliza o microfone para gravar o áudio durante o vídeo de vistoria do veículo.</string>
+	<string>O Killpy usa o microfone para gravar vídeos de vistoria e ouvir os comandos de voz do motorista ao responder ofertas.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>O Killpy usa sua localização durante corridas aceitas, inclusive em segundo plano, para compartilhar o trajeto e manter as instruções de navegação por voz.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

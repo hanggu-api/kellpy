@@ -1,7 +1,7 @@
 ---
 type: project
 created: 2026-07-18
-updated: 2026-12-12
+updated: 2026-12-19
 ---
 
 # Technical Decisions
@@ -23,6 +23,9 @@ updated: 2026-12-12
 - Photo stories open an image-preview editor with one movable text layer, font/color/size/effect controls, then flatten the composition before upload; keep text-only stories as a separate flow.
 - For driver-network avatars only, keep backend profile photos first; when absent, use DiceBear Notionists PNG with a SHA-256 hash of the stable driver ID as the seed, never name/email/photo. Fall back to the existing local person icon when the network image cannot load.
 - The multi-store shopping experience uses Cloudflare Workers and D1, with the Fresh Buyer Flutter app as a visual reference; the seller panel lives in the existing Flutter provider area.
+- Restaurant dine-in uses a fixed QR identifier per store/table, valid only while a server-managed table session is open for up to 6 hours. The store closes expired sessions; because the identifier is fixed, a saved link may work again during a later active session.
+- Waiters use a dedicated least-privilege store-staff role invited and deactivated by current store managers. Table orders support customer QR and waiter entry, with both in-app Pix and in-person payment; mark payment complete only after backend confirmation.
+- Pharmacy orders may be submitted while prescription review is pending, but preparation and dispensing stay blocked until an authorized pharmacy manager approves the prescription.
 - In the passenger footer, show “Pedir remédio” in the Pedidos slot when no pharmacy order is active and swap to “Pedidos” during an active order. Pharmacy checkout supports one pharmacy per basket.
 - In the passenger Home, an active store order replaces normal Home content; focus the map on its store while it is being prepared, then follow the courier after pickup. If a ride is also active, prioritize the order view while retaining ride tracking state.
 - Before a store order is submitted, a non-empty cart locks passenger navigation to that store and restores the store after restart; clearing or submitting the cart releases the lock. Keep one store per cart in the current project phase.
@@ -48,6 +51,8 @@ updated: 2026-12-12
 - The food home becomes a social dish feed while retaining search and categories. Merchants create/edit dish videos and manual photo carousels; videos autoplay muted only while visible, carousels never auto-advance, and star ratings require a completed order.
 - Any client-facing store with a prepared-food menu uses only the social feed across app entry points and public links; product categories filter that feed in place. Mixed stores use the feed as their full customer storefront, while merchants keep menu management. The merchant's prepared-food-menu setting is persisted for mixed business categories.
 - Passenger ride tracking uses one shared, dynamic progress card in Home and the dedicated tracking screen for payment, dispatch, pickup approach, arrival, trip, and terminal states. Show pickup distance/ETA only while the driver approaches, and retain route, payment, driver, chat, and PIN details around the card. Whenever a driver is assigned, show an Uber-inspired card with their photo, name, rating, and vehicle details; tapping the photo opens a larger modal.
+- During a ride, show the assigned driver's photo only to the passenger and the passenger's photo only to the driver who accepted; use a neutral person avatar when a photo is unavailable.
+- On passenger and driver ride maps, show completed route portions in gray and the remaining route in blue; advance progress only when GPS is within 30 m of the planned route.
 - Driver arrival requires a valid, fresh server GPS fix within 80 m of pickup, and the app waits for a WebSocket ACK confirming that the latest point was persisted before enabling arrival. After `ARRIVED`, the passenger uses the saved snapshot and receives movement-triggered WebSocket updates; the driver suppresses stationary GPS noise with a 5 m minimum threshold adjusted by reported accuracy. Each real arrival transition gets a unique chat/notification key, while duplicate requests stay idempotent and uncertain responses are reconciled before one safe retry.
 - Ride origin/destination autocomplete uses Google Places through the Cloudflare Worker when `GOOGLE_MAPS_API_KEY` is configured, with OpenStreetMap fallback. Keep the key server-side; use the driver's GPS for the arrival Street View photo.
 - Driver navigation uses Mapbox guided directions on Android and iOS, with a manual start control, voice/text instructions, heading-follow camera, and automatic transition from pickup to destination.
@@ -56,3 +61,6 @@ updated: 2026-12-12
 - Driver document reviews are per file; re-upload is allowed only after rejection and only for that file, with a required rejection reason. Once identity and the current vehicle's required documents are approved, the driver is eligible to go online but must activate availability manually. Vehicle swaps re-review only vehicle documents.
 - On the database-driven passenger Home, pin discovery categories when they reach the top, show text-only filters while pinned, and restore the icon cards when returning above them. Hide the footer during scrolling and restore it at normal size when movement stops. Keep the matching behavior on the dedicated Explore screen.
 - Merchant onboarding starts with Mapbox place/address search, reuses matching Kelpy place data when available, and uses an internal broad industry taxonomy mapped to shared capability templates with a generic fallback; do not require Google Business Profile OAuth. Store claims still require admin review. Merchant capabilities drive customer ordering, appointments, quotes, at-home work, and emergency-service request flows.
+- Common CLIENT location sync runs across client pages only while the app is foregrounded and outside active rides; retry every 5 seconds until the first successful upload, then upload every minute.
+- Android common CLIENT location capture/upload runs in Kotlin through `FastLocationSyncService`, reading `cloudflare_auth_token` from the existing `flutter_secure_storage`; Flutter coordinates permission and foreground/session/ride state, while iOS keeps the Dart uploader.
+- When a driver arrives, the passenger sees quick replies “Já estou indo” and “Ok, espere só um pouco”. Any passenger chat message after arrival counts as a signal for the 5-minute window; driver messages and the automatic arrival message do not.

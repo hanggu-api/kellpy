@@ -95,7 +95,9 @@ class RideSafetyService {
 
   Future<Map<String, dynamic>> sendSos(String serviceId) async {
     final response = await _client.post(
-      Uri.parse('${ApiConfig.baseUrl}/services/$serviceId/sos'),
+      Uri.parse(
+        '${ApiConfig.baseUrl}/services/${Uri.encodeComponent(serviceId)}/sos',
+      ),
       headers: _headers,
     );
     final body = _decode(response.body);

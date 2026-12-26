@@ -407,7 +407,7 @@ void main() {
     controller.dispose();
   });
 
-  test('ride routes share the same line shape and separate leg colors', () {
+  test('ride routes use blue to pickup and purple for the passenger trip', () {
     const pickup = [LatLng(-5.5, -47.4), LatLng(-5.51, -47.41)];
     const passengerTrip = [LatLng(-5.51, -47.41), LatLng(-5.52, -47.42)];
 
@@ -420,9 +420,10 @@ void main() {
     expect(routes[0].points, pickup);
     expect(routes[0].color, AppAppearance.mapTrackingRouteColor);
     expect(routes[1].points, passengerTrip);
-    expect(routes[1].color, AppAppearance.mapTrackingRouteColor);
+    expect(routes[1].color, AppAppearance.mapPassengerTripRouteColor);
+    expect(routes[0].color, const Color(0xFF2F6FE4));
+    expect(routes[1].color, const Color(0xFF5A0DB5));
     for (final route in routes) {
-      expect(route.color, const Color(0xFF2F6FE4));
       expect(route.strokeWidth, 10);
       expect(route.borderColor, AppAppearance.mapRouteBorderColor);
       expect(route.borderStrokeWidth, AppAppearance.mapRouteBorderWidth);
@@ -434,7 +435,26 @@ void main() {
       showToPassenger: false,
     );
     expect(tripOnly, hasLength(1));
-    expect(tripOnly.single.color, AppAppearance.mapTrackingRouteColor);
+    expect(tripOnly.single.color, AppAppearance.mapPassengerTripRouteColor);
+  });
+
+  test('completed ride route is gray while the remaining route stays blue', () {
+    const completed = [LatLng(-5.5, -47.4), LatLng(-5.51, -47.41)];
+    const remaining = [LatLng(-5.51, -47.41), LatLng(-5.52, -47.42)];
+
+    final routes = rideTrackingRoutePolylines(
+      toPassenger: remaining,
+      passengerTrip: const [],
+      completedRouteSegments: [completed],
+    );
+
+    expect(routes, hasLength(2));
+    expect(routes[0].points, completed);
+    expect(routes[0].color, AppAppearance.mapCompletedRouteColor);
+    expect(routes[1].points, remaining);
+    expect(routes[1].color, AppAppearance.mapTrackingRouteColor);
+    expect(routes[0].strokeWidth, 10);
+    expect(routes[1].strokeWidth, 10);
   });
 
   testWidgets('vehicle marker smoothly interpolates position and heading', (

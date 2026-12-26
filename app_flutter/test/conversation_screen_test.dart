@@ -1192,6 +1192,8 @@ void main() {
     expect(focusNode.hasFocus, isTrue);
     expect(controller.selection, const TextSelection.collapsed(offset: 8));
     expect(find.text('O motorista já está lhe aguardando.'), findsOneWidget);
+    expect(find.text('Já estou indo'), findsNothing);
+    expect(find.text('Ok, espere só um pouco'), findsNothing);
     expect(
       find.text('Mensagem enviada automaticamente pelo app'),
       findsOneWidget,
@@ -1224,6 +1226,157 @@ void main() {
     expect(find.byTooltip('Sair do chat'), findsOneWidget);
     await tester.tap(find.byTooltip('Sair do chat'));
     expect(closeRequested, isTrue);
+  });
+
+  testWidgets(
+    'shows arrival quick replies to the passenger and sends the selected reply',
+    (tester) async {
+      const serviceId = '33333333-3333-4333-8333-333333333333';
+      final sentMessages = <Map<String, dynamic>>[];
+      final messages = <Map<String, dynamic>>[
+        {
+          'id': 'arrival-message',
+          'body': 'O motorista já está lhe aguardando.',
+          'kind': 'TEXT',
+          'automatedEvent': 'DRIVER_ARRIVED:arrival-123',
+          'senderName': 'Motorista',
+          'senderUserId': 'driver-1',
+          'createdAt': DateTime.now().toIso8601String(),
+          'mine': false,
+        },
+      ];
+      final api = ProviderApi(
+        token: () => null,
+        client: MockClient((request) async {
+          if (request.method == 'GET' &&
+              request.url.path.endsWith('/services/$serviceId/chat/messages')) {
+            return http.Response(
+              jsonEncode({
+                'presence': {
+                  'isOnline': true,
+                  'isTyping': false,
+                  'lastSeenAt': null,
+                },
+                'messages': messages,
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (request.method == 'POST' &&
+              request.url.path.endsWith('/services/$serviceId/chat/messages')) {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            sentMessages.add(body);
+            return http.Response(
+              jsonEncode({'id': 'passenger-reply'}),
+              201,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          fail('Unexpected chat API path: ${request.url.path}');
+        }),
+      );
+      addTearDown(api.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ConversationAppearance.apply(AppAppearance.buildTheme()),
+          home: ConversationScreen(
+            api: api,
+            messagePath: '/services/$serviceId/chat/messages',
+            rideServiceId: serviceId,
+            title: 'Motorista',
+            isClient: true,
+            inlinePreview: true,
+            compactInlinePreview: true,
+            showPresence: false,
+            refreshInterval: const Duration(hours: 1),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Já estou indo'), findsOneWidget);
+      expect(find.text('Ok, espere só um pouco'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('ride-chat-arrival-reply-going')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(sentMessages.single, {'kind': 'TEXT', 'body': 'Já estou indo'});
+      expect(
+        find.byKey(const ValueKey('ride-chat-arrival-quick-replies')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('ride-chat-inline-compact-preview')),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets('hides arrival prompt after the passenger boards', (
+    tester,
+  ) async {
+    const serviceId = '33333333-3333-4333-8333-333333333333';
+    final api = ProviderApi(
+      token: () => null,
+      client: MockClient((request) async {
+        if (request.method == 'GET' &&
+            request.url.path.endsWith('/services/$serviceId/chat/messages')) {
+          return http.Response(
+            jsonEncode({
+              'presence': {
+                'isOnline': true,
+                'isTyping': false,
+                'lastSeenAt': null,
+              },
+              'messages': [
+                {
+                  'id': 'arrival-message',
+                  'body': 'O motorista já está lhe aguardando.',
+                  'kind': 'TEXT',
+                  'automatedEvent': 'DRIVER_ARRIVED:arrival-123',
+                  'senderName': 'Motorista',
+                  'senderUserId': 'driver-1',
+                  'createdAt': DateTime.now().toIso8601String(),
+                  'mine': false,
+                },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        fail('Unexpected chat API path: ${request.url.path}');
+      }),
+    );
+    addTearDown(api.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConversationScreen(
+          api: api,
+          messagePath: '/services/$serviceId/chat/messages',
+          title: 'Motorista',
+          isClient: true,
+          isRideInProgress: true,
+          inlinePreview: true,
+          compactInlinePreview: true,
+          showPresence: false,
+          refreshInterval: const Duration(hours: 1),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('ride-chat-inline-compact-preview')),
+      findsNothing,
+    );
+    expect(find.text('Já estou indo'), findsNothing);
+    expect(find.text('Ok, espere só um pouco'), findsNothing);
   });
 
   test(

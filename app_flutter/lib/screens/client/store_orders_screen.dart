@@ -721,7 +721,9 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen>
         'ACCEPTED' => 'Pedido recebido',
         'PREPARING' => 'Pedido em preparação',
         'READY_FOR_PICKUP' =>
-          tracking.deliveryMethod == 'PICKUP'
+          tracking.orderChannel != 'STORE'
+              ? 'Pedido pronto na mesa'
+              : tracking.deliveryMethod == 'PICKUP'
               ? 'Pronto para retirada'
               : 'Pedido pronto para envio',
         'OUT_FOR_DELIVERY' => 'Pedido a caminho',
@@ -1084,26 +1086,10 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen>
                 onPressed: () => unawaited(
                   context.push('/client/store-delivery-radar/${tracking.id}'),
                 ),
-                icon: const RideRadarLocateIcon(),
+                icon: const RideRadarLocateIcon(size: 22),
                 label: const Text('Localizar entrega'),
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: Colors.transparent,
-                  foregroundColor: BrandColors.primary,
-                  side: const BorderSide(
-                    color: BrandColors.primary,
-                    width: 1.5,
-                  ),
-                  minimumSize: const Size.fromHeight(54),
-                  textStyle: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(
-                      AppAppearance.radiusLarge,
-                    ),
-                  ),
-                ),
+                style:
+                    AppAppearance.clientStoreOrdersPaymentActionButtonStyle(),
               ),
             ),
             const SizedBox(height: AppAppearance.spacing8),
@@ -1291,7 +1277,7 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen>
               message: 'Início · o acompanhamento do pedido continua ativo',
               child: Material(
                 color: AppAppearance.surface,
-                elevation: 4,
+                elevation: AppAppearance.layoutSize4,
                 borderRadius: BorderRadius.circular(AppAppearance.radiusLarge),
                 child: InkWell(
                   key: const ValueKey('store-order-tracking-home'),
@@ -1324,7 +1310,7 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen>
             if (_mapUserInteracted)
               Material(
                 color: AppAppearance.surface,
-                elevation: 4,
+                elevation: AppAppearance.layoutSize4,
                 shape: const CircleBorder(),
                 child: IconButton(
                   tooltip: 'Centralizar mapa',
@@ -1436,7 +1422,7 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen>
       snapSizes: const [_trackingSheetInitialSize, 0.88],
       builder: (context, scrollController) => Material(
         color: AppAppearance.surface,
-        elevation: 8,
+        elevation: AppAppearance.layoutSize8,
         borderRadius: const BorderRadius.vertical(
           top: Radius.circular(AppAppearance.radiusLargePlus),
         ),
@@ -1496,37 +1482,41 @@ class _StoreOrdersScreenState extends State<StoreOrdersScreen>
     final selectedOrder = _orders
         .where((order) => order.id == _selectedOrderId)
         .firstOrNull;
-    return Scaffold(
-      extendBodyBehindAppBar: selected != null,
-      appBar: selected == null && !_loading && _selectedOrderId == null
-          ? AppBar(
-              title: const Text('Acompanhamento do pedido'),
-              actions: [
-                IconButton(
-                  tooltip: 'Atualizar pedido',
-                  onPressed: () => unawaited(_refresh()),
-                  icon: const Icon(Icons.refresh),
-                ),
-              ],
-            )
-          : null,
-      body: (_loading || _selectedOrderId != null) && selected == null
-          ? const Center(child: ClientListCardSkeletonList(itemCount: 3))
-          : selected == null
-          ? AppStatusView(
-              icon: Icons.receipt_long_outlined,
-              message:
-                  _error ?? 'Você ainda não tem um pedido para acompanhar.',
-              actionLabel: 'Tentar novamente',
-              onAction: () => unawaited(_refresh()),
-            )
-          : Stack(
-              children: [
-                Positioned.fill(child: _trackingMap(selected)),
-                _trackingSheet(selected, selectedOrder),
-                _trackingHeader(),
-              ],
-            ),
+    return FreshBuyerStorefrontTheme.wrap(
+      context,
+      Scaffold(
+        extendBodyBehindAppBar: selected != null,
+        appBar: selected == null && !_loading && _selectedOrderId == null
+            ? AppBar(
+                title: const Text('Acompanhamento do pedido'),
+                actions: [
+                  IconButton(
+                    tooltip: 'Atualizar pedido',
+                    onPressed: () => unawaited(_refresh()),
+                    icon: const Icon(Icons.refresh),
+                  ),
+                ],
+              )
+            : null,
+        body: (_loading || _selectedOrderId != null) && selected == null
+            ? const Center(child: ClientListCardSkeletonList(itemCount: 3))
+            : selected == null
+            ? AppStatusView(
+                icon: Icons.receipt_long_outlined,
+                message:
+                    _error ?? 'Você ainda não tem um pedido para acompanhar.',
+                actionLabel: 'Tentar novamente',
+                onAction: () => unawaited(_refresh()),
+              )
+            : Stack(
+                children: [
+                  Positioned.fill(child: _trackingMap(selected)),
+                  _trackingSheet(selected, selectedOrder),
+                  _trackingHeader(),
+                ],
+              ),
+      ),
+      storeType: selected?.store.type,
     );
   }
 }

@@ -24,6 +24,10 @@ colors:
   storefront-ink: "#111111"
   storefront-muted: "#666666"
   storefront-border: "#FFFFFF"
+  pharmacy-primary: "#C21845"
+  pharmacy-accent: "#FF3D65"
+  pharmacy-surface: "#FFF1F4"
+  pharmacy-border: "#FFC5D1"
   discovery-primary: "#4B67CA"
   discovery-primary-soft: "#FFFFFF"
   discovery-canvas: "#FFFFFF"
@@ -53,6 +57,9 @@ components:
   bottom-navigation: {backgroundColor: "{colors.surface}", rounded: "{rounded.lg}", height: 72px}
   storefront-primary-button: {backgroundColor: "{colors.storefront-primary}", textColor: "#FFFFFF", rounded: "{rounded.md}", height: 52px}
   storefront-product-card: {backgroundColor: "{colors.storefront-surface}", rounded: "{rounded.md}", padding: 16px}
+  pharmacy-primary-button: {backgroundColor: "{colors.pharmacy-primary}", textColor: "#FFFFFF", rounded: "{rounded.md}", height: 52px}
+  pharmacy-search-field: {backgroundColor: "{colors.pharmacy-surface}", rounded: "{rounded.md}", height: 56px}
+  pharmacy-store-badge: {backgroundColor: "{colors.pharmacy-surface}", textColor: "{colors.pharmacy-primary}", rounded: "{rounded.pill}", padding: 8px}
   discovery-category-chip: {backgroundColor: "{colors.discovery-primary-soft}", rounded: "{rounded.pill}", height: 48px}
   discovery-store-card: {backgroundColor: "{colors.surface}", rounded: 18px, padding: 12px}
   merchant-primary-button: {backgroundColor: "{colors.merchant-primary}", textColor: "#FFFFFF", rounded: "{rounded.md}", height: 52px}
@@ -99,7 +106,21 @@ Botões primários são sólidos e reservados para a próxima ação. Inputs sã
 
 ## Storefront
 
-A vitrine usa uma camada visual monocromática própria: fundo e superfícies brancos, texto quase preto e tons legíveis para conteúdo secundário. Ações primárias são pretas com texto branco. Essa paleta vale para loja, produto, sacola e gerenciamento do lojista. Cores semânticas continuam reservadas para estados reais de erro e sucesso.
+A vitrine genérica usa uma camada visual monocromática própria: fundo e superfícies brancos, texto quase preto e tons legíveis para conteúdo secundário. Ações primárias são pretas com texto branco. Essa paleta vale para loja, produto, sacola e gerenciamento do lojista. Cores semânticas continuam reservadas para estados reais de erro e sucesso.
+
+## Pharmacy storefront
+
+O fluxo de farmácia usa superfícies brancas e o vermelho Kelpy escuro
+(#C21845) nas ações principais, com vermelho vivo (#FF3D65) como acento e azul
+Kelpy para navegação. A vitrine prioriza a compra: identidade e sacola no topo,
+busca em largura total, faixa promocional original, categorias em cartões
+horizontais com ícones Font Awesome sem fundos coloridos e produtos em grade
+com favorito e ação de abrir o produto. A busca
+e as imagens vêm do catálogo existente. Informações da loja, avaliações e fotos
+continuam acessíveis pelo menu, sem ocupar o espaço principal da vitrine.
+Elementos de referência servem apenas para orientar a hierarquia; não replicar
+marcas, textos ou arte promocional de outras drogarias. Lojas de outros tipos
+mantêm a aparência padrão da vitrine.
 
 ## Client Discovery
 

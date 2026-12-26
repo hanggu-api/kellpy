@@ -15,6 +15,7 @@ import {
 } from './lib/wikimediaCommons';
 import { handleStoreOnboardingRequest } from './storeOnboardingWorker';
 import { handleStoreServiceRequest } from './storeServiceRequestWorker';
+import { handleStoreDiningManagementRequest } from './storeDiningWorker';
 
 type StoreManagementEnvironment = {
   DB: D1Database;
@@ -3239,6 +3240,7 @@ async function listOrders(
   const rows = await env.DB.prepare(
     `SELECT o."id",o."userId",o."status",o."totalCents",o."deliveryMethod",
             o."deliveryAddress",o."notes",o."paymentMethod",o."paymentStatus",
+            o."orderChannel",t."label" AS "tableLabel",
             o."cancellationRequestedFromStatus" IS NOT NULL
               AS "cancellationApprovalRequired",
             o."courierFeeCents",
@@ -3252,6 +3254,7 @@ async function listOrders(
             u."phone" AS "customerPhone"
      FROM "StoreOrder" o
      JOIN "User" u ON u."id"=o."userId"
+     LEFT JOIN "StoreDiningTable" t ON t."id"=o."diningTableId"
      WHERE o."storeId"=? ${status ? 'AND o."status"=?' : ''}
      ORDER BY o."createdAt" DESC LIMIT 100`,
   );
@@ -4842,6 +4845,15 @@ export async function handleStoreManagementRequest(
   json: JsonResponse,
   notifyUser?: StoreOrderNotificationHandler,
 ): Promise<Response | null> {
+  const diningResponse = await handleStoreDiningManagementRequest(
+    request,
+    env,
+    path,
+    user,
+    json,
+  );
+  if (diningResponse) return diningResponse;
+
   const storeOrderChatResponse = await handleStoreOrderChatRoute(
     request,
     env,

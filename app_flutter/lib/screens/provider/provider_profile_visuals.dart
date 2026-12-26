@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../theme/app_appearance.dart';
+
 enum ProviderProfileGlyph {
   activity,
   chevron,
@@ -82,8 +84,9 @@ class _ProviderProfileIconPainter extends CustomPainter {
         canvas.drawArc(const Rect.fromLTWH(20, 34, 10, 8), 0, 3.14, false, ink);
         canvas.drawCircle(const Offset(24, 7), 2, fill);
       case ProviderProfileGlyph.car:
-        final carPaint = Paint()..color = const Color(0xFF3611B8);
-        final cutout = Paint()..color = Colors.white;
+        final carPaint = Paint()
+          ..color = AppAppearance.providerProfileCarIconColor;
+        final cutout = Paint()..color = AppAppearance.paletteWhite;
         final body = Path()
           ..moveTo(3, 34)
           ..lineTo(2, 27)
@@ -121,7 +124,7 @@ class _ProviderProfileIconPainter extends CustomPainter {
           canvas.drawRRect(
             RRect.fromRectAndRadius(
               Rect.fromLTWH(x - 5, 23, 10, 3.5),
-              const Radius.circular(2),
+              const Radius.circular(AppAppearance.radiusMicro),
             ),
             cutout,
           );
@@ -129,57 +132,61 @@ class _ProviderProfileIconPainter extends CustomPainter {
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             const Rect.fromLTWH(14, 29, 20, 4),
-            const Radius.circular(3),
+            const Radius.circular(AppAppearance.radiusExtraTight),
           ),
           cutout,
         );
       case ProviderProfileGlyph.charge:
-        final black = Paint()..color = Colors.black;
-        final terminalBody = Paint()..color = const Color(0xFF1E538B);
+        final black = Paint()..color = AppAppearance.paletteBlack;
+        final terminalBody = Paint()
+          ..color = AppAppearance.providerProfileTerminalBodyColor;
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             const Rect.fromLTWH(1, 1, 23, 43),
-            const Radius.circular(4),
+            const Radius.circular(AppAppearance.radiusThin),
           ),
           black,
         );
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             const Rect.fromLTWH(2.5, 2.5, 20, 39),
-            const Radius.circular(3),
+            const Radius.circular(AppAppearance.radiusExtraTight),
           ),
           terminalBody,
         );
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             const Rect.fromLTWH(4, 4, 17, 15),
-            const Radius.circular(2),
+            const Radius.circular(AppAppearance.radiusMicro),
           ),
           black,
         );
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             const Rect.fromLTWH(5.5, 5.5, 14, 12),
-            const Radius.circular(1.5),
+            const Radius.circular(AppAppearance.layoutSize1_5),
           ),
-          Paint()..color = const Color(0xFF8B1E1E),
+          Paint()..color = AppAppearance.providerProfileTerminalAlertColor,
         );
         for (var row = 0; row < 4; row++) {
           for (var column = 0; column < 3; column++) {
             final rect = Rect.fromLTWH(4 + column * 5.5, 22 + row * 5, 4, 4);
             canvas.drawRRect(
-              RRect.fromRectAndRadius(rect, const Radius.circular(1)),
+              RRect.fromRectAndRadius(
+                rect,
+                const Radius.circular(AppAppearance.radiusMinimal),
+              ),
               black,
             );
             final buttonColor = row == 3 && column == 2
-                ? const Color(0xFFE3B24F)
+                ? AppAppearance.providerProfileTerminalKeyHighlight
                 : row == 3 && column == 1
-                ? const Color(0xFF179F1A)
-                : const Color(0xFFF8F7F8);
+                ? AppAppearance.providerProfileTerminalKeyConfirm
+                : AppAppearance.providerProfileTerminalKeySurface;
             canvas.drawRRect(
               RRect.fromRectAndRadius(
                 rect.deflate(1),
-                const Radius.circular(0.5),
+                const Radius.circular(AppAppearance.layoutSize1 / 2),
               ),
               Paint()..color = buttonColor,
             );
@@ -197,7 +204,10 @@ class _ProviderProfileIconPainter extends CustomPainter {
           ..lineTo(6, 46)
           ..close();
         canvas.drawPath(receipt, black);
-        canvas.drawPath(receipt, Paint()..color = const Color(0xFFF8F7F8));
+        canvas.drawPath(
+          receipt,
+          Paint()..color = AppAppearance.providerProfileTerminalKeySurface,
+        );
 
         final card = Path()
           ..moveTo(16, 17)
@@ -212,10 +222,10 @@ class _ProviderProfileIconPainter extends CustomPainter {
         canvas.drawPath(card, black);
         canvas.drawPath(
           card.shift(const Offset(-1, -1)),
-          Paint()..color = const Color(0xFFF8F7F8),
+          Paint()..color = AppAppearance.providerProfileTerminalKeySurface,
         );
         final contactless = Paint()
-          ..color = Colors.black
+          ..color = AppAppearance.paletteBlack
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.8
           ..strokeCap = StrokeCap.round;
@@ -251,7 +261,7 @@ class _ProviderProfileIconPainter extends CustomPainter {
         canvas.drawPath(hand, black);
         canvas.drawPath(
           hand.shift(const Offset(-1, -1)),
-          Paint()..color = const Color(0xFFFFE5C2),
+          Paint()..color = AppAppearance.providerProfilePaymentHandColor,
         );
       case ProviderProfileGlyph.check:
         canvas.drawPath(
@@ -317,34 +327,43 @@ class _ProviderProfileIconPainter extends CustomPainter {
           ..lineTo(48, 48)
           ..lineTo(29, 48)
           ..close();
-        canvas.drawPath(leftBody, Paint()..color = const Color(0xFF5C5F66));
-        canvas.drawPath(rightBody, Paint()..color = const Color(0xFFE34F87));
-        canvas.drawPath(centerBody, Paint()..color = const Color(0xFF4D97FF));
+        canvas.drawPath(
+          leftBody,
+          Paint()..color = AppAppearance.providerProfileNetworkLeftColor,
+        );
+        canvas.drawPath(
+          rightBody,
+          Paint()..color = AppAppearance.providerProfileNetworkRightColor,
+        );
+        canvas.drawPath(
+          centerBody,
+          Paint()..color = AppAppearance.providerProfileNetworkCenterColor,
+        );
         canvas.drawCircle(
           const Offset(10, 29),
           7,
-          Paint()..color = const Color(0xFF179F1A),
+          Paint()..color = AppAppearance.providerProfileTerminalKeyConfirm,
         );
         canvas.drawCircle(
           const Offset(24, 27),
           7,
-          Paint()..color = const Color(0xFF4DB5FF),
+          Paint()..color = AppAppearance.providerProfileNetworkCenterHighlight,
         );
         canvas.drawCircle(
           const Offset(38, 29),
           7,
-          Paint()..color = const Color(0xFFE3B24F),
+          Paint()..color = AppAppearance.providerProfileTerminalKeyHighlight,
         );
       case ProviderProfileGlyph.profile:
         final head = Paint()..style = PaintingStyle.fill;
         canvas.save();
         canvas.clipRect(const Rect.fromLTRB(0, 0, 24, 24));
-        head.color = const Color(0xFF1DB281);
+        head.color = AppAppearance.providerProfileAvatarLeftColor;
         canvas.drawCircle(const Offset(24, 12), 12, head);
         canvas.restore();
         canvas.save();
         canvas.clipRect(const Rect.fromLTRB(24, 0, 48, 24));
-        head.color = const Color(0xFF99F56C);
+        head.color = AppAppearance.providerProfileAvatarRightColor;
         canvas.drawCircle(const Offset(24, 12), 12, head);
         canvas.restore();
 
@@ -359,11 +378,17 @@ class _ProviderProfileIconPainter extends CustomPainter {
           ..close();
         canvas.save();
         canvas.clipRect(const Rect.fromLTRB(0, 24, 24, 48));
-        canvas.drawPath(shoulders, Paint()..color = const Color(0xFF2A5EA5));
+        canvas.drawPath(
+          shoulders,
+          Paint()..color = AppAppearance.providerProfileNetworkLeftAccent,
+        );
         canvas.restore();
         canvas.save();
         canvas.clipRect(const Rect.fromLTRB(24, 24, 48, 48));
-        canvas.drawPath(shoulders, Paint()..color = const Color(0xFF2682FF));
+        canvas.drawPath(
+          shoulders,
+          Paint()..color = AppAppearance.providerProfileNetworkRightAccent,
+        );
         canvas.restore();
       case ProviderProfileGlyph.refresh:
         canvas.drawArc(
@@ -415,7 +440,7 @@ class _ProviderProfileIconPainter extends CustomPainter {
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             const Rect.fromLTWH(8, 22, 32, 21),
-            const Radius.circular(3),
+            const Radius.circular(AppAppearance.radiusExtraTight),
           ),
           fill,
         );
@@ -435,29 +460,29 @@ class _ProviderProfileIconPainter extends CustomPainter {
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             const Rect.fromLTWH(18, 31, 11, 12),
-            const Radius.circular(1),
+            const Radius.circular(AppAppearance.radiusMinimal),
           ),
-          Paint()..color = Colors.white,
+          Paint()..color = AppAppearance.paletteWhite,
         );
       case ProviderProfileGlyph.wallet:
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             const Rect.fromLTWH(6, 12, 36, 27),
-            const Radius.circular(5),
+            const Radius.circular(AppAppearance.radiusTiny),
           ),
           fill,
         );
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             const Rect.fromLTWH(25, 20, 18, 12),
-            const Radius.circular(4),
+            const Radius.circular(AppAppearance.radiusThin),
           ),
-          Paint()..color = const Color(0xFF7763FF),
+          Paint()..color = AppAppearance.providerProfileWalletCardColor,
         );
         canvas.drawCircle(
           const Offset(31, 26),
           1.8,
-          Paint()..color = Colors.white,
+          Paint()..color = AppAppearance.paletteWhite,
         );
     }
 
@@ -475,7 +500,7 @@ class ProviderProfileIconDisc extends StatelessWidget {
     required this.glyph,
     this.size = 48,
     this.iconSize = 27,
-    this.color = const Color(0xFF4B1DFF),
+    this.color = AppAppearance.providerProfileAccent,
   });
 
   final ProviderProfileGlyph glyph;
@@ -528,25 +553,25 @@ class ProviderSettingsHeader extends StatelessWidget {
             shape: BoxShape.circle,
             gradient: SweepGradient(
               colors: [
-                Color(0xFF3FA6FF),
-                Color(0xFFAB42E8),
-                Color(0xFFFF4E9A),
-                Color(0xFFFFC541),
-                Color(0xFF39C879),
-                Color(0xFF3FA6FF),
+                AppAppearance.providerProfileAvatarGradientBlue,
+                AppAppearance.providerProfileAvatarGradientPurple,
+                AppAppearance.providerProfileAvatarGradientPink,
+                AppAppearance.providerProfileAvatarGradientGold,
+                AppAppearance.providerProfileAvatarGradientGreen,
+                AppAppearance.providerProfileAvatarGradientBlue,
               ],
             ),
           ),
           child: CircleAvatar(
-            backgroundColor: const Color(0xFFE9E9F1),
+            backgroundColor: AppAppearance.providerProfileAvatarSurface,
             backgroundImage: avatar,
             child: avatar == null
                 ? Text(
                     name.isEmpty ? 'M' : name.substring(0, 1).toUpperCase(),
                     style: const TextStyle(
-                      color: Color(0xFF4B1DFF),
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
+                      color: AppAppearance.providerProfileAccent,
+                      fontSize: AppAppearance.fontSizeDisplaySmall,
+                      fontWeight: AppAppearance.fontWeightBold,
                     ),
                   )
                 : null,
@@ -562,9 +587,9 @@ class ProviderSettingsHeader extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  color: Color(0xFF111327),
-                  fontSize: 19,
-                  fontWeight: FontWeight.w800,
+                  color: AppAppearance.providerProfilePrimaryText,
+                  fontSize: AppAppearance.fontSizeTitleLarge,
+                  fontWeight: AppAppearance.fontWeightExtraBold,
                   height: 1.15,
                 ),
               ),
@@ -573,8 +598,8 @@ class ProviderSettingsHeader extends StatelessWidget {
                 subtitle,
                 maxLines: 2,
                 style: const TextStyle(
-                  color: Color(0xFF646982),
-                  fontSize: 13,
+                  color: AppAppearance.providerProfileSecondaryText,
+                  fontSize: AppAppearance.fontSizeSmall,
                   height: 1.2,
                 ),
               ),
@@ -648,17 +673,17 @@ class _HeaderAction extends StatelessWidget {
           button: true,
           label: label,
           child: Material(
-            color: Colors.white,
+            color: AppAppearance.paletteWhite,
             shape: const CircleBorder(),
-            elevation: 3,
-            shadowColor: const Color(0x183E4B75),
+            elevation: AppAppearance.layoutSize3,
+            shadowColor: AppAppearance.providerProfileActionShadowColor,
             child: InkWell(
               customBorder: const CircleBorder(),
               onTap: onTap,
               child: Center(
                 child: ProviderProfileIcon(
                   glyph: glyph,
-                  color: const Color(0xFF41465F),
+                  color: AppAppearance.providerProfileActionIcon,
                   size: 23,
                 ),
               ),
@@ -674,15 +699,15 @@ class _HeaderAction extends StatelessWidget {
               height: 18,
               alignment: Alignment.center,
               decoration: const BoxDecoration(
-                color: Color(0xFFEF4056),
+                color: AppAppearance.providerProfileBadge,
                 shape: BoxShape.circle,
               ),
               child: Text(
                 badge!,
                 style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
+                  color: AppAppearance.paletteWhite,
+                  fontSize: AppAppearance.fontSizeCaptionSmall,
+                  fontWeight: AppAppearance.fontWeightBold,
                   height: 1,
                 ),
               ),
@@ -729,10 +754,10 @@ class ProviderVehicleBanner extends StatelessWidget {
       if (color.trim().isNotEmpty) color.trim(),
     ].where((value) => value.isNotEmpty).join(' • ');
     final displayPlate = plate.trim().toUpperCase();
-    const radius = 18.0;
+    const radius = AppAppearance.driverRadiusCard;
 
     return Material(
-      color: Colors.transparent,
+      color: AppAppearance.paletteTransparent,
       borderRadius: BorderRadius.circular(radius),
       child: InkWell(
         borderRadius: BorderRadius.circular(radius),
@@ -740,8 +765,10 @@ class ProviderVehicleBanner extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: const Color(0xFFF9FAFC),
-            border: Border.all(color: const Color(0xFFD8DDE8)),
+            color: AppAppearance.providerProfileVehicleCardSurface,
+            border: Border.all(
+              color: AppAppearance.providerProfileVehicleCardBorder,
+            ),
             borderRadius: BorderRadius.circular(radius),
           ),
           child: Row(
@@ -761,15 +788,17 @@ class ProviderVehicleBanner extends StatelessWidget {
                       children: [
                         CircleAvatar(
                           radius: 29,
-                          backgroundColor: const Color(0xFFE9E9F1),
+                          backgroundColor:
+                              AppAppearance.providerProfileAvatarSurface,
                           backgroundImage: avatar,
                           child: avatar == null
                               ? Text(
                                   initial,
                                   style: const TextStyle(
-                                    color: Color(0xFF4B67CA),
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w700,
+                                    color: AppAppearance.foodPrimary,
+                                    fontSize:
+                                        AppAppearance.fontSizeDisplaySmall,
+                                    fontWeight: AppAppearance.fontWeightBold,
                                   ),
                                 )
                               : null,
@@ -781,16 +810,17 @@ class ProviderVehicleBanner extends StatelessWidget {
                             width: 23,
                             height: 23,
                             decoration: BoxDecoration(
-                              color: const Color(0xFF4B67CA),
+                              color: AppAppearance.foodPrimary,
                               shape: BoxShape.circle,
                               border: Border.all(
-                                color: const Color(0xFFF9FAFC),
+                                color: AppAppearance
+                                    .providerProfileVehicleCardSurface,
                                 width: 2,
                               ),
                             ),
                             child: const Icon(
                               Icons.photo_camera_outlined,
-                              color: Colors.white,
+                              color: AppAppearance.paletteWhite,
                               size: 13,
                             ),
                           ),
@@ -811,9 +841,9 @@ class ProviderVehicleBanner extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: Color(0xFF111327),
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
+                        color: AppAppearance.providerProfilePrimaryText,
+                        fontSize: AppAppearance.fontSizeBodyCompact,
+                        fontWeight: AppAppearance.fontWeightBold,
                       ),
                     ),
                     const SizedBox(height: 3),
@@ -822,15 +852,15 @@ class ProviderVehicleBanner extends StatelessWidget {
                         const Icon(
                           Icons.star_rounded,
                           size: 16,
-                          color: Color(0xFFF0A51B),
+                          color: AppAppearance.providerProfileRatingAccent,
                         ),
                         const SizedBox(width: 3),
                         Text(
                           rating,
                           style: const TextStyle(
-                            color: Color(0xFF414760),
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                            color: AppAppearance.providerProfileVehicleRating,
+                            fontSize: AppAppearance.fontSizeCaption,
+                            fontWeight: AppAppearance.fontWeightSemiBold,
                           ),
                         ),
                       ],
@@ -846,9 +876,9 @@ class ProviderVehicleBanner extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              color: Color(0xFF646982),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
+                              color: AppAppearance.providerProfileSecondaryText,
+                              fontSize: AppAppearance.fontSizeCaption,
+                              fontWeight: AppAppearance.fontWeightMedium,
                             ),
                           ),
                         ),
@@ -860,16 +890,18 @@ class ProviderVehicleBanner extends StatelessWidget {
                               vertical: 4,
                             ),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF4B67CA),
-                              borderRadius: BorderRadius.circular(5),
+                              color: AppAppearance.foodPrimary,
+                              borderRadius: BorderRadius.circular(
+                                AppAppearance.radiusTiny,
+                              ),
                             ),
                             child: Text(
                               displayPlate,
                               style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.4,
+                                color: AppAppearance.paletteWhite,
+                                fontSize: AppAppearance.fontSizeCaptionSmall,
+                                fontWeight: AppAppearance.fontWeightBold,
+                                letterSpacing: AppAppearance.letterSpacing0_4,
                               ),
                             ),
                           ),
@@ -940,17 +972,17 @@ class ProviderSettingsSectionTitle extends StatelessWidget {
           width: 4,
           height: 22,
           decoration: BoxDecoration(
-            color: const Color(0xFF4B1DFF),
-            borderRadius: BorderRadius.circular(4),
+            color: AppAppearance.providerProfileAccent,
+            borderRadius: BorderRadius.circular(AppAppearance.radiusThin),
           ),
         ),
         const SizedBox(width: 10),
         Text(
           title,
           style: const TextStyle(
-            color: Color(0xFF111327),
-            fontSize: 18,
-            fontWeight: FontWeight.w800,
+            color: AppAppearance.providerProfilePrimaryText,
+            fontSize: AppAppearance.fontSizeTitle,
+            fontWeight: AppAppearance.fontWeightExtraBold,
             height: 1.1,
           ),
         ),
@@ -967,7 +999,7 @@ class ProviderSettingsRow extends StatelessWidget {
     required this.onTap,
     this.subtitle,
     this.ready,
-    this.tint = Colors.white,
+    this.tint = AppAppearance.paletteWhite,
     this.destructive = false,
     this.topDivider = false,
   });
@@ -984,8 +1016,8 @@ class ProviderSettingsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final iconColor = destructive
-        ? const Color(0xFFEF4056)
-        : const Color(0xFF4B1DFF);
+        ? AppAppearance.providerProfileBadge
+        : AppAppearance.providerProfileAccent;
     return Material(
       color: tint,
       child: InkWell(
@@ -995,7 +1027,10 @@ class ProviderSettingsRow extends StatelessWidget {
             if (topDivider)
               const Padding(
                 padding: EdgeInsets.only(left: 14, right: 14),
-                child: Divider(height: 1, color: Color(0xFFE9EBF2)),
+                child: Divider(
+                  height: 1,
+                  color: AppAppearance.providerProfileDivider,
+                ),
               ),
             ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 62),
@@ -1022,10 +1057,10 @@ class ProviderSettingsRow extends StatelessWidget {
                             title,
                             style: TextStyle(
                               color: destructive
-                                  ? const Color(0xFF25253A)
-                                  : const Color(0xFF111327),
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
+                                  ? AppAppearance.providerProfileDestructiveText
+                                  : AppAppearance.providerProfilePrimaryText,
+                              fontSize: AppAppearance.fontSizeBodyCompact,
+                              fontWeight: AppAppearance.fontWeightSemiBold,
                               height: 1.15,
                             ),
                           ),
@@ -1036,8 +1071,8 @@ class ProviderSettingsRow extends StatelessWidget {
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                color: Color(0xFF626982),
-                                fontSize: 12.5,
+                                color: AppAppearance.providerProfileMutedText,
+                                fontSize: AppAppearance.fontSizeBodyHalf,
                                 height: 1.2,
                               ),
                             ),
@@ -1052,7 +1087,7 @@ class ProviderSettingsRow extends StatelessWidget {
                     const SizedBox(width: 6),
                     const ProviderProfileIcon(
                       glyph: ProviderProfileGlyph.chevron,
-                      color: Color(0xFF5C6278),
+                      color: AppAppearance.providerProfileChevron,
                       size: 18,
                     ),
                   ],
@@ -1077,20 +1112,16 @@ class _ReadyMark extends StatelessWidget {
     width: size,
     height: size,
     decoration: BoxDecoration(
-      color: ready ? const Color(0xFF2DBB66) : const Color(0xFFEEA32C),
+      color: ready
+          ? AppAppearance.providerProfileReady
+          : AppAppearance.providerProfileNotReady,
       shape: BoxShape.circle,
-      boxShadow: const [
-        BoxShadow(
-          color: Color(0x223D6F50),
-          blurRadius: 5,
-          offset: Offset(0, 2),
-        ),
-      ],
+      boxShadow: const [AppAppearance.providerProfileReadyMarkShadow],
     ),
     child: Center(
       child: ProviderProfileIcon(
         glyph: ProviderProfileGlyph.check,
-        color: Colors.white,
+        color: AppAppearance.paletteWhite,
         size: size * 0.7,
       ),
     ),

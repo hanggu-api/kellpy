@@ -50,6 +50,9 @@ class StoreCart extends ChangeNotifier {
   String? storeSlug;
   String storeName = '';
   String? storePhone;
+  String diningOrderChannel = 'STORE';
+  String? diningTablePublicId;
+  String? diningTableLabel;
   int _revision = 0;
   int _sessionGeneration = 0;
   int _changeGeneration = 0;
@@ -91,6 +94,8 @@ class StoreCart extends ChangeNotifier {
       '/client/pharmacies',
       '/client/food',
       '/client/profile',
+      '/client/dining-scan',
+      '/client/store-staff',
     };
     if (clientNavigationPaths.contains(destination.path)) return false;
 
@@ -141,6 +146,36 @@ class StoreCart extends ChangeNotifier {
         note: note.trim(),
       ),
     );
+    _schedulePersistence();
+    notifyListeners();
+    return true;
+  }
+
+  bool attachDiningTable({
+    required String storeKey,
+    required String storeSlug,
+    required String storeName,
+    required String tablePublicId,
+    required String tableLabel,
+    required String orderChannel,
+  }) {
+    if (tablePublicId.trim().isEmpty ||
+        tableLabel.trim().isEmpty ||
+        !const {'QR', 'WAITER'}.contains(orderChannel) ||
+        (this.storeKey != null && this.storeKey != storeKey)) {
+      return false;
+    }
+    if (!isEmpty &&
+        (diningTablePublicId != tablePublicId ||
+            diningOrderChannel != orderChannel)) {
+      return false;
+    }
+    this.storeKey = storeKey;
+    this.storeSlug = storeSlug;
+    this.storeName = storeName;
+    diningOrderChannel = orderChannel;
+    diningTablePublicId = tablePublicId;
+    diningTableLabel = tableLabel.trim();
     _schedulePersistence();
     notifyListeners();
     return true;
@@ -198,6 +233,9 @@ class StoreCart extends ChangeNotifier {
       'storeSlug': storeSlug,
       'storeName': storeName,
       'storePhone': storePhone,
+      'orderChannel': diningOrderChannel,
+      'tablePublicId': diningTablePublicId,
+      'tableLabel': diningTableLabel,
       'lines': [
         for (final line in _lines)
           {
@@ -509,8 +547,24 @@ class StoreCart extends ChangeNotifier {
     if (cart['storeKey'] is! String ||
         (cart['storeSlug'] != null && cart['storeSlug'] is! String) ||
         cart['storeName'] is! String ||
+        (cart['orderChannel'] != null &&
+            !const {'STORE', 'QR', 'WAITER'}.contains(cart['orderChannel'])) ||
+        (cart['tablePublicId'] != null && cart['tablePublicId'] is! String) ||
+        (cart['tableLabel'] != null && cart['tableLabel'] is! String) ||
         rawLines is! List) {
       throw const FormatException('A sacola salva possui dados inválidos.');
+    }
+    final orderChannel = cart['orderChannel'] as String? ?? 'STORE';
+    final tablePublicId = cart['tablePublicId'] as String?;
+    final tableLabel = cart['tableLabel'] as String?;
+    if ((orderChannel == 'STORE' &&
+            (tablePublicId != null || tableLabel != null)) ||
+        (orderChannel != 'STORE' &&
+            (tablePublicId == null ||
+                tablePublicId.trim().isEmpty ||
+                tableLabel == null ||
+                tableLabel.trim().isEmpty))) {
+      throw const FormatException('A mesa vinculada à sacola está inválida.');
     }
     final restored = <StoreCartLine>[];
     for (final rawLine in rawLines) {
@@ -553,6 +607,9 @@ class StoreCart extends ChangeNotifier {
     storeSlug = cart['storeSlug'] as String?;
     storeName = cart['storeName'] as String;
     storePhone = cart['storePhone'] as String?;
+    diningOrderChannel = orderChannel;
+    diningTablePublicId = tablePublicId;
+    diningTableLabel = tableLabel;
   }
 
   static String _storageKey(String? userId) =>
@@ -659,6 +716,9 @@ class StoreCart extends ChangeNotifier {
     storeSlug = null;
     storeName = '';
     storePhone = null;
+    diningOrderChannel = 'STORE';
+    diningTablePublicId = null;
+    diningTableLabel = null;
   }
 
   @override

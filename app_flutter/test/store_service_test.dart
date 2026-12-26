@@ -957,6 +957,38 @@ void main() {
     },
   );
 
+  test('parses an automatically confirmed store appointment', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'id': 'appointment-1',
+            'storeId': 'store-1',
+            'status': 'CONFIRMED',
+            'date': '2026-11-10',
+            'startTime': '09:00',
+            'endTime': '09:30',
+          }),
+          201,
+        );
+      }),
+      tokenProvider: () => 'client-token',
+    );
+    addTearDown(service.dispose);
+
+    final appointment = await service.requestStoreAppointment(
+      slug: 'beauty-store',
+      slotId: 'slot-1',
+    );
+
+    expect(captured?.method, 'POST');
+    expect(captured?.url.path, '/api/v1/stores/beauty-store/appointments');
+    expect(jsonDecode(captured!.body), {'slotId': 'slot-1'});
+    expect(appointment.status, 'CONFIRMED');
+  });
+
   test('creates an order through the Cloudflare backend', () async {
     http.Request? captured;
     final service = StoreService(
@@ -1097,6 +1129,45 @@ void main() {
     service.dispose();
   });
 
+  test('sends the table QR context with a dining order', () async {
+    http.Request? captured;
+    final service = StoreService(
+      client: MockClient((request) async {
+        captured = request;
+        return http.Response(
+          jsonEncode({
+            'id': 'order-table-1',
+            'status': 'PENDING',
+            'totalCents': 2500,
+            'deliveryMethod': 'PICKUP',
+            'orderChannel': 'QR',
+            'tableLabel': 'Mesa 1',
+            'guestAccessToken': 'signed-guest-token',
+          }),
+          201,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+
+    final receipt = await service.createOrder(
+      slug: 'smille-foods',
+      items: const [StoreOrderLineInput(productId: 'product-1', quantity: 1)],
+      deliveryMethod: 'PICKUP',
+      idempotencyKey: 'dining-table-1234',
+      orderChannel: 'QR',
+      tablePublicId: 'public-table-1',
+    );
+
+    expect(receipt.guestAccessToken, 'signed-guest-token');
+    expect(captured!.headers.containsKey('Authorization'), isFalse);
+    expect(jsonDecode(captured!.body), containsPair('orderChannel', 'QR'));
+    expect(
+      jsonDecode(captured!.body),
+      containsPair('tablePublicId', 'public-table-1'),
+    );
+  });
+
   test('creates and refreshes the Pix payment status', () async {
     final requests = <http.Request>[];
     final service = StoreService(
@@ -1141,6 +1212,49 @@ void main() {
     expect(created.pixQrCodeBase64, 'cGl4');
     expect(updated.paymentStatus, 'PAID');
     service.dispose();
+  });
+
+  test('sends the guest token and Pix email without authentication', () async {
+    final requests = <http.Request>[];
+    final service = StoreService(
+      client: MockClient((request) async {
+        requests.add(request);
+        return http.Response(
+          jsonEncode({
+            'id': 'order-guest',
+            'status': 'PENDING',
+            'totalCents': 2500,
+            'deliveryMethod': 'PICKUP',
+            'paymentMethod': 'PIX',
+            'paymentStatus': 'PENDING',
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(service.dispose);
+
+    await service.createPixPayment(
+      slug: 'smille-foods',
+      orderId: 'order-guest',
+      guestAccessToken: 'signed-guest-token',
+      guestEmail: 'visitor@example.test',
+    );
+    await service.getOrderPayment(
+      slug: 'smille-foods',
+      orderId: 'order-guest',
+      guestAccessToken: 'signed-guest-token',
+    );
+
+    expect(requests[0].headers['X-Dining-Guest-Token'], 'signed-guest-token');
+    expect(jsonDecode(requests[0].body), {'email': 'visitor@example.test'});
+    expect(requests[1].headers['X-Dining-Guest-Token'], 'signed-guest-token');
+    expect(
+      requests.every(
+        (request) => !request.headers.containsKey('Authorization'),
+      ),
+      isTrue,
+    );
   });
 
   test('requests a server-calculated store delivery quote', () async {

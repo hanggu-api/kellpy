@@ -112,12 +112,24 @@ String _key(String value) => _stripAccents(
   value,
 ).toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
 
+bool _isState(String? value) =>
+    _stateNames.values.contains(normalizeState(value));
+
 /// "Maranhão" -> "MA"; "ma" -> "MA".
 String normalizeState(String? value) {
   final raw = _collapse(value).replaceFirst(RegExp(r'\.$'), '');
   if (raw.isEmpty) return '';
   if (RegExp(r'^[A-Za-zÀ-ÿ]{2}$').hasMatch(raw)) return raw.toUpperCase();
   return _stateNames[_key(raw)] ?? raw;
+}
+
+String? extractAddressCity(String? text) {
+  for (final segment in _collapse(text).split(',')) {
+    final match = _cityStatePattern.firstMatch(_collapse(segment));
+    if (match == null) continue;
+    if (_isState(match.group(2))) return _collapse(match.group(1));
+  }
+  return null;
 }
 
 /// "R. Duque de Caxias" -> "Rua Duque de Caxias".
@@ -159,11 +171,10 @@ bool _isSimilar(String a, String b) {
 }
 
 /// Formata um endereco em partes no padrao do projeto:
-/// via + nome, numero, bairro e CEP.
+/// via + nome, numero, bairro, cidade e CEP.
 ///
 /// Espelha `backend/src/lib/addressFormat.ts` para que enderecos gravados
 /// antes do padrao novo (ou texto digitado a mao) continuem legiveis.
-/// Cidade e estado sao aceitos nos campos, mas nao vao para a saida.
 String formatAddressParts({
   String? name,
   String? street,
@@ -172,6 +183,8 @@ String formatAddressParts({
   String? city,
   String? state,
   String? postalCode,
+  bool includeCity = false,
+  bool includePostalCode = true,
 }) {
   final chunks = <String>[];
   final placeName = _collapse(name);
@@ -186,11 +199,15 @@ String formatAddressParts({
     chunks.add(
       bairroText.isNotEmpty ? '$withNumber - $bairroText' : withNumber,
     );
+  } else if (includeCity && bairroText.isNotEmpty) {
+    chunks.add(bairroText);
   }
-  // Cidade e estado sao aceitos aqui, mas omitidos de proposito: o app
-  // atende uma unica cidade e eles so poluem a leitura do endereco.
-  final cep = formatPostalCode(postalCode);
-  if (cep.isNotEmpty) chunks.add(cep);
+  final cityText = _collapse(city);
+  if (includeCity && cityText.isNotEmpty) chunks.add(cityText);
+  if (includePostalCode) {
+    final cep = formatPostalCode(postalCode);
+    if (cep.isNotEmpty) chunks.add(cep);
+  }
   return chunks.join(', ');
 }
 
@@ -209,6 +226,8 @@ String normalizeAddressText(
   String? text, {
   bool includePlaceName = true,
   bool includePostalCode = true,
+  bool includeCity = false,
+  String? fallbackCity,
 }) {
   final raw = _collapse(text);
   if (raw.isEmpty) return '';
@@ -216,13 +235,19 @@ String normalizeAddressText(
   final segments = raw
       .split(',')
       .map(_collapse)
-      .where((segment) => segment.isNotEmpty && _key(segment) != 'brasil')
+      .where(
+        (segment) =>
+            segment.isNotEmpty &&
+            _key(segment) != 'brasil' &&
+            !(includeCity && _isState(segment)),
+      )
       .toList();
 
   String? name;
   String? street;
   String? number;
   String? neighborhood;
+  String? city;
   String? postalCode;
   final leftovers = <String>[];
   final leftoverIndexes = <int>[];
@@ -250,12 +275,10 @@ String normalizeAddressText(
     }
     final cityState = _cityStatePattern.firstMatch(segment);
     if (cityState != null) {
-      final stateSigla = normalizeState(cityState.group(2));
       // Sem sigla conhecida ("Vila Lobão - Centro") cai no resto do fluxo,
       // para nao trocar bairro por cidade.
-      if (stateSigla.isNotEmpty) {
-        // Cidade/estado sao reconhecidos para descartar o trecho, mas nao
-        // vao para a saida (o app atende uma unica cidade).
+      if (_isState(cityState.group(2))) {
+        city ??= cityState.group(1);
         continue;
       }
     }
@@ -279,8 +302,8 @@ String normalizeAddressText(
 
   // Trechos restantes: os que vem ANTES do logradouro sao o nome do POI
   // ("Padaria do Ze, Rua Teste"); os que vem DEPOIS sao cidade
-  // ("Rua Teste, Imperatriz"), que o app nao exibe. Deduplica variantes
-  // repetidas ("POI X, Laboratory X").
+  // ("Rua Teste, Imperatriz"). Deduplica variantes repetidas
+  // ("POI X, Laboratory X").
   if (leftovers.isNotEmpty) {
     final seen = <({String text, int index})>[];
     for (var i = 0; i < leftovers.length; i++) {
@@ -300,18 +323,48 @@ String normalizeAddressText(
           after.length > 1 &&
           !RegExp(r'\d').hasMatch(after.last.text)) {
         neighborhood = after.first.text;
+        city ??= after.last.text;
+      } else if (includeCity && after.length == 1) {
+        city ??= after.single.text;
+      }
+    } else if (includeCity) {
+      final addressParts = seen
+          .where((entry) => !_cityStatePattern.hasMatch(entry.text))
+          .toList();
+      if (addressParts.length > 1) {
+        neighborhood ??= addressParts.first.text;
+        city ??= addressParts.last.text;
+      } else {
+        neighborhood ??= addressParts.firstOrNull?.text;
       }
     } else {
       name = seen.first.text;
     }
   }
 
+  if (includeCity && _collapse(fallbackCity).isNotEmpty) {
+    city = _collapse(fallbackCity);
+  }
   final formatted = formatAddressParts(
     name: includePlaceName ? name : null,
     street: street,
     number: number,
     neighborhood: neighborhood,
-    postalCode: includePostalCode ? postalCode : null,
+    city: city,
+    postalCode: postalCode,
+    includeCity: includeCity,
+    includePostalCode: includePostalCode,
   );
-  return formatted.isNotEmpty ? formatted : expandStreetType(raw);
+  if (formatted.isNotEmpty) return formatted;
+  if (includeCity && !includePostalCode) {
+    final filtered = segments
+        .where(
+          (segment) =>
+              !_cepPattern.hasMatch(segment.replaceAll(' ', '')) &&
+              !_cityStatePattern.hasMatch(segment),
+        )
+        .join(', ');
+    return expandStreetType(filtered);
+  }
+  return expandStreetType(raw);
 }

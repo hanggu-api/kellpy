@@ -1824,19 +1824,79 @@ model StoreAnalyticsEvent {
 }
 
 model StoreOrder {
-  id          String         @id @default(cuid())
-  storeId     String
-  userId      String
-  status      String         @default("PENDING")
-  totalCents  Int            @default(0)
-  notes       String?
-  createdAt   DateTime       @default(now())
-  updatedAt   DateTime       @updatedAt
-  store       Store          @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  items       StoreOrderItem[]
+  id               String         @id @default(cuid())
+  storeId          String
+  userId           String
+  status           String         @default("PENDING")
+  totalCents       Int            @default(0)
+  notes            String?
+  orderChannel     String         @default("STORE")
+  diningTableId    String?
+  diningSessionId  String?
+  createdByUserId  String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  store            Store          @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  items            StoreOrderItem[]
 
   @@index([storeId, status])
   @@index([userId])
+  @@index([diningSessionId, createdAt])
+}
+
+model StoreDiningTable {
+  id              String   @id
+  storeId         String
+  label           String
+  publicId        String   @unique
+  active          Boolean  @default(true)
+  createdByUserId String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([storeId, label])
+  @@index([storeId, active])
+}
+
+model StoreDiningSession {
+  id             String    @id
+  tableId        String
+  openedByUserId String
+  closedByUserId String?
+  openedAt       DateTime
+  expiresAt      DateTime
+  closedAt       DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([tableId, expiresAt])
+}
+
+model StoreStaff {
+  id        String    @id
+  storeId   String
+  userId    String
+  role      String    @default("WAITER")
+  status    String    @default("ACTIVE")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  revokedAt DateTime?
+
+  @@unique([storeId, userId])
+  @@index([userId, status])
+}
+
+model StoreStaffInvite {
+  id              String    @id
+  storeId         String
+  codeHash        String    @unique
+  createdByUserId String
+  acceptedUserId  String?
+  createdAt       DateTime  @default(now())
+  expiresAt       DateTime
+  acceptedAt      DateTime?
+  revokedAt       DateTime?
+
+  @@index([storeId, expiresAt])
 }
 
 model StoreOrderItem {
@@ -1971,15 +2031,17 @@ model RideShareAccess {
   @@index([serviceRequestId, expiresAt, revokedAt])
 }
 
-model AdminAppAsset {
-  id          String   @id @default(uuid())
-  key         String
-  contentType String
-  sizeBytes   Int
-  updatedAt   DateTime @default(now())
-  url         String
+model Translation {
+  id        String   @id @default(uuid())
+  locale    String   @db.VarChar(10)
+  key       String   @db.VarChar(200)
+  value     String   @db.Text
+  context   String?  @db.VarChar(100)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  @@unique([key])
+  @@unique([locale, key])
+  @@index([locale])
 }
 
 model AdminRideCancellationPolicy {

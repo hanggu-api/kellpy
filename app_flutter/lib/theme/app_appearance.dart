@@ -401,6 +401,119 @@ abstract final class AppAppearance {
   static const appearanceColorFFF4F4F4 = Color(0xFFF4F4F4);
   static const appearanceColorFFFF6980 = Color(0xFFFF6980);
   static const appearanceColorFFFFB648 = Color(0xFFFFB648);
+  static const rideRadarCameraFallbackBackground = Color(0xFF17191F);
+  static const rideRadarCameraGuidanceScrim = Color(0x99000000);
+  static const rideRadarDirectionArcColor = Color(0x6B000000);
+  static const destinationBadgeAccent = Color(0xFFEB1D36);
+  static const destinationFareSurface = Color(0x1AEB1D36);
+  static const storeOpenIndicatorColor = colorFF1DB56A;
+  static const storeClosedIndicatorColor = Color(0xFFE53935);
+  static const destinationFilterSelectedBackground = Color(0xFFEAF0FF);
+  static const destinationFilterBorder = Color(0xFFD5D9E2);
+  static const destinationSearchInputBorder = Color(0xFFB6C5E5);
+  static const nativeDriverGpsSyncWaitingColor = Color(0xFF8A6500);
+  static const nativeDriverGpsSyncConfirmedColor = Color(0xFF18794E);
+  static const nativeDriverGpsSyncFailureColor = Color(0xFFB3261E);
+  static const nativeDriverGpsSyncPanelBackground = Color(0xF5FFFFFF);
+  static const nativeDriverGpsSyncPanelText = Color(0xFF202124);
+  static const driverSocialFeedWarmSky = Color(0xFF889CCB);
+  static const driverSocialFeedWarmHorizon = Color(0xFFF0AD88);
+  static const driverSocialFeedWarmGround = Color(0xFFFAE0B4);
+  static const driverSocialFeedCoolSky = Color(0xFF6D96BE);
+  static const driverSocialFeedCoolHorizon = Color(0xFFB7C7D7);
+  static const driverSocialFeedCoolGround = Color(0xFFE7D8C8);
+  static const driverSocialFeedWarmSun = Color(0xFFFFD18B);
+  static const driverSocialFeedCoolSun = Color(0xFFF4E8C9);
+  static const driverSocialFeedDistantBuildings = Color(0xFF697E9D);
+  static const driverSocialFeedBuildingWindows = Color(0xFFE9D9B6);
+  static const driverSocialFeedGround = Color(0xFF47566D);
+  static const driverSocialFeedRoad = Color(0xFF303C52);
+  static const driverSocialFeedLaneMarking = Color(0xFFF1D7A5);
+  static const driverSocialFeedDashboard = Color(0xFF202B3E);
+  static const driverSocialAccent = Color(0xFF6038EA);
+  static const driverSocialHeaderInk = Color(0xFF1E2340);
+  static const driverSocialUnselectedTab = Color(0xFF74788F);
+  static const driverSocialScreenBackground = Color(0xFF171A30);
+  static const driverSocialIconMuted = Color(0xFF626985);
+  static const driverSocialStickerSurface = Color(0xFFF4F1FB);
+  static const driverSocialMediaPlaceholder = Color(0xFFF2F2F2);
+  static const driverSocialMediaBorder = Color(0xFF757575);
+  static const driverSocialTextMuted = Color(0xFF77758A);
+  static const driverSocialStatusPositive = Color(0xFF20A76B);
+  static const driverSocialStatusWarning = Color(0xFFEE8A27);
+  static const driverSocialSecondaryInk = Color(0xFF69677A);
+  static const driverSocialStoryGradientPurple = Color(0xFF6237F1);
+  static const driverSocialStoryGradientPink = Color(0xFFE44EB8);
+  static const driverSocialStoryGradientGold = Color(0xFFE8AE48);
+  static const driverSocialStoryTitleInk = Color(0xFF1E293B);
+  static const driverSocialOutline = Color(0xFFE9EAF4);
+  static const driverSocialShadowColor = Color(0x163D4B89);
+  static const driverSocialBlueAccent = Color(0xFF2678F5);
+  static const driverSocialTextSubtle = Color(0xFF727A98);
+  static const driverSocialIconSubtle = Color(0xFF646B89);
+  static const driverSocialInfoSurface = Color(0xFFF1F6FF);
+  static const driverSocialInfoInk = Color(0xFF315A94);
+  static const driverSocialStoryAccent = Color(0xFFEF3F70);
+  static const driverSocialDeepInk = Color(0xFF303A65);
+  static const driverSocialPurpleSurface = Color(0xFFF0ECFF);
+  static const driverSocialScrim = Color(0xB5202030);
+  static const driverSocialCardSurface = Color(0xFFE7E9F7);
+  static const driverSocialPostGradientPurple = Color(0xFF663DFF);
+  static const driverSocialPostGradientPink = Color(0xFFE94DB5);
+  static const driverSocialPostGradientGold = Color(0xFFEBAE48);
+  static const driverSocialDivider = Color(0xFFDBDBDB);
+  static const driverSocialConnectionGreen = Color(0xFF238A66);
+  static const driverSocialConnectionRed = Color(0xFFB44454);
+  static const driverSocialConnectionPurple = Color(0xFF8757A6);
+  static const driverSocialActionAccent = Color(0xFF6536F4);
+  static const driverStoryEditorStickerYellow = Color(0xFFFFD54F);
+  static const driverStoryEditorStickerPink = Color(0xFFFF4F8B);
+  static const driverStoryEditorStickerBlue = Color(0xFF64B5F6);
+  static const driverStoryEditorStickerGreen = Color(0xFF69D99A);
+  static const driverStoryEditorErrorText = Color(0xFFFFA8A8);
+  static const providerSettingsHighlightSurface = Color(0xFFF2EEFF);
+  static const providerSettingsCardShadowColor = Color(0x103B4566);
+  static const providerProfileAccent = Color(0xFF4B1DFF);
+  static const providerNavigationInactiveIcon = Color(0xFF667085);
+  static const providerProfileCarIconColor = Color(0xFF3611B8);
+  static const providerProfileTerminalBodyColor = Color(0xFF1E538B);
+  static const providerProfileTerminalAlertColor = Color(0xFF8B1E1E);
+  static const providerProfileTerminalKeyHighlight = Color(0xFFE3B24F);
+  static const providerProfileTerminalKeyConfirm = Color(0xFF179F1A);
+  static const providerProfileTerminalKeySurface = Color(0xFFF8F7F8);
+  static const providerProfilePaymentHandColor = Color(0xFFFFE5C2);
+  static const providerProfileNetworkLeftColor = Color(0xFF5C5F66);
+  static const providerProfileNetworkRightColor = Color(0xFFE34F87);
+  static const providerProfileNetworkCenterColor = Color(0xFF4D97FF);
+  static const providerProfileNetworkCenterHighlight = Color(0xFF4DB5FF);
+  static const providerProfileAvatarLeftColor = Color(0xFF1DB281);
+  static const providerProfileAvatarRightColor = Color(0xFF99F56C);
+  static const providerProfileNetworkLeftAccent = Color(0xFF2A5EA5);
+  static const providerProfileNetworkRightAccent = Color(0xFF2682FF);
+  static const providerProfileWalletCardColor = Color(0xFF7763FF);
+  static const providerProfileAvatarGradientBlue = Color(0xFF3FA6FF);
+  static const providerProfileAvatarGradientPurple = Color(0xFFAB42E8);
+  static const providerProfileAvatarGradientPink = Color(0xFFFF4E9A);
+  static const providerProfileAvatarGradientGold = Color(0xFFFFC541);
+  static const providerProfileAvatarGradientGreen = Color(0xFF39C879);
+  static const providerProfileAvatarSurface = Color(0xFFE9E9F1);
+  static const providerProfilePrimaryText = Color(0xFF111327);
+  static const providerProfileSecondaryText = Color(0xFF646982);
+  static const providerProfileActionShadowColor = Color(0x183E4B75);
+  static const providerProfileActionIcon = Color(0xFF41465F);
+  static const providerProfileBadge = Color(0xFFEF4056);
+  static const providerProfileVehicleCardSurface = Color(0xFFF9FAFC);
+  static const providerProfileVehicleCardBorder = Color(0xFFD8DDE8);
+  static const providerProfileRatingAccent = Color(0xFFF0A51B);
+  static const providerProfileVehicleRating = Color(0xFF414760);
+  static const providerProfileDestructiveText = Color(0xFF25253A);
+  static const providerProfileDivider = Color(0xFFE9EBF2);
+  static const providerProfileMutedText = Color(0xFF626982);
+  static const providerProfileChevron = Color(0xFF5C6278);
+  static const providerProfileReady = Color(0xFF2DBB66);
+  static const providerProfileNotReady = Color(0xFFEEA32C);
+  static const providerProfileReadyShadowColor = Color(0x223D6F50);
+  static const rideRadarMapFallbackSurface = Color(0xFFE8EDF2);
   static const radiusInput = 14.0;
   static const radiusButton = 14.0;
   static const radiusCard = 22.0;
@@ -555,6 +668,7 @@ abstract final class AppAppearance {
   static const layoutSize500 = 500.0;
 
   static const fontFamily = 'Roboto';
+  static const fontFamilyMonospace = 'monospace';
   static const fontSizeMicro = 10.0;
   static const fontSizeCaptionSmall = 11.0;
   static const fontSizeCaption = 12.0;
@@ -582,6 +696,9 @@ abstract final class AppAppearance {
   static const fontSizeSmallest = 8.0;
   static const fontSize10_5 = 10.5;
   static const fontSize15_5 = 15.5;
+  static const driverSocialStoryTextFontSize = 15.625;
+  static const driverSocialStoryTitleFontSize = 18.75;
+  static const rideRadarMapVehicleIconFontSize = 44.0;
   static const fontSize23 = 23.0;
   static const fontSize27 = 27.0;
   static const fontWeightLight = FontWeight.w300;
@@ -599,6 +716,7 @@ abstract final class AppAppearance {
   static const letterSpacingMinus0_6 = -0.6;
   static const letterSpacingMinus0_4 = -0.4;
   static const letterSpacing0_2 = 0.2;
+  static const letterSpacing0_4 = 0.4;
   static const letterSpacing0_5 = 0.5;
   static const letterSpacing0_6 = 0.6;
   static const letterSpacing0_8 = 0.8;
@@ -708,6 +826,11 @@ abstract final class AppAppearance {
     color: AppAppearance.color44000000,
     blurRadius: AppAppearance.layoutSize4,
   );
+  static const nativeDriverGpsSyncPanelShadow = BoxShadow(
+    color: AppAppearance.color33000000,
+    blurRadius: AppAppearance.layoutSize8,
+    offset: AppAppearance.rideMapOverlayShadowOffset,
+  );
   static const componentShadow21 = BoxShadow(
     color: AppAppearance.mapShadowColor,
     blurRadius: AppAppearance.mapRouteAddressShadowBlur,
@@ -722,6 +845,16 @@ abstract final class AppAppearance {
     color: AppAppearance.rideMapOverlayShadowSubtle,
     blurRadius: AppAppearance.layoutSize8,
     offset: Offset(0, 3),
+  );
+  static const providerSettingsCardShadow = BoxShadow(
+    color: AppAppearance.providerSettingsCardShadowColor,
+    blurRadius: AppAppearance.layoutSize16,
+    offset: AppAppearance.layoutOffset0_5,
+  );
+  static const providerProfileReadyMarkShadow = BoxShadow(
+    color: AppAppearance.providerProfileReadyShadowColor,
+    blurRadius: AppAppearance.layoutSize5,
+    offset: AppAppearance.layoutOffset0_2,
   );
   static BoxShadow get mapControlShadow => BoxShadow(
     color: paletteBlack.withValues(alpha: 0.15),
@@ -821,6 +954,11 @@ button:disabled { opacity: .55; }
   static const radiusLargePlus = 26.0;
   static const radiusExtraLarge = 32.0;
   static const radiusMaximum = 40.0;
+  static const driverSocialNetworkStatusIconRadius = 15.0;
+  static const rideRadarCourierCardRadius = 36.0;
+  static const rideRadarDirectionCardRadius = 34.0;
+  static const clientStoreImageRadius = 48.0;
+  static const driverSocialStoryAvatarTapRadius = 59.375;
 
   static const storefrontInk = Color(0xFF111111);
   static const storefrontMuted = Color(0xFF666666);
@@ -852,6 +990,9 @@ button:disabled { opacity: .55; }
   static const freshBuyerPositive = Color(0xFF1C7C54);
   static const freshBuyerPositiveSurface = Color(0xFFEAF7F1);
   static const freshBuyerPharmacy = appRed;
+  static const freshBuyerPharmacyAction = Color(0xFFC21845);
+  static const freshBuyerPharmacySurface = Color(0xFFFFF1F4);
+  static const freshBuyerPharmacyBorder = Color(0xFFFFC5D1);
   static const freshBuyerMarket = Color(0xFF2563EB);
   static const freshBuyerFood = freshBuyerProfileTabSelected;
   static const freshBuyerPet = destino;
@@ -1392,6 +1533,120 @@ button:disabled { opacity: .55; }
     enableFeedback: enableFeedback,
   );
 
+  static ButtonStyle clientServiceProfessionalResetButtonStyle() =>
+      TextButton.styleFrom(padding: EdgeInsets.zero);
+
+  static ButtonStyle clientServiceProfessionalSubmitButtonStyle() =>
+      FilledButton.styleFrom(
+        minimumSize: Size(layoutSize0, layoutSize40),
+        padding: EdgeInsets.symmetric(horizontal: spacing8),
+      );
+
+  static ButtonStyle clientRideRadarTabActionButtonStyle() =>
+      TextButton.styleFrom(
+        foregroundColor: ink,
+        minimumSize: Size(controlTouchTarget, controlTouchTarget),
+        padding: EdgeInsets.symmetric(horizontal: spacing14),
+        tapTargetSize: MaterialTapTargetSize.padded,
+      );
+
+  static ButtonStyle clientRideStatusPaymentActionButtonStyle() =>
+      OutlinedButton.styleFrom(
+        backgroundColor: paletteTransparent,
+        foregroundColor: primary,
+        side: const BorderSide(color: primary, width: layoutSize1_5),
+        minimumSize: Size.fromHeight(layoutSize54),
+        textStyle: const TextStyle(
+          fontSize: fontSizeTitle,
+          fontWeight: fontWeightExtraBold,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radiusLarge),
+        ),
+      );
+
+  static ButtonStyle clientStoreOrdersPaymentActionButtonStyle() =>
+      OutlinedButton.styleFrom(
+        backgroundColor: paletteTransparent,
+        foregroundColor: primary,
+        side: const BorderSide(color: primary, width: layoutSize1_5),
+        minimumSize: Size.fromHeight(layoutSize54),
+        textStyle: const TextStyle(
+          fontSize: fontSizeBody,
+          fontWeight: fontWeightExtraBold,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radiusLarge),
+        ),
+      );
+
+  static ButtonStyle providerSocialNetworkPrimaryIconButtonStyle(
+    BuildContext context,
+  ) => IconButton.styleFrom(
+    backgroundColor: Theme.of(context).colorScheme.primary,
+    foregroundColor: Theme.of(context).colorScheme.onPrimary,
+  );
+
+  static ButtonStyle providerSocialNetworkErrorTextButtonStyle(
+    BuildContext context,
+  ) => TextButton.styleFrom(
+    foregroundColor: Theme.of(context).colorScheme.error,
+  );
+
+  static ButtonStyle driverSocialStickerActionButtonStyle() =>
+      IconButton.styleFrom(
+        backgroundColor: driverSocialStickerSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radiusMedium),
+        ),
+      );
+
+  static ButtonStyle driverSocialAccentActionButtonStyle({
+    required Color backgroundColor,
+  }) => FilledButton.styleFrom(
+    backgroundColor: backgroundColor,
+    foregroundColor: paletteWhite,
+    padding: const EdgeInsets.symmetric(
+      horizontal: spacing18,
+      vertical: spacing10,
+    ),
+    minimumSize: Size(layoutSize0, layoutSize40),
+  );
+
+  static ButtonStyle providerHomePrimaryActionButtonStyle() =>
+      FilledButton.styleFrom(
+        minimumSize: Size.fromHeight(controlTouchTarget),
+        backgroundColor: primary,
+        foregroundColor: paletteWhite,
+      );
+
+  static ButtonStyle earlyDropoffCancelButtonStyle() =>
+      TextButton.styleFrom(minimumSize: Size(layoutSize0, layoutSize56));
+
+  static ButtonStyle rideCancellationConfirmButtonStyle({
+    required Color backgroundColor,
+  }) => FilledButton.styleFrom(
+    backgroundColor: backgroundColor,
+    foregroundColor: paletteWhite,
+    padding: const EdgeInsets.symmetric(
+      horizontal: spacing4,
+      vertical: spacing8,
+    ),
+  );
+
+  static ButtonStyle rideCancellationDismissButtonStyle() =>
+      TextButton.styleFrom(
+        foregroundColor: appRed,
+        minimumSize: Size.fromHeight(controlTouchTarget),
+        padding: const EdgeInsets.symmetric(
+          horizontal: spacing12,
+          vertical: spacing8,
+        ),
+      );
+
+  static ButtonStyle storeServiceRequestActionButtonStyle() =>
+      IconButton.styleFrom(backgroundColor: paletteWhite);
+
   static ButtonStyle providerCashContinueButtonStyle() =>
       FilledButton.styleFrom(
         foregroundColor: background,
@@ -1502,12 +1757,13 @@ button:disabled { opacity: .55; }
   static const mapRouteColor = origem;
   static const mapActiveRouteColor = origem;
   static const mapRouteEndColor = destino;
-  static const mapPickupRouteColor = mapRouteColor;
+  static const mapPickupRouteColor = destino;
   static const mapDestinationColor = mapRouteEndColor;
-  static const mapToPassengerRouteColor = positive;
-  static const mapPassengerTripRouteColor = Color(0xFF9EA3A8);
+  static const mapToPassengerRouteColor = destino;
+  static const mapPassengerTripRouteColor = destino;
   static const mapTrackingRouteColor = Color(0xFF2F6FE4);
   static const mapTrackingRouteWidth = 10.0;
+  static const mapCompletedRouteColor = Color(0xFF9EA3A8);
   static const mapArrivalGuidanceColor = mapTrackingRouteColor;
   static const mapMarkerBackgroundColor = neutralGray;
   static const mapMarkerBorderColor = Color(0xFF202124);
@@ -1520,8 +1776,9 @@ button:disabled { opacity: .55; }
   static const mapProviderRouteWidth = 5.5;
   static const mapOfferToPassengerRouteWidth = 8.0;
   static const mapPinSize = 40.0;
-  static const mapVehiclePinSize = 42.0;
-  static const mapVehicleImageSize = 36.0;
+  static const mapVehiclePinSize = 56.0;
+  static const mapVehicleImageWidth = 32.0;
+  static const mapVehicleImageHeight = 52.0;
   static const mapPulsingVehicleSize = 68.0;
   static const mapRouteBorderWidth = 2.0;
   static const mapNoRouteBorderColor = Color(0xE6FFFFFF);
@@ -1529,11 +1786,12 @@ button:disabled { opacity: .55; }
   static const mapMarkerBorderWidth = 2.0;
   static const mapWebMarkerBorderWidth = 3.0;
   static const mapMarkerSize = 28.0;
-  static const mapVehicleMarkerSize = 34.0;
+  static const mapVehicleMarkerSize = 56.0;
   static const mapVehicleMarkerOpacity = 0.70;
   static const mapMarkerOpacity = 0.95;
   static const mapMarkerIconSize = 16.0;
-  static const mapVehicleIconSize = 28.0;
+  static const mapVehicleIconWidth = 32.0;
+  static const mapVehicleIconHeight = 52.0;
   static const mapShadowColor = Colors.black26;
   static const mapLocationPinWidth = 44.0;
   static const mapLocationPinHeight = 52.0;
@@ -2483,6 +2741,9 @@ abstract final class StorefrontTheme {
 abstract final class FreshBuyerStorefrontTheme {
   static const brand = AppAppearance.freshBuyerBrand;
   static const profileTabSelected = AppAppearance.freshBuyerProfileTabSelected;
+  static const pharmacyAction = AppAppearance.freshBuyerPharmacyAction;
+  static const pharmacySurface = AppAppearance.freshBuyerPharmacySurface;
+  static const pharmacyBorder = AppAppearance.freshBuyerPharmacyBorder;
   static const ink = AppAppearance.freshBuyerInk;
   static const muted = AppAppearance.freshBuyerMuted;
   static const surface = AppAppearance.freshBuyerSurface;
@@ -2492,21 +2753,27 @@ abstract final class FreshBuyerStorefrontTheme {
   static const positive = AppAppearance.freshBuyerPositive;
   static const positiveSurface = AppAppearance.freshBuyerPositiveSurface;
 
-  static Color storeTypeColor(String? type) {
+  static bool isPharmacyType(String? type) {
     final normalized = (type ?? '').trim().toLowerCase().replaceAll(
       RegExp(r'[\s-]+'),
       '_',
     );
-    if (normalized.contains('pharmac') ||
+    return normalized.contains('pharmac') ||
         normalized.contains('drugstore') ||
         normalized.contains('health') ||
         normalized.contains('saúde') ||
         normalized.contains('saude') ||
         normalized.contains('farmácia') ||
         normalized.contains('farmacia') ||
-        normalized.contains('drogaria')) {
-      return AppAppearance.freshBuyerPharmacy;
-    }
+        normalized.contains('drogaria');
+  }
+
+  static Color storeTypeColor(String? type) {
+    final normalized = (type ?? '').trim().toLowerCase().replaceAll(
+      RegExp(r'[\s-]+'),
+      '_',
+    );
+    if (isPharmacyType(type)) return AppAppearance.freshBuyerPharmacy;
     if (normalized.contains('market') ||
         normalized.contains('grocery') ||
         normalized.contains('supermarket') ||
@@ -2530,6 +2797,17 @@ abstract final class FreshBuyerStorefrontTheme {
     return AppAppearance.freshBuyerDefaultStore;
   }
 
+  static Color storeBrandColor({String? storeType, String? brandColor}) {
+    if (!isPharmacyType(storeType)) return colorFromHex(brandColor);
+    final hasValidBrandColor =
+        brandColor != null && RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(brandColor);
+    if (!hasValidBrandColor ||
+        colorFromHex(brandColor) == AppAppearance.freshBuyerBrand) {
+      return AppAppearance.freshBuyerPharmacyAction;
+    }
+    return colorFromHex(brandColor);
+  }
+
   static Color colorFromHex(String? value) {
     if (value == null || !RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(value)) {
       return AppAppearance.freshBuyerBrand;
@@ -2540,12 +2818,24 @@ abstract final class FreshBuyerStorefrontTheme {
         : Color(0xFF000000 | rgb);
   }
 
-  static ThemeData data(BuildContext context, {String? brandColor}) {
+  static ThemeData data(
+    BuildContext context, {
+    String? brandColor,
+    String? storeType,
+  }) {
     final base = Theme.of(context);
-    final primary = colorFromHex(brandColor);
+    final primary = storeBrandColor(
+      storeType: storeType,
+      brandColor: brandColor,
+    );
+    final onPrimary =
+        isPharmacyType(storeType) &&
+            primary == AppAppearance.freshBuyerPharmacyAction
+        ? AppAppearance.paletteWhite
+        : AppAppearance.freshBuyerOnBrand;
     final colorScheme = base.colorScheme.copyWith(
       primary: primary,
-      onPrimary: AppAppearance.freshBuyerOnBrand,
+      onPrimary: onPrimary,
       secondary: primary,
       surface: surface,
     );
@@ -2603,7 +2893,7 @@ abstract final class FreshBuyerStorefrontTheme {
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           backgroundColor: primary,
-          foregroundColor: AppAppearance.freshBuyerOnBrand,
+          foregroundColor: onPrimary,
           minimumSize: const Size(48, AppAppearance.freshBuyerButtonHeight),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(
@@ -2623,7 +2913,7 @@ abstract final class FreshBuyerStorefrontTheme {
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: primary,
-          foregroundColor: AppAppearance.freshBuyerOnBrand,
+          foregroundColor: onPrimary,
           minimumSize: const Size(48, AppAppearance.freshBuyerButtonHeight),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(
@@ -2647,8 +2937,9 @@ abstract final class FreshBuyerStorefrontTheme {
     BuildContext context,
     Widget child, {
     String? brandColor,
+    String? storeType,
   }) => Theme(
-    data: data(context, brandColor: brandColor),
+    data: data(context, brandColor: brandColor, storeType: storeType),
     child: child,
   );
 }

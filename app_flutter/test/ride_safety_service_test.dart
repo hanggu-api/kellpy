@@ -60,4 +60,23 @@ void main() {
       );
     });
   });
+
+  test('encodes the ride ID in the SOS request path', () async {
+    http.Request? sentRequest;
+    final service = RideSafetyService(
+      token: 'access-token',
+      client: MockClient((request) async {
+        sentRequest = request;
+        return http.Response('{"acceptedByProvider":1}', 202);
+      }),
+    );
+
+    await service.sendSos('ride/with space');
+
+    expect(
+      sentRequest?.url,
+      Uri.parse('${ApiConfig.baseUrl}/services/ride%2Fwith%20space/sos'),
+    );
+    expect(sentRequest?.headers['Authorization'], 'Bearer access-token');
+  });
 }

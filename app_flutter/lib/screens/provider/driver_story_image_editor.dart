@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../theme/app_appearance.dart';
+
 enum _StoryFontPreset { classic, serif, typewriter, italic }
 
 extension on _StoryFontPreset {
@@ -17,7 +19,7 @@ extension on _StoryFontPreset {
   String? get family => switch (this) {
     _StoryFontPreset.classic || _StoryFontPreset.italic => null,
     _StoryFontPreset.serif => 'serif',
-    _StoryFontPreset.typewriter => 'monospace',
+    _StoryFontPreset.typewriter => AppAppearance.fontFamilyMonospace,
   };
 
   FontStyle get style =>
@@ -44,10 +46,7 @@ Future<XFile> composeDriverStoryImage({
     onProgress?.call('Compondo texto...');
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    final sourceSize = Size(
-      source.width.toDouble(),
-      source.height.toDouble(),
-    );
+    final sourceSize = Size(source.width.toDouble(), source.height.toDouble());
     final fitted = applyBoxFit(BoxFit.cover, sourceSize, canvasSize);
     final sourceRect = Alignment.center.inscribe(
       fitted.source,
@@ -87,9 +86,9 @@ Future<XFile> composeDriverStoryImage({
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             (textOffset & painter.size).inflate(14 * scale),
-            Radius.circular(14 * scale),
+            Radius.circular(AppAppearance.radiusInput * scale),
           ),
-          Paint()..color = const Color(0xB8000000),
+          Paint()..color = AppAppearance.colorB8000000,
         );
       }
       painter.paint(canvas, textOffset);
@@ -135,20 +134,20 @@ class DriverStoryImageEditor extends StatefulWidget {
 
 class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
   static const _textColors = [
-    Colors.white,
-    Color(0xFFFFD54F),
-    Color(0xFFFF4F8B),
-    Color(0xFF64B5F6),
-    Color(0xFF69D99A),
-    Colors.black,
+    AppAppearance.paletteWhite,
+    AppAppearance.driverStoryEditorStickerYellow,
+    AppAppearance.driverStoryEditorStickerPink,
+    AppAppearance.driverStoryEditorStickerBlue,
+    AppAppearance.driverStoryEditorStickerGreen,
+    AppAppearance.paletteBlack,
   ];
 
   final TextEditingController _text = TextEditingController();
   late final Future<Uint8List> _imageBytes = widget.image.readAsBytes();
   _StoryFontPreset _font = _StoryFontPreset.classic;
   _StoryTextEffect _effect = _StoryTextEffect.shadow;
-  Color _textColor = Colors.white;
-  double _fontSize = 38;
+  Color _textColor = AppAppearance.paletteWhite;
+  double _fontSize = AppAppearance.layoutSize38;
   Offset _textPosition = const Offset(0.5, 0.5);
   bool _saving = false;
   String? _publishStatus;
@@ -176,11 +175,15 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
     fontSize: _fontSize,
     fontFamily: _font.family,
     fontStyle: _font.style,
-    fontWeight: FontWeight.w700,
+    fontWeight: AppAppearance.fontWeightBold,
     height: 1.15,
     shadows: _effect == _StoryTextEffect.shadow
         ? const [
-            Shadow(color: Colors.black87, blurRadius: 8, offset: Offset(0, 2)),
+            Shadow(
+              color: AppAppearance.paletteBlack87,
+              blurRadius: AppAppearance.layoutSize8,
+              offset: AppAppearance.layoutOffset0_2,
+            ),
           ]
         : null,
   );
@@ -223,12 +226,12 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
 
   @override
   Widget build(BuildContext context) => Dialog.fullscreen(
-    backgroundColor: Colors.black,
+    backgroundColor: AppAppearance.paletteBlack,
     child: Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: AppAppearance.paletteBlack,
       appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
+        backgroundColor: AppAppearance.paletteBlack,
+        foregroundColor: AppAppearance.paletteWhite,
         title: const Text('Editar story'),
         leading: IconButton(
           tooltip: 'Cancelar story',
@@ -244,14 +247,14 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
                     height: 20,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
-                      color: Colors.white,
+                      color: AppAppearance.paletteWhite,
                     ),
                   )
                 : const Text(
                     'Publicar',
                     style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
+                      color: AppAppearance.paletteWhite,
+                      fontWeight: AppAppearance.fontWeightBold,
                     ),
                   ),
           ),
@@ -265,14 +268,16 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
             return const Center(
               child: Text(
                 'Não foi possível abrir esta imagem.',
-                style: TextStyle(color: Colors.white),
+                style: TextStyle(color: AppAppearance.paletteWhite),
               ),
             );
           }
           final bytes = snapshot.data;
           if (bytes == null) {
             return const Center(
-              child: CircularProgressIndicator(color: Colors.white),
+              child: CircularProgressIndicator(
+                color: AppAppearance.paletteWhite,
+              ),
             );
           }
           return Column(
@@ -282,7 +287,9 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
                   child: AspectRatio(
                     aspectRatio: 9 / 16,
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(18),
+                      borderRadius: BorderRadius.circular(
+                        AppAppearance.radiusLarge,
+                      ),
                       child: LayoutBuilder(
                         builder: (context, constraints) => Stack(
                           fit: StackFit.expand,
@@ -323,9 +330,9 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
                                   decoration:
                                       _effect == _StoryTextEffect.background
                                       ? BoxDecoration(
-                                          color: const Color(0xB8000000),
+                                          color: AppAppearance.colorB8000000,
                                           borderRadius: BorderRadius.circular(
-                                            14,
+                                            AppAppearance.radiusInput,
                                           ),
                                         )
                                       : null,
@@ -338,7 +345,7 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
                                     overflow: TextOverflow.ellipsis,
                                     style: _text.text.isEmpty
                                         ? _previewTextStyle.copyWith(
-                                            color: Colors.white70,
+                                            color: AppAppearance.paletteWhite70,
                                           )
                                         : _previewTextStyle,
                                   ),
@@ -372,17 +379,17 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
             enabled: !_saving,
             maxLength: 280,
             maxLines: 2,
-            style: const TextStyle(color: Colors.black),
+            style: const TextStyle(color: AppAppearance.paletteBlack),
             decoration: InputDecoration(
               hintText: 'Escreva no seu story...',
               filled: true,
-              fillColor: Colors.white,
+              fillColor: AppAppearance.paletteWhite,
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 14,
                 vertical: 12,
               ),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(AppAppearance.radiusInput),
                 borderSide: BorderSide.none,
               ),
             ),
@@ -391,9 +398,9 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
           const Text(
             'Fonte',
             style: TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+              color: AppAppearance.paletteWhite,
+              fontSize: AppAppearance.fontSizeSmall,
+              fontWeight: AppAppearance.fontWeightSemiBold,
             ),
           ),
           const SizedBox(height: 4),
@@ -419,7 +426,10 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
             children: [
               const Text(
                 'Tamanho',
-                style: TextStyle(color: Colors.white, fontSize: 13),
+                style: TextStyle(
+                  color: AppAppearance.paletteWhite,
+                  fontSize: AppAppearance.fontSizeSmall,
+                ),
               ),
               Expanded(
                 child: Slider(
@@ -433,15 +443,18 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
                       : (value) => setState(() => _fontSize = value),
                 ),
               ),
-              const Text('Aa', style: TextStyle(color: Colors.white)),
+              const Text(
+                'Aa',
+                style: TextStyle(color: AppAppearance.paletteWhite),
+              ),
             ],
           ),
           const Text(
             'Cor do texto',
             style: TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+              color: AppAppearance.paletteWhite,
+              fontSize: AppAppearance.fontSizeSmall,
+              fontWeight: AppAppearance.fontWeightSemiBold,
             ),
           ),
           SizedBox(
@@ -462,8 +475,8 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
                         shape: BoxShape.circle,
                         border: Border.all(
                           color: _textColor == color
-                              ? const Color(0xFF4B67CA)
-                              : Colors.white54,
+                              ? AppAppearance.foodPrimary
+                              : AppAppearance.rideStatusWhite54,
                           width: _textColor == color ? 3 : 1,
                         ),
                       ),
@@ -487,13 +500,18 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
           ),
           if (_error != null) ...[
             const SizedBox(height: 8),
-            Text(_error!, style: const TextStyle(color: Color(0xFFFFA8A8))),
+            Text(
+              _error!,
+              style: const TextStyle(
+                color: AppAppearance.driverStoryEditorErrorText,
+              ),
+            ),
           ],
           if (_publishStatus != null) ...[
             const SizedBox(height: 8),
             Text(
               _publishStatus!,
-              style: const TextStyle(color: Colors.white70),
+              style: const TextStyle(color: AppAppearance.paletteWhite70),
             ),
           ],
         ],
@@ -502,12 +520,12 @@ class _DriverStoryImageEditorState extends State<DriverStoryImageEditor> {
   );
 
   String _colorName(Color color) => switch (color) {
-    Colors.white => 'branca',
-    const Color(0xFFFFD54F) => 'amarela',
-    const Color(0xFFFF4F8B) => 'rosa',
-    const Color(0xFF64B5F6) => 'azul',
-    const Color(0xFF69D99A) => 'verde',
-    Colors.black => 'preta',
+    AppAppearance.paletteWhite => 'branca',
+    AppAppearance.driverStoryEditorStickerYellow => 'amarela',
+    AppAppearance.driverStoryEditorStickerPink => 'rosa',
+    AppAppearance.driverStoryEditorStickerBlue => 'azul',
+    AppAppearance.driverStoryEditorStickerGreen => 'verde',
+    AppAppearance.paletteBlack => 'preta',
     _ => 'selecionada',
   };
 

@@ -1,6 +1,7 @@
 package com.flowai.app
 
 import androidx.annotation.NonNull
+import android.content.Intent
 import android.view.ViewGroup
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -29,6 +30,62 @@ class MainActivity : FlutterFragmentActivity() {
             when (call.method) {
                 "isSupported" -> result.success(android.os.Build.VERSION.SDK_INT >= 24)
                 "start" -> startLiveness(call, result)
+                else -> result.notImplemented()
+            }
+        }
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.flowai.app/driver_location/events",
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                DriverLocationEvents.setSink(events)
+            }
+
+            override fun onCancel(arguments: Any?) {
+                DriverLocationEvents.setSink(null)
+            }
+        })
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.flowai.app/client_location/events",
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                ClientLocationEvents.setSink(events)
+            }
+
+            override fun onCancel(arguments: Any?) {
+                ClientLocationEvents.setSink(null)
+            }
+        })
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.flowai.app/driver_location",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> startDriverLocationService(call, result, FastLocationSyncService.ACTION_START)
+                "updateMode" -> startDriverLocationService(
+                    call,
+                    result,
+                    FastLocationSyncService.ACTION_UPDATE_MODE,
+                )
+                "startClientLocationSync" -> startClientLocationSync(
+                    call,
+                    result,
+                    FastLocationSyncService.ACTION_START,
+                )
+                "updateClientLocationSync" -> startClientLocationSync(
+                    call,
+                    result,
+                    FastLocationSyncService.ACTION_UPDATE_MODE,
+                )
+                "stopClientLocationSync" -> {
+                    FastLocationSyncService.stopClientLocationSync(this)
+                    result.success(null)
+                }
+                "stop" -> {
+                    FastLocationSyncService.stopAllLocationTracking(this)
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -65,6 +122,165 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    private fun startDriverLocationService(
+        call: MethodCall,
+        result: MethodChannel.Result,
+        action: String,
+    ) {
+        val arguments = call.arguments as? Map<*, *>
+        val activeTrip = arguments?.get("activeTrip") as? Boolean
+        val intervalSeconds = (arguments?.get("intervalSeconds") as? Number)?.toInt()
+        val apiBaseUrl = arguments?.get("apiBaseUrl") as? String
+        val accessToken = arguments?.get("accessToken") as? String
+        val role = arguments?.get("role") as? String ?: FastLocationSyncService.ROLE_PROVIDER
+        val serviceId = arguments?.get("serviceId") as? String
+        val apiUri = apiBaseUrl?.let(android.net.Uri::parse)
+        if (activeTrip == null || intervalSeconds == null ||
+            intervalSeconds !in 1..60 ||
+            apiBaseUrl.isNullOrBlank() ||
+            accessToken.isNullOrBlank() ||
+            role !in setOf(
+                FastLocationSyncService.ROLE_PROVIDER,
+                FastLocationSyncService.ROLE_CLIENT,
+            ) ||
+            (role == FastLocationSyncService.ROLE_CLIENT &&
+                (!activeTrip || serviceId.isNullOrBlank())) ||
+            apiUri?.scheme != "https" ||
+            apiUri?.host.isNullOrBlank()
+        ) {
+            result.error(
+                "invalid_driver_location_arguments",
+                "O modo, o intervalo ou a autenticação do rastreamento são inválidos.",
+                null,
+            )
+            return
+        }
+
+        val fineGranted =
+            checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        val coarseGranted =
+            checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!fineGranted && !coarseGranted) {
+            result.error(
+                "location_permission_denied",
+                "Permissão de localização necessária para iniciar o GPS.",
+                null,
+            )
+            return
+        }
+
+        val serviceIntent = Intent(this, FastLocationSyncService::class.java).apply {
+            this.action = action
+            putExtra(FastLocationSyncService.EXTRA_ACTIVE_TRIP, activeTrip)
+            putExtra(FastLocationSyncService.EXTRA_INTERVAL_SECONDS, intervalSeconds)
+            putExtra(FastLocationSyncService.EXTRA_API_BASE_URL, apiBaseUrl)
+            putExtra(FastLocationSyncService.EXTRA_ACCESS_TOKEN, accessToken)
+            putExtra(FastLocationSyncService.EXTRA_ROLE, role)
+            putExtra(FastLocationSyncService.EXTRA_SERVICE_ID, serviceId)
+        }
+        try {
+            if (action == FastLocationSyncService.ACTION_START &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
+            ) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+            FastLocationSyncService.markTrackingRequested(role)
+            result.success(null)
+        } catch (error: SecurityException) {
+            result.error(
+                "location_service_denied",
+                error.message ?: "O Android não permitiu iniciar o serviço de localização.",
+                null,
+            )
+        } catch (error: IllegalStateException) {
+            result.error(
+                "location_service_unavailable",
+                error.message ?: "O serviço de localização não pôde ser iniciado.",
+                null,
+            )
+        }
+    }
+
+    private fun startClientLocationSync(
+        call: MethodCall,
+        result: MethodChannel.Result,
+        action: String,
+    ) {
+        val arguments = call.arguments as? Map<*, *>
+        val activeTrip = arguments?.get("activeTrip") as? Boolean
+        val intervalSeconds = (arguments?.get("intervalSeconds") as? Number)?.toInt()
+        val apiBaseUrl = arguments?.get("apiBaseUrl") as? String
+        val apiUri = apiBaseUrl?.let(android.net.Uri::parse)
+        if (activeTrip != false ||
+            intervalSeconds != FastLocationSyncService.CLIENT_LOCATION_INITIAL_INTERVAL_SECONDS ||
+            apiBaseUrl.isNullOrBlank() ||
+            apiUri?.scheme != "https" ||
+            apiUri?.host.isNullOrBlank()
+        ) {
+            result.error(
+                "invalid_client_location_arguments",
+                "A configuração da localização do cliente é inválida.",
+                null,
+            )
+            return
+        }
+
+        val fineGranted =
+            checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        val coarseGranted =
+            checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!fineGranted && !coarseGranted) {
+            result.error(
+                "location_permission_denied",
+                "Permissão de localização necessária para sincronizar a posição do cliente.",
+                null,
+            )
+            return
+        }
+
+        val serviceIntent = Intent(this, FastLocationSyncService::class.java).apply {
+            this.action = action
+            putExtra(FastLocationSyncService.EXTRA_ACTIVE_TRIP, false)
+            putExtra(
+                FastLocationSyncService.EXTRA_INTERVAL_SECONDS,
+                FastLocationSyncService.CLIENT_LOCATION_INITIAL_INTERVAL_SECONDS,
+            )
+            putExtra(FastLocationSyncService.EXTRA_API_BASE_URL, apiBaseUrl)
+            putExtra(FastLocationSyncService.EXTRA_ROLE, FastLocationSyncService.ROLE_CLIENT_COMMON)
+        }
+        try {
+            if (action == FastLocationSyncService.ACTION_START &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
+            ) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+            FastLocationSyncService.markTrackingRequested(
+                FastLocationSyncService.ROLE_CLIENT_COMMON,
+            )
+            result.success(null)
+        } catch (error: SecurityException) {
+            result.error(
+                "location_service_denied",
+                error.message ?: "O Android não permitiu iniciar o serviço de localização.",
+                null,
+            )
+        } catch (error: IllegalStateException) {
+            result.error(
+                "location_service_unavailable",
+                error.message ?: "O serviço de localização não pôde ser iniciado.",
+                null,
+            )
         }
     }
 

@@ -53,6 +53,13 @@ void main() {
     expect(find.text('Maria Silva'), findsOneWidget);
     expect(find.textContaining('Toyota'), findsOneWidget);
     expect(find.textContaining('ABC1D23'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(CircleAvatar),
+        matching: find.byIcon(Icons.person_rounded),
+      ),
+      findsOneWidget,
+    );
 
     await tester.ensureVisible(find.text('Motorista educado'));
     await tester.tap(find.text('Motorista educado'));

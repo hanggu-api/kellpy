@@ -138,34 +138,51 @@ class _ClientServiceProfessionalsScreenState
               ],
             );
           }
-          return ListView(
+          return ListView.builder(
             key: const PageStorageKey<String>(
               'client-service-professionals-list',
             ),
             padding: const EdgeInsets.all(AppAppearance.spacing16),
-            children: [
-              Text(
-                'Profissionais perto de você',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: AppAppearance.spacing4),
-              Text(
-                'Veja quem atende na sua região e escolha como contratar.',
-                style: Theme.of(
-                  context,
-                ).textTheme.bodyMedium?.copyWith(color: AppAppearance.muted),
-              ),
-              const SizedBox(height: AppAppearance.spacing16),
-              _searchBox(),
-              const SizedBox(height: AppAppearance.spacing16),
-              ...professionals.map(_professionalCard),
-              const SizedBox(height: AppAppearance.spacing8),
-              OutlinedButton.icon(
+            itemCount: professionals.length + 8,
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                return Text(
+                  'Profissionais perto de você',
+                  style: Theme.of(context).textTheme.titleLarge,
+                );
+              }
+              if (index == 1) {
+                return const SizedBox(height: AppAppearance.spacing4);
+              }
+              if (index == 2) {
+                return Text(
+                  'Veja quem atende na sua região e escolha como contratar.',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(color: AppAppearance.muted),
+                );
+              }
+              if (index == 3) {
+                return const SizedBox(height: AppAppearance.spacing16);
+              }
+              if (index == 4) return _searchBox();
+              if (index == 5) {
+                return const SizedBox(height: AppAppearance.spacing16);
+              }
+
+              final professionalIndex = index - 6;
+              if (professionalIndex < professionals.length) {
+                return _professionalCard(professionals[professionalIndex]);
+              }
+              if (professionalIndex == professionals.length) {
+                return const SizedBox(height: AppAppearance.spacing8);
+              }
+              return OutlinedButton.icon(
                 onPressed: _openRequest,
                 icon: const Icon(Icons.request_quote_outlined),
                 label: const Text('Pedir propostas para um serviço'),
-              ),
-            ],
+              );
+            },
           );
         },
       ),
@@ -283,7 +300,7 @@ class _ClientServiceProfessionalsScreenState
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               CircleAvatar(
-                radius: 42,
+                radius: AppAppearance.layoutSize42,
                 backgroundColor: AppAppearance.primary.withValues(alpha: .1),
                 backgroundImage: avatarUrl?.trim().isNotEmpty == true
                     ? NetworkImage(avatarUrl!)
@@ -332,9 +349,8 @@ class _ClientServiceProfessionalsScreenState
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
-                            style: TextButton.styleFrom(
-                              padding: EdgeInsets.zero,
-                            ),
+                            style:
+                                AppAppearance.clientServiceProfessionalResetButtonStyle(),
                           ),
                         ),
                         const SizedBox(width: AppAppearance.spacing6),
@@ -347,12 +363,8 @@ class _ClientServiceProfessionalsScreenState
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, 40),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                              ),
-                            ),
+                            style:
+                                AppAppearance.clientServiceProfessionalSubmitButtonStyle(),
                           ),
                         ),
                       ],
@@ -421,7 +433,7 @@ class _VerificationBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = verified ? Colors.green.shade700 : AppAppearance.muted;
+    final color = verified ? AppAppearance.deliveryAccept : AppAppearance.muted;
     return Text(
       verified ? '✓ Verificado' : '◌ Pendente de verificação',
       style: Theme.of(context).textTheme.labelMedium?.copyWith(color: color),

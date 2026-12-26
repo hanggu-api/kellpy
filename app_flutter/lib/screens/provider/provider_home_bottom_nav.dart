@@ -4,9 +4,6 @@ import '../../theme/app_appearance.dart';
 import '../../widgets/driver_navigation_bar.dart';
 import 'provider_profile_visuals.dart';
 
-const _driverProfileAccent = Color(0xFF4B1DFF);
-const _driverInactiveIcon = Color(0xFF667085);
-
 class ProviderHomeBottomNav extends StatelessWidget {
   const ProviderHomeBottomNav({
     super.key,
@@ -34,7 +31,7 @@ class ProviderHomeBottomNav extends StatelessWidget {
         iconWidget: const ProviderProfileIcon(
           key: ValueKey('provider-home-navigation-icon'),
           glyph: ProviderProfileGlyph.car,
-          color: _driverInactiveIcon,
+          color: AppAppearance.providerNavigationInactiveIcon,
           size: 30,
         ),
         selected: selectedTab == 0,
@@ -56,15 +53,15 @@ class ProviderHomeBottomNav extends StatelessWidget {
               const ProviderProfileIcon(
                 key: ValueKey('provider-charge-navigation-icon'),
                 glyph: ProviderProfileGlyph.charge,
-                color: _driverInactiveIcon,
-                size: 30,
+                color: AppAppearance.providerNavigationInactiveIcon,
+                size: 23,
               ),
               if (pointReady)
                 const Positioned(top: 1, right: 1, child: _ChargeReadyDot()),
             ],
           ),
         ),
-        selectedColor: _driverProfileAccent,
+        selectedColor: AppAppearance.providerProfileAccent,
         selected: selectedTab == 1,
         onTap: onChargeTap,
       ),
@@ -74,10 +71,10 @@ class ProviderHomeBottomNav extends StatelessWidget {
         iconWidget: const ProviderProfileIcon(
           key: ValueKey('provider-profile-navigation-icon'),
           glyph: ProviderProfileGlyph.profile,
-          color: _driverInactiveIcon,
+          color: AppAppearance.providerNavigationInactiveIcon,
           size: 30,
         ),
-        selectedColor: _driverProfileAccent,
+        selectedColor: AppAppearance.providerProfileAccent,
         selected: selectedTab == 3,
         onTap: onProfileTap,
       ),
@@ -87,10 +84,10 @@ class ProviderHomeBottomNav extends StatelessWidget {
         iconWidget: const ProviderProfileIcon(
           key: ValueKey('provider-network-navigation-icon'),
           glyph: ProviderProfileGlyph.network,
-          color: _driverInactiveIcon,
-          size: 30,
+          color: AppAppearance.providerNavigationInactiveIcon,
+          size: 25,
         ),
-        selectedColor: _driverProfileAccent,
+        selectedColor: AppAppearance.providerProfileAccent,
         selected: selectedTab == 4,
         onTap: onSocialTap,
       ),

@@ -106,6 +106,37 @@ application-level webhook in Mercado Pago instead.
 Marketplace refunds are proportional between the seller and platform; the
 platform may need to return its own share when a split order is refunded.
 
+## Reusable online Pix module
+
+The backend also includes an isolated online Pix module for future ride,
+pharmacy, restaurant, and business-payment integrations. It connects a
+provider or store receiver through Mercado Pago OAuth, creates idempotent Pix
+payments using that receiver's token, and verifies payment status against
+Mercado Pago before recording confirmation. The complete Pix amount goes to
+the connected receiver; this module does not add `application_fee` or split
+the payment.
+
+Connection management routes are:
+
+- Provider: `GET /api/v1/provider/online-pix` and
+  `POST /api/v1/provider/online-pix/connect`.
+- Store owner: `GET /api/v1/provider/stores/{storeId}/online-pix` and
+  `POST /api/v1/provider/stores/{storeId}/online-pix/connect`.
+- The OAuth callback reuses the configured
+  `/api/v1/payments/mercadopago/store/callback` redirect URI.
+- Pix notifications use
+  `/api/v1/payments/webhooks/mercadopago/online-pix`.
+
+The module uses the existing Marketplace OAuth client, encryption key, and
+online webhook signing secret. Its connections and payment ledger are separate
+from the current store and ride payment records. Applying
+`1110_online_pix_module.sql` creates the D1 schema; back up production D1
+before applying it. Existing debt, store-order, pharmacy, restaurant, and
+checkout flows are not migrated to this module yet. Domain handlers must
+validate the underlying order/debt, amount, payer, and receiver before calling
+the internal payment service; do not expose generic payment creation directly
+to clients.
+
 ## Store-owned Point payments
 
 The store's Pix connection and its Point connection are separate. Pix uses the

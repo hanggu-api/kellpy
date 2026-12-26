@@ -113,6 +113,8 @@ async function candidatesForRide(env: DispatchEnv, ride: Ride): Promise<Candidat
     JOIN "User" u ON u."id"=p."userId"
     JOIN "ProviderLocation" location ON location."providerId"=p."id"
     WHERE p."active"=1 AND p."available"=1 AND u."active"=1
+      AND p."mercadoPagoPointAccountId" IS NOT NULL
+      AND p."mercadoPagoPointCredentialsEncrypted" IS NOT NULL
       AND p."vehicleVerificationStatus"='APPROVED'
       AND location."updatedAt">=?
       AND EXISTS (
@@ -167,7 +169,8 @@ async function pendingOfferExists(env: DispatchEnv, ride: Ride): Promise<boolean
 
 async function priorProviderIds(env: DispatchEnv, serviceId: string): Promise<Set<string>> {
   const previous = await env.DB.prepare(
-    'SELECT "providerId" FROM "ServiceOffer" WHERE "serviceRequestId"=?',
+    `SELECT "providerId" FROM "ServiceOffer"
+     WHERE "serviceRequestId"=? AND "status"<>'DRIVER_CANCELLED'`,
   ).bind(serviceId).all<{ providerId: string }>();
   return new Set((previous.results ?? []).map((offer) => offer.providerId));
 }
@@ -241,31 +244,61 @@ async function createOffer(
         Number.isFinite(requestExpiry) ? requestExpiry : Number.POSITIVE_INFINITY,
       ));
   if (expiresAt <= now) return false;
-  const offerId = crypto.randomUUID();
   const price = Number(ride.suggestedPrice ?? ride.finalAmount ?? 0);
-  const inserted = await env.DB.prepare(`
-    INSERT OR IGNORE INTO "ServiceOffer"
-      ("id","serviceRequestId","providerId","price","message","status","createdAt","expiresAt","attempts","isFavoriteDriver")
-    VALUES (?,?,?,?,?,?,?,?,?,?)
-  `).bind(
-    offerId, ride.id, candidate.id, price, 'Despacho automático', 'PENDING',
-    now.toISOString(), expiresAt.toISOString(), 1, isFavorite ? 1 : 0,
-  ).run();
-  if (inserted.meta.changes !== 1) return false;
+  const cancelledOffer = await env.DB.prepare(`
+    SELECT "id","attempts" FROM "ServiceOffer"
+    WHERE "serviceRequestId"=? AND "providerId"=? AND "status"='DRIVER_CANCELLED'
+    LIMIT 1
+  `).bind(ride.id, candidate.id).first<{ id: string; attempts: number }>();
+  const offerId = cancelledOffer?.id ?? crypto.randomUUID();
+  const offerAttempt = cancelledOffer
+    ? Math.max(1, Number(cancelledOffer.attempts) || 1) + 1
+    : 1;
+  const offerUpdate = cancelledOffer
+    ? await env.DB.prepare(`
+        UPDATE "ServiceOffer"
+        SET "price"=?,"message"=?,"status"='PENDING',"createdAt"=?,
+            "respondedAt"=NULL,"expiresAt"=?,"attempts"=?,"isFavoriteDriver"=?
+        WHERE "id"=? AND "status"='DRIVER_CANCELLED'
+      `).bind(
+        price,
+        'Despacho automático',
+        now.toISOString(),
+        expiresAt.toISOString(),
+        offerAttempt,
+        isFavorite ? 1 : 0,
+        offerId,
+      ).run()
+    : await env.DB.prepare(`
+        INSERT OR IGNORE INTO "ServiceOffer"
+          ("id","serviceRequestId","providerId","price","message","status","createdAt","expiresAt","attempts","isFavoriteDriver")
+        VALUES (?,?,?,?,?,?,?,?,?,?)
+      `).bind(
+        offerId, ride.id, candidate.id, price, 'Despacho automático', 'PENDING',
+        now.toISOString(), expiresAt.toISOString(), offerAttempt, isFavorite ? 1 : 0,
+      ).run();
+  if (offerUpdate.meta.changes !== 1) return false;
 
   const opened = await env.DB.prepare(`
     UPDATE "ServiceRequest" SET "status"='OFFERED',"updatedAt"=?
     WHERE "id"=? AND "status" IN ('PENDING','OFFERED') AND "providerId" IS NULL
   `).bind(now.toISOString(), ride.id).run();
   if (opened.meta.changes !== 1) {
-    await env.DB.prepare('UPDATE "ServiceOffer" SET "status"=\'WITHDRAWN\',"respondedAt"=? WHERE "id"=? AND "status"=\'PENDING\'')
-      .bind(new Date().toISOString(), offerId).run();
+    await env.DB.prepare(
+      `UPDATE "ServiceOffer" SET "status"=?,"respondedAt"=?
+       WHERE "id"=? AND "status"='PENDING'`,
+    ).bind(
+      cancelledOffer ? 'DRIVER_CANCELLED' : 'WITHDRAWN',
+      new Date().toISOString(),
+      offerId,
+    ).run();
     return false;
   }
 
   await publishRideEvent(env.RIDE_ROOMS, `dispatch:${candidate.userId}`, 'service:dispatch', {
     serviceId: ride.id,
     offerId,
+    offerAttempt,
     ...(isFavorite ? { isFavoriteDriver: true } : {}),
   });
   const originAddress = displayAddress(ride.originAddress, 'Embarque não informado');
@@ -287,9 +320,12 @@ async function createOffer(
     body: `R$ ${price.toFixed(2)} · ${distanceToPickupKm.toFixed(1)} km até embarque`,
     serviceId: ride.id,
     amount: price,
-    dedupeKey: `DISPATCH:${offerId}`,
+    dedupeKey: offerAttempt === 1
+      ? `DISPATCH:${offerId}`
+      : `DISPATCH:${offerId}:${offerAttempt}`,
     metadata: {
       offerId,
+      offerAttempt,
       destination,
       originAddress,
       distanceToPickupKm,
@@ -301,6 +337,7 @@ async function createOffer(
       type: 'DISPATCH',
       serviceId: ride.id,
       offerId,
+      offerAttempt: String(offerAttempt),
       amount: price.toFixed(2),
       originAddress,
       destination,

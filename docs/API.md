@@ -183,7 +183,7 @@ configuração, fluxo de corrida, split e limites do fallback.
 | GET | `/geo/places/public-links/:slug` | Dados públicos do estabelecimento registrado |
 | GET | `/geo/places/public-links/:slug/profile` | Perfil público de uma loja registrada |
 | GET | `/geo/places/public-links/:slug/menu` | Cardápio público de uma loja registrada |
-| GET | `/geo/places/menu/photo/:file` | Foto do cardápio no armazenamento R2 (pública, cache 7 dias) |
+| GET | `/menu-images/:file` | Variante WebP do catálogo servida do R2 pelo Worker (pública, cache imutável) |
 | GET | `/geo/reverse?lat&lng` | Geocodificação reversa |
 | GET | `/geo/directions?originLat&originLng&destLat&destLng` | Rota: `{ encoded, distanceM, durationS, provider }` (OSRM) |
 | GET | `/geo/pois?input&lat?&lng?&radius?` | POIs reais via Overpass (restaurantes, farmácias, postos…) |

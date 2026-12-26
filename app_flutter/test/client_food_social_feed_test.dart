@@ -7,6 +7,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flowai/providers/auth_provider.dart';
 import 'package:flowai/providers/location_provider.dart';
 import 'package:flowai/models/store.dart';
@@ -66,7 +67,11 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _pumpUntilRequests(tester, requests, (pending) {
+      final paths = pending.map((request) => request.url.path);
+      return paths.any((path) => path.endsWith('/client/food-feed')) &&
+          paths.any((path) => path.endsWith('/places/explore'));
+    });
 
     expect(find.text('Smash da casa'), findsOneWidget);
     expect(find.text('Smille Foods'), findsWidgets);
@@ -296,12 +301,24 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _pumpUntilRequests(tester, requests, (pending) {
+      final paths = pending.map((request) => request.url.path);
+      return paths.any((path) => path.endsWith('/client/food-feed')) &&
+          paths.any((path) => path.endsWith('/places/explore'));
+    });
 
     await tester.tap(
       find.byKey(const ValueKey('restaurant-story-nearby-store')),
     );
-    await tester.pumpAndSettle();
+    await _pumpUntilRequests(
+      tester,
+      requests,
+      (pending) => pending.any(
+        (request) =>
+            request.url.path.endsWith('/client/food-feed') &&
+            request.url.queryParameters['placeId'] == 'nearby-store',
+      ),
+    );
 
     final restaurantFeedRequest = requests.firstWhere(
       (request) =>
@@ -718,7 +735,13 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _pumpUntilRequests(
+      tester,
+      requests,
+      (pending) => pending.any(
+        (request) => request.url.path.endsWith('/client/food-feed'),
+      ),
+    );
 
     final likeButton = find.byKey(const ValueKey('food-social-like-product-1'));
     await tester.drag(
@@ -841,8 +864,10 @@ void main() {
     tester,
   ) async {
     _setTestSize(tester);
+    final requests = <http.Request>[];
     final service = StoreService(
       client: MockClient((request) async {
+        requests.add(request);
         if (request.url.path.endsWith('/client/food-feed')) {
           return http.Response(jsonEncode(_feedResponse()), 200);
         }
@@ -860,14 +885,15 @@ void main() {
           };
           if (request.url.path.endsWith('/places/explore')) {
             return http.Response(
-              jsonEncode({'places': [store], 'hasMore': false, 'nextOffset': 1}),
+              jsonEncode({
+                'places': [store],
+                'hasMore': false,
+                'nextOffset': 1,
+              }),
               200,
             );
           }
-          return http.Response(
-            jsonEncode([store]),
-            200,
-          );
+          return http.Response(jsonEncode([store]), 200);
         }
         return http.Response('{}', 404);
       }),
@@ -889,17 +915,45 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _pumpUntilRequests(tester, requests, (pending) {
+      final paths = pending.map((request) => request.url.path);
+      return paths.any((path) => path.endsWith('/client/food-feed')) &&
+          paths.any((path) => path.endsWith('/places/explore'));
+    });
 
     await tester.tap(find.byKey(const ValueKey('food-social-search')));
-    await tester.pumpAndSettle();
+    await _pumpUntilRequests(
+      tester,
+      requests,
+      (pending) =>
+          pending.any((request) => request.url.path.endsWith('/stores/search')),
+    );
 
     expect(find.text('Pedir comida'), findsOneWidget);
     expect(find.text('Lanches'), findsOneWidget);
   });
 }
 
+Future<void> _pumpUntilRequests(
+  WidgetTester tester,
+  List<http.Request> requests,
+  bool Function(List<http.Request>) condition,
+) async {
+  for (var attempt = 0; attempt < 50 && !condition(requests); attempt++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  expect(
+    condition(requests),
+    isTrue,
+    reason:
+        'Observed API requests: '
+        '${requests.map((request) => request.url.path).join(', ')}',
+  );
+  await tester.pumpAndSettle();
+}
+
 void _setTestSize(WidgetTester tester) {
+  SharedPreferences.setMockInitialValues({});
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(393, 852);
   addTearDown(tester.view.resetDevicePixelRatio);

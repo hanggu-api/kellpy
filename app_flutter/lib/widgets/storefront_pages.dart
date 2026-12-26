@@ -48,6 +48,7 @@ class StoreProductPage extends StatefulWidget {
   final String? storeSlug;
   final String storeName;
   final String? storePhone;
+  final String? storeBrandColor;
   final String storeType;
   final bool foodMenuStore;
   final bool? storeOpenNow;
@@ -67,6 +68,7 @@ class StoreProductPage extends StatefulWidget {
     this.storeSlug,
     required this.storeName,
     required this.storePhone,
+    this.storeBrandColor,
     this.storeType = 'retail',
     this.foodMenuStore = false,
     this.storeOpenNow,
@@ -129,6 +131,9 @@ class _StoreProductPageState extends State<StoreProductPage> {
   bool get _isFoodStore {
     return widget.foodMenuStore || isFoodMenuType(widget.storeType);
   }
+
+  bool get _isPharmacyStore =>
+      FreshBuyerStorefrontTheme.isPharmacyType(widget.storeType);
 
   bool get _canLoadFoodMenu =>
       _isFoodStore &&
@@ -458,7 +463,13 @@ class _StoreProductPageState extends State<StoreProductPage> {
                       icon: const Icon(Icons.arrow_back_rounded),
                     )
                   : null,
-              title: _isFoodStore ? null : const Text('Detalhes do produto'),
+              title: _isFoodStore
+                  ? null
+                  : Text(
+                      _isPharmacyStore
+                          ? 'Detalhes do medicamento'
+                          : 'Detalhes do produto',
+                    ),
               actions: _isFoodStore
                   ? [
                       IconButton(
@@ -590,6 +601,31 @@ class _StoreProductPageState extends State<StoreProductPage> {
                           ],
                         ),
                       ),
+                    ),
+                    const SizedBox(height: AppAppearance.layoutSize8),
+                  ],
+                  if (_isPharmacyStore) ...[
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.medication_outlined,
+                          size: AppAppearance.layoutSize20,
+                          color: FreshBuyerStorefrontTheme.pharmacyAction,
+                        ),
+                        const SizedBox(width: AppAppearance.layoutSize8),
+                        Expanded(
+                          child: Text(
+                            'Farmácia: ${widget.storeName}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: FreshBuyerStorefrontTheme.muted,
+                              fontSize: AppAppearance.fontSizeBody,
+                              fontWeight: AppAppearance.fontWeightSemiBold,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: AppAppearance.layoutSize8),
                   ],
@@ -870,6 +906,8 @@ class _StoreProductPageState extends State<StoreProductPage> {
                       ),
               ),
       ),
+      brandColor: widget.storeBrandColor,
+      storeType: widget.storeType,
     );
   }
 
@@ -1006,6 +1044,11 @@ class _StoreProductPageState extends State<StoreProductPage> {
       style: AppAppearance.elevatedButtonStyle(
         backgroundColor: _isFoodStore
             ? AppAppearance.appRed
+            : _isPharmacyStore
+            ? FreshBuyerStorefrontTheme.storeBrandColor(
+                storeType: widget.storeType,
+                brandColor: widget.storeBrandColor,
+              )
             : FreshBuyerStorefrontTheme.storeTypeColor(widget.storeType),
         foregroundColor: AppAppearance.paletteWhite,
         padding: const EdgeInsets.symmetric(
@@ -1382,6 +1425,8 @@ class _StoreProductPageState extends State<StoreProductPage> {
           storeSlug: widget.storeSlug,
           deliveryEnabled: widget.deliveryEnabled,
           pickupEnabled: widget.pickupEnabled,
+          storeType: widget.storeType,
+          storeBrandColor: widget.storeBrandColor,
           tokenProvider: tokenProvider,
           storeService: widget.storeService,
           returnToStoreWhenEmpty: true,
@@ -1517,6 +1562,8 @@ class StoreCartBar extends StatelessWidget {
   final bool? pickupEnabled;
   final TokenProvider? tokenProvider;
   final bool compactFooter;
+  final String? storeType;
+  final String? brandColor;
 
   const StoreCartBar({
     super.key,
@@ -1526,6 +1573,8 @@ class StoreCartBar extends StatelessWidget {
     this.pickupEnabled,
     this.tokenProvider,
     this.compactFooter = false,
+    this.storeType,
+    this.brandColor,
   });
 
   @override
@@ -1546,6 +1595,8 @@ class StoreCartBar extends StatelessWidget {
           storeSlug: storeSlug ?? cart.storeSlug,
           deliveryEnabled: deliveryEnabled,
           pickupEnabled: pickupEnabled,
+          storeType: storeType,
+          storeBrandColor: brandColor,
           tokenProvider: tokenProvider,
           returnToStoreWhenEmpty: true,
         ),
@@ -1581,6 +1632,8 @@ class StoreCartBar extends StatelessWidget {
             ),
           ),
         ),
+        brandColor: brandColor,
+        storeType: storeType,
       );
     }
 
@@ -1591,7 +1644,12 @@ class StoreCartBar extends StatelessWidget {
         height: AppAppearance.layoutSize58,
         child: FilledButton(
           style: AppAppearance.filledButtonStyle(
-            backgroundColor: FreshBuyerStorefrontTheme.profileTabSelected,
+            backgroundColor: FreshBuyerStorefrontTheme.isPharmacyType(storeType)
+                ? FreshBuyerStorefrontTheme.storeBrandColor(
+                    storeType: storeType,
+                    brandColor: brandColor,
+                  )
+                : FreshBuyerStorefrontTheme.profileTabSelected,
             foregroundColor: AppAppearance.paletteWhite,
             padding: const EdgeInsets.symmetric(
               horizontal: AppAppearance.spacing12,
@@ -2010,6 +2068,8 @@ class StoreCartPage extends StatefulWidget {
   final bool? pickupEnabled;
   final bool returnToStoreWhenEmpty;
   final bool showMapTiles;
+  final String? storeType;
+  final String? storeBrandColor;
   final TokenProvider? tokenProvider;
   final StoreService? storeService;
   final MapsService? mapsService;
@@ -2023,6 +2083,8 @@ class StoreCartPage extends StatefulWidget {
     this.pickupEnabled,
     this.returnToStoreWhenEmpty = false,
     this.showMapTiles = true,
+    this.storeType,
+    this.storeBrandColor,
     this.tokenProvider,
     this.storeService,
     this.mapsService,
@@ -2038,6 +2100,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
   final _addressFocusNode = FocusNode();
   final _complementController = TextEditingController();
   final _noteController = TextEditingController();
+  final _guestPixEmailController = TextEditingController();
   final String _orderIdempotencyKey = const Uuid().v4();
   late final LocationProvider _locationProvider;
   late final bool _ownsLocationProvider;
@@ -2081,21 +2144,23 @@ class _StoreCartPageState extends State<StoreCartPage> {
   @override
   void initState() {
     super.initState();
-    _originStoreSlug = (widget.storeSlug ?? context.read<StoreCart>().storeSlug)
-        ?.trim();
+    final cart = context.read<StoreCart>();
+    final isDiningOrder = cart.diningOrderChannel != 'STORE';
+    _originStoreSlug = (widget.storeSlug ?? cart.storeSlug)?.trim();
     final auth = context.read<AuthProvider?>();
     _tokenProvider =
         widget.tokenProvider ??
         widget.storeService?.tokenProvider ??
         () => auth?.token;
     final activeStoreSlug = _activeStoreSlug;
-    final hasCartItems = context.read<StoreCart>().itemCount > 0;
-    _deliveryEnabled = widget.deliveryEnabled;
-    _pickupEnabled = activeStoreSlug == null
+    final hasCartItems = cart.itemCount > 0;
+    _deliveryEnabled = isDiningOrder ? false : widget.deliveryEnabled;
+    _pickupEnabled = isDiningOrder || activeStoreSlug == null
         ? true
         : widget.pickupEnabled ?? false;
     _storeAvailabilityLoading = activeStoreSlug != null && hasCartItems;
-    _delivery = activeStoreSlug == null || widget.deliveryEnabled;
+    _delivery =
+        !isDiningOrder && (activeStoreSlug == null || widget.deliveryEnabled);
     _paymentMethod = _delivery ? 'CASH_ON_DELIVERY' : 'CASH_AT_PICKUP';
     _storeService =
         widget.storeService ?? StoreService(tokenProvider: _tokenProvider);
@@ -2117,7 +2182,8 @@ class _StoreCartPageState extends State<StoreCartPage> {
     }
     final storeSlug = activeStoreSlug;
     if (storeSlug != null &&
-        (auth?.user?.role == 'CLIENT' ||
+        (isDiningOrder ||
+            auth?.user?.role == 'CLIENT' ||
             (auth == null && _tokenProvider()?.isNotEmpty == true))) {
       _loadPaymentOptions(storeSlug);
     }
@@ -2133,6 +2199,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
     _addressFocusNode.dispose();
     _complementController.dispose();
     _noteController.dispose();
+    _guestPixEmailController.dispose();
     if (_ownsLocationProvider) _locationProvider.dispose();
     if (widget.mapsService == null) _mapsService.dispose();
     if (widget.storeService == null) _storeService.dispose();
@@ -2152,6 +2219,9 @@ class _StoreCartPageState extends State<StoreCartPage> {
 
   String? get _activeStoreSlug =>
       widget.storeSlug ?? context.read<StoreCart>().storeSlug;
+
+  bool get _isDiningOrder =>
+      context.read<StoreCart>().diningOrderChannel != 'STORE';
 
   String? get _storeOrderBlockedMessage {
     if (_activeStoreSlug == null) return null;
@@ -2178,10 +2248,10 @@ class _StoreCartPageState extends State<StoreCartPage> {
           openNow: store.openNow,
           openingHours: store.openingHours,
         );
-        _deliveryEnabled = store.deliveryEnabled;
-        _pickupEnabled = store.pickupEnabled;
-        _delivery = store.deliveryEnabled;
-        _deliveryMethodConfirmed = false;
+        _deliveryEnabled = _isDiningOrder ? false : store.deliveryEnabled;
+        _pickupEnabled = _isDiningOrder || store.pickupEnabled;
+        _delivery = !_isDiningOrder && store.deliveryEnabled;
+        _deliveryMethodConfirmed = _isDiningOrder;
         _paymentMethod = _delivery ? 'CASH_ON_DELIVERY' : 'CASH_AT_PICKUP';
         _storeAvailabilityLoading = false;
         _storeAvailabilityError = null;
@@ -2192,9 +2262,9 @@ class _StoreCartPageState extends State<StoreCartPage> {
       setState(() {
         _loadedStore = null;
         _storeOrderAvailability = null;
-        _deliveryEnabled = widget.deliveryEnabled;
-        _pickupEnabled = false;
-        _delivery = _deliveryEnabled;
+        _deliveryEnabled = _isDiningOrder ? false : widget.deliveryEnabled;
+        _pickupEnabled = _isDiningOrder;
+        _delivery = !_isDiningOrder && _deliveryEnabled;
         _paymentMethod = _delivery ? 'CASH_ON_DELIVERY' : 'CASH_AT_PICKUP';
         _storeAvailabilityLoading = false;
         _storeAvailabilityError =
@@ -2406,7 +2476,9 @@ class _StoreCartPageState extends State<StoreCartPage> {
     setState(() {});
   }
 
-  List<RidePaymentMethodOption> _orderPaymentMethods() => [
+  List<RidePaymentMethodOption> _orderPaymentMethods({
+    required bool diningOrder,
+  }) => [
     if (_pixAvailable && (_deliveryEnabled || _pickupEnabled))
       const RidePaymentMethodOption(
         key: 'PIX',
@@ -2432,20 +2504,25 @@ class _StoreCartPageState extends State<StoreCartPage> {
           color: AppAppearance.ridePaymentGreen,
         ),
     ] else if (!_delivery && _pickupEnabled) ...[
-      const RidePaymentMethodOption(
+      RidePaymentMethodOption(
         key: 'CASH_AT_PICKUP',
         label: 'Dinheiro',
-        subtitle: 'Pague ao retirar na loja',
+        subtitle: diningOrder
+            ? 'Pague à equipe no local'
+            : 'Pague ao retirar na loja',
         icon: Icons.payments_rounded,
         color: AppAppearance.ridePaymentGreen,
       ),
-      const RidePaymentMethodOption(
-        key: 'CARD_AT_PICKUP',
-        label: 'Cartão',
-        subtitle: 'Pague com cartão ao retirar na loja',
-        icon: Icons.credit_card_rounded,
-        color: AppAppearance.ridePaymentGreen,
-      ),
+      if (!diningOrder || _pointAvailable)
+        RidePaymentMethodOption(
+          key: 'CARD_AT_PICKUP',
+          label: diningOrder ? 'Cartão na maquininha Point' : 'Cartão',
+          subtitle: diningOrder
+              ? 'Pague à equipe com a maquininha Point'
+              : 'Pague com cartão ao retirar na loja',
+          icon: Icons.credit_card_rounded,
+          color: AppAppearance.ridePaymentGreen,
+        ),
     ],
   ];
 
@@ -3011,6 +3088,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
   @override
   Widget build(BuildContext context) {
     final cart = context.watch<StoreCart>();
+    final isDiningOrder = cart.diningOrderChannel != 'STORE';
     final cartBloc = context.read<StoreCartBloc?>();
     final cartState = cartBloc?.state;
     final syncNotice = cartState?.syncNotice ?? cart.syncNotice;
@@ -3020,6 +3098,16 @@ class _StoreCartPageState extends State<StoreCartPage> {
     _restoreStoreHomeWhenCartIsEmpty(cart);
     final phone = normalizeWhatsAppNumber(cart.storePhone);
     final createsCloudflareOrder = _activeStoreSlug != null;
+    final storeType = widget.storeType ?? _loadedStore?.type;
+    final storeBrandColor = widget.storeBrandColor ?? _loadedStore?.brandColor;
+    final checkoutButtonColor = createsCloudflareOrder
+        ? FreshBuyerStorefrontTheme.isPharmacyType(storeType)
+              ? FreshBuyerStorefrontTheme.storeBrandColor(
+                  storeType: storeType,
+                  brandColor: storeBrandColor,
+                )
+              : FreshBuyerStorefrontTheme.profileTabSelected
+        : FreshBuyerStorefrontTheme.brand;
     final orderTotalCents = createsCloudflareOrder
         ? _orderTotalCents(cart)
         : null;
@@ -3027,9 +3115,13 @@ class _StoreCartPageState extends State<StoreCartPage> {
     final isClient =
         auth?.user?.role == 'CLIENT' ||
         (auth == null && _tokenProvider()?.isNotEmpty == true);
-    return FreshBuyerStorefrontTheme.wrap(
-      context,
-      Scaffold(
+    return Theme(
+      data: FreshBuyerStorefrontTheme.data(
+        context,
+        brandColor: storeBrandColor,
+        storeType: storeType,
+      ),
+      child: Scaffold(
         backgroundColor: _StorefrontColors.background,
         appBar: AppBar(
           leading: IconButton(
@@ -3178,7 +3270,9 @@ class _StoreCartPageState extends State<StoreCartPage> {
                     ),
                     const SizedBox(height: AppAppearance.layoutSize12),
                   ],
-                  if (createsCloudflareOrder && !isClient) ...[
+                  if (createsCloudflareOrder &&
+                      !isClient &&
+                      !isDiningOrder) ...[
                     const ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(Icons.lock_outline_rounded),
@@ -3240,7 +3334,34 @@ class _StoreCartPageState extends State<StoreCartPage> {
                     ),
                   ),
                   const SizedBox(height: AppAppearance.layoutSize8),
-                  if (_deliveryMethodConfirmed)
+                  if (isDiningOrder)
+                    Container(
+                      constraints: const BoxConstraints(minHeight: 68),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppAppearance.spacing12,
+                        vertical: AppAppearance.spacing8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: FreshBuyerStorefrontTheme.card,
+                        borderRadius: BorderRadius.circular(
+                          AppAppearance.radiusCardSmall,
+                        ),
+                        border: Border.all(
+                          color: FreshBuyerStorefrontTheme.border,
+                        ),
+                      ),
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.table_restaurant_outlined),
+                        title: Text('Mesa: ${cart.diningTableLabel ?? '—'}'),
+                        subtitle: Text(
+                          cart.diningOrderChannel == 'WAITER'
+                              ? 'Pedido registrado pela equipe'
+                              : 'Pedido pelo QR da mesa',
+                        ),
+                      ),
+                    )
+                  else if (_deliveryMethodConfirmed)
                     _checkoutChoiceSummary(
                       key: const Key('delivery-method-summary'),
                       editKey: const Key('delivery-method-summary-edit'),
@@ -3347,7 +3468,9 @@ class _StoreCartPageState extends State<StoreCartPage> {
                       ),
                     ),
                   if (createsCloudflareOrder &&
-                      _orderPaymentMethods().isNotEmpty) ...[
+                      _orderPaymentMethods(
+                        diningOrder: isDiningOrder,
+                      ).isNotEmpty) ...[
                     const SizedBox(height: AppAppearance.layoutSize18),
                     IgnorePointer(
                       ignoring: _sending,
@@ -3356,12 +3479,32 @@ class _StoreCartPageState extends State<StoreCartPage> {
                         child: RidePaymentMethodSelector(
                           key: const ValueKey('store-order-payment-selector'),
                           selectedMethod: _paymentMethod,
-                          methods: _orderPaymentMethods(),
+                          methods: _orderPaymentMethods(
+                            diningOrder: isDiningOrder,
+                          ),
                           activeColor: AppAppearance.ink,
                           onChanged: (method) {
                             setState(() => _paymentMethod = method);
                           },
                         ),
+                      ),
+                    ),
+                  ],
+                  if (createsCloudflareOrder &&
+                      isDiningOrder &&
+                      !isClient &&
+                      _paymentMethod == 'PIX') ...[
+                    const SizedBox(height: AppAppearance.layoutSize12),
+                    TextField(
+                      key: const ValueKey('guest-dining-pix-email'),
+                      controller: _guestPixEmailController,
+                      keyboardType: TextInputType.emailAddress,
+                      textInputAction: TextInputAction.done,
+                      autofillHints: const [AutofillHints.email],
+                      decoration: const InputDecoration(
+                        labelText: 'E-mail para o comprovante Pix',
+                        hintText: 'voce@exemplo.com',
+                        border: OutlineInputBorder(),
                       ),
                     ),
                   ],
@@ -3686,9 +3829,7 @@ class _StoreCartPageState extends State<StoreCartPage> {
                   height: AppAppearance.layoutSize54,
                   child: ElevatedButton(
                     style: AppAppearance.elevatedButtonStyle(
-                      backgroundColor: createsCloudflareOrder
-                          ? FreshBuyerStorefrontTheme.profileTabSelected
-                          : FreshBuyerStorefrontTheme.brand,
+                      backgroundColor: checkoutButtonColor,
                       foregroundColor: AppAppearance.paletteWhite,
                       disabledBackgroundColor: AppAppearance.neutralGray,
                       disabledForegroundColor: AppAppearance.muted,
@@ -4109,7 +4250,9 @@ class _StoreCartPageState extends State<StoreCartPage> {
     final hasClientSession =
         auth?.user?.role == 'CLIENT' ||
         (auth == null && _tokenProvider()?.isNotEmpty == true);
-    if (storeSlug != null && !hasClientSession) {
+    final isGuestDiningOrder =
+        cart.diningOrderChannel == 'QR' && !hasClientSession;
+    if (storeSlug != null && !hasClientSession && !isGuestDiningOrder) {
       if (auth != null) {
         context.go(
           Uri(
@@ -4222,12 +4365,30 @@ class _StoreCartPageState extends State<StoreCartPage> {
   }
 
   Future<void> _createCloudflareOrder(StoreCart cart, String storeSlug) async {
+    final isGuestDiningOrder =
+        cart.diningOrderChannel == 'QR' && !_hasClientSession;
+    final guestEmail = _guestPixEmailController.text.trim();
+    if (isGuestDiningOrder &&
+        _paymentMethod == 'PIX' &&
+        (guestEmail.length > 254 ||
+            !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(guestEmail))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Informe um e-mail válido para receber o comprovante Pix.',
+          ),
+        ),
+      );
+      return;
+    }
     setState(() => _sending = true);
     try {
       final receipt = await _storeService.createOrder(
         slug: storeSlug,
         idempotencyKey: _orderIdempotencyKey,
         paymentMethod: _paymentMethod,
+        orderChannel: cart.diningOrderChannel,
+        tablePublicId: cart.diningTablePublicId,
         deliveryMethod: _delivery ? 'DELIVERY' : 'PICKUP',
         deliveryQuoteId: _delivery ? _deliveryQuote!.id : null,
         deliveryAddress: _delivery ? _addressController.text.trim() : null,
@@ -4248,11 +4409,26 @@ class _StoreCartPageState extends State<StoreCartPage> {
           ? await _storeService.createPixPayment(
               slug: storeSlug,
               orderId: receipt.id,
+              guestAccessToken: receipt.guestAccessToken,
+              guestEmail: isGuestDiningOrder ? guestEmail : null,
             )
           : receipt;
+      final storeName = cart.storeName;
       cart.clear();
       if (!mounted) return;
-      context.go('/client/store-orders', extra: finalReceipt.id);
+      if (receipt.guestAccessToken != null) {
+        context.go(
+          '/client/dining-order-confirmation',
+          extra: {
+            'receipt': finalReceipt,
+            'storeName': storeName,
+            'storeSlug': storeSlug,
+            'guestAccessToken': receipt.guestAccessToken,
+          },
+        );
+      } else {
+        context.go('/client/store-orders', extra: finalReceipt.id);
+      }
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -4270,6 +4446,7 @@ class StoreOrderConfirmationPage extends StatefulWidget {
     required this.storeName,
     required this.receipt,
     this.storeSlug,
+    this.guestAccessToken,
     this.tokenProvider,
     this.storeService,
   });
@@ -4277,6 +4454,7 @@ class StoreOrderConfirmationPage extends StatefulWidget {
   final String storeName;
   final StoreOrderReceipt receipt;
   final String? storeSlug;
+  final String? guestAccessToken;
   final TokenProvider? tokenProvider;
   final StoreService? storeService;
 
@@ -4285,8 +4463,7 @@ class StoreOrderConfirmationPage extends StatefulWidget {
       _StoreOrderConfirmationPageState();
 }
 
-class _StoreOrderConfirmationPageState
-    extends State<StoreOrderConfirmationPage>
+class _StoreOrderConfirmationPageState extends State<StoreOrderConfirmationPage>
     with WidgetsBindingObserver {
   late StoreOrderReceipt _receipt;
   late final StoreService _storeService;
@@ -4335,9 +4512,11 @@ class _StoreOrderConfirmationPageState
           mounted &&
           widget.storeSlug != null &&
           !const ['COMPLETED', 'CANCELLED'].contains(_receipt.status) &&
-          !const ['FAILED', 'REFUNDED', 'DISPUTED'].contains(
-            _receipt.paymentStatus,
-          )) {
+          !const [
+            'FAILED',
+            'REFUNDED',
+            'DISPUTED',
+          ].contains(_receipt.paymentStatus)) {
         _orderPoll = Timer.periodic(const Duration(seconds: 30), (_) {
           PerfMonitor.countEvent('timer.store.order_status_tick');
           _refreshOrderStatus();
@@ -4363,6 +4542,7 @@ class _StoreOrderConfirmationPageState
       final latest = await _storeService.getOrderPayment(
         slug: widget.storeSlug!,
         orderId: _receipt.id,
+        guestAccessToken: widget.guestAccessToken,
       );
       if (!mounted) return;
       setState(() => _receipt = latest);
@@ -4601,7 +4781,9 @@ class _StoreOrderConfirmationPageState
           ),
           const SizedBox(height: AppAppearance.spacing24),
           FilledButton(
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: widget.guestAccessToken == null
+                ? () => Navigator.of(context).pop()
+                : () => context.go('/client/home'),
             child: const Text('Voltar à loja'),
           ),
         ],

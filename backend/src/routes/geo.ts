@@ -16,7 +16,7 @@ import {
 } from '../lib/mapbox';
 import { smartSearch, confirmSearchSelection, SearchUpstreamError } from '../lib/smart_search';
 import { getPlaceProfile } from '../lib/place_profile';
-import { getPlaceMenu, menuPhotoUrl, isAllowedMenuImage, menuImagesDir } from '../lib/place_menu';
+import { getPlaceMenu } from '../lib/place_menu';
 import { createOrUpdatePublicPlaceLink } from '../lib/public_place_links';
 
 const router = Router();
@@ -635,23 +635,6 @@ router.get('/places/menu', requireAuth, asyncHandler(async (req, res) => {
         optionGroups: i.optionGroups,
       })),
     })),
-  });
-}));
-
-// ── Fotos do cardápio (arquivos estáticos em backend/data/menu_images) ──
-// Público e cacheável: o <Image> do Flutter não envia token; não há dado
-// sensível aqui (só fotos de cardápio).
-router.get('/places/menu/photo/:file', asyncHandler(async (req, res) => {
-  const file = String(req.params.file ?? '');
-  if (!isAllowedMenuImage(file)) {
-    res.status(400).json({ error: 'Arquivo inválido' });
-    return;
-  }
-  const dir = menuImagesDir();
-  res.sendFile(file, { root: dir, headers: { 'Cache-Control': 'public, max-age=604800' } }, (err) => {
-    if (err && !res.headersSent) {
-      res.status(404).json({ error: 'Foto não encontrada' });
-    }
   });
 }));
 

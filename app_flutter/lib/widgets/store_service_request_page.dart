@@ -485,9 +485,8 @@ class _StoreServiceRequestPageState extends State<StoreServiceRequestPage> {
                             onPressed: () =>
                                 setState(() => _attachments.removeAt(index)),
                             icon: const Icon(Icons.close),
-                            style: IconButton.styleFrom(
-                              backgroundColor: Colors.white,
-                            ),
+                            style:
+                                AppAppearance.storeServiceRequestActionButtonStyle(),
                           ),
                         ),
                       ],
@@ -549,7 +548,7 @@ class _StoreServiceRequestPageState extends State<StoreServiceRequestPage> {
               height: 44,
               child: const Icon(
                 Icons.location_pin,
-                color: Colors.red,
+                color: AppAppearance.materialRed,
                 size: 40,
               ),
             ),

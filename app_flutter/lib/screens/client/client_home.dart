@@ -46,6 +46,7 @@ import '../../widgets/ride_radar_find_button.dart';
 import '../../widgets/google_street_view_embed.dart';
 import '../../widgets/map_with_dynamic_panel.dart';
 import '../../widgets/ride_point_passenger_instruction.dart';
+import '../../widgets/ride_safety_actions.dart';
 import '../../widgets/ride_radar_map.dart';
 import '../../widgets/stripe_intent_element.dart';
 import '../../utils/address_format.dart';
@@ -59,6 +60,7 @@ import '../../widgets/client_section_navigation_bar.dart';
 import '../../widgets/perf_report_overlay.dart';
 import '../shared/ride_chat_push_screen.dart';
 import 'client_explore_screen.dart';
+import 'client_ride_destination_confirmation.dart';
 
 /// Endereco enviado ao backend ja no padrao do projeto (logradouro, numero,
 /// bairro, cidade, UF e CEP), para o registro nao depender do texto exato
@@ -259,6 +261,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   final int _notificationsUnread = 3;
   double _mapRotation = 0;
   double _currentCompassHeading = 0;
+  bool _mapRotationUpdateQueued = false;
   bool _followModeEnabled = true;
   StreamSubscription<MagnetometerEvent>? _compassSubscription;
   StreamSubscription<AccelerometerEvent>? _gravitySubscription;
@@ -318,6 +321,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   bool _nearbyDriversLoading = false;
   List<NearbyDriver>? _pendingNearbyDrivers;
   bool _nearbyDriversUpdateScheduled = false;
+  bool _homeListIsScrolling = false;
 
   late final LayoutService _layoutService;
   bool _layoutLoading = true;
@@ -379,10 +383,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     }
     if (!mounted) return;
     _startupRecoveryReady = true;
-    _nearbyDriversTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      PerfMonitor.countEvent('timer.client.nearby_drivers_tick');
-      _refreshNearbyDrivers();
-    });
+    if (!_homeListIsScrolling) _startNearbyDriversPolling();
     unawaited(_initializeInitialDestination());
     unawaited(_loadLayout());
     final initialTrackingRequest = widget.initialTrackingRequest;
@@ -391,6 +392,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     } else {
       _startTracking(initialTrackingRequest.id);
     }
+
     // Pagamentos e sensores não são necessários para pintar a Home. Adiá-los
     // libera o primeiro frame e evita competir com layout, mapa e sessão.
     _deferredHomeTasksTimer = Timer(const Duration(milliseconds: 250), () {
@@ -399,6 +401,31 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
       unawaited(_loadAvailableRidePaymentMethods());
       _startCompassTracking();
     });
+  }
+
+  void _startNearbyDriversPolling() {
+    if (_nearbyDriversTimer?.isActive == true || _nearbyAuthFailed) return;
+    _nearbyDriversTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      PerfMonitor.countEvent('timer.client.nearby_drivers_tick');
+      _refreshNearbyDrivers();
+    });
+  }
+
+  void _onHomeListScrollActivityChanged(bool isScrolling) {
+    if (!mounted || _homeListIsScrolling == isScrolling) return;
+    _homeListIsScrolling = isScrolling;
+    if (isScrolling) {
+      _nearbyDriversTimer?.cancel();
+      _nearbyDriversTimer = null;
+      _stopCompassTracking();
+      return;
+    }
+
+    _applyPendingNearbyDrivers();
+    if (_startupRecoveryReady) _startNearbyDriversPolling();
+    if (_followModeEnabled && _trackingRequestId == null) {
+      _startCompassTracking();
+    }
   }
 
   @override
@@ -1091,6 +1118,43 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     await _updateRoute();
   }
 
+  /// Quando o passageiro escolhe um destino na lista de autocompletar, abre a
+  /// tela de confirmacao (mapa + Street View) antes de aplicar o destino.
+  Future<void> _onDestinationPlaceSelected(PlaceLocation loc) async {
+    if (!mounted) return;
+    final confirmed = await context.push<RideDestinationSelection>(
+      Uri(
+        path: '/client/ride-confirm-destination',
+        queryParameters: {
+          'destLat': loc.lat.toString(),
+          'destLng': loc.lng.toString(),
+          'destAddress': loc.formattedAddress ?? '',
+          'destDisplayAddress': loc.addressForDisplay ?? '',
+          'destPlaceName': loc.placeName ?? '',
+          'destBusinessType': loc.businessType ?? '',
+          'destCity': loc.city ?? '',
+          if (_origin != null) ...{
+            'originLat': _origin!.lat.toString(),
+            'originLng': _origin!.lng.toString(),
+            'originAddress': _origin!.formattedAddress ?? _originCtrl.text,
+          },
+        },
+      ).toString(),
+    );
+    if (!mounted || confirmed == null) return;
+    await _onDestinationSelected(
+      PlaceLocation(
+        lat: confirmed.position.latitude,
+        lng: confirmed.position.longitude,
+        formattedAddress: confirmed.address,
+        addressForDisplay: loc.addressForDisplay,
+        placeName: loc.placeName,
+        businessType: loc.businessType,
+        city: loc.city,
+      ),
+    );
+  }
+
   void _cancelRideSelection() {
     if (!mounted) return;
     _initialRideGeneration++;
@@ -1431,7 +1495,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     if (!_shouldPollNearbyDrivers ||
         current == null ||
         _nearbyAuthFailed ||
-        _nearbyDriversLoading) {
+        _nearbyDriversLoading ||
+        _homeListIsScrolling) {
       return;
     }
     _nearbyDriversLoading = true;
@@ -1446,24 +1511,18 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
         return;
       }
       _pendingNearbyDrivers = List<NearbyDriver>.unmodifiable(drivers);
-      if (_nearbyDriversUpdateScheduled) return;
-      _nearbyDriversUpdateScheduled = true;
-      WidgetsBinding.instance.endOfFrame.then((_) {
-        _nearbyDriversUpdateScheduled = false;
-        if (!mounted) return;
-        final pending = _pendingNearbyDrivers;
-        _pendingNearbyDrivers = null;
-        if (pending == null || _nearbyDriversEqual(pending)) return;
-        setState(() => _nearbyDrivers = pending);
-      });
+      _scheduleNearbyDriversUpdate();
     } on NearbyDriversAuthError {
-      // A lista de motoristas próximos é apenas decorativa na Home. Se o
-      // endpoint opcional rejeitar a sessão, a tela continua utilizável para
-      // buscar destino e solicitar a corrida; operações críticas continuam
-      // responsáveis por validar a autenticação.
       _nearbyDriversTimer?.cancel();
+      _nearbyDriversTimer = null;
       if (!mounted) return;
-      setState(() => _nearbyAuthFailed = true);
+      // Nearby drivers are decorative; keep Home usable when this endpoint
+      // rejects the session.
+      if (_homeListIsScrolling) {
+        _nearbyAuthFailed = true;
+      } else {
+        setState(() => _nearbyAuthFailed = true);
+      }
     } catch (error, stack) {
       AppLogger.warn(
         'ClientHomeScreen',
@@ -1474,6 +1533,28 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     } finally {
       _nearbyDriversLoading = false;
     }
+  }
+
+  void _scheduleNearbyDriversUpdate() {
+    if (_homeListIsScrolling ||
+        _nearbyDriversUpdateScheduled ||
+        _pendingNearbyDrivers == null) {
+      return;
+    }
+    _nearbyDriversUpdateScheduled = true;
+    WidgetsBinding.instance.endOfFrame.then((_) {
+      _nearbyDriversUpdateScheduled = false;
+      _applyPendingNearbyDrivers();
+    });
+  }
+
+  void _applyPendingNearbyDrivers() {
+    if (!mounted || _homeListIsScrolling) return;
+    final pending = _pendingNearbyDrivers;
+    if (pending == null) return;
+    _pendingNearbyDrivers = null;
+    if (_nearbyDriversEqual(pending)) return;
+    setState(() => _nearbyDrivers = pending);
   }
 
   bool get _shouldPollNearbyDrivers =>
@@ -1606,6 +1687,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
         !_destinationPanelOpen &&
         (_destinationSearchOpen || _destination == null);
     final homeDocument = _layout.document;
+    final usesNativeHomeNavigationSlot =
+        homeDocument != null &&
+        (_currentLatLng == null || _destinationPanelOpen);
 
     return PerfReportOverlay(
       child: Scaffold(
@@ -1637,7 +1721,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
                     )
                   : _destinationSearchOpen && !tracking
                   ? _buildDestinationSearch()
-                  : homeDocument != null
+                  : homeDocument != null &&
+                        (_currentLatLng == null || _destinationPanelOpen)
                   ? LayoutDocumentRenderer(
                       document: homeDocument,
                       scrollController: _pageScrollController,
@@ -1680,6 +1765,19 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
                         ),
                       ],
                     )
+                  : _currentLatLng != null
+                  ? ClientStoreDiscoverySection(
+                      lat: _currentLatLng!.latitude,
+                      lng: _currentLatLng!.longitude,
+                      includeAllPlaces: true,
+                      homeMapHeader: _buildPassengerHomeMap(),
+                      afterCategoryCards: _buildPassengerHomeQuickActions(),
+                      homeScrollController: _pageScrollController,
+                      onHomeScrollActivityChanged:
+                          _onHomeListScrollActivityChanged,
+                      onUniversalSearchRequested: () =>
+                          unawaited(_openUniversalSearchFromHome()),
+                    )
                   : SingleChildScrollView(
                       controller: _pageScrollController,
                       padding: const EdgeInsets.only(bottom: 24),
@@ -1705,8 +1803,8 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
         bottomNavigationBar:
             showBottomNavigation &&
                 (_universalSearchOpen ||
-                    homeDocument == null ||
-                    _destinationSearchOpen)
+                    _destinationSearchOpen ||
+                    !usesNativeHomeNavigationSlot)
             ? _homeBottomNavigation(currentUri)
             : null,
       ),
@@ -1776,20 +1874,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_currentLatLng == null) ...[
-          _buildPassengerHomeQuickActions(),
-          const SizedBox(height: 24),
-          _buildHomeLocationPrompt(),
-        ] else
-          ClientStoreDiscoverySection(
-            lat: _currentLatLng!.latitude,
-            lng: _currentLatLng!.longitude,
-            includeAllPlaces: true,
-            afterCategoryCards: _buildPassengerHomeQuickActions(),
-            homeScrollController: _pageScrollController,
-            onUniversalSearchRequested: () =>
-                unawaited(_openUniversalSearchFromHome()),
-          ),
+        _buildPassengerHomeQuickActions(),
+        const SizedBox(height: 24),
+        _buildHomeLocationPrompt(),
       ],
     ),
   );
@@ -2545,8 +2632,13 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   }
 
   void _applyMapRotation() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _trackingRequestId != null) return;
+    if (_mapRotationUpdateQueued) return;
+    _mapRotationUpdateQueued = true;
+    WidgetsBinding.instance.scheduleFrameCallback((_) {
+      _mapRotationUpdateQueued = false;
+      if (!mounted || _trackingRequestId != null || _homeListIsScrolling) {
+        return;
+      }
       try {
         final camera = _mapController.camera;
         _mapController.moveAndRotate(camera.center, camera.zoom, _mapRotation);
@@ -2626,7 +2718,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
   }
 
   void _startCompassTracking() {
-    if (!_followModeEnabled || _trackingRequestId != null) {
+    if (!_followModeEnabled ||
+        _trackingRequestId != null ||
+        _homeListIsScrolling) {
       _stopCompassTracking();
       return;
     }
@@ -2644,7 +2738,9 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
       );
       _compassSubscription = magnetometerEventStream().listen(
         (event) {
-          if (!mounted || _trackingRequestId != null) return;
+          if (!mounted || _trackingRequestId != null || _homeListIsScrolling) {
+            return;
+          }
           final heading = _tiltCompensatedHeading(event);
           if (heading == null) return;
           // Primeira leitura cola direto; as seguintes suavizam.
@@ -2652,13 +2748,11 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
               ? _smoothHeadingToward(heading)
               : heading;
           _compassPrimed = true;
-          setState(() {
-            _currentCompassHeading = nextHeading;
-            // O flutter_map gira o conteúdo no sentido horário; para manter
-            // a direção do aparelho apontando para o topo a rotação é o
-            // negativo do rumo (mesma convenção do -heading do motorista).
-            _mapRotation = -nextHeading;
-          });
+          _currentCompassHeading = nextHeading;
+          // O flutter_map gira o conteúdo no sentido horário; para manter
+          // a direção do aparelho apontando para o topo a rotação é o
+          // negativo do rumo (mesma convenção do -heading do motorista).
+          _mapRotation = -nextHeading;
           _applyMapRotation();
         },
         onError: (_) {
@@ -2807,7 +2901,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
       if (mounted) setState(() {});
     },
     onLocateOnMap: _startMapDestinationPicker,
-    onPlaceSelected: _onDestinationSelected,
+    onPlaceSelected: _onDestinationPlaceSelected,
   );
 
   void _openDestinationPanel() {
@@ -3295,7 +3389,7 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
         biasLat: _currentLatLng?.latitude,
         biasLng: _currentLatLng?.longitude,
         addressOnly: true,
-        onPlaceSelected: _onDestinationSelected,
+        onPlaceSelected: _onDestinationPlaceSelected,
       ),
       const SizedBox(height: 14),
       Row(
@@ -4680,6 +4774,11 @@ class _ClientHomeScreenState extends State<ClientHomeScreen>
                 ],
               ],
             ),
+          ),
+          RideSafetyActions(
+            serviceId: request.id,
+            status: request.status,
+            trustedContactsRoute: '/client/trusted-contacts',
           ),
           if (driver != null &&
               const [

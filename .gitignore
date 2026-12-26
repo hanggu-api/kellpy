@@ -11,6 +11,11 @@ build/
 **/key.properties
 **/*.jks
 **/*.keystore
+**/*-db-backup-*.sql
+**/backup_*.sql
+**/backups/
+**/*_backup/
+**/*_kite_backup/
 
 # Firebase client config (public identifiers/API keys) is versioned for reproducible builds.
 app_flutter/.firebase/

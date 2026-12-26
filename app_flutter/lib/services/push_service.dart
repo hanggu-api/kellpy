@@ -7,11 +7,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:go_router/go_router.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../utils/app_logger.dart';
-import 'auth_service.dart';
+import 'auth_token_store.dart';
 import 'driver_offer_notification.dart';
+import 'permission_request_coordinator.dart';
 import 'push_notification_route.dart';
 import 'store_service.dart';
 
@@ -137,10 +137,9 @@ class PushService {
     }
     NotificationSettings settings;
     try {
-      settings = await messaging.requestPermission(
-        alert: true,
-        badge: true,
-        sound: true,
+      settings = await PermissionRequestCoordinator.run(
+        () =>
+            messaging.requestPermission(alert: true, badge: true, sound: true),
       );
       AppLogger.info(_tag, 'Permissao push: ${settings.authorizationStatus}');
     } catch (e) {
@@ -446,8 +445,7 @@ class PushService {
       if (offerId.isEmpty) {
         throw const FormatException('Identificador da oferta ausente');
       }
-      final preferences = await SharedPreferences.getInstance();
-      final token = preferences.getString(AuthService.tokenPreferenceKey) ?? '';
+      final token = await SecureAuthTokenStore().read() ?? '';
       await respondToDriverOffer(
         offerId: offerId,
         actionId: action,
@@ -484,8 +482,7 @@ class PushService {
     if (orderId.isEmpty) {
       throw const FormatException('Identificador do pedido ausente');
     }
-    final preferences = await SharedPreferences.getInstance();
-    final token = preferences.getString(AuthService.tokenPreferenceKey) ?? '';
+    final token = await SecureAuthTokenStore().read() ?? '';
     final service = StoreService(tokenProvider: () => token);
     try {
       final deliveries = await service.getDeliveryDriverDeliveries();
@@ -594,11 +591,47 @@ class PushService {
       router.go(conversationRoute);
       return;
     }
-    if (router != null &&
-        (type == 'STORE_DELIVERY_OFFER' ||
-            type == 'STORE_DELIVERY_INVITATION')) {
-      router.go('/delivery-driver/home');
+    if (type == 'DISPATCH') {
+      if (router == null) {
+        AppLogger.warn(
+          _tag,
+          'Tap de oferta sem roteador disponível — ignorado',
+        );
+        return;
+      }
+      final route = driverOfferPushRouteFor(data);
+      if (route == null) {
+        AppLogger.warn(
+          _tag,
+          'Tap de oferta sem dados válidos — ignorado para não abrir outra corrida',
+        );
+        return;
+      }
+      router.go(route);
+      return;
+    }
+    if (type == 'STORE_DELIVERY_OFFER') {
+      if (router == null) {
+        AppLogger.warn(
+          _tag,
+          'Tap de entrega sem roteador disponível — ignorado',
+        );
+        return;
+      }
+      final route = driverOfferPushRouteFor(data);
+      if (route == null) {
+        AppLogger.warn(
+          _tag,
+          'Tap de entrega sem orderId válido — ignorado para não abrir outra oferta',
+        );
+        return;
+      }
+      router.go(route);
       _emitStoreDeliveryOffer(data);
+      return;
+    }
+    if (router != null && type == 'STORE_DELIVERY_INVITATION') {
+      router.go('/delivery-driver/home');
       return;
     }
     if (router != null &&
@@ -614,6 +647,17 @@ class PushService {
             type == 'STORE_ORDER_PAYMENT' ||
             type == 'STORE_DELIVERY_NEARBY')) {
       router.go('/client/home');
+      return;
+    }
+    if (router != null &&
+        (type == 'STORE_APPOINTMENT_REQUEST' ||
+            type == 'STORE_APPOINTMENT_STATUS')) {
+      final route = storeAppointmentPushRouteFor(data);
+      if (route == null) {
+        AppLogger.warn(_tag, 'Tap de agendamento sem destino válido — ignorado');
+        return;
+      }
+      router.go(route);
       return;
     }
     if (router != null && type.startsWith('DRIVER_NETWORK_')) {
@@ -636,6 +680,30 @@ class PushService {
       final route = rideChatPushRouteFor(data);
       if (router == null || route == null) {
         AppLogger.warn(_tag, 'Tap push de chat sem destino valido — ignorado');
+        return;
+      }
+      router.go(route);
+      return;
+    }
+    final driverCancellationRoute = driverCancellationPushRouteFor(data);
+    if (driverCancellationRoute != null) {
+      if (router == null) {
+        AppLogger.warn(
+          _tag,
+          'Tap de cancelamento do motorista sem roteador disponível — ignorado',
+        );
+        return;
+      }
+      router.go(driverCancellationRoute);
+      return;
+    }
+    if (type == 'PASSENGER_RIDE_CANCELLED') {
+      final route = passengerRideCancellationPushRouteFor(data);
+      if (router == null || route == null) {
+        AppLogger.warn(
+          _tag,
+          'Tap de cancelamento sem destino válido — ignorado',
+        );
         return;
       }
       router.go(route);

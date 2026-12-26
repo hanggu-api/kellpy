@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../theme/app_appearance.dart';
 import '../utils/perf_monitor.dart';
 
 /// A floating button that shows the performance report when tapped.
@@ -52,16 +54,20 @@ class _PerfReportOverlayState extends State<PerfReportOverlay>
           right: 16,
           bottom: 100,
           child: FloatingActionButton.small(
-            backgroundColor: Colors.transparent,
-            elevation: 0,
+            backgroundColor: AppAppearance.paletteTransparent,
+            elevation: AppAppearance.layoutSize0,
             onPressed: _toggle,
             child: Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: Colors.black54,
+                color: AppAppearance.paletteBlack54,
                 shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.speed, color: Colors.white, size: 20),
+              child: const Icon(
+                Icons.speed,
+                color: AppAppearance.paletteWhite,
+                size: 20,
+              ),
             ),
           ),
         ),
@@ -70,7 +76,7 @@ class _PerfReportOverlayState extends State<PerfReportOverlay>
             child: GestureDetector(
               onTap: _toggle,
               child: Container(
-                color: Colors.black54,
+                color: AppAppearance.paletteBlack54,
                 child: FadeTransition(
                   opacity: _fadeAnim,
                   child: Center(
@@ -79,7 +85,9 @@ class _PerfReportOverlayState extends State<PerfReportOverlay>
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
                         color: Theme.of(context).colorScheme.surface,
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius: BorderRadius.circular(
+                          AppAppearance.radiusCardSmall,
+                        ),
                       ),
                       child: _PerfReportContent(onClose: _toggle),
                     ),
@@ -120,7 +128,10 @@ class _PerfReportContentState extends State<_PerfReportContent> {
             const SizedBox(width: 8),
             const Text(
               'Performance Report',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              style: TextStyle(
+                fontWeight: AppAppearance.fontWeightBold,
+                fontSize: AppAppearance.fontSizeBodyLarge,
+              ),
             ),
             const Spacer(),
             IconButton(
@@ -173,14 +184,16 @@ class _PerfReportContentState extends State<_PerfReportContent> {
                           const Expanded(
                             child: Text(
                               'Runtime event counts',
-                              style: TextStyle(fontWeight: FontWeight.bold),
+                              style: TextStyle(
+                                fontWeight: AppAppearance.fontWeightBold,
+                              ),
                             ),
                           ),
                           Text(
                             '${(PerfMonitor.instance.measurementDuration.inSeconds / 60).toStringAsFixed(1)} min',
                             style: const TextStyle(
-                              color: Colors.grey,
-                              fontSize: 11,
+                              color: AppAppearance.paletteGrey,
+                              fontSize: AppAppearance.fontSizeCaptionSmall,
                             ),
                           ),
                         ],
@@ -197,13 +210,15 @@ class _PerfReportContentState extends State<_PerfReportContent> {
                             Expanded(
                               child: Text(
                                 entry.key,
-                                style: const TextStyle(fontSize: 12),
+                                style: const TextStyle(
+                                  fontSize: AppAppearance.fontSizeCaption,
+                                ),
                               ),
                             ),
                             Text(
                               '${entry.value}',
                               style: const TextStyle(
-                                fontWeight: FontWeight.bold,
+                                fontWeight: AppAppearance.fontWeightBold,
                               ),
                             ),
                           ],
@@ -219,9 +234,9 @@ class _PerfReportContentState extends State<_PerfReportContent> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
-            _LegendDot(color: Colors.red, label: '>500ms'),
-            _LegendDot(color: Colors.orange, label: '100-500ms'),
-            _LegendDot(color: Colors.green, label: '<100ms'),
+            _LegendDot(color: AppAppearance.materialRed, label: '>500ms'),
+            _LegendDot(color: AppAppearance.paletteOrange, label: '100-500ms'),
+            _LegendDot(color: AppAppearance.paletteGreen, label: '<100ms'),
           ],
         ),
       ],
@@ -237,11 +252,11 @@ class _PerfRow extends StatelessWidget {
   Color get _color {
     switch (summary.rating) {
       case PerfRating.slow:
-        return Colors.red;
+        return AppAppearance.materialRed;
       case PerfRating.medium:
-        return Colors.orange;
+        return AppAppearance.paletteOrange;
       case PerfRating.fast:
-        return Colors.green;
+        return AppAppearance.paletteGreen;
     }
   }
 
@@ -265,13 +280,16 @@ class _PerfRow extends StatelessWidget {
                 Text(
                   summary.name,
                   style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 12,
+                    fontWeight: AppAppearance.fontWeightSemiBold,
+                    fontSize: AppAppearance.fontSizeCaption,
                   ),
                 ),
                 Text(
                   summary.suggestion,
-                  style: TextStyle(fontSize: 10, color: _color),
+                  style: TextStyle(
+                    fontSize: AppAppearance.fontSizeMicro,
+                    color: _color,
+                  ),
                 ),
               ],
             ),
@@ -283,14 +301,17 @@ class _PerfRow extends StatelessWidget {
               Text(
                 '${summary.avgMs.toStringAsFixed(0)}ms',
                 style: TextStyle(
-                  fontWeight: FontWeight.bold,
+                  fontWeight: AppAppearance.fontWeightBold,
                   color: _color,
-                  fontSize: 12,
+                  fontSize: AppAppearance.fontSizeCaption,
                 ),
               ),
               Text(
                 '(${summary.count}x)',
-                style: const TextStyle(fontSize: 10, color: Colors.grey),
+                style: const TextStyle(
+                  fontSize: AppAppearance.fontSizeMicro,
+                  color: AppAppearance.paletteGrey,
+                ),
               ),
             ],
           ),
@@ -317,7 +338,10 @@ class _LegendDot extends StatelessWidget {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 4),
-        Text(label, style: const TextStyle(fontSize: 10)),
+        Text(
+          label,
+          style: const TextStyle(fontSize: AppAppearance.fontSizeMicro),
+        ),
       ],
     );
   }

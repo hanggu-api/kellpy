@@ -80,9 +80,9 @@ class ProviderDocumentCompletionCard extends StatelessWidget {
     return Material(
       key: const ValueKey('provider-document-completion-card'),
       color: AppAppearance.paletteWhite,
-      elevation: 8,
+      elevation: AppAppearance.layoutSize8,
       shadowColor: BrandColors.primary.withValues(alpha: 0.18),
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(AppAppearance.radiusCard),
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(AppAppearance.spacing16),
         child: Column(

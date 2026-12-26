@@ -1,3 +1,56 @@
+import 'driver_offer_notification.dart';
+
+String? driverOfferPushRouteFor(Map<String, dynamic> data) {
+  final type = data['type']?.toString();
+  if (type == 'DISPATCH') {
+    final offer = DriverOfferNotificationData.tryParse(data);
+    if (offer == null) return null;
+    return Uri(
+      path: '/provider/home',
+      queryParameters: {'voiceOfferId': offer.offerId},
+    ).toString();
+  }
+
+  if (type == 'STORE_DELIVERY_OFFER') {
+    final orderId = data['orderId']?.toString().trim() ?? '';
+    if (orderId.isEmpty) return null;
+    return Uri(
+      path: '/delivery-driver/home',
+      queryParameters: {'voiceOrderId': orderId},
+    ).toString();
+  }
+  return null;
+}
+
+String? driverCancellationPushRouteFor(Map<String, dynamic> data) {
+  if (data['type'] != 'RIDE_REQUEUED') return null;
+
+  final serviceId = data['serviceId']?.toString();
+  if (serviceId == null || serviceId.isEmpty) return null;
+
+  final retryAt = data['retryAt']?.toString();
+  return Uri(
+    path: '/client/home',
+    queryParameters: {
+      'driverCancellationServiceId': serviceId,
+      if (retryAt != null && retryAt.isNotEmpty)
+        'driverCancellationRetryAt': retryAt,
+    },
+  ).toString();
+}
+
+String? passengerRideCancellationPushRouteFor(Map<String, dynamic> data) {
+  if (data['type'] != 'PASSENGER_RIDE_CANCELLED') return null;
+
+  final serviceId = data['serviceId']?.toString();
+  if (serviceId == null || serviceId.isEmpty) return null;
+
+  return Uri(
+    path: '/provider/home',
+    queryParameters: {'cancellationServiceId': serviceId},
+  ).toString();
+}
+
 String? rideChatPushRouteFor(Map<String, dynamic> data) {
   final type = data['type']?.toString();
   if (type != 'RIDE_CHAT_MESSAGE' && data['screen'] != 'ride_chat') {
@@ -40,6 +93,19 @@ String? conversationPushRouteFor(Map<String, dynamic> data) {
     return null;
   }
   return '/store-order-chat/${Uri.encodeComponent(orderId)}/$channel';
+}
+
+String? storeAppointmentPushRouteFor(Map<String, dynamic> data) {
+  switch (data['type']?.toString()) {
+    case 'STORE_APPOINTMENT_REQUEST':
+      return '/store-owner/home';
+    case 'STORE_APPOINTMENT_STATUS':
+      final slug = data['storeSlug']?.toString().trim() ?? '';
+      if (slug.isEmpty) return null;
+      return '/loja/${Uri.encodeComponent(slug)}';
+    default:
+      return null;
+  }
 }
 
 String? messageNotificationInboxRouteFor(Map<String, dynamic> data) {

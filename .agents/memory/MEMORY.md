@@ -14,11 +14,14 @@
 - [project] Always create a new dedicated branch for major code changes → project-conventions.md
 - [project] Ride passenger-driver fixes and regression results are tracked in ride-flow-corrections.md; consult before future reviews → ride-flow-corrections.md
 - [project] Driver guided navigation targets Android and iOS, starts manually, speaks/texts directions, follows heading, and switches from pickup to destination → tech-decisions.md
+- [project] Arrival chat offers passenger quick replies; only passenger messages trigger the 5-minute signal window → tech-decisions.md
 - [project] Flutter shared UI uses AppAppearance tokens plus reusable widgets in `lib/widgets/app_ui/`; migrate in verified groups without changing flow behavior → tech-decisions.md
 - [project] AG Kit only supports Gemini CLI and Google Antigravity (not other AI coding tools) → project-conventions.md
 - [project] Component metadata uses SemVer while toolkit releases use CalVer → tech-decisions.md
 - [project] Online passenger card payments use Mercado Pago with one saved card and explicit per-ride confirmation → tech-decisions.md
 - [project] Multi-store shopping uses Cloudflare D1/Workers, Mercado Pago Marketplace, store delivery, and Instagram/Facebook account sharing → tech-decisions.md
+- [project] Dine-in uses fixed store/table QR IDs with server-managed sessions (max 6h), least-privilege waiter access, and app/in-person payments → tech-decisions.md
+- [project] Pharmacy orders can wait for prescription review, but preparation/dispensing is blocked until an authorized manager approves → tech-decisions.md
 - [project] Central Point-first payments; terminal belongs to receiver, courier compensation is separate, and partner apps/kiosks get scoped credentials → tech-decisions.md
 - [project] Store cancellation differs for food vs. pharmacy/other goods; delivery Point belongs to merchant Mercado Pago account → tech-decisions.md
 - [project] Food search separates restaurant and dish modes; dish offers are per restaurant and open details/options → tech-decisions.md
@@ -37,6 +40,7 @@
 - [project] Ride address autocomplete uses Google Places via Worker with OpenStreetMap fallback; arrival Street View uses driver GPS → tech-decisions.md
 - [project] Merchant onboarding uses Mapbox, an internal all-industry taxonomy and capability-based customer flows; store claims require admin approval → tech-decisions.md
 - [project] Driver docs are reviewed per file; only rejected files can be resent, and all current docs must pass before manual online availability → tech-decisions.md
+- [project] CLIENT GPS sync: foreground/client pages only, no active rides; 5s retries then 1m; Android Kotlin, iOS Flutter → tech-decisions.md
 
 ## Feedback
 - [feedback] Check prior checkpoints and correction history before repeating findings; implement and record requested fixes → feedback-history.md

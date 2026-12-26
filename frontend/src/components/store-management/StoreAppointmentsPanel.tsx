@@ -160,8 +160,8 @@ export default function StoreAppointmentsPanel({ storeId }: Props) {
       <section className="store-panel store-panel-wide">
         <div className="store-panel-heading">
           <div>
-            <h2>Solicitações de agendamento</h2>
-            <p className="section-subtitle">Confirme ou recuse solicitações pendentes da sua loja.</p>
+            <h2>Agenda de serviços</h2>
+            <p className="section-subtitle">Novos horários são confirmados automaticamente; solicitações pendentes antigas ainda podem ser decididas.</p>
           </div>
           <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>Atualizar</button>
         </div>

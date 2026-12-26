@@ -64,6 +64,8 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
   String? _nearbyError;
   String? _cartStoreError;
   String? _cartStoreSlug;
+  String? _cartStoreType;
+  String? _cartBrandColor;
   bool? _cartDeliveryEnabled;
   bool? _cartPickupEnabled;
   bool _loading = false;
@@ -100,6 +102,8 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
     final slug = cart == null || cart.isEmpty ? null : cart.storeSlug;
     if (slug == _cartStoreSlug) return;
     _cartStoreSlug = slug;
+    _cartStoreType = null;
+    _cartBrandColor = null;
     _cartStoreError = null;
     _cartDeliveryEnabled = slug == null ? false : null;
     _cartPickupEnabled = slug == null ? false : null;
@@ -133,6 +137,7 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
         await _loadNearbyPharmacies();
       }
     } catch (error, stack) {
+      if (!mounted) return;
       _onLocationChanged();
       if (_searchController.text.trim().isEmpty &&
           _locationMovedSinceNearbySearch) {
@@ -192,6 +197,8 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
       final store = await _storeService.getStore(slug);
       if (!mounted || _cartStoreSlug != slug) return;
       setState(() {
+        _cartStoreType = store.type;
+        _cartBrandColor = store.brandColor;
         _cartDeliveryEnabled = store.deliveryEnabled;
         _cartPickupEnabled = store.pickupEnabled;
         _cartStoreError = null;
@@ -204,7 +211,11 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
         error: error,
         stack: stack,
       );
-      setState(() => _cartStoreError = error.toString());
+      setState(() {
+        _cartStoreType = null;
+        _cartBrandColor = null;
+        _cartStoreError = error.toString();
+      });
     }
   }
 
@@ -417,6 +428,8 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
     setState(() {
       _addingProductId = null;
       _cartStoreSlug = result.store.slug;
+      _cartStoreType = result.store.type;
+      _cartBrandColor = result.store.brandColor;
       _cartDeliveryEnabled = result.store.deliveryEnabled;
       _cartPickupEnabled = result.store.pickupEnabled;
       _cartStoreError = null;
@@ -446,6 +459,8 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
           storeSlug: slug,
           deliveryEnabled: _cartDeliveryEnabled ?? false,
           pickupEnabled: _cartPickupEnabled,
+          storeType: _cartStoreType,
+          storeBrandColor: _cartBrandColor,
           tokenProvider: _tokenProvider,
           storeService: _storeService,
         ),
@@ -479,6 +494,47 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: AppAppearance.layoutSize48,
+                        height: AppAppearance.layoutSize48,
+                        decoration: const BoxDecoration(
+                          color: FreshBuyerStorefrontTheme.pharmacySurface,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.medication_outlined,
+                          color: FreshBuyerStorefrontTheme.pharmacyAction,
+                        ),
+                      ),
+                      const SizedBox(width: AppAppearance.layoutSize12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Medicamentos e farmácias',
+                              style: Theme.of(context).textTheme.titleLarge
+                                  ?.copyWith(
+                                    fontWeight:
+                                        AppAppearance.fontWeightExtraBold,
+                                  ),
+                            ),
+                            const SizedBox(height: AppAppearance.layoutSize2),
+                            Text(
+                              'Busque um produto ou escolha uma loja próxima.',
+                              style: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(
+                                    color: FreshBuyerStorefrontTheme.muted,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppAppearance.layoutSize16),
                   TextField(
                     controller: _searchController,
                     maxLength: 120,
@@ -486,7 +542,7 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
                     onChanged: (_) => _onSearchChanged(),
                     onSubmitted: (_) => unawaited(_loadProducts()),
                     decoration: InputDecoration(
-                      hintText: 'Buscar farmácia ou remédio',
+                      hintText: 'Buscar medicamento ou farmácia',
                       prefixIcon: const Icon(Icons.search_rounded),
                       suffixIcon: _searchController.text.isEmpty
                           ? null
@@ -500,12 +556,31 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
                             ),
                       counterText: '',
                       filled: true,
-                      fillColor: AppAppearance.paletteWhite,
+                      fillColor: FreshBuyerStorefrontTheme.pharmacySurface,
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(
                           AppAppearance.radiusCardSmall,
                         ),
-                        borderSide: BorderSide.none,
+                        borderSide: const BorderSide(
+                          color: FreshBuyerStorefrontTheme.pharmacyBorder,
+                        ),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(
+                          AppAppearance.radiusCardSmall,
+                        ),
+                        borderSide: const BorderSide(
+                          color: FreshBuyerStorefrontTheme.pharmacyBorder,
+                        ),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(
+                          AppAppearance.radiusCardSmall,
+                        ),
+                        borderSide: const BorderSide(
+                          color: FreshBuyerStorefrontTheme.pharmacyAction,
+                          width: 1.5,
+                        ),
                       ),
                     ),
                   ),
@@ -518,6 +593,7 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
         bottomNavigationBar: _buildBottomNavigation(),
       ),
     ),
+    storeType: 'pharmacy',
   );
 
   Widget _buildResults() {
@@ -733,6 +809,8 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
         storeKey: cart.storeKey!,
         deliveryEnabled: false,
         tokenProvider: _tokenProvider,
+        storeType: _cartStoreType,
+        brandColor: _cartBrandColor,
       );
     } else if (hasCartItems &&
         cart.storeKey != null &&
@@ -743,6 +821,8 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
         deliveryEnabled: _cartDeliveryEnabled!,
         pickupEnabled: _cartPickupEnabled,
         tokenProvider: _tokenProvider,
+        storeType: _cartStoreType,
+        brandColor: _cartBrandColor,
       );
     } else if (hasCartItems && _cartStoreError != null) {
       cartFooter = TextButton(
@@ -771,7 +851,10 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
       mainAxisSize: MainAxisSize.min,
       children: [
         ?cartFooter,
-        const ClientSectionNavigationBar(currentLocation: '/client/pharmacies'),
+        ClientSectionNavigationBar(
+          currentLocation: '/client/pharmacies',
+          hideBagDestination: hasCartItems,
+        ),
       ],
     );
   }

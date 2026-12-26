@@ -155,8 +155,8 @@ class StoreDiscoveryListCard extends StatelessWidget {
                             height: 20,
                             decoration: BoxDecoration(
                               color: isOpen == true
-                                  ? const Color(0xFF1DB56A)
-                                  : const Color(0xFFE53935),
+                                  ? AppAppearance.storeOpenIndicatorColor
+                                  : AppAppearance.storeClosedIndicatorColor,
                               shape: BoxShape.circle,
                               border: Border.all(
                                 color: AppAppearance.paletteWhite,
@@ -356,7 +356,9 @@ class _StoreDiscoveryImage extends StatelessWidget {
           key: ValueKey(asset),
           width: size,
           height: size,
-          fit: asset == 'assets/icon/icone2/smille.webp' ? BoxFit.contain : BoxFit.cover,
+          fit: asset == 'assets/icon/icone2/smille.webp'
+              ? BoxFit.contain
+              : BoxFit.cover,
           fallbackToLocal: false,
           cacheWidth: cacheWidth,
           errorBuilder: (_, _, _) => _categoryPhotoOrPlaceholder(cacheWidth),

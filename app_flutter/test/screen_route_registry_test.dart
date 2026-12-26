@@ -9,7 +9,7 @@ void main() {
         .where((route) => route.screenKey != null)
         .toList();
 
-    expect(visibleRoutes, hasLength(43));
+    expect(visibleRoutes, hasLength(49));
     for (final route in visibleRoutes) {
       final path = route.path.replaceAll(RegExp(r':\w+'), 'sample');
       expect(screenKeyForPath(path), route.screenKey, reason: route.path);
@@ -31,8 +31,7 @@ void main() {
       routerSource,
       contains(
         "path: '/client/food',\n"
-        '          builder: (context, state) =>\n'
-        "              const ClientExploreScreen(onlyStoreType: 'food'),",
+        '      builder: (context, state) => const ClientFoodOrderingScreen(),',
       ),
     );
   });
@@ -65,6 +64,36 @@ void main() {
       expect(screenRouteForPath('/client/home')?.handledInScreen, isTrue);
       expect(
         screenRouteForPath('/client/store-orders')?.handledInScreen,
+        isTrue,
+      );
+      expect(
+        screenRouteForPath('/client/dining-scan')?.handledInScreen,
+        isTrue,
+      );
+      expect(
+        screenRouteForPath(
+          '/client/dining-order-confirmation',
+        )?.handledInScreen,
+        isTrue,
+      );
+      expect(
+        screenRouteForPath('/client/store-staff')?.handledInScreen,
+        isTrue,
+      );
+      expect(
+        screenRouteForPath('/client/waiter/store-123')?.handledInScreen,
+        isTrue,
+      );
+      expect(
+        screenRouteForPath(
+          '/store-owner/stores/store-123/dining',
+        )?.handledInScreen,
+        isTrue,
+      );
+      expect(
+        screenRouteForPath(
+          '/provider/stores/store-123/dining',
+        )?.handledInScreen,
         isTrue,
       );
       expect(screenRouteForPath('/client/food')?.handledInScreen, isTrue);

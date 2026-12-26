@@ -8,5 +8,5 @@ String? knownPlaceProfileImageUrl({String? placeId, String? name}) {
       normalizedName != 'smille foods') {
     return null;
   }
-  return '${ApiConfig.edgeApiBaseUrl}/geo/places/menu/photo/smille_foods_profile.png';
+  return '${ApiConfig.baseUrl}/menu-images/smille_foods_profile_medium.webp';
 }

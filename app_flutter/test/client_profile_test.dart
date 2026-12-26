@@ -79,6 +79,38 @@ void main() {
     expect(find.text('Motorista favorito'), findsNothing);
   });
 
+  testWidgets('offers camera and gallery actions for the passenger avatar', (
+    tester,
+  ) async {
+    final router = GoRouter(
+      initialLocation: '/client/profile',
+      routes: [
+        GoRoute(
+          path: '/client/profile',
+          builder: (context, state) => ClientProfileScreen(
+            layoutClient: MockClient((_) async => http.Response('', 503)),
+          ),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => AuthProvider(),
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Alterar foto do perfil'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Foto do perfil'), findsOneWidget);
+    expect(find.text('Tirar foto'), findsOneWidget);
+    expect(find.text('Escolher da galeria'), findsOneWidget);
+  });
+
   testWidgets('asks for confirmation before leaving the passenger profile', (
     tester,
   ) async {

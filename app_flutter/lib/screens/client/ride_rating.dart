@@ -158,12 +158,7 @@ class _RideRatingFormState extends State<RideRatingForm> {
             backgroundColor: BrandColors.primary.withValues(alpha: 0.12),
             backgroundImage: avatar,
             child: avatar == null
-                ? Icon(
-                    isMoto
-                        ? Icons.two_wheeler_rounded
-                        : Icons.directions_car_filled_rounded,
-                    color: BrandColors.primary,
-                  )
+                ? const Icon(Icons.person_rounded, color: BrandColors.primary)
                 : null,
           ),
           const SizedBox(width: AppAppearance.layoutSize12),
