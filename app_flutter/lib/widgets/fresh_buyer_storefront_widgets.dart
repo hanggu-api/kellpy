@@ -1147,8 +1147,8 @@ class FreshBuyerProductCard extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppAppearance.radiusXLarge),
         side: const BorderSide(
-          color: FreshBuyerStorefrontTheme.border,
-          width: AppAppearance.layoutSize0_8,
+          color: Color(0xFFE5E5E5),
+          width: 2.0,
         ),
       ),
       clipBehavior: Clip.antiAlias,
